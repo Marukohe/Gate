@@ -70,12 +70,13 @@ export function updateTerminalTheme(terminal: Terminal) {
   if (!wasmTerm || !renderer) return;
   const line = wasmTerm.getLine.bind(wasmTerm);
   const scrollbackLine = wasmTerm.getScrollbackLine.bind(wasmTerm);
-  return (dark: boolean) => {
+  return (dark: boolean, showCursor = true) => {
     // Ghostty Web 0.4 resolves the palette to RGB in WASM when the buffer is created.
     // Recolor cell snapshots for the canvas so theme changes preserve the live buffer.
     wasmTerm.getLine = dark ? line : (row) => recolor(line(row));
     wasmTerm.getScrollbackLine = dark ? scrollbackLine : (row) => recolor(scrollbackLine(row));
-    renderer.setTheme(dark ? darkTheme : lightTheme);
+    const theme = dark ? darkTheme : lightTheme;
+    renderer.setTheme(showCursor ? theme : { ...theme, cursor: 'transparent' });
     renderer.render(wasmTerm, true, terminal.getViewportY(), terminal, 0);
   };
 }

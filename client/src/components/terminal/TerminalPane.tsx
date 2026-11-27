@@ -29,14 +29,20 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
     const element = mount.current!;
     let stopped = false;
     let ready = false;
+    let closed = false;
     let terminal: Terminal | undefined;
     let socket: WebSocket | undefined;
     let observer: ResizeObserver | undefined;
+    let applyTheme: ReturnType<typeof updateTerminalTheme>;
     let unsubscribeTheme: (() => void) | undefined;
     const close = (message: string) => {
-      if (stopped) return;
+      if (stopped || closed) return;
+      closed = true;
+      ready = false;
+      if (terminal) terminal.options.disableStdin = true;
+      applyTheme?.(useUIStore.getState().darkMode, false);
       setState('closed');
-      setMessage((previous) => previous || message);
+      setMessage(message);
     };
     // Load the font before Ghostty measures the cells or paints existing shell output.
     const font = document.fonts.load('13px "Gate Terminal"').catch(() => undefined);
@@ -50,10 +56,10 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
       const fit = new FitAddon();
       terminal.loadAddon(fit);
       terminal.open(element);
-      const applyTheme = updateTerminalTheme(terminal);
+      applyTheme = updateTerminalTheme(terminal);
       applyTheme?.(useUIStore.getState().darkMode);
       unsubscribeTheme = useUIStore.subscribe((state, previous) => {
-        if (state.darkMode !== previous.darkMode) applyTheme?.(state.darkMode);
+        if (state.darkMode !== previous.darkMode) applyTheme?.(state.darkMode, !closed);
       });
       const resize = () => {
         // A folded pane reports zero dimensions. Keep the last PTY size until it is visible again.
@@ -86,7 +92,7 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
         for (let start = 0; start < bytes.length; start += 32768) socket.send(bytes.subarray(start, start + 32768));
       });
       socket.onmessage = ({ data }) => {
-        if (stopped) return;
+        if (stopped || closed) return;
         if (data instanceof ArrayBuffer) {
           terminal?.write(new Uint8Array(data));
           return;
@@ -105,7 +111,6 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
       };
       socket.onerror = () => close('Could not connect to the terminal.');
       socket.onclose = ({ code, reason }) => {
-        ready = false;
         close(code === 1000 ? 'Shell exited.' : reason || 'Terminal disconnected.');
       };
     }).catch((error: Error) => close(error.message));
@@ -122,16 +127,19 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
     <div className="file-sidebar-header">
       <span className="shrink-0 text-sm font-medium">Terminal</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={cwd} dir="rtl"><bdi dir="ltr">{cwd}</bdi></span>
-      {state === 'closed'
-        ? <Button size="icon-sm" variant="ghost" aria-label="New terminal" title="New terminal"
-          onClick={() => { setState('connecting'); setMessage(''); setAttempt(attempt + 1); }}><RotateCw /></Button>
-        : <Button size="icon-sm" variant="ghost" aria-label="End terminal" title="End terminal" onClick={onEnd}><Square /></Button>}
+      {state !== 'closed' &&
+        <Button size="icon-sm" variant="ghost" aria-label="End terminal" title="End terminal" onClick={onEnd}><Square /></Button>}
       <Button size="icon-sm" variant="ghost" aria-label="Close terminal" title="Hide terminal" onClick={onHide}><X /></Button>
     </div>
-    {state !== 'ready' && <p role="status" className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">
-      {state === 'connecting' ? 'Connecting…' : message}
-    </p>}
-    <div key={attempt} className="terminal-screen" ref={mount} aria-label="Terminal screen"
+    {state === 'connecting' && <p role="status" className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">Connecting…</p>}
+    <div key={attempt} className="terminal-screen" ref={mount} aria-label="Terminal screen" aria-readonly={state === 'closed'}
       style={{ background: (dark ? darkTheme : lightTheme).background }} />
+    {state === 'closed' && <div className="flex shrink-0 items-center justify-between gap-2 border-t bg-card px-3 py-1.5">
+      <p role="status" className="min-w-0 break-words text-xs font-medium">{message}</p>
+      <Button size="sm" variant="ghost"
+        onClick={() => { setState('connecting'); setMessage(''); setAttempt(attempt + 1); }}>
+        <RotateCw />New terminal
+      </Button>
+    </div>}
   </section>;
 }

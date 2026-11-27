@@ -758,6 +758,28 @@ try {
   await page.getByRole('button', { name: 'Back to conversation', exact: true }).click();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Draft stays while browsing files');
   await page.getByRole('button', { name: 'Open terminal', exact: true }).click();
+  const terminalPixel = ({ rgb: [r, g, b], visible }) => {
+    const canvas = document.querySelector('.terminal-screen canvas');
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i] === r && pixels[i + 1] === g && pixels[i + 2] === b) return visible;
+    return !visible;
+  };
+  const cursorColor = wasDark ? [182, 207, 255] : [55, 90, 149];
+  await page.waitForFunction(terminalPixel, { rgb: cursorColor, visible: true });
+  await terminalCanvas.click();
+  await page.keyboard.type('exit');
+  await page.keyboard.press('Enter');
+  for (let i = 0; i < 20 && !terminalConnections[0].input.endsWith('exit\r'); i++) await page.waitForTimeout(50);
+  assert.match(terminalConnections[0].input, /exit\r$/);
+  terminalConnections[0].socket.send(Buffer.from('\r\n\x1b[48;2;20;100;180m \x1b[0m'));
+  terminalConnections[0].socket.close(1000, 'Shell exited');
+  await terminalPanel.getByRole('status').filter({ hasText: 'Shell exited.' }).waitFor();
+  await page.waitForFunction(terminalPixel, { rgb: cursorColor, visible: false });
+  await page.waitForFunction(terminalPixel, { rgb: [20, 100, 180], visible: true });
+  assert.ok(await terminalCanvas.evaluate((canvas, original) => canvas === original, canvasNode));
+  await terminalPanel.getByRole('button', { name: 'New terminal', exact: true }).click();
+  await terminalPanel.getByRole('status').waitFor({ state: 'hidden' });
+  assert.equal(terminalConnections.length, 2);
   await terminalPanel.getByRole('button', { name: 'End terminal', exact: true }).click();
   assert.equal(await chat.isVisible(), true);
   // Format previews reuse source content, resolve assets beside the file, and isolate untrusted HTML.
