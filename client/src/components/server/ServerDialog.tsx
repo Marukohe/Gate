@@ -85,23 +85,23 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   }
   const connectionFields = <>
     <div className="flex gap-3">
-      <label className="min-w-0 flex-1 space-y-1 text-sm">Host<Input name="host" required value={fields.host} onChange={(e) => field('host', e.target.value)} placeholder="192.168.1.10" /></label>
-      <label className="w-20 space-y-1 text-sm">Port<Input name="port" type="number" min="1" max="65535" required value={fields.port} onChange={(e) => field('port', e.target.value)} /></label>
+      <label className="form-field flex-1">Host<Input name="host" required value={fields.host} onChange={(e) => field('host', e.target.value)} placeholder="192.168.1.10" /></label>
+      <label className="form-field w-20">Port<Input name="port" type="number" min="1" max="65535" required value={fields.port} onChange={(e) => field('port', e.target.value)} /></label>
     </div>
-    <label className="block space-y-1 text-sm">Username<Input name="username" required value={fields.username} onChange={(e) => field('username', e.target.value)} /></label>
-    <label className="block space-y-1 text-sm">Authentication<select aria-label="Authentication" className="h-9 w-full rounded-md border bg-background px-3"
+    <label className="form-field">Username<Input name="username" required value={fields.username} onChange={(e) => field('username', e.target.value)} /></label>
+    <label className="form-field">Authentication<select aria-label="Authentication" className="h-9 w-full rounded-md border bg-background px-3"
       value={auth} onChange={(e) => setAuth(e.target.value)}><option value="privateKey">SSH key</option><option value="password">Password</option></select></label>
-    {auth === 'privateKey' ? <label className="block space-y-1 text-sm">Key path on Gate's machine<Input name="privateKeyPath" required
+    {auth === 'privateKey' ? <label className="form-field">Key path on Gate's machine<Input name="privateKeyPath" required
       list="ssh-identity-files" value={fields.privateKeyPath} onChange={(e) => field('privateKeyPath', e.target.value)} placeholder="~/.ssh/id_ed25519" />
       <datalist id="ssh-identity-files">{profile?.identityFiles.map((file) => <option key={file} value={file} />)}</datalist></label>
-      : <label className="block space-y-1 text-sm">Password<Input key={alias} name="password" type="password" autoComplete="new-password"
+      : <label className="form-field">Password<Input key={alias} name="password" type="password" autoComplete="new-password"
         required={!editServer?.hasPassword} placeholder={editServer?.hasPassword ? 'Leave empty to keep saved password' : ''} /></label>}
   </>;
   return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
     <DialogHeader><DialogTitle>{editServer ? 'Edit server' : 'Add server'}</DialogTitle>
       <DialogDescription>{editServer ? 'SSH connection settings.' : 'Connect over SSH to find your sessions.'}</DialogDescription></DialogHeader>
     <form key={editServer?.id ?? 'new'} onSubmit={save} className="space-y-4">
-      {!editServer && <div className="space-y-1 text-sm">
+      {!editServer && <div className="form-field">
         <label htmlFor="ssh-host">SSH host</label>
         <div className="relative"><select id="ssh-host" value={mode === 'manual' ? '@manual' : alias} disabled={busy}
           className="h-10 w-full min-w-0 appearance-none rounded-md border bg-background pl-3 pr-9" onChange={(event) => void chooseHost(event.target.value)}>
@@ -114,14 +114,14 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
         {hostError && <p role="alert" className="break-words text-xs text-destructive">{hostError}</p>}
       </div>}
       {editServer && onSelectConnection && (accounts.length && accountChoices.length > 1
-        ? <label className="block space-y-1 text-sm">SSH account<select value={editServer.id} disabled={busy}
+        ? <label className="form-field">SSH account<select value={editServer.id} disabled={busy}
           className="h-9 w-full rounded-md border bg-background px-3" onChange={(event) => onSelectConnection(event.target.value)}>
           {accountChoices.map((choice) => <option key={choice.id} value={choice.id}>{choice.username} · {choice.toolName ?? choice.name}</option>)}
         </select></label>
         : !accounts.length && connections.length > 1
           ? <ToolConnectionSelect connections={connections} value={editServer.id} onChange={onSelectConnection} disabled={busy} />
           : null)}
-      <label className="block space-y-1 text-sm">Name<Input name="name" required value={fields.name} onChange={(e) => field('name', e.target.value)} placeholder="Development" /></label>
+      <label className="form-field">Name<Input name="name" required value={fields.name} onChange={(e) => field('name', e.target.value)} placeholder="Development" /></label>
       {mode === 'manual' ? connectionFields : mode === 'config' && profile ? <details key={alias} open={!profile.identityFiles.length} className="rounded-lg border px-3 py-2">
         <summary className="cursor-pointer break-all text-sm text-muted-foreground">{fields.username}@{fields.host}:{fields.port}</summary>
         <div className="mt-3 space-y-4">{connectionFields}</div>
@@ -130,12 +130,12 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
         ? <details className="rounded-lg border px-3 py-2"><summary className="cursor-pointer text-sm">Tool paths</summary>
           <div className="mt-3 space-y-3">
             <p className="text-xs text-muted-foreground">Set an absolute path only if a tool is missing from the SSH login PATH.</p>
-            {tools.map((tool) => <label key={tool.id} className="block space-y-1 text-sm">{tool.name} executable
+            {tools.map((tool) => <label key={tool.id} className="form-field">{tool.name} executable
               <Input name={`executable-${tool.id}`} defaultValue={currentOverride(tool)} placeholder={tool.executable} />
             </label>)}
           </div>
         </details>
-        : <label className="block space-y-1 text-sm">Tool executable
+        : <label className="form-field">Tool executable
           <Input name="executablePath" required defaultValue={editServer.executablePath || editServer.codexPath || editServer.tool || 'codex'} />
         </label>)}
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}

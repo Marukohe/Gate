@@ -91,6 +91,7 @@
 - Check actual control bounds at 320px and 390px. Hidden overflow can conceal clipped controls.
   Check count bounds at the minimum sidebar width too. Use the pane width for responsive cards and reserve space for counts.
   Keep composer actions consistent in icon size and button shape; decorative icon badges can add disproportionate visual weight.
+  Use a column gap for field labels that contain plain text. Sibling margins only see elements, so the first control touches bare text.
   Native select arrows can ignore padding; position an explicit chevron and reserve space between it and the text.
 - Enter-to-send must respect composition events and IME keyCode 229; isComposing can be false on the confirming Enter.
 - Keep generated output out of Git, and clean the server build directory so removed modules are not shipped in npm packages.

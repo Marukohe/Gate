@@ -169,8 +169,8 @@ function NewSession({ connections, onCreated }: { connections: MonitorServer[]; 
   }
   return <form onSubmit={submit} className="space-y-4">
     {connections.length > 1 && <ToolConnectionSelect connections={connections} value={serverId} onChange={(id) => { setServerId(id); setError(''); }} disabled={busy} />}
-    <label className="block space-y-2 text-sm">Working directory<Input key={serverId} name="cwd" required defaultValue={server?.defaultWorkingDir} placeholder="/home/me/project" /></label>
-    <label className="block space-y-2 text-sm">First message<Textarea name="prompt" required autoFocus rows={4} placeholder="Describe the work…" /></label>
+    <label className="form-field">Working directory<Input key={serverId} name="cwd" required defaultValue={server?.defaultWorkingDir} placeholder="/home/me/project" /></label>
+    <label className="form-field">First message<Textarea name="prompt" required autoFocus rows={4} placeholder="Describe the work…" /></label>
     {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
     <Button disabled={busy} className="w-full">{busy ? 'Starting…' : 'Start session'}</Button>
   </form>;

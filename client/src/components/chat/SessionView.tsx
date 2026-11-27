@@ -365,7 +365,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       <DialogContent><DialogHeader><DialogTitle>Rename session</DialogTitle>
         <DialogDescription>Saved in {detail?.toolName || 'the agent'} and shared with your terminal.</DialogDescription></DialogHeader>
         <form onSubmit={rename} className="space-y-4">
-          <label className="block space-y-2 text-sm">Session name<Input value={name} onChange={(e) => setName(e.target.value)}
+          <label className="form-field">Session name<Input value={name} onChange={(e) => setName(e.target.value)}
             maxLength={1000} required autoFocus disabled={savingName} /></label>
           {renameError && <p role="alert" className="break-words text-sm text-destructive">{renameError}</p>}
           <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={savingName} onClick={() => setRenaming(false)}>Cancel</Button>

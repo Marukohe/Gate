@@ -194,6 +194,17 @@ async function bounded() {
     assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height);
   }
 }
+async function checkFieldGaps(dialog, labels) {
+  for (const name of labels) {
+    const gap = await dialog.getByLabel(name, { exact: true }).evaluate((control) => {
+      const text = Array.from(control.labels[0].childNodes).find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      return control.getBoundingClientRect().top - range.getBoundingClientRect().bottom;
+    });
+    assert.ok(gap >= 8, `${name} label is only ${gap}px from its control`);
+  }
+}
 async function showSidebar() {
   if (!await page.getByRole('complementary', { name: 'Sessions', exact: true }).isVisible()) {
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
@@ -266,6 +277,7 @@ async function checkGateways() {
     await page.reload();
     await showSidebar();
     await page.getByRole('button', { name: 'Gateways', exact: true }).click();
+    await checkFieldGaps(page.getByRole('dialog'), ['Name', 'Gate address', 'Access token']);
     await page.getByLabel('Name', { exact: true }).fill('Office Gate');
     await page.getByLabel('Gate address', { exact: true }).fill(address);
     await page.getByLabel('Access token', { exact: true }).fill('wrong');
@@ -1314,6 +1326,7 @@ try {
   await showSidebar();
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await page.getByLabel('SSH host', { exact: true }).selectOption('@manual');
+  await checkFieldGaps(page.getByRole('dialog'), ['SSH host', 'Name', 'Host', 'Port', 'Username', 'Authentication', "Key path on Gate's machine"]);
   assert.equal(await page.getByLabel('Tool', { exact: true }).count(), 0);
   assert.equal(await page.getByLabel('Tool executable', { exact: true }).count(), 0);
   assert.equal(await page.getByLabel('Default working directory', { exact: true }).count(), 0);

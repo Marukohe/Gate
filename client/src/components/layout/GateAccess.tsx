@@ -39,7 +39,7 @@ export function GateAccess() {
     {state === 'checking' ? <p role="status" className="text-sm text-muted-foreground">Connecting to Gate…</p>
       : <form onSubmit={signIn} className="w-full max-w-sm space-y-5 rounded-2xl border bg-card p-6 shadow-sm">
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><h1>Sign in to Gate</h1></div>
-        <label className="block space-y-2 text-sm">Access token
+        <label className="form-field">Access token
           <Input name="token" type="password" autoComplete="current-password" maxLength={512} required autoFocus />
         </label>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

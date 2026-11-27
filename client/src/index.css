@@ -200,6 +200,7 @@
   display: grid; place-items: center; width: 1.65rem; height: 1.65rem; border-radius: 0.5rem;
   background: var(--foreground); color: var(--background); font-size: 1.15rem; line-height: 1; padding-bottom: 0.2rem;
 }
+.form-field { display: flex; min-width: 0; flex-direction: column; gap: 0.5rem; font-size: 0.875rem; line-height: 1.25rem; }
 
 /* One persistent navigation pane; hiding it never unmounts the conversation or monitor. */
 .gate-shell { display: flex; height: 100%; min-height: 0; }

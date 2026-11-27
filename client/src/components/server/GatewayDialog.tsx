@@ -41,9 +41,9 @@ export function GatewayDialog({ gateways, onClose, onSaved }: {
         <DialogDescription>{form ? 'Connect another Gate to this panel.' : 'Connected Gate services.'}</DialogDescription>
       </DialogHeader>
       {form ? <form onSubmit={save} key={existing?.id ?? 'new'} className="space-y-4">
-        <label className="block space-y-1 text-sm">Name<Input name="name" maxLength={80} placeholder="Office" defaultValue={existing?.name} required /></label>
-        <label className="block space-y-1 text-sm">Gate address<Input name="url" type="url" placeholder="https://gate.example.com" defaultValue={existing?.url} required /></label>
-        <label className="block space-y-1 text-sm">Access token<Input name="token" type="password" autoComplete="new-password" maxLength={512}
+        <label className="form-field">Name<Input name="name" maxLength={80} placeholder="Office" defaultValue={existing?.name} required /></label>
+        <label className="form-field">Gate address<Input name="url" type="url" placeholder="https://gate.example.com" defaultValue={existing?.url} required /></label>
+        <label className="form-field">Access token<Input name="token" type="password" autoComplete="new-password" maxLength={512}
           placeholder={existing ? 'Leave blank to keep the saved token' : undefined} required={!existing} /></label>
         {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2">

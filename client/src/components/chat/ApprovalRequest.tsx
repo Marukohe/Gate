@@ -16,8 +16,8 @@ export function ApprovalRequest({ request, onAnswer }: { request: Request; onAns
   return <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
     <p className="text-sm font-medium">{request.title}</p>
     {request.kind === 'question' ? <form onSubmit={submit} className="mt-3 space-y-4">
-      {request.questions.map((q) => <label key={q.id} className="block space-y-2 text-sm">{q.text}
-        {q.options.length > 0 && <p className="text-xs text-muted-foreground">{q.options.join(' · ')}</p>}
+      {request.questions.map((q) => <label key={q.id} className="form-field">{q.text}
+        {q.options.length > 0 && <span className="text-xs text-muted-foreground">{q.options.join(' · ')}</span>}
         <Input name={q.id} aria-label={q.text} type={q.secret ? 'password' : 'text'} required disabled={busy || request.answering} />
       </label>)}
       <Button size="sm" disabled={busy || request.answering}>Send answer</Button>
