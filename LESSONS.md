@@ -10,6 +10,7 @@
   from every tool, including after reload or a late monitor update; partial active-only lists falsely look complete.
   Paths and history controls should not add extra rows. Polling must preserve the user's collapsed state.
   Repository names should stand out above smaller, regular-weight session names; keep path hints secondary.
+  Use a border and a small gap to distinguish adjacent cards without adding a second line of session content.
 - Keep quick status filters above the monitor's component lifetime so returning from chat preserves the choice.
   Summary counts use the visible server snapshot before quick status/search filtering; filtered results expand automatically.
 - Keep monitoring alive while viewing a session, with one shared poller. Notify on observed waiting/error transitions,

@@ -113,13 +113,14 @@ function ProjectSessions({ project, current, searching, stale, onOpen, onArchive
         <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} />
       </button>
     </h3>
-    <div id={sessionsId}>
-    {visible.map((session) => <SessionRow key={sessionKey(session.connectionId, session.id)} session={session} selected={current?.serverId === session.connectionId && current.threadId === session.id} stale={stale} onOpen={onOpen} onArchive={onArchive} />)}
+    <div id={sessionsId} className="session-cards">
+      {visible.map((session) => <SessionCard key={sessionKey(session.connectionId, session.id)} session={session}
+        selected={current?.serverId === session.connectionId && current.threadId === session.id} stale={stale} onOpen={onOpen} onArchive={onArchive} />)}
     </div>
   </div>;
 }
 
-function SessionRow({ session, selected, stale, onOpen, onArchive }: {
+function SessionCard({ session, selected, stale, onOpen, onArchive }: {
   session: ServerSession; selected: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -128,8 +129,8 @@ function SessionRow({ session, selected, stale, onOpen, onArchive }: {
     setBusy(true); setError('');
     try { await onArchive(session); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  return <div>
-    <div className="session-row" data-selected={selected}>
+  return <div className="session-card" data-selected={selected}>
+    <div className="session-row">
       <button aria-current={selected ? 'page' : undefined} title={`${session.name} · ${stale ? 'Unknown' : labels[session.state]}`} className="monitor-session min-w-0 flex-1" aria-label={`${session.name} ${stale ? 'Unknown' : labels[session.state]} · ${session.toolName}`} onClick={() => onOpen(session)}>
         <span className={`monitor-dot monitor-${stale ? 'unknown' : session.state}`} aria-hidden="true" />
         <span className="flex min-w-0 flex-1 items-center gap-1.5"><span className="min-w-0 flex-1 truncate text-xs">{session.name}</span>
@@ -138,6 +139,6 @@ function SessionRow({ session, selected, stale, onOpen, onArchive }: {
       <Button variant="ghost" size="icon-sm" className="session-archive shrink-0 text-muted-foreground" disabled={busy}
         aria-label={`Archive ${session.name}`} title="Archive in Gate" onClick={() => void archive()}><Archive /></Button>
     </div>
-    {error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="break-words px-3 pb-2 text-xs text-destructive">{error}</p>}
   </div>;
 }
