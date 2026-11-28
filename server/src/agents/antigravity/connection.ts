@@ -19,7 +19,8 @@ export class AcpRpc extends EventEmitter {
     readonly readFile: (path: string) => Promise<Buffer> = async () => { throw new Error('File access unavailable'); },
     readonly shell: (cwd: string, command: string) => Promise<ShellResult> = async () => { throw new Error('Shell unavailable'); },
     readonly listDirectory: (path: string) => Promise<Pick<DirectoryListing, 'entries' | 'truncated'>> = async () => { throw new Error('Directory access unavailable'); },
-    readonly listFolders: (path: string) => Promise<FolderListing> = async () => { throw new Error('Folder access unavailable'); }) {
+    readonly listFolders: (path: string) => Promise<FolderListing> = async () => { throw new Error('Folder access unavailable'); },
+    readonly readQuota: () => Promise<string> = async () => { throw new Error('Quota access unavailable'); }) {
     super();
     stream.setEncoding('utf8');
     stream.on('data', (chunk: string) => {
@@ -85,7 +86,14 @@ export async function connectAgy(settings: ConnectionSettings, signal: AbortSign
       const paths = (await execRemote(ssh, `sh -c ${quote(projectPathsCommand(directories))}`)).split('\0');
       return directories.map((cwd, i) => paths[i]?.startsWith('/') ? paths[i] : cwd);
     }, (path) => readRemoteFile(ssh, path), (cwd, command) => runShell(ssh, cwd, command),
-    (path) => listRemoteDirectory(ssh, path), (path) => listRemoteFolders(ssh, path));
+    (path) => listRemoteDirectory(ssh, path), (path) => listRemoteFolders(ssh, path), async () => {
+      // /usage is a CLI-handled account query. Keep it off the ACP session stream.
+      try {
+        return await execRemote(ssh, toolCommand(executable, ['--print', '/usage', '--output-format', 'json', '--print-timeout', '12s']), 15_000);
+      } catch {
+        throw new Error('Could not read account limits from the remote Antigravity CLI.');
+      }
+    });
     ssh.once('close', () => rpc.close());
     const result = await rpc.request('initialize', { protocolVersion: 1, clientInfo: { name: 'gate', version: '1.1.0' }, clientCapabilities: {} });
     if (result.protocolVersion !== 1) throw new Error('Unsupported ACP protocol version');

@@ -9,7 +9,7 @@ const config = [
   { id: 'model', category: 'model', currentValue: 'vision', options: [{ value: 'vision', name: 'Vision' }] },
   { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
 ];
-let peer: EventEmitter & { listDirectory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>;
+let peer: EventEmitter & { listDirectory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; readQuota: ReturnType<typeof vi.fn>;
   projectPaths: (paths: string[]) => Promise<string[]> };
 let service: AgyService;
 let resolvePrompt: (value: unknown) => void;
@@ -19,7 +19,7 @@ beforeEach(() => {
     capabilities: { promptCapabilities: { image: true } }, projectPaths: async (paths: string[]) => paths,
     listDirectory: vi.fn(async () => ({ entries: [], truncated: false })),
     readFile: vi.fn(async () => Buffer.from('remote')), shell: vi.fn(async () => ({ stdout: '/repo', exitCode: 0 })),
-    send: vi.fn(async () => {}), close: vi.fn(),
+    send: vi.fn(async () => {}), close: vi.fn(), readQuota: vi.fn(),
     request: vi.fn(async (method: string, params: any) => {
       if (method === 'session/list') return { sessions: [{ sessionId: 'native', cwd: '/repo', title: 'Existing', updatedAt: '2026-11-25T00:00:00Z' }] };
       if (method === 'session/load') {
@@ -34,6 +34,30 @@ beforeEach(() => {
   service = new AgyService(async () => peer as unknown as AcpRpc); service.sync([server]);
 });
 afterEach(() => service.close());
+
+it('reads grouped account quotas without loading a session or prompting ACP', async () => {
+  const reset = '2026-12-05T09:55:58Z';
+  peer.readQuota.mockResolvedValueOnce(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: {
+    name: 'usage', data: { groups: [
+      { name: 'Gemini Models', buckets: [
+        { window: '5h', remaining_fraction: 0.5, reset_time: '1970-01-01T00:00:00Z' },
+        { window: 'weekly', remaining_fraction: 0.75, reset_time: reset },
+      ] },
+      { name: 'Claude and GPT models', buckets: [
+        { window: 'weekly', remaining_fraction: 0 }, { window: '5h', remaining_fraction: 1.1 },
+      ] },
+    ] },
+  } }));
+  expect(await service.accountUsage(server.id)).toEqual([
+    { id: 'Gemini Models', name: 'Gemini Models', windows: [
+      { durationMinutes: 300, usedPercent: 50 }, { durationMinutes: 10080, usedPercent: 25, resetsAt: Date.parse(reset) },
+    ] },
+    { id: 'Claude and GPT models', name: 'Claude and GPT models', windows: [{ durationMinutes: 10080, usedPercent: 100 }] },
+  ]);
+  expect(peer.request).not.toHaveBeenCalled();
+  peer.readQuota.mockResolvedValueOnce('{"status":"SUCCESS","num_turns":1,"usage":{"total_tokens":100}}');
+  await expect(service.accountUsage(server.id)).rejects.toThrow('did not return structured quota data');
+});
 
 it('lists saved native sessions without running work, shares one load, and pages replayed history', async () => {
   await service.refresh(server.id);

@@ -86,6 +86,8 @@
 - Use the latest native context count and cumulative token count separately. Read quota windows only from the
   selected session's owning account and display the durations and reset times the backend actually reports.
   Identify the seven-day window by its duration. Its position can vary and some accounts have no seven-day window.
+  Antigravity ACP usage events are session token counts. Read account quotas from the CLI's structured `/usage`
+  response, preserve model groups, and treat an epoch reset timestamp as absent.
 - Non-interactive SSH can have a different PATH. Share lookup between discovery and launch, and check interactive
   startup for missing tools. Carry its PATH into the native process so it can find runtimes such as Node.
   Resolve actual executables without running aliases or mixing interactive startup output into the protocol stream.

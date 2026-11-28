@@ -129,9 +129,10 @@ follow the selected model; changing models resets the draft effort to that model
 when the next new turn's message is sent and become native session defaults. Current values are read back from the tool.
 During a running turn both pickers are disabled, since steering cannot change these settings.
 A failed catalog request can be retried without disabling chat.
-The Usage button beside reasoning effort displays the remaining seven-day quota from the session's owning account
-when available (Codex). The popover shows reported quota windows and reset times, plus the latest context size and
-cumulative session token count for both Codex and Antigravity.
+The Usage button beside reasoning effort displays the remaining seven-day quota when reported. Antigravity's button
+shows the range across model groups, with each group's seven-day and five-hour windows and reset times in the popover.
+Gate reads Antigravity account quotas through the CLI's structured `/usage` command over the owning SSH connection.
+Both tools show the latest context and cumulative session token counts when the session reports them.
 
 Codex status comes from its shared backend: running, waiting for input/approval, idle, saved but not loaded, or error.
 Connection failures retain the last list with unknown status. Reconnection reloads state and history, never user input.

@@ -33,12 +33,20 @@ function windowName(minutes: number | undefined) {
   return `${minutes}m window`;
 }
 
+function weeklySummary(buckets: UsageBucket[]) {
+  const codex = buckets.find(({ id }) => id === 'codex');
+  const remaining = (codex ? [codex] : buckets).flatMap(({ windows }) =>
+    windows.filter(({ durationMinutes }) => durationMinutes === weeklyMinutes).map(({ usedPercent }) => remainingPercent(usedPercent)));
+  if (!remaining.length) return '';
+  const min = Math.min(...remaining);
+  const max = Math.max(...remaining);
+  return `${min === max ? min : `${min}–${max}`}% left`;
+}
+
 export function UsagePopover({ serverId, usage }: { serverId: string; usage?: SessionUsage }) {
   const [buckets, setBuckets] = useState<UsageBucket[] | null>(null);
   const [error, setError] = useState('');
-  const bucket = buckets?.find(({ id }) => id === 'codex') ?? (buckets?.length === 1 ? buckets[0] : undefined);
-  const weekly = bucket?.windows.find(({ durationMinutes }) => durationMinutes === weeklyMinutes);
-  const weeklyLeft = weekly ? remainingPercent(weekly.usedPercent) : undefined;
+  const weekly = weeklySummary(buckets ?? []);
   useEffect(() => {
     let active = true;
     const refresh = () => {
@@ -59,9 +67,9 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
 
   return <Popover.Root>
     <Popover.Trigger asChild>
-      <Button variant="outline" size="xs" className="h-7 font-normal" aria-label="Usage"
-        title={weeklyLeft === undefined ? 'Usage' : `Weekly quota: ${weeklyLeft}% left`}>
-        {weeklyLeft === undefined ? <><Gauge />Usage</> : `7d ${weeklyLeft}% left`}
+      <Button variant="outline" size="xs" className="h-7 shrink-0 font-normal" aria-label="Usage"
+        title={weekly ? `Weekly quota: ${weekly}` : 'Usage'}>
+        {weekly ? `7d ${weekly}` : <><Gauge />Usage</>}
       </Button>
     </Popover.Trigger>
     <Popover.Portal>

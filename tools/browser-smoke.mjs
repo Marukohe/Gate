@@ -102,6 +102,12 @@ app.get('/api/servers/:id/folders', (req, res) => {
 const usageReads = [];
 app.get('/api/servers/:id/usage', (req, res) => {
   usageReads.push(req.params.id);
+  if (db.getServer(req.params.id)?.tool === 'agy') return res.json({ buckets: [
+    { id: 'Gemini Models', name: 'Gemini Models', windows: [
+      { usedPercent: 35, durationMinutes: 300 }, { usedPercent: 25, durationMinutes: 10080, resetsAt: 1700000000000 },
+    ] },
+    { id: 'Claude and GPT models', name: 'Claude and GPT models', windows: [{ usedPercent: 60, durationMinutes: 10080 }] },
+  ] });
   res.json({ buckets: [
     { id: 'other', windows: [{ usedPercent: 10, durationMinutes: 10080 }] },
     { id: 'codex', windows: [
@@ -1592,6 +1598,14 @@ try {
   await page.getByText('Create with the selected agent', { exact: true }).waitFor();
   assert.equal(createdOn.at(-1), agy.id);
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), '');
+  const weeklyRange = page.getByRole('button', { name: 'Usage', exact: true }).filter({ hasText: '7d 40–75% left' });
+  await weeklyRange.click();
+  assert.ok(usageReads.includes(agy.id), 'Read Antigravity quotas from the selected Antigravity connection');
+  const groupedQuota = page.getByRole('dialog', { name: 'Usage', exact: true });
+  for (const label of ['Gemini Models', 'Claude and GPT models', '75% left', '40% left', '5h window', '65% left', 'Resets']) {
+    await groupedQuota.getByText(label, { exact: true }).waitFor();
+  }
+  await page.keyboard.press('Escape');
   await showSidebar();
   agyMonitor.state = 'error'; agyMonitor.error = 'Fixture tool disconnected';
   await page.getByText('Antigravity · Fixture tool disconnected', { exact: true }).waitFor();

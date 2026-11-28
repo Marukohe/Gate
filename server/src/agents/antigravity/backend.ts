@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { connectAgy, type AcpMessage, type AcpRpc } from './connection.js';
+import { accountUsage } from './usage.js';
 import type { AgentBackend } from '../backend.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
@@ -309,6 +310,10 @@ export class AgyService extends EventEmitter implements AgentBackend {
   }
   async folders(serverId: string, path: string) {
     return (await this.connection(this.entry(serverId))).listFolders(path);
+  }
+  async accountUsage(serverId: string) {
+    const rpc = await this.connection(this.entry(serverId));
+    return accountUsage(await rpc.readQuota());
   }
   async file(serverId: string, id: string, filePath: string) {
     const entry = this.entry(serverId); const rpc = await this.connection(entry);
