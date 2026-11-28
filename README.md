@@ -152,8 +152,8 @@ Use the same remote OS user and Codex configuration as your terminal.
 - **Model and reasoning:** select a model and its supported reasoning effort above the message input before a new turn.
   Choices and default efforts come from that tool's native catalog. Changes take effect when the message is sent
   and become the session defaults; running turns keep their current settings.
-- **Usage** beside the reasoning picker shows the Codex account’s remaining seven-day quota when reported. Open it
-  to see all quota windows and reset times, plus the context and cumulative session token counts.
+- **Usage** beside the reasoning picker shows the account’s remaining seven-day quota when reported (Codex). Open it
+  to see any reported quota windows and reset times, plus the context and cumulative session token counts (Codex and Antigravity).
 - **Rename (Codex):** click the conversation title, then **Rename**. Names are saved in Codex and shared with the terminal.
 - **Start:** click **+** beside a server to open a conversation draft. Type your first message, or use the controls
   above the input to switch tools and browse folders on that server. Sending creates a native session in the chosen folder.

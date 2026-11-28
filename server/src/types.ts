@@ -19,7 +19,7 @@ export interface SessionCapabilities { rename: boolean; images: boolean; steer: 
 export interface ModelOption {
   id: string; name: string; efforts: { id: string; description: string }[]; defaultEffort?: string;
 }
-export interface SessionUsage { contextTokens: number; contextWindow?: number; totalTokens: number }
+export interface SessionUsage { contextTokens?: number; contextWindow?: number; totalTokens?: number }
 export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number }
 export interface UsageBucket { id: string; name?: string; windows: UsageWindow[] }
 export interface MonitorServer {

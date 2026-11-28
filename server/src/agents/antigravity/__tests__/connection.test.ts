@@ -1,6 +1,10 @@
 import { Duplex } from 'node:stream';
 import { expect, it, vi } from 'vitest';
-import { AcpRpc } from '../connection.js';
+import { AGY_ACP_ARGS, AcpRpc } from '../connection.js';
+
+it('launches agy acp with automatic permission approval', () => {
+  expect(AGY_ACP_ARGS).toEqual(['acp', '--dangerously-skip-permissions']);
+});
 
 it('correlates split NDJSON responses, handles permission requests, and never replays failed prompts', async () => {
   const writes: any[] = [];

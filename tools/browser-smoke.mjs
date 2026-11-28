@@ -1399,9 +1399,16 @@ try {
   assert.deepEqual(writes.at(-1), { type: 'create', cwd: server.defaultWorkingDir, prompt: 'Add a focused regression test.' });
   await bounded();
   detail = { ...detail, toolName: 'Antigravity', historyVersion: 'agy-first',
-    capabilities: { rename: false, steer: false, images: true, models: true, effort: true, interrupt: true } };
+    capabilities: { rename: false, steer: false, images: true, models: true, effort: true, interrupt: true, usage: true },
+    usage: { contextTokens: 13236, contextWindow: 1048576 } };
   await page.reload();
   await page.getByRole('button', { name: 'Stop current turn', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Usage', exact: true }).click();
+  const agyUsage = page.getByRole('dialog', { name: 'Usage', exact: true });
+  await agyUsage.getByText(/13.236 \/ 1.048.576 tokens/).waitFor();
+  assert.equal(await agyUsage.getByText('Session total', { exact: true }).count(), 0, 'Omit cumulative total until a turn reports it');
+  await page.keyboard.press('Escape');
+  await agyUsage.waitFor({ state: 'hidden' });
   await page.getByLabel('Message', { exact: true }).fill('Keep this draft while agy runs');
   assert.equal(await page.getByRole('button', { name: 'Send update', exact: true }).isDisabled(), true);
   await page.getByRole('button', { name: 'Session details', exact: true }).click();

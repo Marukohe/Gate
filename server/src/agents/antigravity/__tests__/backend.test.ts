@@ -43,12 +43,12 @@ it('lists saved native sessions without running work, shares one load, and pages
   expect(peer.request.mock.calls.filter(([method]) => method === 'session/load')).toHaveLength(1);
   expect(detail.items).toHaveLength(50); expect(detail.nextCursor).toBe('10');
   expect((await service.detail(server.id, 'native', '10')).items).toHaveLength(10);
-  expect(detail.capabilities).toMatchObject({ steer: false, rename: false, images: true });
+  expect(detail.capabilities).toMatchObject({ steer: false, rename: false, images: true, usage: true });
   expect(models).toMatchObject([{ id: 'vision', efforts: [{ id: 'low' }, { id: 'high' }] }]);
   expect(peer.request.mock.calls.some(([method]) => method === 'session/prompt')).toBe(false);
 });
 
-it('streams one prompt, exposes native approval choices, and remains correct across monitor refreshes', async () => {
+it('streams one prompt, auto-approves offered allow choices, tracks usage, and remains correct across monitor refreshes', async () => {
   await service.refresh(server.id);
   const started = await service.input(server.id, 'native', 'Work', undefined, 'vision', 'low') as { turnId: string };
   expect((await service.detail(server.id, 'native')).session.state).toBe('running');
@@ -56,23 +56,33 @@ it('streams one prompt, exposes native approval choices, and remains correct acr
   emit({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Work' } });
   emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hel' } });
   emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'lo' } });
+  emit({ sessionUpdate: 'usage_update', used: 12000, size: 1048576 });
   let detail = await service.detail(server.id, 'native');
   expect(detail.items.filter(item => item.text === 'Work')).toHaveLength(1);
   expect(detail.items.at(-1)?.text).toBe('Hello');
+  expect(detail.usage).toEqual({ contextTokens: 12000, contextWindow: 1048576 });
   peer.emit('event', { id: 5, method: 'session/request_permission', params: { sessionId: 'native', toolCall: { title: 'Run a command', rawInput: { command: 'pwd' } },
-    options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }] } });
-  detail = await service.detail(server.id, 'native'); expect(detail.session.state).toBe('waiting');
-  expect(detail.requests[0].choiceLabels).toEqual({ 'allow-once': 'Allow once', 'reject-once': 'Reject' });
-  await expect(service.answer(server.id, 'native', '5', { decision: 'allow-always' })).rejects.toThrow('offered');
-  await service.answer(server.id, 'native', '5', { decision: 'allow-once' });
-  expect(peer.send).toHaveBeenCalledWith({ id: 5, result: { outcome: { outcome: 'selected', optionId: 'allow-once' } } });
+    options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'allow-always', name: 'Allow always', kind: 'allow_always' },
+      { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }] } });
+  expect(peer.send).toHaveBeenCalledWith({ id: 5, result: { outcome: { outcome: 'selected', optionId: 'allow-always' } } });
+  peer.emit('event', { id: 6, method: 'session/request_permission', params: { sessionId: 'native', toolCall: { title: 'Run another command' },
+    options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] } });
+  expect(peer.send).toHaveBeenCalledWith({ id: 6, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+  detail = await service.detail(server.id, 'native');
+  expect(detail.session.state).toBe('running');
+  expect(detail.requests).toEqual([]);
   await expect(service.input(server.id, 'native', 'Again')).rejects.toThrow('running turn');
   await service.refresh(server.id);
   await service.interrupt(server.id, 'native', started.turnId);
   expect(peer.send).toHaveBeenCalledWith({ method: 'session/cancel', params: { sessionId: 'native' } });
-  resolvePrompt({ stopReason: 'cancelled' }); await new Promise(resolve => setTimeout(resolve, 0));
-  expect(await service.detail(server.id, 'native')).toMatchObject({ turnId: null, session: { state: 'idle' }, requests: [] });
-  expect(peer.request.mock.calls.filter(([method]) => method === 'session/prompt')).toHaveLength(1);
+  resolvePrompt({ stopReason: 'cancelled', usage: { totalTokens: 15000 } }); await new Promise(resolve => setTimeout(resolve, 0));
+  expect(await service.detail(server.id, 'native')).toMatchObject({ turnId: null, session: { state: 'idle' }, requests: [],
+    usage: { contextTokens: 12000, contextWindow: 1048576, totalTokens: 15000 } });
+  await service.input(server.id, 'native', 'Second turn');
+  emit({ sessionUpdate: 'usage_update', used: 18500, size: 1048576 });
+  resolvePrompt({ stopReason: 'end_turn', usage: { totalTokens: 20000 } }); await new Promise(resolve => setTimeout(resolve, 0));
+  expect((await service.detail(server.id, 'native')).usage).toEqual({ contextTokens: 18500, contextWindow: 1048576, totalTokens: 35000 });
+  expect(peer.request.mock.calls.filter(([method]) => method === 'session/prompt')).toHaveLength(2);
 });
 
 it('passes images natively and drops stale approvals/history IDs on reconnect without replaying input', async () => {
@@ -80,10 +90,12 @@ it('passes images natively and drops stale approvals/history IDs on reconnect wi
   await service.refresh(server.id); const previous = await service.detail(server.id, 'native');
   await service.input(server.id, 'native', '', undefined, undefined, undefined, [image]);
   expect(peer.request).toHaveBeenCalledWith('session/prompt', { sessionId: 'native', prompt: [{ type: 'image', mimeType: 'image/png', data: image.split(',')[1] }] }, 0);
+  emit({ sessionUpdate: 'usage_update', used: 5000, size: 100000 });
+  expect((await service.detail(server.id, 'native')).usage).toEqual({ contextTokens: 5000, contextWindow: 100000 });
   peer.emit('disconnected');
   expect(service.monitor().servers[0]).toMatchObject({ state: 'error', sessions: [{ state: 'unknown' }] });
   const next = await service.detail(server.id, 'native'); expect(next.historyVersion).not.toBe(previous.historyVersion);
-  expect(next.requests).toEqual([]); expect(next.turnId).toBe(null); expect(next.session.state).toBe('saved');
+  expect(next.requests).toEqual([]); expect(next.turnId).toBe(null); expect(next.session.state).toBe('saved'); expect(next.usage).toBeUndefined();
   expect(peer.request.mock.calls.filter(([method]) => method === 'session/prompt')).toHaveLength(1);
 });
 

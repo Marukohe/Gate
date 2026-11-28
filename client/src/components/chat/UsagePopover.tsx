@@ -68,12 +68,12 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
       <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Usage"
         className="z-50 max-h-[min(26rem,calc(100dvh-2rem))] w-[min(20rem,calc(100vw-1.5rem))] space-y-3 overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
         <h2 className="text-sm font-semibold">Usage</h2>
-        {usage ? <dl className="space-y-2 text-xs">
-          <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Context</dt>
+        {usage && (usage.contextTokens !== undefined || usage.totalTokens !== undefined) ? <dl className="space-y-2 text-xs">
+          {usage.contextTokens !== undefined && <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Context</dt>
             <dd className="tabular-nums">{tokens.format(usage.contextTokens)}
-              {usage.contextWindow ? ` / ${tokens.format(usage.contextWindow)} tokens` : ' tokens'}</dd></div>
-          <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Session total</dt>
-            <dd className="tabular-nums">{tokens.format(usage.totalTokens)} tokens</dd></div>
+              {usage.contextWindow ? ` / ${tokens.format(usage.contextWindow)} tokens` : ' tokens'}</dd></div>}
+          {usage.totalTokens !== undefined && <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Session total</dt>
+            <dd className="tabular-nums">{tokens.format(usage.totalTokens)} tokens</dd></div>}
         </dl> : <p className="text-xs text-muted-foreground">Waiting for session usage.</p>}
         <section className="space-y-2 border-t pt-3">
           <h3 className="text-xs font-semibold">Account limits</h3>

@@ -69,12 +69,14 @@ export class AcpRpc extends EventEmitter {
   }
 }
 
+export const AGY_ACP_ARGS = ['acp', '--dangerously-skip-permissions'];
+
 export async function connectAgy(settings: ConnectionSettings, signal: AbortSignal): Promise<AcpRpc> {
   const ssh = await connectSsh(settings, signal);
   try {
     const executable = await resolveTool(ssh, settings.executablePath || 'agy');
     const stream = await new Promise<import('ssh2').ClientChannel>((resolve, reject) => {
-      ssh.exec(toolCommand(executable, ['acp']), (error, stream) => error ? reject(error) : resolve(stream));
+      ssh.exec(toolCommand(executable, AGY_ACP_ARGS), (error, stream) => error ? reject(error) : resolve(stream));
     });
     // Drain diagnostic output without returning logs or authentication data to browsers.
     stream.stderr.resume();

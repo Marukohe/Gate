@@ -48,8 +48,9 @@ Do not add task/project workflows, a Gate remote runtime, transcript scanners, h
   and counts. Directory and theme controls are on demand.
 - Tools own sessions, history, approvals, and execution. Gate stores connection/tool settings and display preferences.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
-  `session/prompt`, updates, offered permission choices, and `session/cancel`. Never infer external live status from saved
-  history. agy shows saved sessions without claiming terminal takeover; only Gate-initiated turns have known live state.
+  `session/prompt`, updates, `session/cancel`, and `--dangerously-skip-permissions` (auto-approving offered ACP allow
+  choices if requested). Never infer external live status from saved history. agy shows saved sessions without claiming
+  terminal takeover; only Gate-initiated turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
 - UI controls follow per-session capabilities. agy does not expose rename or steering. ACP config options provide its
   model/effort choices. A changed history version replaces cached items after replay when native message IDs are unavailable.

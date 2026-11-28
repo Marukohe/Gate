@@ -35,8 +35,9 @@ For Codex, Gate uses one connection to the shared app-server daemon. SSH forward
 Gate installs no remote files and opens no public Codex port. It starts an absent daemon without restarting an existing one.
 The Codex executable is resolved through the SSH login shell or an explicit path in server settings.
 
-Antigravity uses one persistent `agy acp` process over SSH, with no per-message CLI launch. ACP lists and loads native
-conversations, streams messages/tool output, exposes native permission choices and supports cancellation. Models and
+Antigravity uses one persistent `agy acp --dangerously-skip-permissions` process over SSH, with no per-message CLI launch.
+ACP lists and loads native conversations, streams messages/tool output, auto-approves tool permissions, reports session
+context and cumulative turn token usage, and supports cancellation. Models and
 reasoning effort come from native config options. Login on the SSH server with `agy acp --login` before connecting.
 Only work started through this connection has known live state. External terminal conversations are saved history;
 ACP does not provide their running status, live takeover, rename, or steering. Disconnecting can interrupt ACP-owned
@@ -128,17 +129,18 @@ follow the selected model; changing models resets the draft effort to that model
 when the next new turn's message is sent and become native session defaults. Current values are read back from the tool.
 During a running turn both pickers are disabled, since steering cannot change these settings.
 A failed catalog request can be retried without disabling chat.
-The Usage button beside reasoning effort displays the remaining seven-day quota from the session's owning Codex
-account when available. The popover shows the reported quota windows and reset times, latest context size and
-cumulative session token count.
+The Usage button beside reasoning effort displays the remaining seven-day quota from the session's owning account
+when available (Codex). The popover shows reported quota windows and reset times, plus the latest context size and
+cumulative session token count for both Codex and Antigravity.
 
 Codex status comes from its shared backend: running, waiting for input/approval, idle, saved but not loaded, or error.
 Connection failures retain the last list with unknown status. Reconnection reloads state and history, never user input.
 A saved thread can be resumed on this backend; Gate cannot attach to a separate `--no-daemon` process.
 
 Approvals and supported questions are shared across Gate browser clients. Only provider-offered decisions are accepted,
-and answers are sent once. ACP permissions clear after the response is sent; Codex requests clear on native confirmation.
-Unsupported Codex requests remain visible for handling in its terminal. Gate does not grant permissions automatically.
+and answers are sent once. Antigravity runs with `--dangerously-skip-permissions` and auto-selects offered allow choices
+if an ACP permission request still arrives; Codex requests clear on native confirmation and are never auto-approved.
+Unsupported Codex requests remain visible for handling in its terminal.
 
 SQLite contains connection settings and per-server display preferences. Directory exclusions match the session working
 path and its descendants using path boundaries (`/repo` does not match `/repo-old`), not its repository group.

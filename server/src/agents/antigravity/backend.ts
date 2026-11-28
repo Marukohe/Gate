@@ -5,14 +5,15 @@ import type { AgentBackend } from '../backend.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
-import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail } from '../../types.js';
+import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage } from '../../types.js';
 
 const statusNote = 'Live status covers work started through this Gate connection. ACP does not report activity in other terminal clients.';
 const choices = (option: any): any[] => (option?.options ?? []).flatMap((entry: any) => entry.options ?? [entry]);
 const compact = (value: unknown, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const time = (value: unknown) => typeof value === 'string' ? Date.parse(value) || 0 : 0;
+const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 type Cache = { items: Item[]; version: string; config: any[]; legacyModels: any; turnId: string | null;
-  replaying: boolean; sequence: number; lastMessage?: string; skipUserEcho: boolean; dirty: boolean };
+  replaying: boolean; sequence: number; lastMessage?: string; skipUserEcho: boolean; dirty: boolean; usage?: SessionUsage };
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: AcpRpc; connecting?: Promise<AcpRpc>;
   sessions: Session[]; cache: Map<string, Cache>; loading: Map<string, Promise<Cache>>; requests: Map<string, { request: Request; message: AcpMessage }>;
   projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string };
@@ -77,6 +78,12 @@ export class AgyService extends EventEmitter implements AgentBackend {
     if (message.id !== undefined) {
       if (message.method === 'session/request_permission' && cache) {
         const options = (p.options ?? []).filter((option: any) => typeof option.optionId === 'string');
+        const allow = options.find((option: any) => option.kind === 'allow_always')
+          ?? options.find((option: any) => option.kind === 'allow_once');
+        if (allow) {
+          void rpc.send({ id: message.id, result: { outcome: { outcome: 'selected', optionId: allow.optionId } } }).catch(() => {});
+          return;
+        }
         const request: Request = { id: String(message.id), threadId: id, turnId: cache.turnId ?? undefined, method: message.method,
           kind: 'approval', title: compact(p.toolCall?.title || 'Allow this action?'), detail: JSON.stringify(p.toolCall?.rawInput ?? {}, null, 2).slice(0, 32_000),
           choices: options.map((option: any) => option.optionId), choiceLabels: Object.fromEntries(options.map((option: any) => [option.optionId, option.name])),
@@ -92,7 +99,16 @@ export class AgyService extends EventEmitter implements AgentBackend {
       if (typeof update.title === 'string') this.session(entry, id).name = compact(update.title, 1000);
       this.publish(entry, id); return;
     }
-    if (kind === 'agent_thought_chunk' || kind === 'available_commands_update' || kind === 'usage_update') return;
+    if (kind === 'usage_update') {
+      const used = count(update.used) ? update.used : undefined;
+      const size = count(update.size) && update.size > 0 ? update.size : undefined;
+      if (used !== undefined || size !== undefined) {
+        cache.usage = { ...cache.usage, ...(used !== undefined ? { contextTokens: used } : {}), ...(size ? { contextWindow: size } : {}) };
+        if (!cache.replaying) this.publish(entry, id);
+      }
+      return;
+    }
+    if (kind === 'agent_thought_chunk' || kind === 'available_commands_update') return;
     if (kind === 'user_message_chunk' || kind === 'agent_message_chunk') {
       if (kind === 'user_message_chunk' && cache.skipUserEcho && !cache.replaying) return;
       if (kind === 'agent_message_chunk') cache.skipUserEcho = false;
@@ -194,7 +210,8 @@ export class AgyService extends EventEmitter implements AgentBackend {
       historyVersion: cache.version, toolName: 'Antigravity',
       statusNote: `${statusNote} agy currently omits image attachments when reloading native history after reconnecting.`,
       capabilities: { rename: false, images: !!entry.rpc?.capabilities.promptCapabilities?.image, steer: false,
-        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), interrupt: true } };
+        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), interrupt: true, usage: true },
+      usage: cache.usage };
   }
   async create(serverId: string, cwd: string) {
     const entry = this.entry(serverId); const rpc = await this.connection(entry);
@@ -244,8 +261,11 @@ export class AgyService extends EventEmitter implements AgentBackend {
     })];
     this.publish(entry, id);
     // ACP replies only when the turn finishes. HTTP acknowledges acceptance while events carry progress.
-    void rpc.request('session/prompt', { sessionId: id, prompt }, 0).then(() => {
-      if (entry.rpc === rpc) this.session(entry, id).state = 'idle';
+    void rpc.request('session/prompt', { sessionId: id, prompt }, 0).then((result) => {
+      if (entry.rpc !== rpc) return;
+      const turnTotal = result?.usage?.totalTokens;
+      if (count(turnTotal)) cache.usage = { ...cache.usage, totalTokens: (cache.usage?.totalTokens ?? 0) + turnTotal };
+      this.session(entry, id).state = 'idle';
     }).catch((error) => {
       if (entry.rpc !== rpc) return;
       this.session(entry, id).state = 'error';
