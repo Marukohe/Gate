@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { api, post } from '@/lib/api';
+import { api, signIn, signInEvent } from '@/lib/api';
+import { useMonitorStore } from '@/stores/monitor-store';
 import { useUIStore } from '@/stores/ui-store';
 import App from '@/App';
 
 export function GateAccess() {
-  const [state, setState] = useState<'checking' | 'locked' | 'open'>('checking');
+  const [state, setState] = useState<'checking' | 'locked' | 'open' | 'expired'>('checking');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const dark = useUIStore((s) => s.darkMode);
@@ -14,20 +16,24 @@ export function GateAccess() {
   useEffect(() => { document.documentElement.classList.toggle('dark', dark); }, [dark]);
   useEffect(() => {
     const controller = new AbortController();
-    const lock = () => setState('locked');
-    window.addEventListener('gate-sign-in', lock);
+    const lock = () => setState((current) => current === 'open' ? 'expired' : current);
+    window.addEventListener(signInEvent, lock);
     void api<{ authenticated: boolean }>('/auth', { signal: controller.signal })
       .then(({ authenticated }) => { if (!controller.signal.aborted) setState(authenticated ? 'open' : 'locked'); })
-      .catch(() => { if (!controller.signal.aborted) { setError('Could not reach Gate.'); lock(); } });
-    return () => { controller.abort(); window.removeEventListener('gate-sign-in', lock); };
+      .catch(() => { if (!controller.signal.aborted) { setError('Could not reach Gate.'); setState('locked'); } });
+    return () => { controller.abort(); window.removeEventListener(signInEvent, lock); };
   }, []);
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const token = new FormData(event.currentTarget).get('token');
     setError(''); setBusy(true);
-    try { await post('/auth', { token }); setState('open'); }
-    catch (error) { setError((error as Error).message); }
+    try {
+      await signIn(token);
+      useMonitorStore.getState().reset();
+      setState('open');
+    } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }
 
@@ -35,15 +41,28 @@ export function GateAccess() {
     void api('/auth', { method: 'DELETE' }).then(() => location.reload())
       .catch((error: Error) => window.alert(error.message));
   }} />;
+  const tokenField = <>
+    <label className="form-field">Access token
+      <Input name="token" type="password" autoComplete="current-password" maxLength={512} required autoFocus />
+    </label>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <Button className="w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
+  </>;
+  if (state === 'expired') return <Dialog open>
+    <DialogContent showCloseButton={false} className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-sm"
+      onEscapeKeyDown={(event) => event.preventDefault()} onInteractOutside={(event) => event.preventDefault()}>
+      <DialogHeader>
+        <DialogTitle>Sign in again</DialogTitle>
+        <DialogDescription>Enter this Gate’s access token to resume updates.</DialogDescription>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">{tokenField}</form>
+    </DialogContent>
+  </Dialog>;
   return <main className="grid h-full place-items-center p-6">
     {state === 'checking' ? <p role="status" className="text-sm text-muted-foreground">Connecting to Gate…</p>
-      : <form onSubmit={signIn} className="w-full max-w-sm space-y-5 rounded-2xl border bg-card p-6 shadow-sm">
+      : <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-2xl border bg-card p-6 shadow-sm">
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><h1>Sign in to Gate</h1></div>
-        <label className="form-field">Access token
-          <Input name="token" type="password" autoComplete="current-password" maxLength={512} required autoFocus />
-        </label>
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button className="w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
+        {tokenField}
       </form>}
   </main>;
 }

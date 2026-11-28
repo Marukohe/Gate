@@ -330,6 +330,45 @@ async function checkGateways() {
     assert.equal(db.listGateways().length, 0);
   } finally { await stop(); }
 }
+async function checkSignInAgain() {
+  const authPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  authPage.setDefaultTimeout(10_000);
+  const url = `http://127.0.0.1:${http.address().port}/#session/${server.id}/gate`;
+  const dialog = authPage.getByRole('dialog', { name: 'Sign in again', exact: true });
+  const composer = authPage.getByLabel('Message', { exact: true });
+  const signIn = async (token = accessToken) => {
+    await authPage.getByLabel('Access token', { exact: true }).fill(token);
+    await authPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+  };
+  try {
+    await authPage.goto(url);
+    await signIn();
+    await composer.fill('Keep this draft after token expiry');
+    const sends = writes.length;
+    await authPage.context().clearCookies({ name: /^gate_session_/ });
+    await dialog.waitFor();
+    assert.equal(await authPage.getByRole('region', { name: 'Conversation', exact: true }).count(), 0);
+    assert.equal(await dialog.getByLabel('Access token', { exact: true }).evaluate((input) => input === document.activeElement), true);
+    await authPage.keyboard.press('Escape');
+    assert.equal(await dialog.isVisible(), true);
+    await signIn('wrong-token');
+    await dialog.getByText('Invalid access token.', { exact: true }).waitFor();
+    await signIn();
+    await composer.waitFor();
+    assert.equal(await composer.inputValue(), 'Keep this draft after token expiry');
+    assert.equal(authPage.url(), url);
+    assert.equal(writes.length, sends);
+
+    // A proxy can report the access-required response with a different HTTP error status.
+    await authPage.route('**/api/monitor', (route) => route.fulfill({
+      status: 403, json: { error: 'Access token required.' },
+    }), { times: 1 });
+    await dialog.waitFor();
+    await signIn();
+    await composer.waitFor();
+    assert.equal(await composer.inputValue(), 'Keep this draft after token expiry');
+  } finally { await authPage.close(); }
+}
 try {
   await page.goto(`http://127.0.0.1:${http.address().port}`);
   // Exercise production navigation routing; disabling the worker hides file tabs opening the app shell.
@@ -341,6 +380,7 @@ try {
   await page.getByLabel('Access token', { exact: true }).fill(accessToken);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: /^api Needs you/ }).waitFor();
+  await checkSignInAgain();
   assert.equal(await page.getByRole('navigation', { name: 'Server sessions' }).count(), 1);
   const sidebar = page.getByRole('complementary', { name: 'Sessions', exact: true });
   const searchNode = await page.getByLabel('Search sessions').elementHandle();

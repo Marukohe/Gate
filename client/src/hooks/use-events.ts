@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { requestSignIn } from '@/lib/api';
 import type { ServerEvent } from '../../../server/src/types';
 
 export function useEvents(handler: (event: ServerEvent) => void) {
@@ -12,8 +13,9 @@ export function useEvents(handler: (event: ServerEvent) => void) {
       socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
       socket.onopen = () => latest.current({ serverId: '', type: 'changed' });
       socket.onmessage = (event) => { try { latest.current(JSON.parse(event.data)); } catch { /* Ignore malformed events. */ } };
-      socket.onclose = () => {
+      socket.onclose = ({ code, reason }) => {
         if (closed) return;
+        if (code === 1008 && reason === 'Access expired') { requestSignIn(); return; }
         latest.current({ serverId: '', type: 'disconnected' });
         timer = setTimeout(connect, 1500);
       };

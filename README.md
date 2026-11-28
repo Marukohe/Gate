@@ -166,6 +166,7 @@ See [session behavior](docs/session-monitor.md) for status and connection detail
 
 Gate protects its API and event streams with an instance access token. Browser sign-in lasts 30 days and survives a
 refresh or restart. **Sign out** clears the browser session. The generated token file lives in the selected data directory.
+If sign-in expires while Gate is open, enter the instance token in **Sign in again** to resume the current conversation.
 Use HTTPS for browser and inter-Gate access outside a trusted local network. A token grants access to the whole instance.
 Reverse proxies should preserve the browser-facing `Host` header and forward WebSocket upgrades.
 Gate keeps peer addresses and tokens alongside SSH settings, directory filters, and Gate archives in `~/.gate/gate.db`.

@@ -92,6 +92,8 @@ Do not add task/project workflows, a Gate remote runtime, transcript scanners, h
 - Backend disconnect/restart must never restart a turn, resend an uncertain input, or stop Codex.
 - Gate requires an instance token for HTTP APIs and WebSocket upgrades. Browser access uses a persistent HttpOnly
   cookie. Only the login page and its static assets are public. Use HTTPS outside trusted networks.
+  Prompt for the instance token in a sign-in dialog when access expires in an open page. Restore the current
+  conversation after checking the new cookie, discard stale monitor reads, and do not replay writes.
 - Gateways join direct peer snapshots and events through authenticated server-to-server connections. Namespace remote
   connection IDs before they reach client state and include the gateway in the server group key. Forward session
   actions and file requests to their owner. Peer subscriptions and lists include only local data to prevent loops.
