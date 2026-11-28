@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Archive, Filter, ChevronRight, Plus, Search, Server as ServerIcon, Settings2 } from 'lucide-react';
+import { Archive, Filter, ChevronRight, Folder, Plus, Search, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { post } from '@/lib/api';
@@ -104,23 +104,24 @@ function ProjectSessions({ project, current, searching, stale, onOpen, onArchive
         aria-expanded={expanded}
         aria-label={`${searching ? 'Matching sessions in' : expanded ? 'Collapse sessions in' : 'Show all sessions in'} ${project.name}${project.context ? ` (${project.context})` : ''}`}
         onClick={() => setExpandedOverride(!expanded)}>
+        <Folder aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate font-semibold">{project.name}
           {project.context && <span className="ml-2 text-xs font-normal text-muted-foreground">· {project.context}</span>}
         </span>
-        <span className="max-w-[55%] truncate text-xs font-normal text-muted-foreground" title={summary}>
+        <span className="project-summary truncate text-muted-foreground" title={summary}>
           {summary || `${project.sessions.length} ${project.sessions.length === 1 ? 'session' : 'sessions'}`}
         </span>
         <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} />
       </button>
     </h3>
-    <div id={sessionsId} className="session-cards">
-      {visible.map((session) => <SessionCard key={sessionKey(session.connectionId, session.id)} session={session}
+    <div id={sessionsId} className="project-sessions">
+      {visible.map((session) => <SessionRow key={sessionKey(session.connectionId, session.id)} session={session}
         selected={current?.serverId === session.connectionId && current.threadId === session.id} stale={stale} onOpen={onOpen} onArchive={onArchive} />)}
     </div>
   </div>;
 }
 
-function SessionCard({ session, selected, stale, onOpen, onArchive }: {
+function SessionRow({ session, selected, stale, onOpen, onArchive }: {
   session: ServerSession; selected: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -129,8 +130,8 @@ function SessionCard({ session, selected, stale, onOpen, onArchive }: {
     setBusy(true); setError('');
     try { await onArchive(session); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  return <div className="session-card" data-selected={selected}>
-    <div className="session-row">
+  return <div className="project-session">
+    <div className="session-row" data-selected={selected}>
       <button aria-current={selected ? 'page' : undefined} title={`${session.name} · ${stale ? 'Unknown' : labels[session.state]}`} className="monitor-session min-w-0 flex-1" aria-label={`${session.name} ${stale ? 'Unknown' : labels[session.state]} · ${session.toolName}`} onClick={() => onOpen(session)}>
         <span className={`monitor-dot monitor-${stale ? 'unknown' : session.state}`} aria-hidden="true" />
         <span className="flex min-w-0 flex-1 items-center gap-1.5"><span className="min-w-0 flex-1 truncate text-xs">{session.name}</span>

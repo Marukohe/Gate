@@ -75,7 +75,8 @@ Use the same remote OS user and Codex configuration as your terminal.
 ## Everyday use
 
 - **Sidebar:** servers, search, status filters, new sessions and connection settings live in one collapsible sidebar.
-  Open a session beside it. Each card shows a status dot, name and tool tag, with the current session highlighted.
+  Open a session beside it. Each directory card expands to compact session rows with a status dot, name and tool tag.
+  The current session is highlighted.
   Collapse with the top-left panel button; the desktop preference survives reload. On mobile the list uses
   the whole pane and closes when you choose a session. Search, filters and expanded groups stay while switching sessions.
   Drag either sidebar's inner edge to adjust its width; each width survives reload. Double-click the edge to reset it,
