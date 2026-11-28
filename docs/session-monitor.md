@@ -124,8 +124,9 @@ follow the selected model; changing models resets the draft effort to that model
 when the next new turn's message is sent and become native session defaults. Current values are read back from the tool.
 During a running turn both pickers are disabled, since steering cannot change these settings.
 A failed catalog request can be retried without disabling chat.
-The Usage popover beside reasoning effort shows Codex's latest reported context size and cumulative session token
-count. It reads account quota windows and reset times from the session's owning connection when opened.
+The Usage button beside reasoning effort displays the remaining seven-day quota from the session's owning Codex
+account when available. The popover shows the reported quota windows and reset times, latest context size and
+cumulative session token count.
 
 Codex status comes from its shared backend: running, waiting for input/approval, idle, saved but not loaded, or error.
 Connection failures retain the last list with unknown status. Reconnection reloads state and history, never user input.

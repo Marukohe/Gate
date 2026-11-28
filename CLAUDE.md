@@ -89,8 +89,9 @@ Do not add task/project workflows, a Gate remote runtime, transcript scanners, h
 - Codex session renaming uses native `thread/name/set`; names belong to Codex and are shared with terminal clients.
 - Codex model and reasoning pickers read native `model/list`, including supported/default efforts, and pass optional `model`/`effort`
   to `turn/start`. `turn/steer` cannot change either setting. Current values come from native thread metadata.
-- Usage sits beside reasoning effort. Use the thread's native context and cumulative token counts, and read account
-  quota from its owning connection when the popover opens. Agents expose usage only when supported.
+- Usage sits beside reasoning effort and shows the remaining seven-day quota when the owning account reports it.
+  Share recent quota reads by connection. The popover shows the native thread's context and cumulative token counts.
+  Agents expose usage only when supported.
 - Backend disconnect/restart must never restart a turn, resend an uncertain input, or stop Codex.
 - Gate requires an instance token for HTTP APIs and WebSocket upgrades. Browser access uses a persistent HttpOnly
   cookie. Only the login page and its static assets are public. Use HTTPS outside trusted networks.

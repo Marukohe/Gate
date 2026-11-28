@@ -152,8 +152,8 @@ Use the same remote OS user and Codex configuration as your terminal.
 - **Model and reasoning:** select a model and its supported reasoning effort above the message input before a new turn.
   Choices and default efforts come from that tool's native catalog. Changes take effect when the message is sent
   and become the session defaults; running turns keep their current settings.
-- **Usage** sits beside the reasoning picker for Codex. It shows the reported context and session token counts, plus
-  the account’s remaining quota and reset times. Account limits load when the panel opens.
+- **Usage** beside the reasoning picker shows the Codex account’s remaining seven-day quota when reported. Open it
+  to see all quota windows and reset times, plus the context and cumulative session token counts.
 - **Rename (Codex):** click the conversation title, then **Rename**. Names are saved in Codex and shared with the terminal.
 - **Start:** click **+** beside a server, choose a tool when more than one is connected, then enter
   a working directory and first instruction.

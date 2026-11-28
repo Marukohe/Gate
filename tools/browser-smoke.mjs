@@ -98,7 +98,13 @@ app.get('/api/servers', async (_req, res) => res.json([...db.listServers().map(p
 const usageReads = [];
 app.get('/api/servers/:id/usage', (req, res) => {
   usageReads.push(req.params.id);
-  res.json({ buckets: [{ id: 'codex', windows: [{ usedPercent: 28, durationMinutes: 300, resetsAt: 1700000000000 }] }] });
+  res.json({ buckets: [
+    { id: 'other', windows: [{ usedPercent: 10, durationMinutes: 10080 }] },
+    { id: 'codex', windows: [
+      { usedPercent: 28, durationMinutes: 300, resetsAt: 1700000000000 },
+      { usedPercent: 37, durationMinutes: 10080, resetsAt: 1700000000000 },
+    ] },
+  ] });
 });
 app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
   ? res.status(503).json({ error: 'Catalog unavailable' })
@@ -1160,7 +1166,8 @@ try {
   const reasoning = page.getByLabel('Reasoning effort', { exact: true });
   const usageButton = page.getByRole('button', { name: 'Usage', exact: true });
   const previousSize = page.viewportSize();
-  assert.equal(usageReads.length, 0, 'Account limits are fetched on demand');
+  await page.getByText('7d 63% left', { exact: true }).waitFor();
+  assert.ok(usageReads.includes(server.id), 'The weekly limit loads before opening Usage');
   for (const width of [1365, 390, 320]) {
     await page.setViewportSize({ width, height: previousSize.height });
     await usageButton.waitFor();
@@ -1169,13 +1176,13 @@ try {
     assert.ok(usageBox && effortBox && usageBox.x >= effortBox.x + effortBox.width && usageBox.y === effortBox.y);
     assert.ok(usageBox.x + usageBox.width < width);
   }
-  assert.equal(await usageButton.innerText(), '12%');
+  assert.equal(await usageButton.innerText(), '7d 63% left');
   await usageButton.click();
   const usagePanel = page.getByRole('dialog', { name: 'Usage', exact: true });
   await usagePanel.getByText('72% left', { exact: true }).waitFor();
+  await usagePanel.getByText('63% left', { exact: true }).waitFor();
   await usagePanel.getByText(/12.000 \/ 100.000 tokens/).waitFor();
   await usagePanel.getByText(/42.000 tokens/).waitFor();
-  assert.deepEqual(usageReads, [server.id]);
   await page.keyboard.press('Escape');
   await usagePanel.waitFor({ state: 'hidden' });
   await page.setViewportSize(previousSize);

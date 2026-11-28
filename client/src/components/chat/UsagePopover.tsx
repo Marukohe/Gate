@@ -7,6 +7,24 @@ import type { SessionUsage, UsageBucket } from '../../../../server/src/types';
 
 const tokens = new Intl.NumberFormat();
 const resetTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const quotaCache = new Map<string, { expiresAt: number; request: Promise<UsageBucket[]> }>();
+const weeklyMinutes = 7 * 24 * 60;
+const remainingPercent = (usedPercent: number) => Math.max(0, 100 - Math.round(usedPercent));
+
+function readQuota(serverId: string) {
+  const cached = quotaCache.get(serverId);
+  if (cached && cached.expiresAt > Date.now()) return cached.request;
+  const request = api<{ buckets: UsageBucket[] }>(`/servers/${encodeURIComponent(serverId)}/usage`)
+    .then(({ buckets }) => {
+      quotaCache.set(serverId, { expiresAt: Date.now() + 30_000, request });
+      return buckets;
+    }).catch((error: unknown) => {
+      quotaCache.delete(serverId);
+      throw error;
+    });
+  quotaCache.set(serverId, { expiresAt: Infinity, request });
+  return request;
+}
 
 function windowName(minutes: number | undefined) {
   if (!minutes) return 'Usage window';
@@ -16,28 +34,34 @@ function windowName(minutes: number | undefined) {
 }
 
 export function UsagePopover({ serverId, usage }: { serverId: string; usage?: SessionUsage }) {
-  const [open, setOpen] = useState(false);
   const [buckets, setBuckets] = useState<UsageBucket[] | null>(null);
   const [error, setError] = useState('');
-  const percent = usage?.contextWindow ? Math.min(100, Math.round(100 * usage.contextTokens / usage.contextWindow)) : undefined;
+  const bucket = buckets?.find(({ id }) => id === 'codex') ?? (buckets?.length === 1 ? buckets[0] : undefined);
+  const weekly = bucket?.windows.find(({ durationMinutes }) => durationMinutes === weeklyMinutes);
+  const weeklyLeft = weekly ? remainingPercent(weekly.usedPercent) : undefined;
   useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    void api<{ buckets: UsageBucket[] }>(`/servers/${encodeURIComponent(serverId)}/usage`, { signal: controller.signal })
-      .then(({ buckets }) => { if (!controller.signal.aborted) setBuckets(buckets); })
-      .catch((error: Error) => { if (!controller.signal.aborted) setError(error.message); });
-    return () => controller.abort();
-  }, [open, serverId]);
+    let active = true;
+    const refresh = () => {
+      if (document.hidden) return;
+      void readQuota(serverId)
+        .then((buckets) => { if (active) { setBuckets(buckets); setError(''); } })
+        .catch((error: Error) => { if (active) { setBuckets(null); setError(error.message); } });
+    };
+    refresh();
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [serverId]);
 
-  return <Popover.Root open={open} onOpenChange={(next) => {
-    if (next) { setBuckets(null); setError(''); }
-    setOpen(next);
-  }}>
+  return <Popover.Root>
     <Popover.Trigger asChild>
       <Button variant="outline" size="xs" className="h-7 font-normal" aria-label="Usage"
-        title={percent === undefined ? 'Usage' : `Context ${percent}% used`}>
-        <Gauge />
-        {percent === undefined ? 'Usage' : `${percent}%`}
+        title={weeklyLeft === undefined ? 'Usage' : `Weekly quota: ${weeklyLeft}% left`}>
+        {weeklyLeft === undefined ? <><Gauge />Usage</> : `7d ${weeklyLeft}% left`}
       </Button>
     </Popover.Trigger>
     <Popover.Portal>
@@ -60,7 +84,7 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
                   {(bucket.name || buckets.length > 1) && <p className="break-words font-medium">{bucket.name || bucket.id}</p>}
                   {bucket.windows.map((window, index) => <dl key={index}>
                     <div className="flex justify-between gap-2"><dt>{windowName(window.durationMinutes)}</dt>
-                      <dd className="tabular-nums">{Math.max(0, 100 - Math.round(window.usedPercent))}% left</dd></div>
+                      <dd className="tabular-nums">{remainingPercent(window.usedPercent)}% left</dd></div>
                     {window.resetsAt && <div className="flex justify-between gap-2 text-muted-foreground">
                       <dt>Resets</dt><dd>{resetTime.format(window.resetsAt)}</dd></div>}
                   </dl>)}
