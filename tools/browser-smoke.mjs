@@ -37,6 +37,8 @@ const monitor = { servers: [{ ...server, state: 'connected', sessions, hasMore: 
       session('tools', 'tools', 'saved', 'Added a small command to inspect build artifacts.')] }] };
 let detail = { session: { ...sessions[2], model: 'fixture-current', effort: 'high' }, items: [{ id: 'u1', kind: 'user', text: 'Simplify the session panel.' },
   { id: 'a1', kind: 'assistant', text: 'The panel now groups sessions by server.\n\n- Running work stays visible.\n- Questions appear in the conversation.\n- Each session has one place to continue.' }],
+  capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true },
+  usage: { contextTokens: 12000, contextWindow: 100000, totalTokens: 42000 },
   nextCursor: 'older', turnId: null, requests: [] };
 const writes = [];
 const createdOn = [];
@@ -93,6 +95,11 @@ const gateways = new Gateways(db, (event) => {
 });
 app.use('/api', gateways.router());
 app.get('/api/servers', async (_req, res) => res.json([...db.listServers().map(publicServer), ...await gateways.servers()]));
+const usageReads = [];
+app.get('/api/servers/:id/usage', (req, res) => {
+  usageReads.push(req.params.id);
+  res.json({ buckets: [{ id: 'codex', windows: [{ usedPercent: 28, durationMinutes: 300, resetsAt: 1700000000000 }] }] });
+});
 app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
   ? res.status(503).json({ error: 'Catalog unavailable' })
   : res.json({ models: [
@@ -1151,6 +1158,27 @@ try {
   await page.getByRole('button', { name: 'Earlier messages' }).click();
   await page.getByText('Earlier context.', { exact: true }).waitFor();
   const reasoning = page.getByLabel('Reasoning effort', { exact: true });
+  const usageButton = page.getByRole('button', { name: 'Usage', exact: true });
+  const previousSize = page.viewportSize();
+  assert.equal(usageReads.length, 0, 'Account limits are fetched on demand');
+  for (const width of [1365, 390, 320]) {
+    await page.setViewportSize({ width, height: previousSize.height });
+    await usageButton.waitFor();
+    await reasoning.waitFor();
+    const [effortBox, usageBox] = await Promise.all([reasoning.boundingBox(), usageButton.boundingBox()]);
+    assert.ok(usageBox && effortBox && usageBox.x >= effortBox.x + effortBox.width && usageBox.y === effortBox.y);
+    assert.ok(usageBox.x + usageBox.width < width);
+  }
+  assert.equal(await usageButton.innerText(), '12%');
+  await usageButton.click();
+  const usagePanel = page.getByRole('dialog', { name: 'Usage', exact: true });
+  await usagePanel.getByText('72% left', { exact: true }).waitFor();
+  await usagePanel.getByText(/12.000 \/ 100.000 tokens/).waitFor();
+  await usagePanel.getByText(/42.000 tokens/).waitFor();
+  assert.deepEqual(usageReads, [server.id]);
+  await page.keyboard.press('Escape');
+  await usagePanel.waitFor({ state: 'hidden' });
+  await page.setViewportSize(previousSize);
   await reasoning.selectOption('high');
   await page.getByLabel('Model', { exact: true }).selectOption('fixture-other');
   assert.equal(await reasoning.inputValue(), '', 'Changing models resets the effort draft');

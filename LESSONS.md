@@ -81,6 +81,8 @@
 - Model choices come from paginated `model/list`; send the model slug, not the catalog entry ID, on `turn/start` only.
   Include supported/default reasoning efforts, reset the effort draft when changing models, and pass effort on new turns only.
   `turn/steer` cannot override a model or effort. A catalog failure must not disable ordinary chat.
+- Use the latest native context count and cumulative token count separately. Read quota windows only from the
+  selected session's owning account and display the durations and reset times the backend actually reports.
 - Non-interactive SSH can have a different PATH. Share lookup between discovery and launch, and check interactive
   startup for missing tools. Carry its PATH into the native process so it can find runtimes such as Node.
   Resolve actual executables without running aliases or mixing interactive startup output into the protocol stream.
