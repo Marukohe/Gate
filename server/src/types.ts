@@ -15,10 +15,13 @@ export interface Session {
   state: SessionState; canInput: boolean;
   model?: string; effort?: string; attentionReason?: string;
 }
-export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; interrupt: boolean }
+export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; interrupt: boolean; usage?: boolean }
 export interface ModelOption {
   id: string; name: string; efforts: { id: string; description: string }[]; defaultEffort?: string;
 }
+export interface SessionUsage { contextTokens: number; contextWindow?: number; totalTokens: number }
+export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number }
+export interface UsageBucket { id: string; name?: string; windows: UsageWindow[] }
 export interface MonitorServer {
   id: string; name: string; host: string; username: string;
   port?: number; createdAt?: number;
@@ -49,6 +52,7 @@ export interface Request {
 export interface SessionDetail {
   session: Session; items: Item[]; nextCursor: string | null; turnId: string | null; requests: Request[];
   capabilities?: SessionCapabilities; toolName?: string; statusNote?: string;
+  usage?: SessionUsage;
   // Changes when a backend without stable message IDs replays authoritative history after reconnecting.
   historyVersion?: string;
 }

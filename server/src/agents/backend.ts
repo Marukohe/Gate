@@ -1,4 +1,4 @@
-import type { DirectoryListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, ToolDefinition } from '../types.js';
+import type { DirectoryListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, ToolDefinition, UsageBucket } from '../types.js';
 
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
@@ -9,6 +9,7 @@ export interface AgentBackend {
   workingDirectory(serverId: string, sessionId: string): Promise<string>;
   create(serverId: string, cwd: string): Promise<Session>;
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
+  accountUsage?(serverId: string): Promise<UsageBucket[]>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown): Promise<unknown>;
   rename(serverId: string, sessionId: string, name: string): Promise<void>;
   interrupt(serverId: string, sessionId: string, turnId: string): Promise<unknown>;

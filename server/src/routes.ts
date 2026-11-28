@@ -32,6 +32,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     res.json([...local, ...remote]);
   });
   router.get('/servers/:id/models', async (req, res) => res.json({ models: await agents.models(req.params.id, typeof req.query.session === 'string' ? req.query.session : undefined) }));
+  router.get('/servers/:id/usage', async (req, res) => res.json({ buckets: await agents.accountUsage(req.params.id) }));
   const sshSettings = (body: any, existing?: Server) => {
     const port = Number(body.port ?? 22);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SSH port');

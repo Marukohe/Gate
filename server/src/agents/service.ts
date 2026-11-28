@@ -47,6 +47,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
   workingDirectory(id: string, session: string) { return this.backend(id).workingDirectory(id, session); }
   create(id: string, cwd: string) { return this.backend(id).create(id, cwd); }
   models(id: string, session?: string) { return this.backend(id).models(id, session); }
+  async accountUsage(id: string) { return await this.backend(id).accountUsage?.(id) ?? []; }
   async input(id: string, session: string, text: string, turn?: string, model?: string, effort?: string, images?: unknown) {
     this.backend(id);
     if (text.trimStart().startsWith('!')) {

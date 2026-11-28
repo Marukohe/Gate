@@ -4,8 +4,9 @@ import { connectCodex, type CodexRpc, type RpcMessage } from './connection.js';
 import { describeRequest, decision } from './requests.js';
 import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
+import { accountUsage, sessionUsage, type NativeRateLimits } from './usage.js';
 import type { AgentBackend } from '../backend.js';
-import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption } from '../../types.js';
+import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
 const compact = (text: unknown, length = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
 export function sessionFromThread(thread: any): Session {
@@ -44,7 +45,8 @@ export function itemFromCodex(item: any): Item | null {
 
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
-  subscriptions: Map<string, Promise<void>>; requests: Map<string, { request: Request; message: RpcMessage }> };
+  subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>;
+  requests: Map<string, { request: Request; message: RpcMessage }> };
 type Connector = typeof connectCodex;
 
 export class CodexService extends EventEmitter implements AgentBackend {
@@ -60,7 +62,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false,
-        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), requests: new Map() });
+        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), usage: new Map(), requests: new Map() });
     }
   }
   private entry(id: string) {
@@ -74,10 +76,10 @@ export class CodexService extends EventEmitter implements AgentBackend {
     entry.connecting = this.connector(entry.settings, entry.controller.signal).then((rpc) => {
       if (entry.controller.signal.aborted) { rpc.close(); throw new Error('Connection canceled'); }
       entry.rpc = rpc; entry.error = undefined;
-      rpc.on('event', (event: RpcMessage) => this.event(entry, event));
+      rpc.on('event', (event: RpcMessage) => { if (entry.rpc === rpc) this.event(entry, event); });
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
-        entry.rpc = undefined; entry.subscriptions.clear(); entry.requests.clear();
+        entry.rpc = undefined; entry.subscriptions.clear(); entry.requests.clear(); entry.usage.clear();
         entry.error = 'Disconnected from Codex; reconnecting automatically.';
         this.publish({ serverId: entry.settings.id, type: 'disconnected' });
       });
@@ -89,6 +91,10 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const p = message.params ?? {};
     const serverId = entry.settings.id;
     const threadId = p.threadId ?? p.thread?.id;
+    if (message.method === 'thread/tokenUsage/updated' && typeof threadId === 'string') {
+      const usage = sessionUsage(p.tokenUsage);
+      if (usage) entry.usage.set(threadId, usage);
+    }
     if (message.method === 'thread/name/updated' && typeof p.threadName === 'string') {
       for (const session of entry.sessions) if (session.id === threadId) session.name = p.threadName;
     }
@@ -165,7 +171,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     return { session: sessionFromThread(thread.thread), items,
-      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true },
+      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true },
+      usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: latest?.status === 'inProgress' ? latest.id : null,
       requests: [...entry.requests.values()].map((v) => v.request).filter((r) => r.threadId === threadId) };
   }
@@ -216,6 +223,10 @@ export class CodexService extends EventEmitter implements AgentBackend {
       cursor = response.nextCursor ?? null;
     } while (cursor);
     return models;
+  }
+  async accountUsage(serverId: string) {
+    const rpc = await this.connection(this.entry(serverId));
+    return accountUsage(await rpc.request<NativeRateLimits>('account/rateLimits/read', { excludeResetCreditDetails: true }));
   }
   async input(serverId: string, threadId: string, text: string, turnId?: string, model?: string, effort?: string, attachments?: unknown) {
     const images = imageInputs(attachments);

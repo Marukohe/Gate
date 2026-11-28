@@ -63,6 +63,28 @@ it('opens the existing thread once and reads paginated native history', async ()
   expect(peer.request.mock.calls.some(([m]) => m === 'turn/start')).toBe(false);
 });
 
+it('uses the latest native context and cumulative usage of the requested thread', async () => {
+  await service.detail(server.id, 'native');
+  const usage = { total: { totalTokens: 42000 }, last: { totalTokens: 12000 }, modelContextWindow: 100000 };
+  peer.emit('event', { method: 'thread/tokenUsage/updated', params: { threadId: 'native', tokenUsage: usage } });
+  peer.emit('event', { method: 'thread/tokenUsage/updated', params: { threadId: 'other', tokenUsage: { ...usage, modelContextWindow: 50000 } } });
+  expect((await service.detail(server.id, 'native')).usage).toEqual({ contextTokens: 12000, totalTokens: 42000, contextWindow: 100000 });
+  peer.emit('disconnected');
+  expect((await service.detail(server.id, 'native')).usage).toBeUndefined();
+});
+
+it('reads only the reported quota windows through the native account endpoint', async () => {
+  peer.request.mockResolvedValueOnce({ rateLimits: { primary: { usedPercent: 10 } }, rateLimitsByLimitId: {
+    codex: { primary: { usedPercent: 28, windowDurationMins: 300, resetsAt: 1700000000 }, secondary: null },
+    other: { primary: null, secondary: { usedPercent: 0 } },
+  } });
+  expect(await service.accountUsage(server.id)).toEqual([
+    { id: 'codex', windows: [{ usedPercent: 28, durationMinutes: 300, resetsAt: 1700000000000 }] },
+    { id: 'other', windows: [{ usedPercent: 0 }] },
+  ]);
+  expect(peer.request).toHaveBeenCalledExactlyOnceWith('account/rateLimits/read', { excludeResetCreditDetails: true });
+});
+
 it('sends images through native start and steer, including an image-only message', async () => {
   await service.input(server.id, 'native', 'Check this', undefined, 'model-two', 'high', [image]);
   expect(peer.request).toHaveBeenLastCalledWith('turn/start', { threadId: 'native', model: 'model-two', effort: 'high',
