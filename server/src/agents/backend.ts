@@ -1,4 +1,4 @@
-import type { DirectoryListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, ToolDefinition, UsageBucket } from '../types.js';
+import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, ToolDefinition, UsageBucket } from '../types.js';
 
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
@@ -15,6 +15,7 @@ export interface AgentBackend {
   interrupt(serverId: string, sessionId: string, turnId: string): Promise<unknown>;
   answer(serverId: string, sessionId: string, requestId: string, value: unknown): Promise<void>;
   directory(serverId: string, sessionId: string, path: string): Promise<DirectoryListing>;
+  folders(serverId: string, path: string): Promise<FolderListing>;
   file(serverId: string, sessionId: string, path: string): Promise<{ path: string; data: Buffer }>;
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   on(event: 'event', listener: (event: ServerEvent) => void): unknown;

@@ -33,6 +33,12 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   });
   router.get('/servers/:id/models', async (req, res) => res.json({ models: await agents.models(req.params.id, typeof req.query.session === 'string' ? req.query.session : undefined) }));
   router.get('/servers/:id/usage', async (req, res) => res.json({ buckets: await agents.accountUsage(req.params.id) }));
+  router.get('/servers/:id/folders', async (req, res) => {
+    const path = req.query.path === undefined ? '.' : filePath(req.query.path);
+    if (path !== '.' && !path.startsWith('/')) throw new Error('Use an absolute working directory');
+    res.set('Cache-Control', 'no-store');
+    res.json(await agents.folders(req.params.id, path));
+  });
   const sshSettings = (body: any, existing?: Server) => {
     const port = Number(body.port ?? 22);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SSH port');
@@ -123,7 +129,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     db.restoreSession(req.params.id, req.params.thread); res.sendStatus(204);
   });
   router.post('/servers/:id/sessions', async (req, res) => {
-    const cwd = text(req.body.cwd, 'working directory', 4096);
+    const cwd = filePath(req.body.cwd);
     if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
     const prompt = text(req.body.prompt, 'first message');
     const session = await agents.create(req.params.id, cwd);

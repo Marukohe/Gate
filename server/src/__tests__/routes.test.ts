@@ -12,7 +12,7 @@ let origin: string;
 const codex = { defaultToolId: 'codex', tools: () => [
   { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
   { id: 'agy', name: 'Antigravity', executable: 'agy', description: '' },
-], sync: vi.fn(), monitor: vi.fn(), create: vi.fn(), input: vi.fn(), rename: vi.fn(), models: vi.fn(), file: vi.fn(), directory: vi.fn(), shell: vi.fn() };
+], sync: vi.fn(), monitor: vi.fn(), create: vi.fn(), input: vi.fn(), rename: vi.fn(), models: vi.fn(), file: vi.fn(), directory: vi.fn(), folders: vi.fn(), shell: vi.fn() };
 const hosts = { list: vi.fn(), resolve: vi.fn() };
 const discover = vi.fn();
 beforeEach(async () => {
@@ -140,6 +140,22 @@ it('preserves a saved password on edit without exposing it in any settings respo
   expect(db.getServer(created.id)?.password).toBe('private-test-value');
   expect(await (await fetch(origin + '/servers')).text()).not.toContain('private-test-value');
   expect((await send('/servers', { ...fields, port: 0 })).status).toBe(400);
+});
+
+it('lists folders on the selected connection before any native session is created', async () => {
+  const endpoint = origin + '/servers/connection/folders';
+  codex.folders.mockResolvedValueOnce({ path: '/home/test', folders: ['project '], truncated: false });
+  const home = await fetch(endpoint);
+  expect(home.headers.get('cache-control')).toBe('no-store');
+  expect(await home.json()).toEqual({ path: '/home/test', folders: ['project '], truncated: false });
+  expect(codex.folders).toHaveBeenCalledWith('connection', '.');
+  codex.folders.mockResolvedValueOnce({ path: '/home/test/project ', folders: [], truncated: false });
+  expect((await fetch(endpoint + '?path=%2Fhome%2Ftest%2Fproject%20')).status).toBe(200);
+  expect(codex.folders).toHaveBeenLastCalledWith('connection', '/home/test/project ');
+  expect((await fetch(endpoint + '?path=../other')).status).toBe(400);
+  expect(codex.folders).toHaveBeenCalledTimes(2);
+  expect(codex.create).not.toHaveBeenCalled();
+  expect(codex.input).not.toHaveBeenCalled();
 });
 
 it('validates before creation and returns the created native thread when its first input fails', async () => {

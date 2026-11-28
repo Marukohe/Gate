@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import type { Client } from 'ssh2';
-import { listRemoteDirectory, previewSessionFile, readRemoteFile, sessionFilePath } from '../session-files.js';
+import { listRemoteDirectory, listRemoteFolders, previewSessionFile, readRemoteFile, sessionFilePath } from '../session-files.js';
 import { messageUrl } from '../../../client/src/lib/message-url.js';
 
 it('routes local markdown URLs to the session while preserving web links and rejecting unsafe schemes', () => {
@@ -58,6 +58,7 @@ function directorySftp(batches: ReturnType<typeof entry>[][]) {
   const handle = Buffer.from('directory');
   const sftp = Object.assign(new EventEmitter(), {
     end: vi.fn(), close: vi.fn((_handle, callback) => callback()),
+    realpath: vi.fn((_path, callback) => callback(undefined, '/remote/account')),
     opendir: vi.fn((_path, callback) => callback(undefined, handle)),
     readdir: vi.fn((_handle, callback) => batches.length ? callback(undefined, batches.shift()) : callback(Object.assign(new Error('EOF'), { code: 1 }))),
     stat: vi.fn((path, callback) => path.endsWith('broken') ? callback(new Error('Missing target')) : callback(undefined, attrs('directory'))),
@@ -65,6 +66,13 @@ function directorySftp(batches: ReturnType<typeof entry>[][]) {
   const ssh = Object.assign(new EventEmitter(), { end: vi.fn(), sftp: (callback: Function) => callback(undefined, sftp) });
   return { sftp, ssh, handle, client: ssh as unknown as Client };
 }
+
+it('resolves the SSH home and lists only selectable folders without a session', async () => {
+  const { sftp, client } = directorySftp([[entry('folder ', 'directory'), entry('a.txt', 'file'), entry('linked', 'link')]]);
+  expect(await listRemoteFolders(client, '.')).toEqual({ path: '/remote/account', folders: ['folder ', 'linked'], truncated: false });
+  expect(sftp.realpath).toHaveBeenCalledExactlyOnceWith('.', expect.any(Function));
+  expect(sftp.end).toHaveBeenCalledOnce();
+});
 
 it('lists only one remote directory, resolves link types, and preserves special filenames', async () => {
   const { sftp, ssh, handle, client } = directorySftp([

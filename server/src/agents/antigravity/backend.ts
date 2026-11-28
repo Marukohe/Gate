@@ -287,6 +287,9 @@ export class AgyService extends EventEmitter implements AgentBackend {
     const path = sessionFilePath(cwd, directory);
     return { cwd, path, ...await rpc.listDirectory(path) };
   }
+  async folders(serverId: string, path: string) {
+    return (await this.connection(this.entry(serverId))).listFolders(path);
+  }
   async file(serverId: string, id: string, filePath: string) {
     const entry = this.entry(serverId); const rpc = await this.connection(entry);
     if (!entry.sessions.some((session) => session.id === id)) await this.refresh(serverId);

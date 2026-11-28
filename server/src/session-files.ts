@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import type { Response } from 'express';
 import type { Client, FileEntryWithStats, SFTPWrapper } from 'ssh2';
-import type { DirectoryListing, FilePreview } from './types.js';
+import type { DirectoryListing, FilePreview, FolderListing } from './types.js';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -51,39 +51,50 @@ export function readRemoteFile(ssh: Client, path: string): Promise<Buffer> {
 
 const MAX_DIRECTORY_ENTRIES = 1000;
 export function listRemoteDirectory(ssh: Client, path: string): Promise<Pick<DirectoryListing, 'entries' | 'truncated'>> {
+  return withSftp(ssh, (sftp) => readDirectory(sftp, path));
+}
+
+export function listRemoteFolders(ssh: Client, directory: string): Promise<FolderListing> {
   return withSftp(ssh, async (sftp) => {
-    const handle = await new Promise<Buffer>((resolve, reject) => sftp.opendir(path, (error, handle) => error ? reject(error) : resolve(handle)));
-    const files: FileEntryWithStats[] = [];
-    try {
-      // Read bounded batches through a handle; readdir(path) would collect an unbounded directory in memory.
-      while (files.length <= MAX_DIRECTORY_ENTRIES) {
-        const batch = await new Promise<FileEntryWithStats[] | null>((resolve, reject) => sftp.readdir(handle, (error, files) => {
-          if (error && (error as Error & { code?: number }).code === 1) resolve(null); // SFTP EOF
-          else if (error) reject(error); else resolve(files);
-        }));
-        if (!batch) break;
-        for (const file of batch) {
-          if (!file.filename || file.filename === '.' || file.filename === '..' || /[\/\0\r\n]/.test(file.filename)) continue;
-          files.push(file);
-          if (files.length > MAX_DIRECTORY_ENTRIES) break;
-        }
-      }
-    } finally {
-      await new Promise<void>((resolve) => sftp.close(handle, () => resolve()));
-    }
-    const entries: DirectoryListing['entries'] = [];
-    for (let i = 0; i < Math.min(files.length, MAX_DIRECTORY_ENTRIES); i += 8) {
-      entries.push(...await Promise.all(files.slice(i, Math.min(i + 8, MAX_DIRECTORY_ENTRIES)).map(async ({ filename, attrs }) => {
-        const symlink = attrs.isSymbolicLink();
-        const stat = symlink ? await new Promise<typeof attrs | undefined>((resolve) =>
-          sftp.stat(posix.join(path, filename), (error, stat) => resolve(error ? undefined : stat))) : attrs;
-        return { name: filename, kind: stat?.isDirectory() ? 'directory' as const : stat?.isFile() ? 'file' as const : 'other' as const,
-          symlink, size: stat?.size ?? 0 };
-      })));
-    }
-    entries.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }));
-    return { entries, truncated: files.length > MAX_DIRECTORY_ENTRIES };
+    const path = await new Promise<string>((resolve, reject) =>
+      sftp.realpath(directory, (error, path) => error ? reject(error) : resolve(path)));
+    const { entries, truncated } = await readDirectory(sftp, path);
+    return { path, folders: entries.filter((entry) => entry.kind === 'directory').map((entry) => entry.name), truncated };
   });
+}
+
+async function readDirectory(sftp: SFTPWrapper, path: string): Promise<Pick<DirectoryListing, 'entries' | 'truncated'>> {
+  const handle = await new Promise<Buffer>((resolve, reject) => sftp.opendir(path, (error, handle) => error ? reject(error) : resolve(handle)));
+  const files: FileEntryWithStats[] = [];
+  try {
+    // Read bounded batches through a handle; readdir(path) would collect an unbounded directory in memory.
+    while (files.length <= MAX_DIRECTORY_ENTRIES) {
+      const batch = await new Promise<FileEntryWithStats[] | null>((resolve, reject) => sftp.readdir(handle, (error, files) => {
+        if (error && (error as Error & { code?: number }).code === 1) resolve(null); // SFTP EOF
+        else if (error) reject(error); else resolve(files);
+      }));
+      if (!batch) break;
+      for (const file of batch) {
+        if (!file.filename || file.filename === '.' || file.filename === '..' || /[\/\0\r\n]/.test(file.filename)) continue;
+        files.push(file);
+        if (files.length > MAX_DIRECTORY_ENTRIES) break;
+      }
+    }
+  } finally {
+    await new Promise<void>((resolve) => sftp.close(handle, () => resolve()));
+  }
+  const entries: DirectoryListing['entries'] = [];
+  for (let i = 0; i < Math.min(files.length, MAX_DIRECTORY_ENTRIES); i += 8) {
+    entries.push(...await Promise.all(files.slice(i, Math.min(i + 8, MAX_DIRECTORY_ENTRIES)).map(async ({ filename, attrs }) => {
+      const symlink = attrs.isSymbolicLink();
+      const stat = symlink ? await new Promise<typeof attrs | undefined>((resolve) =>
+        sftp.stat(posix.join(path, filename), (error, stat) => resolve(error ? undefined : stat))) : attrs;
+      return { name: filename, kind: stat?.isDirectory() ? 'directory' as const : stat?.isFile() ? 'file' as const : 'other' as const,
+        symlink, size: stat?.size ?? 0 };
+    })));
+  }
+  entries.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  return { entries, truncated: files.length > MAX_DIRECTORY_ENTRIES };
 }
 
 export function sessionFilePath(cwd: string, path: string) {

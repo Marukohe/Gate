@@ -41,6 +41,7 @@ export interface DirectoryListing {
   cwd: string; path: string; truncated: boolean;
   entries: { name: string; kind: 'directory' | 'file' | 'other'; symlink: boolean; size: number }[];
 }
+export interface FolderListing { path: string; folders: string[]; truncated: boolean }
 export type FilePreview = { path: string; size: number } &
   ({ kind: 'text'; text: string } | { kind: 'image' | 'download' });
 export interface Question { id: string; text: string; options: string[]; secret: boolean }
