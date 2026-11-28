@@ -4,18 +4,19 @@ import { SessionAttention } from './SessionAttention';
 import { SessionTools, type SessionToolActions } from './SessionTools';
 import type { SessionTarget } from '@/lib/attention';
 
-export function AppHeader({ current, onOpen, onShowSidebar, sidebarOpen, tools, sessionTitleRef, back, next }: {
+export function AppHeader({ current, onOpen, onShowSidebar, sidebarOpen, tools, sessionTitleRef, draftServer, back, next }: {
   current: SessionTarget | null; onOpen: (serverId: string, threadId: string) => void;
   onShowSidebar: () => void; sidebarOpen: boolean;
   tools: SessionToolActions;
   sessionTitleRef: (node: HTMLDivElement | null) => void;
+  draftServer?: string;
   back?: { label: string; run: () => void }; next?: { count: number; run: () => void };
 }) {
   return <header className="gate-header">
     {!sidebarOpen && <Button size="icon-sm" variant="ghost" aria-label="Open sidebar" title="Open sidebar"
       aria-controls="session-sidebar" aria-expanded={false} onClick={onShowSidebar}><PanelLeft /></Button>}
     {back && <Button size="icon-sm" variant="ghost" aria-label={back.label} title={back.label} onClick={back.run}><ArrowLeft /></Button>}
-    <div ref={sessionTitleRef} className="min-w-0 flex-1">{!current && <span className="px-2 text-sm font-medium text-muted-foreground">Gate</span>}</div>
+    <div ref={sessionTitleRef} className="min-w-0 flex-1">{!current && <span className="block truncate px-2 text-sm font-medium text-muted-foreground">{draftServer ?? 'Gate'}</span>}</div>
     {next && <Button size="icon-sm" variant="ghost" aria-label={`Next needs you · ${next.count}`} title={`Next needs you · ${next.count}`} onClick={next.run}><ArrowRight /></Button>}
     <SessionAttention current={current} onOpen={onOpen} />
     {current && <SessionTools {...tools} />}

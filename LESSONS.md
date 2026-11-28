@@ -17,6 +17,8 @@
   Header Running includes the current session; Needs you and notices concern other sessions.
 - Preserve drafts and reading positions by server plus thread ID. Carry in-flight action state across navigation,
   never replay a send, and refresh native state before acting on cached history. Do not restore cached approval IDs.
+  Before a native thread exists, browse folders through the owning SSH connection and keep the draft per server group.
+  If creation succeeds but first input fails, open the created thread with the draft for manual recovery.
   A refresh response may predate live events received during the request. Preserve those updated items instead of
   overwriting them with the snapshot; test a delayed response after streamed output, including conversation height.
   Merge live status after asynchronous metadata lookup. A tool's own saved timestamp must not discard completed output

@@ -19,8 +19,9 @@ Do not add task/project workflows, a Gate remote runtime, transcript scanners, h
 - The sidebar groups tool connections by SSH host and port into one server entry, using the oldest connection's name.
   Merge repository groups across tools, label session rows and attention lists with tool tags, and count server groups.
   Keep connection ID plus native session ID on every action, draft, cache and row key; native IDs can collide across tools.
-  New-session chooses among connected tools and asks for the working directory. Visibility settings remain scoped
-  to their original connections; regrouping must not migrate or combine saved exclusions/archives.
+  The server plus button opens a conversation draft in the main pane. Choose a connected tool and browse its working
+  directory over the owning SSH connection. Keep one draft per server group in browser memory and create the native
+  session on the first send. Visibility settings remain scoped to their original connections.
 - New connections offer local `~/.ssh/config` hosts first, then manual entry. Discover concrete aliases through Includes;
   use local `ssh -G` to resolve fields. Import an editable snapshot without modifying SSH config or exposing key contents.
   Do not silently import proxy/certificate configurations as direct connections. Config import is independent of the tool.

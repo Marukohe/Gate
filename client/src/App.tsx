@@ -9,15 +9,17 @@ import { SessionTools } from '@/components/layout/SessionTools';
 import { SessionMonitor, type MonitorFilter } from '@/components/monitor/SessionMonitor';
 import { FileBrowser } from '@/components/files/FileBrowser';
 import { SessionView } from '@/components/chat/SessionView';
+import { NewConversation } from '@/components/chat/NewConversation';
 import { useUIStore } from '@/stores/ui-store';
 import { useServerStore, type Server } from '@/stores/server-store';
-import { api } from '@/lib/api';
+import { api, post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { needsAttention, otherSessions, type SessionTarget } from '@/lib/attention';
 import { groupServers, serverLabel } from '@/lib/server-groups';
 import { fitSidebarWidths, sidebarLimits, type SidebarWidths } from '@/lib/sidebar-widths';
-import { sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { emptyDraft, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import type { TerminalTarget } from '@/components/terminal/TerminalPane';
+import type { Session } from '../../server/src/types';
 
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 
@@ -28,12 +30,19 @@ const subscribeViewport = (callback: () => void) => {
 };
 const viewportSnapshot = () => window.innerWidth;
 
-function route() {
+function route(): SessionTarget | { draft: string } | null {
   const parts = location.hash.slice(1).split('/');
-  return parts[0] === 'session' && parts.length === 3 ? { serverId: decodeURIComponent(parts[1]), threadId: decodeURIComponent(parts[2]) } : null;
+  try {
+    if (parts[0] === 'new' && parts.length === 2) return { draft: decodeURIComponent(parts[1]) };
+    if (parts[0] === 'session' && parts.length === 3) return { serverId: decodeURIComponent(parts[1]), threadId: decodeURIComponent(parts[2]) };
+  } catch { /* Ignore malformed routes. */ }
+  return null;
 }
 export default function App({ onSignOut }: { onSignOut: () => void }) {
-  const [selected, setSelected] = useState(route);
+  const [view, setView] = useState(route);
+  const selected = view && 'threadId' in view ? view : null;
+  const draftKey = view && 'draft' in view ? view.draft : null;
+  const draft = useSessionViewStore((state) => (draftKey ? state.drafts[draftKey] : undefined) ?? emptyDraft);
   const viewport = useSyncExternalStore(subscribeViewport, viewportSnapshot);
   const mobile = viewport < 768;
   const compact = viewport < 1200;
@@ -79,6 +88,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const gateways = useMonitorStore((state) => state.gateways);
   const monitorError = useMonitorStore((state) => state.error);
   const groups = groupServers(snapshot ?? []);
+  const draftGroup = groups.find((group) => group.key === draftKey);
   const selectedGroup = groups.find((group) => group.connections.some((connection) => connection.id === selected?.serverId));
   const editingGroup = groups.find((group) => [...group.accounts, ...group.connections].some((connection) => connection.id === editing?.id));
   const pending = monitorError ? [] : otherSessions(snapshot, selected).filter(({ session }) => needsAttention(session));
@@ -93,8 +103,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   useEffect(() => {
     const change = () => {
       const next = route();
-      setSelected(next); setMobileOpen(!next); setTerminalKey(null); setError('');
-      if (mobileQuery.matches || !next) setFilesOpen(false);
+      setView(next); setMobileOpen(!next); setTerminalKey(null); setError('');
+      if (mobileQuery.matches || !next || 'draft' in next) setFilesOpen(false);
       if (!next) setReturnTo(null);
     };
     window.addEventListener('hashchange', change);
@@ -104,12 +114,42 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     document.documentElement.classList.toggle('dark', dark);
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#171717' : '#ffffff');
   }, [dark]);
-  const open = (serverId: string, threadId: string, message = '') => {
-    history.pushState(null, '', `#session/${encodeURIComponent(serverId)}/${encodeURIComponent(threadId)}`);
+  const open = (serverId: string, threadId: string, message = '', replace = false) => {
+    const hash = `#session/${encodeURIComponent(serverId)}/${encodeURIComponent(threadId)}`;
+    if (replace) history.replaceState(null, '', hash); else history.pushState(null, '', hash);
     if (mobileQuery.matches) setFilesOpen(false);
     if (selected?.serverId !== serverId || selected.threadId !== threadId) setTerminalKey(null);
-    setSelected({ serverId, threadId }); setMobileOpen(false); setError(message);
+    setView({ serverId, threadId }); setMobileOpen(false); setError(message);
     if (mobileQuery.matches) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('button[aria-label="Open sidebar"]')?.focus());
+  };
+  const startConversation = (key: string) => {
+    const group = groups.find((group) => group.key === key);
+    const connected = group?.connections.filter((tool) => tool.state === 'connected') ?? [];
+    const tool = connected.find((tool) => tool.id === selected?.serverId) ?? connected[0];
+    if (!tool) return;
+    const store = useSessionViewStore.getState();
+    if (!store.drafts[key]) store.updateDraft(key, {
+      serverId: tool.id,
+      previousFolder: selected?.serverId === tool.id && cwd ? { serverId: tool.id, path: cwd } : undefined,
+    });
+    if (draftKey !== key) history.pushState(null, '', `#new/${encodeURIComponent(key)}`);
+    setView({ draft: key }); setMobileOpen(false); setFilesOpen(false); setTerminalKey(null); setReturnTo(null);
+  };
+  const sendFirstMessage = async (key: string, serverId: string, directory: string, prompt: string) => {
+    const store = useSessionViewStore.getState();
+    if (store.drafts[key]?.busy) return;
+    store.updateDraft(key, { busy: true, error: undefined });
+    try {
+      const { session, error } = await post<{ session: Session; error?: string }>(
+        `/servers/${encodeURIComponent(serverId)}/sessions`, { cwd: directory, prompt });
+      if (error) store.update(sessionKey(serverId, session.id), { text: prompt });
+      store.clearDraft(key);
+      const current = route();
+      if (current && 'draft' in current && current.draft === key) open(serverId, session.id, error, true);
+      void useMonitorStore.getState().refresh();
+    } catch (error) {
+      store.updateDraft(key, { busy: false, error: (error as Error).message });
+    }
   };
   const add = () => { setEditing(null); setDialog(true); };
   const editServer = async (id: string) => {
@@ -121,9 +161,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   };
   const gatewaysChanged = (removed?: string) => {
     if (removed) setTerminals((items) => items.filter((terminal) => !terminal.serverId.startsWith(`${removed}~`)));
-    if (removed && selected?.serverId.startsWith(`${removed}~`)) {
+    if (removed && (selected?.serverId.startsWith(`${removed}~`) ||
+      draftGroup?.connections.some((connection) => connection.id.startsWith(`${removed}~`)))) {
       history.replaceState(null, '', location.pathname + location.search);
-      setSelected(null); setMobileOpen(true); setFilesOpen(false); setTerminalKey(null); setReturnTo(null);
+      setView(null); setMobileOpen(true); setFilesOpen(false); setTerminalKey(null); setReturnTo(null);
     }
     void refresh(); void useMonitorStore.getState().refresh();
   };
@@ -177,6 +218,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
       </div>
       <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={(...args) => { setReturnTo(null); open(...args); }}
+        onNew={startConversation}
         onEditServer={(id) => void editServer(id)} />
       <div className="sidebar-footer">
         <Button size="sm" variant="ghost" className="flex-1 justify-start" onClick={add}><Plus />Add server</Button>
@@ -188,13 +230,17 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     {!mobile && sidebarOpen && resizeHandle('sessions')}
     <div className="gate-workspace">
       <AppHeader current={selected} onOpen={attentionOpen} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
-        tools={tools}
+        tools={tools} draftServer={draftGroup && serverLabel(draftGroup)}
         sessionTitleRef={setSessionTitleTarget}
         back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
         next={canReturn && pending[0] ? { count: pending.length, run: () => open(pending[0].serverId, pending[0].threadId) } : undefined} />
       <div className="min-h-0 flex-1">
         {selected ? <SessionView key={`${selected.serverId}:${selected.threadId}`} {...selected} initialError={error} visible={!mobile || (!sidebarOpen && !rightSidebarOpen)}
           serverName={selectedGroup ? serverLabel(selectedGroup) : servers.find((s) => s.id === selected.serverId)?.name ?? 'Server'} headerTarget={sessionTitleTarget} onHome={showSidebar} />
+          : draftKey ? draftGroup ? <NewConversation key={draftKey} group={draftGroup} draft={draft}
+            onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
+            onSend={(...args) => void sendFirstMessage(draftKey, ...args)} />
+            : <p role="status" className="p-6 text-sm text-muted-foreground">{snapshot ? 'Server unavailable.' : 'Connecting to your server…'}</p>
           : <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <MessageSquare className="mb-1 size-7 text-muted-foreground/50" />
             <h1 className="text-lg font-medium tracking-tight">Choose a session</h1>

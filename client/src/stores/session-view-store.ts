@@ -3,6 +3,11 @@ import type { SessionDetail, ShellResult } from '../../../server/src/types';
 import type { ImageAttachment } from '@/lib/image-attachments';
 
 export const sessionKey = (serverId: string, threadId: string) => JSON.stringify([serverId, threadId]);
+export interface ConversationDraft {
+  serverId?: string; directory?: string; text: string; error?: string; busy?: boolean;
+  previousFolder?: { serverId: string; path: string };
+}
+export const emptyDraft: ConversationDraft = { text: '' };
 export interface ShellRun {
   id: string; command: string; afterItemId?: string; result?: ShellResult; error?: string;
 }
@@ -17,8 +22,19 @@ export const emptyView: ViewState = { text: '', model: '', effort: '', busy: fal
 // In-memory only: preserve a visit without writing conversations or drafts into browser storage.
 export const useSessionViewStore = create<{
   views: Record<string, ViewState>; update: (key: string, patch: Partial<ViewState>) => void;
+  drafts: Record<string, ConversationDraft>; updateDraft: (key: string, patch: Partial<ConversationDraft>) => void;
+  clearDraft: (key: string) => void;
   shellRun: (key: string, run: ShellRun) => void;
-}>((set) => ({ views: {}, update: (key, patch) => set((state) => ({
+}>((set) => ({ views: {}, drafts: {},
+  updateDraft: (key, patch) => set((state) => ({
+    drafts: { ...state.drafts, [key]: { ...emptyDraft, ...state.drafts[key], ...patch } },
+  })),
+  clearDraft: (key) => set((state) => {
+    const drafts = { ...state.drafts };
+    delete drafts[key];
+    return { drafts };
+  }),
+  update: (key, patch) => set((state) => ({
   views: { ...state.views, [key]: { ...emptyView, ...state.views[key], ...patch } },
 })), shellRun: (key, run) => set((state) => {
   const view = state.views[key] ?? emptyView;

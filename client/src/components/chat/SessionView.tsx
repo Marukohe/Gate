@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { Popover } from 'radix-ui';
 import { ArrowUp, ChevronDown, Image as ImageIcon, LoaderCircle, Moon, Pencil, Square, Sun, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
@@ -11,6 +10,7 @@ import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '../../../../server/src/images';
 import { useEvents } from '@/hooks/use-events';
 import { MessageBubble } from './MessageBubble';
+import { MessageInput } from './MessageInput';
 import { ShellOutput } from './ShellOutput';
 import { UsagePopover } from './UsagePopover';
 import { SessionFileContext } from '@/lib/message-url';
@@ -65,7 +65,6 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const lastScrollTop = useRef(0);
   const olderPending = useRef(false);
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
-  const composing = useRef(false);
   const follow = useRef(saved.follow);
   const latestDetail = useRef(detail);
   useEffect(() => { latestDetail.current = detail; }, [detail]);
@@ -350,15 +349,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         {capabilities?.images !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><ImageIcon className="size-4" /></Button>}
-        <Textarea ref={messageInput} aria-label="Message" placeholder={capabilities?.images === false ? 'Send a message…' : 'Message or paste an image…'} value={text}
-          onChange={(e) => setText(e.target.value)} rows={1} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none py-[9px] leading-5"
-          onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-          onBlur={() => { composing.current = false; }}
-          disabled={busy || !detail?.session.canInput || offline} onKeyDown={(e) => {
-            // IME confirmation can arrive after compositionend with isComposing already false.
-            if (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); }
-          }} />
+        <MessageInput ref={messageInput} placeholder={capabilities?.images === false ? 'Send a message…' : 'Message or paste an image…'} value={text}
+          onChange={(e) => setText(e.target.value)} disabled={busy || !detail?.session.canInput || offline} />
         {!isShell && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
         <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : detail?.turnId ? 'Send update' : 'Send message'}
           disabled={busy || offline || !detail?.session.canInput || (isShell ? !command || !!images.length : runningInputBlocked || !text.trim() && !images.length)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>

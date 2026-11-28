@@ -108,6 +108,10 @@ Draft text, model/effort selections, loaded history and reading positions are pr
 In-flight actions are not replayed; cached approval IDs are dropped and the thread is refreshed before further input.
 These view preferences last until page reload; they are not written to the Gate database or browser storage.
 
+Click **+** beside a server to open a conversation draft. The composer selects a connected tool and starts from the
+current conversation's folder when available. Use the folder picker to browse that SSH account, select a recent
+directory, or enter an absolute path. Gate creates the native session when you send the first message.
+
 For Codex, the panel reads native threads without starting turns. Opening a conversation subscribes through `thread/resume`
 and reads paginated history. New sessions use `thread/start`; messages use `turn/start`, or `turn/steer` while a turn
 is active. Stop interrupts the current turn. Closing Gate only disconnects its client; Codex continues running.

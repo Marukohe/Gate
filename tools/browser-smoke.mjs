@@ -95,6 +95,10 @@ const gateways = new Gateways(db, (event) => {
 });
 app.use('/api', gateways.router());
 app.get('/api/servers', async (_req, res) => res.json([...db.listServers().map(publicServer), ...await gateways.servers()]));
+app.get('/api/servers/:id/folders', (req, res) => {
+  const path = req.query.path === '.' ? '/home/alex' : req.query.path;
+  res.json({ path, folders: path === server.defaultWorkingDir ? ['src'] : [], truncated: false });
+});
 const usageReads = [];
 app.get('/api/servers/:id/usage', (req, res) => {
   usageReads.push(req.params.id);
@@ -1371,13 +1375,28 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(writes.length, beforeReconnect, 'Reconnect must never replay writes');
   await showSidebar();
+  const beforeNew = writes.length;
   await page.getByRole('button', { name: 'New session on Development' }).click();
-  assert.equal(await page.getByRole('textbox', { name: 'Working directory', exact: true }).inputValue(), server.defaultWorkingDir);
-  await page.getByLabel('First message').fill('Add a focused regression test.');
-  await page.getByRole('button', { name: 'Start session', exact: true }).click();
+  await page.getByRole('heading', { name: 'New conversation', exact: true }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  const workingFolder = page.getByRole('button', { name: 'Working directory', exact: true });
+  assert.equal(await workingFolder.getAttribute('title'), server.defaultWorkingDir);
+  await page.getByLabel('Message', { exact: true }).fill('Add a focused regression test.');
+  await workingFolder.click();
+  const folderPicker = page.getByRole('dialog', { name: 'Choose folder', exact: true });
+  await folderPicker.getByRole('button', { name: 'Open folder src', exact: true }).click();
+  await folderPicker.getByRole('button', { name: 'Use folder', exact: true }).click();
+  assert.equal(await workingFolder.getAttribute('title'), `${server.defaultWorkingDir}/src`);
+  await workingFolder.click();
+  await folderPicker.getByRole('button', { name: 'Parent folder', exact: true }).click();
+  await folderPicker.getByRole('button', { name: 'Open folder src', exact: true }).waitFor();
+  await folderPicker.getByRole('button', { name: 'Use folder', exact: true }).click();
+  assert.equal(writes.length, beforeNew, 'Opening a draft and browsing folders never creates a session');
+  assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Add a focused regression test.');
+  await page.getByLabel('Message', { exact: true }).press('Enter');
+  await page.waitForURL((url) => url.hash === `#session/${server.id}/created`);
   await page.getByText('Add a focused regression test.', { exact: true }).waitFor();
   assert.deepEqual(writes.at(-1), { type: 'create', cwd: server.defaultWorkingDir, prompt: 'Add a focused regression test.' });
-  assert.equal(new URL(page.url()).hash, `#session/${server.id}/created`);
   await bounded();
   detail = { ...detail, toolName: 'Antigravity', historyVersion: 'agy-first',
     capabilities: { rename: false, steer: false, images: true, models: true, effort: true, interrupt: true } };
@@ -1557,12 +1576,14 @@ try {
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.equal(db.getServer(agy.id).executablePath, '/tools/agy'); assert.deepEqual(db.getServer(server.id), codexSettings);
   await page.getByRole('button', { name: 'New session on Development', exact: true }).click();
+  await page.getByLabel('Message', { exact: true }).fill('Create with the selected agent');
   await page.getByLabel('Tool', { exact: true }).selectOption(agy.id);
-  assert.equal(await page.getByLabel('Working directory', { exact: true }).inputValue(), '/work/agy');
-  await page.getByLabel('First message', { exact: true }).fill('Create with the selected agent');
-  await page.getByRole('button', { name: 'Start session', exact: true }).click();
+  assert.equal(await workingFolder.getAttribute('title'), '/work/agy');
+  assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Create with the selected agent');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await page.waitForURL((url) => url.hash === `#session/${agy.id}/created`);
   await page.getByText('Create with the selected agent', { exact: true }).waitFor();
-  assert.equal(createdOn.at(-1), agy.id); assert.equal(new URL(page.url()).hash, `#session/${agy.id}/created`);
+  assert.equal(createdOn.at(-1), agy.id);
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), '');
   await showSidebar();
   agyMonitor.state = 'error'; agyMonitor.error = 'Fixture tool disconnected';

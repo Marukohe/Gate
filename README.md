@@ -155,9 +155,8 @@ Use the same remote OS user and Codex configuration as your terminal.
 - **Usage** beside the reasoning picker shows the Codex account’s remaining seven-day quota when reported. Open it
   to see all quota windows and reset times, plus the context and cumulative session token counts.
 - **Rename (Codex):** click the conversation title, then **Rename**. Names are saved in Codex and shared with the terminal.
-- **Start:** click **+** beside a server, choose a tool when more than one is connected, then enter
-  a working directory and first instruction.
-  This creates a native session in the chosen tool.
+- **Start:** click **+** beside a server to open a conversation draft. Type your first message, or use the controls
+  above the input to switch tools and browse folders on that server. Sending creates a native session in the chosen folder.
 - **Respond:** allow/decline the tool's requested operations in the conversation. Codex also supports structured questions;
   unsupported Codex requests remain visible for handling in its terminal.
 - **Interrupt:** stop the current turn without closing the tool connection.

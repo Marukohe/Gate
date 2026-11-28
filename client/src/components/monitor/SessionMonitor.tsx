@@ -1,16 +1,11 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState } from 'react';
 import { Archive, Filter, ChevronRight, Plus, Search, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { useServerStore } from '@/stores/server-store';
 import { post } from '@/lib/api';
-import type { MonitorServer, Session } from '../../../../server/src/types';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { groupServers, serverLabel, toolName, type ServerSession } from '@/lib/server-groups';
-import { ToolConnectionSelect } from '@/components/server/ToolConnectionSelect';
 import { ToolTag } from './ToolTag';
 
 import { SessionFilters } from './SessionFilters';
@@ -18,18 +13,15 @@ import { labels } from '@/lib/session';
 import type { SessionTarget } from '@/lib/attention';
 import { groupProjects, isPastSession, type ProjectGroup } from '@/lib/project-groups';
 export type MonitorFilter = 'running' | 'waiting' | null;
-export function SessionMonitor({ current, onOpen, onEditServer, statusFilter, onStatusFilter }: {
-  onOpen: (serverId: string, sessionId: string, error?: string) => void; onEditServer: (id: string) => void;
+export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFilter, onStatusFilter }: {
+  onOpen: (serverId: string, sessionId: string) => void; onNew: (serverKey: string) => void; onEditServer: (id: string) => void;
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
 }) {
   const { servers, gateways, error, refresh } = useMonitorStore();
   const [query, setQuery] = useState('');
-  const [creating, setCreating] = useState<string | null>(null);
   const [filterServer, setFilterServer] = useState<string | null>(null);
   const groups = groupServers(servers ?? []);
   const sessions = groups.flatMap((s) => s.sessions);
-  const creatingServer = groups.find((s) => s.key === creating);
-  const availableTools = creatingServer?.connections.filter((connection) => connection.state === 'connected') ?? [];
   const filteringServer = groups.find((s) => s.key === filterServer);
   const search = query.trim().toLowerCase();
   const filtered = groups.map((server) => ({ ...server, sessions: server.sessions.filter((session) =>
@@ -69,7 +61,7 @@ export function SessionMonitor({ current, onOpen, onEditServer, statusFilter, on
         {server.connections.length > 0 && <Button variant="ghost" size="icon-sm" aria-label={`Filter sessions on ${serverLabel(server)}`} title="Session filters"
           className={server.connections.some((c) => c.hasFilters) ? 'text-primary bg-accent' : ''} onClick={() => setFilterServer(server.key)}><Filter /></Button>}
         <Button variant="ghost" size="icon-sm" aria-label={`Edit ${serverLabel(server)}`} onClick={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 /></Button>
-        {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New session" aria-label={`New session on ${serverLabel(server)}`} onClick={() => setCreating(server.key)}><Plus /></Button>}
+        {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New conversation" aria-label={`New session on ${serverLabel(server)}`} onClick={() => onNew(server.key)}><Plus /></Button>}
       </div>
       {server.connections.map((connection) => connection.error
         ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
@@ -87,11 +79,6 @@ export function SessionMonitor({ current, onOpen, onEditServer, statusFilter, on
       {search ? 'No matching sessions.' : statusFilter === 'running' ? 'No sessions are running.' : 'No sessions need your attention.'}
     </p>}
     </nav>
-  <Dialog open={creating !== null} onOpenChange={(open) => { if (!open) setCreating(null); }}><DialogContent className="rounded-2xl">
-    <DialogHeader><DialogTitle>New session</DialogTitle><DialogDescription>{creatingServer && serverLabel(creatingServer)}</DialogDescription></DialogHeader>
-    {!!availableTools.length && <NewSession key={creating} connections={availableTools} onCreated={(id, session, error) => { setCreating(null); onOpen(id, session.id, error); }} />}
-    {creatingServer && !availableTools.length && <p className="text-sm text-muted-foreground">No tools are connected.</p>}
-  </DialogContent></Dialog>
   {filteringServer && <SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
     onClose={() => setFilterServer(null)} onChanged={refresh} />}
   </div>;
@@ -153,25 +140,4 @@ function SessionRow({ session, selected, stale, onOpen, onArchive }: {
     </div>
     {error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{error}</p>}
   </div>;
-}
-
-function NewSession({ connections, onCreated }: { connections: MonitorServer[]; onCreated: (id: string, session: Session, error?: string) => void }) {
-  const [selectedId, setServerId] = useState(connections[0].id);
-  const serverId = connections.some((connection) => connection.id === selectedId) ? selectedId : connections[0].id;
-  const server = useServerStore((s) => s.servers.find((v) => v.id === serverId));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError('');
-    const body = Object.fromEntries(new FormData(event.currentTarget));
-    try { const result = await post<{ session: Session; error?: string }>(`/servers/${serverId}/sessions`, body); onCreated(serverId, result.session, result.error); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-  }
-  return <form onSubmit={submit} className="space-y-4">
-    {connections.length > 1 && <ToolConnectionSelect connections={connections} value={serverId} onChange={(id) => { setServerId(id); setError(''); }} disabled={busy} />}
-    <label className="form-field">Working directory<Input key={serverId} name="cwd" required defaultValue={server?.defaultWorkingDir} placeholder="/home/me/project" /></label>
-    <label className="form-field">First message<Textarea name="prompt" required autoFocus rows={4} placeholder="Describe the work…" /></label>
-    {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-    <Button disabled={busy} className="w-full">{busy ? 'Starting…' : 'Start session'}</Button>
-  </form>;
 }
