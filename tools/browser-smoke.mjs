@@ -1196,8 +1196,15 @@ try {
   await page.keyboard.press('Escape');
   await usagePanel.waitFor({ state: 'hidden' });
   await page.setViewportSize(previousSize);
+  await page.evaluate(() => document.fonts.ready);
+  const modelPicker = page.getByLabel('Model', { exact: true });
+  const controlWidth = (control) => control.evaluate((select) => select.offsetWidth);
+  const effortWidth = await controlWidth(reasoning);
+  const modelWidth = await controlWidth(modelPicker);
   await reasoning.selectOption('high');
-  await page.getByLabel('Model', { exact: true }).selectOption('fixture-other');
+  assert.ok(await controlWidth(reasoning) < effortWidth, 'A short selected effort shrinks its control');
+  await modelPicker.selectOption('fixture-other');
+  assert.ok(await controlWidth(modelPicker) < modelWidth, 'A short selected model shrinks its control');
   assert.equal(await reasoning.inputValue(), '', 'Changing models resets the effort draft');
   assert.equal(await reasoning.getByRole('option', { name: 'High', exact: true }).count(), 0, 'Only show efforts supported by the selected model');
   await reasoning.selectOption('medium');

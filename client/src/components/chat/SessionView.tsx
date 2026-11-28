@@ -9,6 +9,7 @@ import { api, post } from '@/lib/api';
 import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '../../../../server/src/images';
 import { useEvents } from '@/hooks/use-events';
+import { ComposerSelect } from './ComposerSelect';
 import { MessageBubble } from './MessageBubble';
 import { MessageInput } from './MessageInput';
 import { ShellOutput } from './ShellOutput';
@@ -305,27 +306,20 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <div className="flex min-w-0 max-w-full items-center gap-2">
-        {capabilities?.models !== false && <span className="relative inline-flex min-w-0 max-w-full">
-        <select aria-label="Model" value={detail?.turnId ? '' : model} onChange={(e) => { setModel(e.target.value); setEffort(''); }}
-          disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
-          title={detail?.turnId ? 'Change model after this turn finishes' : 'Model for your next message'}
-          className="peer h-7 max-w-full min-w-0 truncate appearance-none rounded-md border bg-background pl-2 pr-7 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
-          <option value="">{detail?.session.model || 'Current model'}</option>
-          {models.filter((option) => option.id !== detail?.session.model).map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
-        </select>
-        <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 peer-disabled:opacity-60" />
-        </span>}
-        {capabilities?.effort !== false && <span className="relative inline-flex min-w-0 max-w-full">
-        <select aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} onChange={(e) => setEffort(e.target.value)}
-          disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
-          title={detail?.turnId ? 'Change reasoning effort after this turn finishes' : 'Reasoning effort for your next message'}
-          className="peer h-7 max-w-full min-w-0 truncate appearance-none rounded-md border bg-background pl-2 pr-7 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
-          <option value="">{defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default'}</option>
-          {efforts.map((option) => <option key={option.id} value={option.id} title={option.description}>
-            {option.id === 'xhigh' ? 'Extra high' : option.id.charAt(0).toUpperCase() + option.id.slice(1)}</option>)}
-        </select>
-        <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 peer-disabled:opacity-60" />
-        </span>}
+          {capabilities?.models !== false && <ComposerSelect aria-label="Model" value={draftModel}
+            onChange={(e) => { setModel(e.target.value); setEffort(''); }}
+            disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
+            title={detail?.turnId ? 'Change model after this turn finishes' : 'Model for your next message'}
+            options={[{ value: '', label: detail?.session.model || 'Current model' }, ...models
+              .filter((option) => option.id !== detail?.session.model)
+              .map((option) => ({ value: option.id, label: option.name }))]} />}
+          {capabilities?.effort !== false && <ComposerSelect aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort}
+            onChange={(e) => setEffort(e.target.value)}
+            disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
+            title={detail?.turnId ? 'Change reasoning effort after this turn finishes' : 'Reasoning effort for your next message'}
+            options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },
+              ...efforts.map(({ id, description }) => ({ value: id, title: description,
+                label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />}
           {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
         </div>
         {modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
