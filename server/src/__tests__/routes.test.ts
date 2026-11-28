@@ -12,11 +12,13 @@ let origin: string;
 const codex = { defaultToolId: 'codex', tools: () => [
   { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
   { id: 'agy', name: 'Antigravity', executable: 'agy', description: '' },
-], sync: vi.fn(), monitor: vi.fn(), create: vi.fn(), input: vi.fn(), rename: vi.fn(), models: vi.fn(), file: vi.fn(), directory: vi.fn(), folders: vi.fn(), shell: vi.fn() };
+], sync: vi.fn(), monitor: vi.fn(), detail: vi.fn(), workingDirectory: vi.fn(), create: vi.fn(), input: vi.fn(),
+  supportsNativeRename: vi.fn(), rename: vi.fn(), emit: vi.fn(), models: vi.fn(), file: vi.fn(), directory: vi.fn(), folders: vi.fn(), shell: vi.fn() };
 const hosts = { list: vi.fn(), resolve: vi.fn() };
 const discover = vi.fn();
 beforeEach(async () => {
   vi.resetAllMocks(); db = createDb(':memory:');
+  codex.supportsNativeRename.mockReturnValue(true);
   const app = express(); app.use(express.json({ limit: INPUT_BODY_LIMIT })); app.use(routes(db, codex as unknown as AgentService, hosts, discover));
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(400).json({ error: error.message }));
   http = app.listen(0, '127.0.0.1'); await new Promise<void>((resolve) => http.once('listening', resolve));
@@ -91,7 +93,7 @@ it('saves a reachable account without tools and can add a custom executable late
 
 it('validates session names before sending a native rename and surfaces failures', async () => {
   const path = '/servers/server/sessions/native/rename';
-  for (const name of ['', '  ', 'x'.repeat(1001), 'bad\0name', 42]) {
+  for (const name of ['', '  ', 'x'.repeat(1001), 'bad\0name', 42, null]) {
     expect((await send(path, { name })).status).toBe(400);
   }
   expect(codex.rename).not.toHaveBeenCalled();
@@ -99,6 +101,33 @@ it('validates session names before sending a native rename and surfaces failures
   expect(codex.rename).toHaveBeenCalledWith('server', 'native', 'Fix login');
   codex.rename.mockRejectedValueOnce(new Error('Disconnected'));
   expect(await (await send(path, { name: 'Retry later' })).json()).toEqual({ error: 'Disconnected' });
+});
+
+it('saves and clears a Gate display name on the owning connection without changing native session identity', async () => {
+  const settings = { name: 'Dev', host: 'localhost', username: 'test', authType: 'password' as const, port: 22 };
+  const agy = db.createServer({ ...settings, tool: 'agy' });
+  const other = db.createServer(settings);
+  const session = { id: 'native', name: 'Original title', cwd: '/repo', state: 'saved' };
+  const detail = { session, items: [], requests: [], capabilities: { rename: false } };
+  codex.supportsNativeRename.mockImplementation((id: string) => id !== agy.id);
+  codex.monitor.mockReturnValue({ servers: [agy, other].map(({ id }) => ({ id, sessions: [session] })) });
+  codex.detail.mockResolvedValue(detail);
+  codex.workingDirectory.mockResolvedValue(session.cwd);
+  const path = `/servers/${agy.id}/sessions/${session.id}`;
+  expect(await (await fetch(origin + path)).json()).toMatchObject({ renameScope: 'display', session });
+  expect((await send(path + '/rename', { name: '' })).status).toBe(400);
+  expect((await send(path + '/rename', { name: ' Gate title ' })).status).toBe(200);
+  expect(codex.workingDirectory).toHaveBeenCalledWith(agy.id, session.id);
+  expect(codex.rename).not.toHaveBeenCalled();
+  expect(codex.emit).toHaveBeenCalledWith('event', { serverId: agy.id, threadId: session.id, type: 'changed' });
+  expect(await (await fetch(origin + path)).json()).toMatchObject({ nativeName: session.name, session: { ...session, name: 'Gate title' } });
+  expect((await (await fetch(origin + '/monitor')).json()).servers.map((s: any) => s.sessions[0].name)).toEqual(['Gate title', 'Original title']);
+  expect(session.name).toBe('Original title');
+  expect((await send(path + '/input', { text: 'Continue' })).status).toBe(200);
+  expect(codex.input).toHaveBeenCalledWith(agy.id, session.id, 'Continue', undefined, undefined, undefined, undefined);
+  expect((await send(path + '/rename', { name: null })).status).toBe(200);
+  expect(db.sessionDisplayName(agy.id, session.id)).toBeUndefined();
+  expect(await (await fetch(origin + path)).json()).toMatchObject({ renameScope: 'display', session });
 });
 
 it('lists server models and validates optional model overrides before input', async () => {

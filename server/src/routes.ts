@@ -3,7 +3,7 @@ import { availableDirectories, excludedDirectories, visibleSessions } from './vi
 import type { Database } from './db.js';
 import { publicServer } from './db.js';
 import type { AgentService } from './agents/service.js';
-import type { Server } from './types.js';
+import type { Server, ServerEvent } from './types.js';
 import { previewSessionFile, sendSessionFile } from './session-files.js';
 import { sshHosts } from './ssh-config.js';
 import { discoverTools } from './agents/discovery.js';
@@ -99,7 +99,12 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
       ({ id, name, host, port, username, createdAt, tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
     const local = [...accounts, ...snapshot.servers.map((server) => {
       const visibility = db.getVisibility(server.id);
-      return { ...server, sessions: visibleSessions(server.sessions, visibility),
+      const names = agents.supportsNativeRename(server.id) ? undefined : db.sessionDisplayNames(server.id);
+      const sessions = visibleSessions(server.sessions, visibility).map((session) => {
+        const name = names?.get(session.id);
+        return name === undefined ? session : { ...session, name };
+      });
+      return { ...server, sessions,
         hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0 };
     })];
     const remote = req.query.local === '1' ? undefined : await gateways?.monitor();
@@ -137,8 +142,13 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     catch (error) { res.status(201).json({ session, error: (error as Error).message }); }
   });
   router.get('/servers/:id/sessions/:thread', async (req, res) => {
+    const { id, thread } = req.params;
     const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
-    res.json(await agents.detail(req.params.id, req.params.thread, cursor));
+    const detail = await agents.detail(id, thread, cursor);
+    if (agents.supportsNativeRename(id)) return res.json(detail);
+    const name = db.sessionDisplayName(id, thread);
+    res.json({ ...detail, renameScope: 'display',
+      ...(name === undefined ? {} : { nativeName: detail.session.name, session: { ...detail.session, name } }) });
   });
   router.get('/servers/:id/sessions/:thread/files', async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -167,7 +177,15 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     res.json(await agents.shell(req.params.id, req.params.thread, command));
   });
   router.post('/servers/:id/sessions/:thread/rename', async (req, res) => {
-    await agents.rename(req.params.id, req.params.thread, text(req.body.name, 'session name', 1000));
+    const { id, thread } = req.params;
+    if (agents.supportsNativeRename(id)) await agents.rename(id, thread, text(req.body.name, 'session name', 1000));
+    else {
+      const name = req.body.name === null ? null : text(req.body.name, 'session name', 1000);
+      // Resolve the original session before writing a display preference.
+      await agents.workingDirectory(id, thread);
+      db.setSessionDisplayName(id, thread, name);
+      agents.emit('event', { serverId: id, threadId: thread, type: 'changed' } satisfies ServerEvent);
+    }
     res.json({ renamed: true });
   });
   router.post('/servers/:id/sessions/:thread/interrupt', async (req, res) => {

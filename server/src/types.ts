@@ -54,6 +54,8 @@ export interface SessionDetail {
   session: Session; items: Item[]; nextCursor: string | null; turnId: string | null; requests: Request[];
   capabilities?: SessionCapabilities; toolName?: string; statusNote?: string;
   usage?: SessionUsage;
+  renameScope?: 'display';
+  nativeName?: string;
   // Changes when a backend without stable message IDs replays authoritative history after reconnecting.
   historyVersion?: string;
 }

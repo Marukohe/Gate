@@ -300,7 +300,6 @@ export class AgyService extends EventEmitter implements AgentBackend {
     this.session(entry, id).state = [...entry.requests.values()].some((p) => p.request.threadId === id) ? 'waiting' : 'running';
     this.publish(entry, id);
   }
-  async rename(_serverId: string, _id: string, _name: string): Promise<void> { throw new Error('Antigravity ACP does not offer session renaming.'); }
   async directory(serverId: string, id: string, directory: string) {
     const entry = this.entry(serverId); const rpc = await this.connection(entry);
     if (!entry.sessions.some((session) => session.id === id)) await this.refresh(serverId);

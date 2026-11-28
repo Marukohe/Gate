@@ -123,25 +123,25 @@ app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
     { id: 'fixture-other', name: 'Other model', defaultEffort: 'low', efforts: [{ id: 'low', description: '' }, { id: 'medium', description: '' }] },
   ] }));
 
-app.get('/api/servers/:id/sessions/:thread', async (req, res) => {
-  const separate = separateDetails.get(`${req.params.id}/${req.params.thread}`); if (separate) return res.json(separate);
-  if (historyProbe && req.params.thread === 'gate') {
-    if (!req.query.cursor) return res.json({ ...detail, items: probeMessages('current', 40), nextCursor: 'probe-1' });
-    historyRequests.push(req.query.cursor);
-    if (req.query.cursor === 'probe-1') {
-      if (sparseHistory) return res.json({ ...detail, items: [], nextCursor: 'probe-2' });
+async function sessionDetail(serverId, threadId, cursor) {
+  const separate = separateDetails.get(`${serverId}/${threadId}`); if (separate) return separate;
+  if (historyProbe && threadId === 'gate') {
+    if (!cursor) return { ...detail, items: probeMessages('current', 40), nextCursor: 'probe-1' };
+    historyRequests.push(cursor);
+    if (cursor === 'probe-1') {
+      if (sparseHistory) return { ...detail, items: [], nextCursor: 'probe-2' };
       await new Promise(resolve => { releaseHistory = resolve; });
-      return res.json({ ...detail, items: probeMessages('older', 20), nextCursor: 'probe-2' });
+      return { ...detail, items: probeMessages('older', 20), nextCursor: 'probe-2' };
     }
-    if (failHistory) return res.status(503).json({ error: 'Could not load older messages. Please retry.' });
-    return res.json({ ...detail, items: [...probeMessages('ancient', 20), probeMessages('older', 1)[0]], nextCursor: null });
+    if (failHistory) throw new Error('Could not load older messages. Please retry.');
+    return { ...detail, items: [...probeMessages('ancient', 20), probeMessages('older', 1)[0]], nextCursor: null };
   }
-  const target = monitor.servers.find(s => s.id === req.params.id)?.sessions.find(s => s.id === req.params.thread);
-  const value = req.params.thread === detail.session.id || !target ? detail : { ...detail,
+  const target = monitor.servers.find(s => s.id === serverId)?.sessions.find(s => s.id === threadId);
+  const value = threadId === detail.session.id || !target ? detail : { ...detail,
     session: { ...target, model: 'fixture-current', effort: 'high' }, turnId: target.state === 'running' ? `turn-${target.id}` : null,
     items: [{ id: 'intro', kind: 'assistant', text: 'The panel now groups sessions by server.' }], nextCursor: null, requests: [] };
-  res.json(req.query.cursor ? { ...value, items: [{ id: 'old', kind: 'user', text: 'Earlier context.' }], nextCursor: null } : value);
-});
+  return cursor ? { ...value, items: [{ id: 'old', kind: 'user', text: 'Earlier context.' }], nextCursor: null } : value;
+}
 app.post('/api/servers/:id/sessions', (req, res) => {
   createdOn.push(req.params.id);
   writes.push({ type: 'create', ...req.body });
@@ -163,7 +163,10 @@ app.post('/api/servers/:id/sessions/:thread/interrupt', (req, res) => {
 app.post('/api/servers/:id/sessions/:thread/requests/:request', (req, res) => {
   writes.push({ type: 'answer', ...req.body }); detail.requests = []; res.json({}); emit();
 });
-app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }, { id: 'agy', name: 'Antigravity (agy)', executable: 'agy', description: '' }], sync() {}, monitor: () => structuredClone(monitor), async shell(serverId, threadId, command) {
+app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }, { id: 'agy', name: 'Antigravity (agy)', executable: 'agy', description: '' }], sync() {}, monitor: () => structuredClone(monitor),
+  detail: sessionDetail, supportsNativeRename: (id) => db.getServer(id)?.tool !== 'agy',
+  workingDirectory: async (id, thread) => (await sessionDetail(id, thread)).session.cwd,
+  emit: (_event, message) => emit(message), async shell(serverId, threadId, command) {
   writes.push({ type: 'shell', serverId, threadId, command });
   if (holdShell) await new Promise(resolve => { releaseShell = resolve; });
   return { stdout: command === 'pwd' ? '/home/alex/projects/gate\n' : 'shell-ok\n', stderr: command === 'pwd' ? '' : 'shell-error\n',
@@ -1569,6 +1572,29 @@ try {
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Antigravity-only draft');
   await page.getByRole('button', { name: 'Return to Shared conversation', exact: true }).click();
   await showSidebar();
+  const previousRenames = writes.filter(write => write.type === 'rename').length;
+  await agyRow.click();
+  await page.getByText('Antigravity native context', { exact: true }).waitFor();
+  const sessionDetails = page.getByRole('button', { name: 'Session details', exact: true });
+  const renameSession = page.getByRole('button', { name: 'Rename session', exact: true });
+  await sessionDetails.click(); await renameSession.click();
+  await page.getByText('Changes the name shown in Gate.', { exact: true }).waitFor();
+  await page.getByLabel('Session name', { exact: true }).fill('Gate 别名');
+  await page.getByRole('button', { name: 'Save name', exact: true }).click();
+  await page.getByRole('heading', { name: 'Gate 别名', exact: true }).waitFor();
+  assert.equal(db.sessionDisplayName(agy.id, shared.id), 'Gate 别名');
+  assert.equal(writes.filter(write => write.type === 'rename').length, previousRenames);
+  await page.reload();
+  await page.getByRole('heading', { name: 'Gate 别名', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, `#session/${agy.id}/${shared.id}`);
+  await showSidebar();
+  const aliasRow = page.getByRole('button', { name: 'Gate 别名 Running · Antigravity', exact: true });
+  await aliasRow.waitFor(); await codexRow.waitFor();
+  await aliasRow.click(); await sessionDetails.click(); await renameSession.click();
+  await page.getByRole('button', { name: 'Use original name', exact: true }).click();
+  await page.getByRole('heading', { name: 'Shared conversation', exact: true }).waitFor();
+  assert.equal(db.sessionDisplayName(agy.id, shared.id), undefined);
+  await showSidebar(); await codexRow.click(); await showSidebar();
   await agyRow.locator('..').getByRole('button', { name: 'Archive Shared conversation', exact: true }).click();
   await agyRow.waitFor({ state: 'hidden' }); await codexRow.waitFor();
   assert.ok(db.getVisibility(agy.id).archivedSessions.some(s => s.id === shared.id));

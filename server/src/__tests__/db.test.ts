@@ -39,7 +39,7 @@ it('migrates server settings once and preserves legacy history when a connection
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-it('persists independent directory rules and archives across restarts, scoped to each server', () => {
+it('persists independent session display preferences across restarts, scoped to each server', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-visibility-'));
   const file = join(dir, 'gate.db');
   let db = createDb(file);
@@ -49,10 +49,14 @@ it('persists independent directory rules and archives across restarts, scoped to
     db.setExcludedDirectories(a.id, ['/repo']);
     db.archiveSession(a.id, { id: 'native', name: 'Work', cwd: '/other' });
     db.archiveSession(a.id, { id: 'native', name: 'Work', cwd: '/other' });
+    db.setSessionDisplayName(a.id, 'native', 'Earlier name');
+    db.setSessionDisplayName(a.id, 'native', 'Display name');
     db.close(); db = createDb(file);
     expect(db.getVisibility(a.id)).toMatchObject({ excludedDirectories: ['/repo'], archivedSessions: [{ id: 'native', name: 'Work' }] });
     expect(db.getVisibility(a.id).archivedSessions).toHaveLength(1);
     expect(db.getVisibility(b.id)).toEqual({ excludedDirectories: [], archivedSessions: [] });
+    expect(db.sessionDisplayNames(a.id)).toEqual(new Map([['native', 'Display name']]));
+    expect(db.sessionDisplayName(b.id, 'native')).toBeUndefined();
     db.setExcludedDirectories(a.id, []);
     expect(db.getVisibility(a.id).archivedSessions).toHaveLength(1);
     db.restoreSession(a.id, 'native');
@@ -61,5 +65,6 @@ it('persists independent directory rules and archives across restarts, scoped to
     db.setExcludedDirectories(a.id, ['/repo']); db.archiveSession(a.id, { id: 'native', name: 'Work', cwd: '/other' });
     db.deleteServer(a.id);
     expect(db.getVisibility(a.id)).toEqual({ excludedDirectories: [], archivedSessions: [] });
+    expect(db.sessionDisplayNames(a.id).size).toBe(0);
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

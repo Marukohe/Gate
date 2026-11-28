@@ -91,6 +91,8 @@ Status changes update the results automatically. Switching conversations keeps t
 A conversation uses a single compact header: sidebar/attention navigation, session title/status dot, and session counts.
 Mobile counts use icons to keep the title visible.
 Click the title to see server, working directory, full status, rename, theme, and session list actions.
+Renaming Antigravity saves a Gate display name on the owning Gate while actions continue to use the original native
+session ID. Use **Use original name** to return to the title reported by the tool. Codex renames its native thread.
 After an attention jump the back arrow returns to the original conversation; the forward arrow opens the next pending one.
 Neither conversation details nor return navigation adds a second toolbar above the messages.
 

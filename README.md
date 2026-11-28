@@ -154,7 +154,8 @@ Use the same remote OS user and Codex configuration as your terminal.
   and become the session defaults; running turns keep their current settings.
 - **Usage** beside the reasoning picker shows the remaining seven-day quota when reported. For Antigravity it shows the
   range across model groups. Open it for quota windows and reset times, plus context and cumulative session token counts.
-- **Rename (Codex):** click the conversation title, then **Rename**. Names are saved in Codex and shared with the terminal.
+- **Rename:** click the conversation title, then **Rename**. Codex saves the shared native title. Antigravity saves a
+  display name in Gate, with **Use original name** to restore the tool's title.
 - **Start:** click **+** beside a server to open a conversation draft. Type your first message, or use the controls
   above the input to switch tools and browse folders on that server. Sending creates a native session in the chosen folder.
 - **Respond:** allow/decline the tool's requested operations in the conversation. Codex also supports structured questions;

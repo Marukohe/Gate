@@ -52,7 +52,8 @@ Do not add task/project workflows, a Gate remote runtime, transcript scanners, h
   choices if requested). Never infer external live status from saved history. agy shows saved sessions without claiming
   terminal takeover; only Gate-initiated turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
-- UI controls follow per-session capabilities. agy does not expose rename or steering. ACP config options provide its
+- UI controls follow per-session capabilities. Gate saves a display name keyed by connection and native session ID when
+  the tool lacks native rename. agy does not expose steering through Gate. ACP config options provide its
   model/effort choices. A changed history version replaces cached items after replay when native message IDs are unavailable.
   agy currently omits images from history replay; disclose this limitation without adding a second persistent message store.
 - Image attachments use native Codex `image` data URLs or ACP image content blocks; text is optional. Validate formats,

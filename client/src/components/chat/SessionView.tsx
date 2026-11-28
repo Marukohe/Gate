@@ -18,6 +18,7 @@ import { SessionFileContext } from '@/lib/message-url';
 import { ApprovalRequest } from './ApprovalRequest';
 import { labels } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { useMonitorStore } from '@/stores/monitor-store';
 import { useUIStore } from '@/stores/ui-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '../../../../server/src/types';
 
@@ -43,6 +44,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const setBusy = (busy: boolean) => update(key, { busy });
   const [detail, setDetail] = useState<SessionDetail | null>(() => saved.detail ? { ...saved.detail, requests: [] } : null);
   const capabilities = detail?.capabilities;
+  const displayRename = detail?.renameScope === 'display';
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
   const [error, setError] = useState(initialError);
   const [offline, setOffline] = useState(!!saved.detail);
@@ -211,14 +213,14 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     try { await post(`${base}/interrupt`, { turnId: detail.turnId }); await refresh(); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  async function rename(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!name.trim() || savingName) return;
+  async function saveName(value: string | null) {
+    if (value === '' || savingName || offline) return;
     setSavingName(true); setRenameError('');
     try {
-      await post(`${base}/rename`, { name: name.trim() });
-      setDetail((previous) => previous ? { ...previous, session: { ...previous.session, name: name.trim() } } : previous);
+      await post(`${base}/rename`, { name: value });
+      if (value !== null) setDetail((previous) => previous ? { ...previous, session: { ...previous.session, name: value } } : previous);
       setRenaming(false);
+      void useMonitorStore.getState().refresh();
       await refresh();
     } catch (e) { setRenameError((e as Error).message); }
     finally { setSavingName(false); }
@@ -260,7 +262,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
         {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
         <div className="flex flex-wrap gap-2 border-t pt-3">
-          {capabilities?.rename !== false && <Button variant="outline" size="sm" aria-label="Rename session" disabled={!detail || offline}
+          {(capabilities?.rename !== false || displayRename) && <Button variant="outline" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
             onClick={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}><Pencil />Rename</Button>}
           <Button variant="ghost" size="sm" aria-label="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}Theme</Button>
           <Button variant="ghost" size="sm" aria-label="All sessions" onClick={() => { setShowDetails(false); onHome(); }}>All sessions</Button>
@@ -353,10 +355,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     </div></div>
     <Dialog open={renaming} onOpenChange={(open) => { if (!savingName) setRenaming(open); }}>
       <DialogContent><DialogHeader><DialogTitle>Rename session</DialogTitle>
-        <DialogDescription>Saved in {detail?.toolName || 'the agent'} and shared with your terminal.</DialogDescription></DialogHeader>
-        <form onSubmit={rename} className="space-y-4">
+        <DialogDescription>{displayRename ? 'Changes the name shown in Gate.' : `Saved in ${detail?.toolName || 'the agent'} and shared with your terminal.`}</DialogDescription></DialogHeader>
+        <form onSubmit={(event) => { event.preventDefault(); void saveName(name.trim()); }} className="space-y-4">
           <label className="form-field">Session name<Input value={name} onChange={(e) => setName(e.target.value)}
             maxLength={1000} required autoFocus disabled={savingName} /></label>
+          {displayRename && detail?.nativeName && <Button type="button" variant="link" size="sm" className="h-auto p-0"
+            disabled={savingName || offline} onClick={() => void saveName(null)}>Use original name</Button>}
           {renameError && <p role="alert" className="break-words text-sm text-destructive">{renameError}</p>}
           <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={savingName} onClick={() => setRenaming(false)}>Cancel</Button>
             <Button type="submit" disabled={savingName || offline || !name.trim()}>{savingName ? 'Saving…' : 'Save name'}</Button></div>

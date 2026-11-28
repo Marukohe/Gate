@@ -64,6 +64,11 @@ export function createDb(file: string) {
     serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
     sessionId TEXT NOT NULL, name TEXT NOT NULL, cwd TEXT NOT NULL, archivedAt INTEGER NOT NULL,
     PRIMARY KEY (serverId, sessionId)
+  );
+  CREATE TABLE IF NOT EXISTS session_display_names (
+    serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    sessionId TEXT NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY (serverId, sessionId)
   )`);
   const store = {
     instanceId,
@@ -90,6 +95,21 @@ export function createDb(file: string) {
     },
     restoreSession(serverId: string, id: string) {
       db.prepare('DELETE FROM session_archives WHERE serverId = ? AND sessionId = ?').run(serverId, id);
+    },
+    sessionDisplayNames(serverId: string) {
+      const rows = db.prepare('SELECT sessionId, name FROM session_display_names WHERE serverId = ?').all(serverId) as
+        { sessionId: string; name: string }[];
+      return new Map(rows.map(({ sessionId, name }) => [sessionId, name]));
+    },
+    sessionDisplayName(serverId: string, sessionId: string) {
+      const row = db.prepare('SELECT name FROM session_display_names WHERE serverId = ? AND sessionId = ?').get(serverId, sessionId) as
+        { name: string } | undefined;
+      return row?.name;
+    },
+    setSessionDisplayName(serverId: string, sessionId: string, name: string | null) {
+      if (name === null) db.prepare('DELETE FROM session_display_names WHERE serverId = ? AND sessionId = ?').run(serverId, sessionId);
+      else db.prepare(`INSERT INTO session_display_names (serverId, sessionId, name) VALUES (?, ?, ?)
+        ON CONFLICT(serverId, sessionId) DO UPDATE SET name = excluded.name`).run(serverId, sessionId, name);
     },
     listServers: () => (db.prepare('SELECT * FROM servers ORDER BY createdAt DESC').all() as Server[]).map(inheritSsh),
     getServer(id: string) { const server = rawServer(id); return server && inheritSsh(server); },

@@ -11,7 +11,7 @@ export interface AgentBackend {
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   accountUsage?(serverId: string): Promise<UsageBucket[]>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown): Promise<unknown>;
-  rename(serverId: string, sessionId: string, name: string): Promise<void>;
+  rename?(serverId: string, sessionId: string, name: string): Promise<void>;
   interrupt(serverId: string, sessionId: string, turnId: string): Promise<unknown>;
   answer(serverId: string, sessionId: string, requestId: string, value: unknown): Promise<void>;
   directory(serverId: string, sessionId: string, path: string): Promise<DirectoryListing>;

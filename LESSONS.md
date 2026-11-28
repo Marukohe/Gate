@@ -79,7 +79,8 @@
   Enforce the prefix at the backend input boundary, not only in the composer: older open pages still use normal chat input.
 - Subscribe to a native thread before reading its paginated history; sharing a socket backend alone is not a subscription.
 - Monitoring uses native thread status and must not start agent turns. Mark retained snapshots unknown on connection loss.
-- Rename sessions through `thread/name/set` and handle `thread/name/updated`; keep native names shared across clients.
+- Rename Codex sessions through `thread/name/set` and handle `thread/name/updated`. For tools without native rename,
+  project the saved Gate display name onto monitor and detail responses keyed by connection and native session ID.
 - Model choices come from paginated `model/list`; send the model slug, not the catalog entry ID, on `turn/start` only.
   Include supported/default reasoning efforts, reset the effort draft when changing models, and pass effort on new turns only.
   `turn/steer` cannot override a model or effort. A catalog failure must not disable ordinary chat.

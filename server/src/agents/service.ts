@@ -74,7 +74,12 @@ export class AgentService extends EventEmitter implements AgentBackend {
     }
     return this.backend(id).input(id, session, text, turn, model, effort, images);
   }
-  rename(id: string, session: string, name: string) { return this.backend(id).rename(id, session, name); }
+  supportsNativeRename(id: string) { return !!this.backend(id).rename; }
+  async rename(id: string, session: string, name: string) {
+    const backend = this.backend(id);
+    if (!backend.rename) throw new Error('Native session renaming is unavailable');
+    await backend.rename(id, session, name);
+  }
   interrupt(id: string, session: string, turn: string) { return this.backend(id).interrupt(id, session, turn); }
   answer(id: string, session: string, request: string, value: unknown) { return this.backend(id).answer(id, session, request, value); }
   directory(id: string, session: string, path: string) { return this.backend(id).directory(id, session, path); }
