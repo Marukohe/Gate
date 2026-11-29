@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Popover } from 'radix-ui';
-import { ArrowUp, ChevronDown, Image as ImageIcon, LoaderCircle, Moon, Pencil, Square, Sun, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, LoaderCircle, Moon, Pencil, Square, Sun, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -14,6 +14,7 @@ import { MessageBubble } from './MessageBubble';
 import { MessageInput } from './MessageInput';
 import { ShellOutput } from './ShellOutput';
 import { UsagePopover } from './UsagePopover';
+import type { ScheduleTarget } from './SchedulesDialog';
 import { SessionFileContext } from '@/lib/message-url';
 import { ApprovalRequest } from './ApprovalRequest';
 import { labels } from '@/lib/session';
@@ -27,9 +28,10 @@ function mergeItems(old: Item[], incoming: Item[]) {
   for (const item of incoming) result.set(item.id, item);
   return [...result.values()];
 }
-export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onHome }: {
+export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onHome, onSchedule }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean; onHome: () => void;
+  onSchedule: (target: ScheduleTarget) => void;
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
@@ -347,6 +349,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><ImageIcon className="size-4" /></Button>}
         <MessageInput ref={messageInput} placeholder={capabilities?.images === false ? 'Send a message…' : 'Message or paste an image…'} value={text}
           onChange={(e) => setText(e.target.value)} disabled={busy || !detail?.session.canInput || offline} />
+        <Button type="button" variant="ghost" size="icon-sm" className="self-center" aria-label="Schedule prompt" title="Schedule prompt"
+          disabled={busy || offline || !detail?.session.canInput || isShell || !!images.length} onClick={() => {
+            if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: text, sessionName: detail.session.name });
+          }}><CalendarClock /></Button>
         {!isShell && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
         <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : detail?.turnId ? 'Send update' : 'Send message'}
           disabled={busy || offline || !detail?.session.canInput || (isShell ? !command || !!images.length : runningInputBlocked || !text.trim() && !images.length)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>

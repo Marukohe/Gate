@@ -7,14 +7,15 @@ import { api } from '@/lib/api';
 import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
 import type { ScheduleSettings, ScheduledPrompt } from '../../../../server/src/types';
 
-export type ScheduleTarget = Pick<ScheduledPrompt, 'serverId' | 'cwd' | 'prompt'>;
-type Editor = ScheduleSettings & { serverId: string; id?: string; enabled: boolean };
+export type ScheduleTarget = Pick<ScheduledPrompt, 'serverId' | 'cwd' | 'prompt'> & { sessionId?: string; sessionName?: string };
+type Editor = ScheduleSettings & { serverId: string; sessionId?: string | null; sessionName?: string; id?: string; enabled: boolean };
 type ScheduleList = { schedules: ScheduledPrompt[]; unavailable: string[] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-function schedulePath({ serverId, id }: { serverId: string; id?: string }) {
-  const base = `/servers/${encodeURIComponent(serverId)}/schedules`;
-  return id ? `${base}/${encodeURIComponent(id)}` : base;
+function schedulePath({ serverId, sessionId, id }: { serverId: string; sessionId?: string | null; id?: string }) {
+  const base = `/servers/${encodeURIComponent(serverId)}`;
+  if (id) return `${base}/schedules/${encodeURIComponent(id)}`;
+  return sessionId ? `${base}/sessions/${encodeURIComponent(sessionId)}/schedules` : `${base}/schedules`;
 }
 
 function dateTime(instant: number, timeZone: string) {
@@ -37,6 +38,8 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   const editing = !!editor;
   const owners = new Map(groups.flatMap(group => group.connections.map(connection =>
     [connection.id, `${serverLabel(group)} · ${connectionLabel(connection, group.connections)}`] as const)));
+  const sessions = groups.flatMap(group => group.sessions);
+  const sessionName = (serverId: string, sessionId: string) => sessions.find(session => session.connectionId === serverId && session.id === sessionId)?.name;
 
   useEffect(() => {
     if (editing) return;
@@ -63,13 +66,16 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-4 sm:p-6" showCloseButton={!busy}>
       <DialogHeader className="pr-6">
         <DialogTitle>{editor ? editor.id ? 'Edit schedule' : 'Schedule prompt' : 'Scheduled prompts'}</DialogTitle>
-        <DialogDescription>{editor ? owners.get(editor.serverId) ?? 'Tool connection' : 'Schedule a fixed prompt from a new conversation.'}</DialogDescription>
+        <DialogDescription>{editor ? owners.get(editor.serverId) ?? 'Tool connection' : 'Use the calendar beside a conversation’s message input to schedule a prompt.'}</DialogDescription>
       </DialogHeader>
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
       {editor ? <form className="space-y-4" onSubmit={(event) => {
         event.preventDefault(); void change(schedulePath(editor), editor.id ? 'PUT' : 'POST', editor);
       }}>
         <p className="break-all text-xs text-muted-foreground">{editor.cwd}</p>
+        {editor.sessionId && <p className="break-words text-sm font-medium">
+          {editor.sessionName ?? sessionName(editor.serverId, editor.sessionId) ?? 'Current session'}
+        </p>}
         <div className="form-field">
           <label htmlFor={`${fields}-prompt`}>Prompt</label>
           <Textarea id={`${fields}-prompt`} rows={4} maxLength={200_000} className="max-h-44 min-h-24" required value={editor.prompt} disabled={busy}
@@ -90,7 +96,8 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
               onChange={(event) => setEditor({ ...editor, time: event.target.value })} />
           </div>
         </div>
-        <p className="text-xs text-muted-foreground">Times use {editor.timeZone}. Each run opens a new session.</p>
+        <p className="text-xs text-muted-foreground">Times use {editor.timeZone}. {editor.sessionId
+          ? 'Runs in this session and skips times when it is busy.' : 'Each run opens a new session.'}</p>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => {
             if (editor.id) { setEditor(null); setError(''); } else onClose();
@@ -108,21 +115,25 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
           {list.schedules.map((schedule) => {
             const enabled = schedule.nextRunAt !== null;
             const cadence = schedule.weekday === null ? 'Every day' : `Every ${weekdays[schedule.weekday]}`;
+            const targetSession = schedule.sessionId ?? schedule.lastSessionId;
             return <li key={JSON.stringify([schedule.serverId, schedule.id])} className="space-y-2 rounded-lg border p-3">
               <div className="min-w-0 space-y-1">
                 <p className="truncate text-sm font-medium" title={schedule.prompt}>{schedule.prompt.split('\n')[0]}</p>
                 <p className="truncate text-xs text-muted-foreground" title={schedule.cwd}>{owners.get(schedule.serverId) ?? 'Tool connection'} · {schedule.cwd}</p>
+                <p className="truncate text-xs text-muted-foreground">{schedule.sessionId
+                  ? sessionName(schedule.serverId, schedule.sessionId) ?? 'Existing session' : 'New session each run'}</p>
                 <p className="text-xs">{cadence} at {schedule.time} · {schedule.timeZone}</p>
                 <p className="text-xs text-muted-foreground">{schedule.nextRunAt === null ? 'Paused' : `Next run ${dateTime(schedule.nextRunAt, schedule.timeZone)}`}</p>
                 {schedule.lastRunAt !== null && <p className="text-xs text-muted-foreground">
                   {dateTime(schedule.lastRunAt, schedule.timeZone)} · {schedule.lastStatus === 'submitted' ? 'Sent to agent'
-                    : schedule.lastStatus === 'failed' ? 'Submission failed or unconfirmed' : 'Awaiting confirmation'}
+                    : schedule.lastStatus === 'skipped' ? 'Skipped'
+                      : schedule.lastStatus === 'failed' ? 'Submission failed or unconfirmed' : 'Awaiting confirmation'}
                 </p>}
-                {schedule.lastError && <p className="break-words text-xs text-destructive">{schedule.lastError}</p>}
+                {schedule.lastError && <p className={`break-words text-xs ${schedule.lastStatus === 'skipped' ? 'text-muted-foreground' : 'text-destructive'}`}>{schedule.lastError}</p>}
               </div>
               <div className="flex flex-wrap gap-1">
-                {schedule.lastSessionId && <Button size="xs" variant="outline" disabled={busy}
-                  onClick={() => onOpenSession(schedule.serverId, schedule.lastSessionId!)}>Open last session</Button>}
+                {targetSession && <Button size="xs" variant="outline" disabled={busy}
+                  onClick={() => onOpenSession(schedule.serverId, targetSession)}>{schedule.sessionId ? 'Open session' : 'Open last session'}</Button>}
                 <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setError(''); setEditor({ ...schedule, enabled }); }}>Edit</Button>
                 <Button size="xs" variant="ghost" disabled={busy}
                   onClick={() => void change(schedulePath(schedule), 'PUT', { ...schedule, enabled: !enabled })}>{enabled ? 'Pause' : 'Resume'}</Button>

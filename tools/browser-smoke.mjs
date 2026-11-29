@@ -1439,6 +1439,21 @@ try {
   await page.getByText('Add a focused regression test.', { exact: true }).waitFor();
   assert.deepEqual(writes.at(-1), { type: 'create', cwd: server.defaultWorkingDir, prompt: 'Add a focused regression test.' });
   await bounded();
+  const beforeBoundSchedule = writes.length;
+  const existingSession = new URL(page.url()).hash;
+  await page.getByRole('button', { name: 'Schedule prompt', exact: true }).click();
+  await scheduleEditor.getByText(/Runs in this session/).waitFor();
+  await scheduleEditor.getByLabel('Prompt', { exact: true }).fill('Review progress in this conversation.');
+  await bounded();
+  await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();
+  await schedulesPanel.getByRole('button', { name: 'Open session', exact: true }).waitFor();
+  assert.equal(db.schedules.list()[0].sessionId, 'created');
+  assert.equal(writes.length, beforeBoundSchedule);
+  page.once('dialog', dialog => dialog.accept());
+  await schedulesPanel.getByRole('button', { name: 'Delete', exact: true }).click();
+  await schedulesPanel.getByText('No scheduled prompts.', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(new URL(page.url()).hash, existingSession);
   detail = { ...detail, toolName: 'Antigravity', historyVersion: 'agy-first',
     capabilities: { rename: false, steer: false, images: true, models: true, effort: true, interrupt: true, usage: true },
     usage: { contextTokens: 13236, contextWindow: 1048576 } };
