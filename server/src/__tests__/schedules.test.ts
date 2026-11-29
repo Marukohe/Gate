@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import BetterSqlite3 from 'better-sqlite3';
 import { createDb } from '../db.js';
 import { createScheduleRunner, nextScheduledRun } from '../schedules.js';
 
@@ -29,7 +30,7 @@ it('claims one occurrence before dispatch, persists the original session on fail
     const server = db.createServer(connection);
     const entry = db.schedules.create(server.id, settings, due);
     const session = { id: 'native', name: 'Task', cwd: settings.cwd, state: 'idle' as const, preview: '', updatedAt: due, canInput: true };
-    const agents = { create: vi.fn().mockResolvedValue(session), input: vi.fn().mockRejectedValue(new Error('RPC timed out')) };
+    const agents = { create: vi.fn().mockResolvedValue(session), input: vi.fn().mockRejectedValue(new Error('RPC timed out')), scheduledInput: vi.fn() };
     const first = createScheduleRunner(db, agents);
     const second = createScheduleRunner(db, agents);
     await Promise.all([first.tick(due), second.tick(due), first.tick(due)]);
@@ -52,11 +53,51 @@ it('skips stale and paused runs and submits only the upcoming scheduled prompt',
     const paused = db.schedules.create(server.id, settings, due);
     db.schedules.update(server.id, paused.id, settings, null);
     const current = db.schedules.create(server.id, settings, due);
-    const agents = { create: vi.fn().mockResolvedValue({ id: 'native' }), input: vi.fn().mockResolvedValue({ turnId: 'turn' }) };
+    const agents = { create: vi.fn().mockResolvedValue({ id: 'native' }), input: vi.fn().mockResolvedValue({ turnId: 'turn' }), scheduledInput: vi.fn() };
     await createScheduleRunner(db, agents).tick(due + 1_000);
     expect(agents.input).toHaveBeenCalledExactlyOnceWith(server.id, 'native', settings.prompt);
     expect(db.schedules.get(server.id, current.id)).toMatchObject({ lastSessionId: 'native', lastStatus: 'submitted' });
     expect(db.schedules.get(server.id, missed.id)).toMatchObject({ nextRunAt: instant('2026-11-30T01:00:00Z'), lastRunAt: null });
     expect(db.schedules.get(server.id, paused.id)).toMatchObject({ nextRunAt: null, lastRunAt: null });
   } finally { db.close(); }
+});
+
+it('submits bound schedules to the existing session and records a busy occurrence as skipped', async () => {
+  const db = createDb(':memory:');
+  try {
+    const server = db.createServer(connection);
+    const entry = db.schedules.create(server.id, settings, due, 'existing');
+    const agents = { create: vi.fn(), input: vi.fn(), scheduledInput: vi.fn().mockResolvedValueOnce('busy').mockResolvedValueOnce('submitted') };
+    const runner = createScheduleRunner(db, agents);
+    await runner.tick(due);
+    expect(agents.scheduledInput).toHaveBeenCalledExactlyOnceWith(server.id, 'existing', settings.prompt);
+    expect(db.schedules.get(server.id, entry.id)).toMatchObject({ sessionId: 'existing', lastSessionId: 'existing', lastStatus: 'skipped', lastError: 'The session was busy.' });
+    await runner.tick(due + 5_000);
+    expect(agents.scheduledInput).toHaveBeenCalledTimes(1);
+    const following = db.schedules.get(server.id, entry.id)!.nextRunAt!;
+    await runner.tick(following);
+    expect(agents.scheduledInput).toHaveBeenCalledTimes(2);
+    expect(db.schedules.get(server.id, entry.id)).toMatchObject({ lastSessionId: 'existing', lastStatus: 'submitted', lastError: null });
+    expect(agents.create).not.toHaveBeenCalled();
+    expect(agents.input).not.toHaveBeenCalled();
+  } finally { db.close(); }
+});
+
+it('upgrades saved schedules while keeping each existing schedule in new-session mode', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-schedule-migration-'));
+  const file = join(dir, 'gate.db');
+  try {
+    const original = createDb(file);
+    const server = original.createServer(connection);
+    const entry = original.schedules.create(server.id, settings, due);
+    original.close();
+    const old = new BetterSqlite3(file);
+    old.exec('ALTER TABLE scheduled_prompts DROP COLUMN sessionId');
+    old.close();
+    const upgraded = createDb(file);
+    try {
+      expect(upgraded.schedules.get(server.id, entry.id)).toEqual(entry);
+      expect(upgraded.schedules.create(server.id, settings, due, 'bound').sessionId).toBe('bound');
+    } finally { upgraded.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

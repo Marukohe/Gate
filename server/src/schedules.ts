@@ -32,13 +32,20 @@ export function nextScheduledRun({ time, timeZone, weekday }: Pick<ScheduleSetti
   throw new Error('No upcoming occurrence for this schedule.');
 }
 
-export function createScheduleRunner(db: Database, agents: Pick<AgentService, 'create' | 'input'>) {
+export function createScheduleRunner(db: Database, agents: Pick<AgentService, 'create' | 'input' | 'scheduledInput'>) {
   const active = new Set<string>();
   let closed = false;
   async function run(schedule: ScheduledPrompt & { nextRunAt: number }) {
-    let sessionId: string | null = null;
+    let sessionId = schedule.sessionId;
     try {
       if (schedule.prompt.trimStart().startsWith('!')) throw new Error('Enter an AI prompt for scheduled execution.');
+      if (sessionId) {
+        db.schedules.record(schedule.id, schedule.nextRunAt, sessionId, 'submitting', null);
+        const result = await agents.scheduledInput(schedule.serverId, sessionId, schedule.prompt);
+        if (!closed) db.schedules.record(schedule.id, schedule.nextRunAt, sessionId, result === 'submitted' ? 'submitted' : 'skipped',
+          result === 'busy' ? 'The session was busy.' : result === 'unavailable' ? 'The session could not accept a new turn.' : null);
+        return;
+      }
       const session = await agents.create(schedule.serverId, schedule.cwd);
       if (closed) return;
       sessionId = session.id;

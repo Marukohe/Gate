@@ -155,6 +155,24 @@ it('creates, edits, pauses, and removes validated schedules on the owning tool c
   expect(codex.input).not.toHaveBeenCalled();
 });
 
+it('binds a schedule to the selected native session and preserves the target on edit', async () => {
+  const server = db.createServer({ name: 'Dev', host: 'localhost', port: 22, username: 'user', authType: 'password' });
+  const settings = { prompt: 'Review this conversation.', time: '09:15', timeZone: 'Asia/Shanghai', weekday: null };
+  codex.workingDirectory.mockResolvedValueOnce('/original/cwd').mockRejectedValueOnce(new Error('Session not found'));
+  const response = await send(`/servers/${server.id}/sessions/native/schedules`, { ...settings, cwd: '/requested/cwd' });
+  expect(response.status).toBe(201);
+  const entry = await response.json();
+  expect(entry).toMatchObject({ ...settings, serverId: server.id, sessionId: 'native', cwd: '/original/cwd' });
+  expect(codex.workingDirectory).toHaveBeenCalledWith(server.id, 'native');
+  const edited = await send(`/servers/${server.id}/schedules/${entry.id}`, { ...settings, sessionId: 'wrong',
+    cwd: '/requested/cwd', time: '10:15', enabled: true }, 'PUT');
+  expect(await edited.json()).toMatchObject({ sessionId: 'native', cwd: '/original/cwd', time: '10:15' });
+  expect((await send(`/servers/${server.id}/sessions/missing/schedules`, settings)).status).toBe(400);
+  expect(db.schedules.list()).toHaveLength(1);
+  expect(codex.create).not.toHaveBeenCalled();
+  expect(codex.input).not.toHaveBeenCalled();
+});
+
 it('lists server models and validates optional model overrides before input', async () => {
   codex.models.mockResolvedValue([{ id: 'model-two', name: 'Model Two' }]);
   expect(await (await fetch(origin + '/servers/server/models')).json()).toEqual({ models: [{ id: 'model-two', name: 'Model Two' }] });

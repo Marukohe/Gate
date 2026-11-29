@@ -33,3 +33,35 @@ it('routes connections and events by tool without mixing native session IDs or r
   expect(another.input).toHaveBeenCalledOnce();
   service.close(); expect(codex.close).toHaveBeenCalledOnce(); expect(another.close).toHaveBeenCalledOnce();
 });
+
+it('checks native idle state and coordinates scheduled submissions with concurrent Gate messages', async () => {
+  const idle = { session: { state: 'idle', canInput: true }, turnId: null, requests: [] };
+  const backend = Object.assign(new EventEmitter(), { sync: vi.fn(), close: vi.fn(),
+    detail: vi.fn().mockResolvedValue(idle), input: vi.fn().mockResolvedValue({}) });
+  const service = new AgentService([{ tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
+    createBackend: () => backend as unknown as AgentBackend }], 'codex');
+  service.sync([{ id: 'server' } as Server]);
+  backend.detail.mockResolvedValueOnce({ ...idle, turnId: 'in-progress' });
+  expect(await service.scheduledInput('server', 'native', 'Scheduled')).toBe('busy');
+  backend.detail.mockResolvedValueOnce({ ...idle, requests: [{ id: 'approval' }] });
+  expect(await service.scheduledInput('server', 'native', 'Scheduled')).toBe('busy');
+  backend.detail.mockResolvedValueOnce({ ...idle, session: { state: 'unknown', canInput: true } });
+  expect(await service.scheduledInput('server', 'native', 'Scheduled')).toBe('unavailable');
+  expect(backend.input).not.toHaveBeenCalled();
+
+  let completeCheck!: (detail: typeof idle) => void;
+  backend.detail.mockReturnValueOnce(new Promise(resolve => { completeCheck = resolve; }));
+  const scheduled = service.scheduledInput('server', 'native', 'Scheduled');
+  await expect(service.input('server', 'native', 'Manual')).rejects.toThrow('submitting a scheduled prompt');
+  expect(await service.scheduledInput('server', 'native', 'Another schedule')).toBe('busy');
+  completeCheck(idle);
+  expect(await scheduled).toBe('submitted');
+  expect(backend.input).toHaveBeenCalledExactlyOnceWith('server', 'native', 'Scheduled');
+
+  let completeManual!: () => void;
+  backend.input.mockReturnValueOnce(new Promise<void>(resolve => { completeManual = resolve; }));
+  const manual = service.input('server', 'native', 'Manual');
+  expect(await service.scheduledInput('server', 'native', 'Scheduled')).toBe('busy');
+  completeManual(); await manual;
+  service.close();
+});

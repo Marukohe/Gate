@@ -73,19 +73,21 @@ export function createDb(file: string) {
   CREATE TABLE IF NOT EXISTS scheduled_prompts (
     id TEXT PRIMARY KEY, serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
     cwd TEXT NOT NULL, prompt TEXT NOT NULL, time TEXT NOT NULL, timeZone TEXT NOT NULL, weekday INTEGER,
-    nextRunAt INTEGER, lastRunAt INTEGER, lastSessionId TEXT, lastStatus TEXT, lastError TEXT
+    nextRunAt INTEGER, lastRunAt INTEGER, lastSessionId TEXT, lastStatus TEXT, lastError TEXT, sessionId TEXT
   );
   CREATE INDEX IF NOT EXISTS scheduled_prompts_due ON scheduled_prompts(nextRunAt) WHERE nextRunAt IS NOT NULL`);
+  const scheduleColumns = db.prepare('PRAGMA table_info(scheduled_prompts)').all() as { name: string }[];
+  if (!scheduleColumns.some(({ name }) => name === 'sessionId')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN sessionId TEXT');
   const store = {
     instanceId,
     schedules: {
       list: () => db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC').all() as ScheduledPrompt[],
       get: (serverId: string, id: string) => db.prepare('SELECT * FROM scheduled_prompts WHERE serverId = ? AND id = ?')
         .get(serverId, id) as ScheduledPrompt | undefined,
-      create(serverId: string, settings: ScheduleSettings, nextRunAt: number) {
-        return db.prepare(`INSERT INTO scheduled_prompts (id, serverId, cwd, prompt, time, timeZone, weekday, nextRunAt)
-          VALUES (@id, @serverId, @cwd, @prompt, @time, @timeZone, @weekday, @nextRunAt) RETURNING *`)
-          .get({ id: randomUUID(), serverId, ...settings, nextRunAt }) as ScheduledPrompt;
+      create(serverId: string, settings: ScheduleSettings, nextRunAt: number, sessionId: string | null = null) {
+        return db.prepare(`INSERT INTO scheduled_prompts (id, serverId, cwd, prompt, time, timeZone, weekday, nextRunAt, sessionId)
+          VALUES (@id, @serverId, @cwd, @prompt, @time, @timeZone, @weekday, @nextRunAt, @sessionId) RETURNING *`)
+          .get({ id: randomUUID(), serverId, ...settings, nextRunAt, sessionId }) as ScheduledPrompt;
       },
       update(serverId: string, id: string, settings: ScheduleSettings, nextRunAt: number | null) {
         return db.prepare(`UPDATE scheduled_prompts SET cwd = @cwd, prompt = @prompt, time = @time, timeZone = @timeZone,

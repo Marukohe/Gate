@@ -7,6 +7,8 @@ import type { Item, Server, ServerEvent, ToolDefinition } from '../types.js';
 export class AgentService extends EventEmitter implements AgentBackend {
   private owners = new Map<string, AgentBackend>();
   private readonly registrations = new Map<string, { tool: ToolDefinition; backend: AgentBackend }>();
+  private readonly pendingInput = new Map<string, number>();
+  private readonly scheduledSubmissions = new Set<string>();
 
   constructor(adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
     super();
@@ -72,7 +74,30 @@ export class AgentService extends EventEmitter implements AgentBackend {
         publish(); throw error;
       }
     }
-    return this.backend(id).input(id, session, text, turn, model, effort, images);
+    const key = JSON.stringify([id, session]);
+    if (this.scheduledSubmissions.has(key)) throw new Error('Gate is submitting a scheduled prompt. Try again when the turn appears.');
+    this.pendingInput.set(key, (this.pendingInput.get(key) ?? 0) + 1);
+    try {
+      return await this.backend(id).input(id, session, text, turn, model, effort, images);
+    } finally {
+      const remaining = (this.pendingInput.get(key) ?? 1) - 1;
+      if (remaining > 0) this.pendingInput.set(key, remaining); else this.pendingInput.delete(key);
+    }
+  }
+  async scheduledInput(id: string, session: string, prompt: string): Promise<'submitted' | 'busy' | 'unavailable'> {
+    const key = JSON.stringify([id, session]);
+    if (this.pendingInput.has(key) || this.scheduledSubmissions.has(key)) return 'busy';
+    this.scheduledSubmissions.add(key);
+    try {
+      const backend = this.backend(id);
+      const detail = await backend.detail(id, session);
+      const { state, canInput } = detail.session;
+      if (detail.turnId || detail.requests.length || state === 'running' || state === 'waiting') return 'busy';
+      if (state === 'unknown' || !canInput) return 'unavailable';
+      if (this.backend(id) !== backend) return 'unavailable';
+      await backend.input(id, session, prompt);
+      return 'submitted';
+    } finally { this.scheduledSubmissions.delete(key); }
   }
   supportsNativeRename(id: string) { return !!this.backend(id).rename; }
   async rename(id: string, session: string, name: string) {

@@ -53,10 +53,18 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const settings = scheduleSettings(req.body ?? {});
     res.status(201).json(db.schedules.create(server.id, settings, nextScheduledRun(settings, Date.now())));
   });
+  router.post('/servers/:id/sessions/:thread/schedules', async (req, res) => {
+    const server = db.getServer(req.params.id);
+    if (!server || server.tool === 'ssh') return res.status(404).json({ error: 'Tool connection not found.' });
+    const { thread } = req.params;
+    const cwd = await agents.workingDirectory(server.id, thread);
+    const settings = scheduleSettings({ ...req.body, cwd });
+    res.status(201).json(db.schedules.create(server.id, settings, nextScheduledRun(settings, Date.now()), thread));
+  });
   router.put('/servers/:id/schedules/:schedule', (req, res) => {
     const current = db.schedules.get(req.params.id, req.params.schedule);
     if (!current) return res.status(404).json({ error: 'Schedule not found.' });
-    const settings = scheduleSettings(req.body ?? {});
+    const settings = scheduleSettings(current.sessionId ? { ...req.body, cwd: current.cwd } : req.body ?? {});
     if (typeof req.body.enabled !== 'boolean') throw new Error('Choose whether the schedule is enabled.');
     const nextRunAt = req.body.enabled ? nextScheduledRun(settings, Date.now()) : null;
     res.json(db.schedules.update(current.serverId, current.id, settings, nextRunAt));

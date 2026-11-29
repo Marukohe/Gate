@@ -46,8 +46,8 @@ export interface ScheduleSettings {
   cwd: string; prompt: string; time: string; timeZone: string; weekday: number | null;
 }
 export interface ScheduledPrompt extends ScheduleSettings {
-  id: string; serverId: string; nextRunAt: number | null; lastRunAt: number | null;
-  lastSessionId: string | null; lastStatus: 'submitting' | 'submitted' | 'failed' | null; lastError: string | null;
+  id: string; serverId: string; sessionId: string | null; nextRunAt: number | null; lastRunAt: number | null;
+  lastSessionId: string | null; lastStatus: 'submitting' | 'submitted' | 'skipped' | 'failed' | null; lastError: string | null;
 }
 export type FilePreview = { path: string; size: number } &
   ({ kind: 'text'; text: string } | { kind: 'image' | 'download' });
