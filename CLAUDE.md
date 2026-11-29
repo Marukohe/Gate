@@ -3,7 +3,7 @@
 Gate is a simple Server → repository groups → native sessions panel. Keep it simple.
 Codex uses its native shared app-server daemon through SSH Unix socket forwarding. Antigravity (agy) uses a persistent
 ACP stdio connection over SSH. Add tools through the backend contract and registration, not protocol branches in the UI.
-Do not add task/project workflows, a Gate remote runtime, transcript scanners, hook observers, or per-message CLI execution.
+Do not add project workflows, a Gate remote runtime, transcript scanners, hook observers, or per-message CLI execution.
 
 ## Architecture
 
@@ -47,6 +47,9 @@ Do not add task/project workflows, a Gate remote runtime, transcript scanners, h
   stay with the conversation; sidebar/return/next attention navigation shares the same row; mobile status buttons use icons
   and counts. Directory and theme controls are on demand.
 - Tools own sessions, history, approvals, and execution. Gate stores connection/tool settings and display preferences.
+- Scheduled prompts are opt-in daily or weekly settings on the owning Gate. A due occurrence opens a fresh native
+  session in the chosen working directory and sends the fixed prompt through the same adapter as a conversation.
+  Persist the next occurrence before sending. Pausing affects future occurrences, and uncertain sends are never retried.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, `session/cancel`, and `--dangerously-skip-permissions` (auto-approving offered ACP allow
   choices if requested). Never infer external live status from saved history. agy shows saved sessions without claiming

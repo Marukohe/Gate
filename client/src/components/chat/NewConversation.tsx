@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUp, ChevronDown, LoaderCircle } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { connectionLabel, type ServerGroup } from '@/lib/server-groups';
 import { useServerStore } from '@/stores/server-store';
@@ -8,10 +8,11 @@ import { absoluteDirectory, readFolders } from '@/lib/folders';
 import { FolderPicker } from './FolderPicker';
 import { MessageInput } from './MessageInput';
 
-export function NewConversation({ group, draft, onChange, onSend }: {
+export function NewConversation({ group, draft, onChange, onSend, onSchedule }: {
   group: ServerGroup; draft: ConversationDraft;
   onChange: (patch: Partial<ConversationDraft>) => void;
   onSend: (serverId: string, directory: string, text: string) => void;
+  onSchedule: (serverId: string, directory: string, text: string) => void;
 }) {
   const busy = !!draft.busy;
   const [initialTool] = useState(() => group.connections.find((tool) => tool.state === 'connected')?.id ?? group.connections[0]?.id);
@@ -62,6 +63,8 @@ export function NewConversation({ group, draft, onChange, onSend }: {
         }}>
           <MessageInput autoFocus placeholder="Send a message…" value={draft.text} disabled={busy}
             onChange={(event) => onChange({ serverId, text: event.target.value, error: undefined })} />
+          <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
+            disabled={!canSend || draft.text.trimStart().startsWith('!')} onClick={() => onSchedule(serverId, directory, draft.text)}><CalendarClock /></Button>
           <Button type="submit" size="icon-lg" aria-label="Send message" aria-busy={busy} disabled={!canSend}>
             {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}
           </Button>

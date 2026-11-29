@@ -159,6 +159,9 @@ Use the same remote OS user and Codex configuration as your terminal.
   display name in Gate, with **Use original name** to restore the tool's title.
 - **Start:** click **+** beside a server to open a conversation draft. Type your first message, or use the controls
   above the input to switch tools and browse folders on that server. Sending creates a native session in the chosen folder.
+- **Schedule:** enter a prompt in a new conversation and click the calendar beside Send. Choose a daily or weekly time.
+  The owning Gate opens a fresh session at each occurrence while it is running. Use the sidebar calendar to manage schedules
+  and open the latest session.
 - **Respond:** allow/decline the tool's requested operations in the conversation. Codex also supports structured questions;
   unsupported Codex requests remain visible for handling in its terminal.
 - **Interrupt:** stop the current turn without closing the tool connection.

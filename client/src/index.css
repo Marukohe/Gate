@@ -221,7 +221,7 @@
 .sidebar-resize-handle[data-dragging="true"]::after { content: ''; position: fixed; inset: 0; cursor: col-resize; }
 .gate-shell:has(.sidebar-resize-handle[data-dragging="true"]) { user-select: none; }
 .sidebar-header { display: flex; align-items: center; justify-content: space-between; padding: 0.75rem 0.75rem 0.5rem 1rem; }
-.sidebar-footer { display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem; border-top: 1px solid var(--border); }
+.sidebar-footer { display: flex; align-items: center; gap: 0.25rem; padding: 0.6rem; border-top: 1px solid var(--border); }
 .session-monitor { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .sidebar-controls { container: sidebar-controls / inline-size; padding: 0.5rem 0.75rem 0.75rem; }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 0.5rem 1rem; scrollbar-width: thin; }

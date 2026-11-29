@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { ArrowLeft, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Sun } from 'lucide-react';
+import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ServerDialog } from '@/components/server/ServerDialog';
 import { GatewayDialog } from '@/components/server/GatewayDialog';
@@ -10,6 +10,7 @@ import { SessionMonitor, type MonitorFilter } from '@/components/monitor/Session
 import { FileBrowser } from '@/components/files/FileBrowser';
 import { SessionView } from '@/components/chat/SessionView';
 import { NewConversation } from '@/components/chat/NewConversation';
+import { SchedulesDialog, type ScheduleTarget } from '@/components/chat/SchedulesDialog';
 import { useUIStore } from '@/stores/ui-store';
 import { useServerStore, type Server } from '@/stores/server-store';
 import { api, post } from '@/lib/api';
@@ -76,6 +77,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [sessionTitleTarget, setSessionTitleTarget] = useState<HTMLDivElement | null>(null);
   const [dialog, setDialog] = useState(false);
   const [showGateways, setShowGateways] = useState(false);
+  const [schedules, setSchedules] = useState<ScheduleTarget | 'list' | null>(null);
   const [editing, setEditing] = useState<Server | null>(null);
   const [error, setError] = useState('');
   const dark = useUIStore((s) => s.darkMode);
@@ -221,7 +223,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         onNew={startConversation}
         onEditServer={(id) => void editServer(id)} />
       <div className="sidebar-footer">
-        <Button size="sm" variant="ghost" className="flex-1 justify-start" onClick={add}><Plus />Add server</Button>
+        <Button size="sm" variant="ghost" className="min-w-0 flex-1 justify-start" aria-label="Add server" onClick={add}><Plus /><span className="truncate">Add server</span></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => setShowGateways(true)}><Network /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}</Button>
         <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
@@ -239,6 +242,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           serverName={selectedGroup ? serverLabel(selectedGroup) : servers.find((s) => s.id === selected.serverId)?.name ?? 'Server'} headerTarget={sessionTitleTarget} onHome={showSidebar} />
           : draftKey ? draftGroup ? <NewConversation key={draftKey} group={draftGroup} draft={draft}
             onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
+            onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
             onSend={(...args) => void sendFirstMessage(draftKey, ...args)} />
             : <p role="status" className="p-6 text-sm text-muted-foreground">{snapshot ? 'Server unavailable.' : 'Connecting to your server…'}</p>
           : <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -266,6 +270,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       </div>
     </div>
     {showGateways && <GatewayDialog gateways={gateways} onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} />}
+    {schedules && <SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}
+      onOpenSession={(serverId, threadId) => { setSchedules(null); setReturnTo(null); open(serverId, threadId); }} />}
     <ServerDialog open={dialog} onOpenChange={setDialog} editServer={editing} accounts={editingGroup?.accounts}
       connections={editingGroup?.connections.filter((connection) => !servers.find((server) => server.id === connection.id)?.sshAccountId)}
       accountTools={servers.filter((server) => server.sshAccountId && server.sshAccountId === editing?.id)}
