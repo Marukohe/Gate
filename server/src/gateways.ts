@@ -5,7 +5,7 @@ import { Router, type RequestHandler } from 'express';
 import { WebSocket } from 'ws';
 import { validToken } from './auth.js';
 import type { Database, GatewayConnection } from './db.js';
-import type { Gateway, GatewayStatus, MonitorServer, PublicServer, ServerEvent } from './types.js';
+import type { Gateway, GatewayStatus, MonitorServer, PublicServer, ScheduledPrompt, ServerEvent } from './types.js';
 
 const protocol = 1;
 const publicGateway = ({ id, name, url }: GatewayConnection): Gateway => ({ id, name, url });
@@ -155,6 +155,22 @@ export class Gateways {
     return links.filter((link) => this.links.get(link.peer.id) === link).flatMap(({ settings, peer }) =>
       settings.map((server) => ({ ...server, id: qualified(peer, server.id), gatewayId: peer.id,
         sshAccountId: server.sshAccountId ? qualified(peer, server.sshAccountId) : undefined })));
+  }
+
+  async schedules() {
+    const responses = await Promise.all([...this.links.values()].map(async ({ peer }) => {
+      try {
+        const { schedules } = await peerJson<{ schedules: ScheduledPrompt[] }>(peer, '/api/schedules?local=1');
+        return { peer, schedules: schedules.filter((schedule) => identifier.test(schedule.serverId)) };
+      } catch { return { peer }; }
+    }));
+    const current = responses.filter(({ peer }) => this.links.get(peer.id)?.peer === peer);
+    return {
+      schedules: current.flatMap(({ peer, schedules }) => schedules?.map((schedule) => ({
+        ...schedule, serverId: qualified(peer, schedule.serverId),
+      })) ?? []),
+      unavailable: current.filter(({ schedules }) => !schedules).map(({ peer }) => peer.name),
+    };
   }
 
   private async save(body: Record<string, unknown>, id?: string) {

@@ -130,6 +130,31 @@ it('saves and clears a Gate display name on the owning connection without changi
   expect(await (await fetch(origin + path)).json()).toMatchObject({ renameScope: 'display', session });
 });
 
+it('creates, edits, pauses, and removes validated schedules on the owning tool connection', async () => {
+  const fields = { name: 'Dev', host: 'localhost', port: 22, username: 'user', authType: 'password' as const };
+  const owner = db.createServer({ ...fields, tool: 'agy' });
+  const other = db.createServer({ ...fields, tool: 'codex' });
+  const base = `/servers/${owner.id}/schedules`;
+  const settings = { cwd: '/work/repo', prompt: 'Review recent changes.', time: '09:00', timeZone: 'Asia/Shanghai', weekday: null };
+  for (const override of [{ prompt: '!pwd' }, { prompt: '' }, { time: '24:00' }, { weekday: 7 },
+    { timeZone: 'Unknown/Time' }, { cwd: 'relative' }]) expect((await send(base, { ...settings, ...override })).status).toBe(400);
+  const response = await send(base, settings);
+  expect(response.status).toBe(201);
+  const entry = await response.json();
+  expect(entry).toMatchObject({ ...settings, serverId: owner.id, lastRunAt: null });
+  expect(entry.nextRunAt).toBeGreaterThan(Date.now());
+  expect(await (await fetch(origin + '/schedules?local=1')).json()).toEqual({ schedules: [entry], unavailable: [] });
+  expect((await send(`/servers/${other.id}/schedules/${entry.id}`, { ...settings, enabled: false }, 'PUT')).status).toBe(404);
+  const paused = await send(`${base}/${entry.id}`, { ...settings, weekday: 2, enabled: false }, 'PUT');
+  expect(await paused.json()).toMatchObject({ nextRunAt: null, weekday: 2 });
+  const resumed = await send(`${base}/${entry.id}`, { ...settings, weekday: 2, enabled: true }, 'PUT');
+  expect((await resumed.json()).nextRunAt).toBeGreaterThan(Date.now());
+  expect((await fetch(`${origin}${base}/${entry.id}`, { method: 'DELETE' })).status).toBe(204);
+  expect(db.schedules.list()).toEqual([]);
+  expect(codex.create).not.toHaveBeenCalled();
+  expect(codex.input).not.toHaveBeenCalled();
+});
+
 it('lists server models and validates optional model overrides before input', async () => {
   codex.models.mockResolvedValue([{ id: 'model-two', name: 'Model Two' }]);
   expect(await (await fetch(origin + '/servers/server/models')).json()).toEqual({ models: [{ id: 'model-two', name: 'Model Two' }] });

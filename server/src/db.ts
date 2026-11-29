@@ -1,6 +1,6 @@
 import BetterSqlite3 from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway } from './types.js';
+import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
 export type { Server } from './types.js';
 export const publicServer = ({ password, ...server }: Server): PublicServer => ({ ...server, hasPassword: !!password });
 const sshSettings = ({ name, host, port, username, authType, password, privateKeyPath }: Server) =>
@@ -69,9 +69,44 @@ export function createDb(file: string) {
     serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
     sessionId TEXT NOT NULL, name TEXT NOT NULL,
     PRIMARY KEY (serverId, sessionId)
-  )`);
+  );
+  CREATE TABLE IF NOT EXISTS scheduled_prompts (
+    id TEXT PRIMARY KEY, serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    cwd TEXT NOT NULL, prompt TEXT NOT NULL, time TEXT NOT NULL, timeZone TEXT NOT NULL, weekday INTEGER,
+    nextRunAt INTEGER, lastRunAt INTEGER, lastSessionId TEXT, lastStatus TEXT, lastError TEXT
+  );
+  CREATE INDEX IF NOT EXISTS scheduled_prompts_due ON scheduled_prompts(nextRunAt) WHERE nextRunAt IS NOT NULL`);
   const store = {
     instanceId,
+    schedules: {
+      list: () => db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC').all() as ScheduledPrompt[],
+      get: (serverId: string, id: string) => db.prepare('SELECT * FROM scheduled_prompts WHERE serverId = ? AND id = ?')
+        .get(serverId, id) as ScheduledPrompt | undefined,
+      create(serverId: string, settings: ScheduleSettings, nextRunAt: number) {
+        return db.prepare(`INSERT INTO scheduled_prompts (id, serverId, cwd, prompt, time, timeZone, weekday, nextRunAt)
+          VALUES (@id, @serverId, @cwd, @prompt, @time, @timeZone, @weekday, @nextRunAt) RETURNING *`)
+          .get({ id: randomUUID(), serverId, ...settings, nextRunAt }) as ScheduledPrompt;
+      },
+      update(serverId: string, id: string, settings: ScheduleSettings, nextRunAt: number | null) {
+        return db.prepare(`UPDATE scheduled_prompts SET cwd = @cwd, prompt = @prompt, time = @time, timeZone = @timeZone,
+          weekday = @weekday, nextRunAt = @nextRunAt WHERE id = @id AND serverId = @serverId RETURNING *`)
+          .get({ ...settings, serverId, id, nextRunAt }) as ScheduledPrompt | undefined;
+      },
+      remove: (serverId: string, id: string) => db.prepare('DELETE FROM scheduled_prompts WHERE serverId = ? AND id = ?').run(serverId, id),
+      due: (now: number) => db.prepare('SELECT * FROM scheduled_prompts WHERE nextRunAt <= ? ORDER BY nextRunAt LIMIT 32')
+        .all(now) as (ScheduledPrompt & { nextRunAt: number })[],
+      advance(id: string, dueAt: number, nextRunAt: number) {
+        db.prepare('UPDATE scheduled_prompts SET nextRunAt = ? WHERE id = ? AND nextRunAt = ?').run(nextRunAt, id, dueAt);
+      },
+      claim(id: string, dueAt: number, nextRunAt: number) {
+        return db.prepare(`UPDATE scheduled_prompts SET nextRunAt = ?, lastRunAt = ?, lastSessionId = NULL,
+          lastStatus = 'submitting', lastError = NULL WHERE id = ? AND nextRunAt = ?`).run(nextRunAt, dueAt, id, dueAt).changes === 1;
+      },
+      record(id: string, dueAt: number, sessionId: string | null, status: ScheduledPrompt['lastStatus'], error: string | null) {
+        db.prepare(`UPDATE scheduled_prompts SET lastSessionId = ?, lastStatus = ?, lastError = ? WHERE id = ? AND lastRunAt = ?`)
+          .run(sessionId, status, error, id, dueAt);
+      },
+    },
     listGateways: () => db.prepare('SELECT * FROM gateways ORDER BY name, id').all() as GatewayConnection[],
     saveGateway(gateway: GatewayConnection) {
       db.prepare(`INSERT INTO gateways (id, name, url, instanceId, token) VALUES (@id, @name, @url, @instanceId, @token)

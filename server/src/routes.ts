@@ -3,11 +3,12 @@ import { availableDirectories, excludedDirectories, visibleSessions } from './vi
 import type { Database } from './db.js';
 import { publicServer } from './db.js';
 import type { AgentService } from './agents/service.js';
-import type { Server, ServerEvent } from './types.js';
+import type { ScheduleSettings, Server, ServerEvent } from './types.js';
 import { previewSessionFile, sendSessionFile } from './session-files.js';
 import { sshHosts } from './ssh-config.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
+import { nextScheduledRun } from './schedules.js';
 
 function text(value: unknown, name: string, max = 200_000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`);
@@ -18,6 +19,20 @@ function filePath(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 4096 || /[\0\r\n]/.test(value)) throw new Error('Invalid file path');
   return value;
 }
+function scheduleSettings(body: Record<string, unknown>): ScheduleSettings {
+  const cwd = filePath(body.cwd);
+  if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
+  const prompt = text(body.prompt, 'prompt');
+  if (prompt.startsWith('!')) throw new Error('Scheduled prompts must be sent to the AI. Enter a prompt without the shell prefix.');
+  const { time, weekday } = body;
+  if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Choose a valid time.');
+  if (weekday !== null && (typeof weekday !== 'number' || !Number.isInteger(weekday) || weekday < 0 || weekday > 6)) {
+    throw new Error('Choose every day or a day of the week.');
+  }
+  const timeZone = text(body.timeZone, 'time zone', 128);
+  try { new Intl.DateTimeFormat('en-US', { timeZone }); } catch { throw new Error('Choose a valid time zone.'); }
+  return { cwd, prompt, time, timeZone, weekday };
+}
 export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways) {
   const router = Router();
   const sync = () => agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
@@ -26,6 +41,30 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
   router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));
   router.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  router.get('/schedules', async (req, res) => {
+    const local = db.schedules.list();
+    const peers = req.query.local === '1' ? undefined : await gateways?.schedules();
+    res.set('Cache-Control', 'no-store');
+    res.json({ schedules: [...local, ...peers?.schedules ?? []], unavailable: peers?.unavailable ?? [] });
+  });
+  router.post('/servers/:id/schedules', (req, res) => {
+    const server = db.getServer(req.params.id);
+    if (!server || server.tool === 'ssh') return res.status(404).json({ error: 'Tool connection not found.' });
+    const settings = scheduleSettings(req.body ?? {});
+    res.status(201).json(db.schedules.create(server.id, settings, nextScheduledRun(settings, Date.now())));
+  });
+  router.put('/servers/:id/schedules/:schedule', (req, res) => {
+    const current = db.schedules.get(req.params.id, req.params.schedule);
+    if (!current) return res.status(404).json({ error: 'Schedule not found.' });
+    const settings = scheduleSettings(req.body ?? {});
+    if (typeof req.body.enabled !== 'boolean') throw new Error('Choose whether the schedule is enabled.');
+    const nextRunAt = req.body.enabled ? nextScheduledRun(settings, Date.now()) : null;
+    res.json(db.schedules.update(current.serverId, current.id, settings, nextRunAt));
+  });
+  router.delete('/servers/:id/schedules/:schedule', (req, res) => {
+    db.schedules.remove(req.params.id, req.params.schedule);
+    res.sendStatus(204);
+  });
   router.get('/servers', async (req, res) => {
     const local = db.listServers().map(publicServer);
     const remote = req.query.local === '1' ? [] : await gateways?.servers() ?? [];

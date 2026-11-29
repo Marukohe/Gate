@@ -42,6 +42,13 @@ export interface DirectoryListing {
   entries: { name: string; kind: 'directory' | 'file' | 'other'; symlink: boolean; size: number }[];
 }
 export interface FolderListing { path: string; folders: string[]; truncated: boolean }
+export interface ScheduleSettings {
+  cwd: string; prompt: string; time: string; timeZone: string; weekday: number | null;
+}
+export interface ScheduledPrompt extends ScheduleSettings {
+  id: string; serverId: string; nextRunAt: number | null; lastRunAt: number | null;
+  lastSessionId: string | null; lastStatus: 'submitting' | 'submitted' | 'failed' | null; lastError: string | null;
+}
 export type FilePreview = { path: string; size: number } &
   ({ kind: 'text'; text: string } | { kind: 'image' | 'download' });
 export interface Question { id: string; text: string; options: string[]; secret: boolean }

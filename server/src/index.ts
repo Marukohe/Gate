@@ -12,6 +12,7 @@ import { INPUT_BODY_LIMIT } from './images.js';
 import { gateAuth, loadAccessToken } from './auth.js';
 import { Gateways } from './gateways.js';
 import { openTerminal } from './terminal/session.js';
+import { createScheduleRunner } from './schedules.js';
 
 const app = express();
 const dataDir = process.env.GATE_DATA_DIR || path.join(os.homedir(), '.gate');
@@ -80,8 +81,15 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
 }
 const port = Number(process.env.PORT) || 3030;
 const host = process.env.HOST || '0.0.0.0';
-http.listen(port, host, () => console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`));
+const scheduledPrompts = createScheduleRunner(db, agents);
+const checkSchedules = () => void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
+const scheduleTimer = setInterval(checkSchedules, 5_000);
+http.listen(port, host, () => {
+  console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
+  checkSchedules();
+});
 function shutdown() {
+  clearInterval(scheduleTimer); scheduledPrompts.close();
   clearInterval(heartbeat); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {
     for (const client of hub.clients) client.terminate();
