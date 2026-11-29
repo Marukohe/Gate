@@ -349,7 +349,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><ImageIcon className="size-4" /></Button>}
         <MessageInput ref={messageInput} placeholder={capabilities?.images === false ? 'Send a message…' : 'Message or paste an image…'} value={text}
           onChange={(e) => setText(e.target.value)} disabled={busy || !detail?.session.canInput || offline} />
-        <Button type="button" variant="ghost" size="icon-sm" className="self-center" aria-label="Schedule prompt" title="Schedule prompt"
+        <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
           disabled={busy || offline || !detail?.session.canInput || isShell || !!images.length} onClick={() => {
             if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: text, sessionName: detail.session.name });
           }}><CalendarClock /></Button>
