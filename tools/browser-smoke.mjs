@@ -42,6 +42,11 @@ let detail = { session: { ...sessions[2], model: 'fixture-current', effort: 'hig
   usage: { contextTokens: 12000, contextWindow: 100000, totalTokens: 42000 },
   nextCursor: 'older', turnId: null, requests: [] };
 const writes = [];
+const gitCommands = [];
+const gitRoot = '/home/alex/projects/gate';
+const gitBranch = 'feature/review';
+const gitWorktree = `${gitRoot}-feature-review`;
+let worktreeCreated = false;
 const createdOn = [];
 const directoryReads = [];
 let releaseSlowFile;
@@ -168,6 +173,20 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
   detail: sessionDetail, supportsNativeRename: (id) => db.getServer(id)?.tool !== 'agy',
   workingDirectory: async (id, thread) => (await sessionDetail(id, thread)).session.cwd,
   emit: (_event, message) => emit(message), async shell(serverId, threadId, command) {
+  if (command.startsWith('export LC_ALL=C\nroot=')) {
+    assert.equal(serverId, server.id); assert.equal(threadId, 'gate');
+    gitCommands.push(command);
+    let result = '';
+    if (command.includes('status --porcelain')) result = ['## main', 'MM src/main.ts', '?? notes.txt', ''].join('\0');
+    else if (command.includes('diff --no-ext-diff')) result = 'diff --git a/src/main.ts b/src/main.ts\n-old\n+staged\n';
+    else if (command.includes('worktree list')) result = ['worktree ' + gitRoot, 'HEAD abc1234', 'branch refs/heads/main', '',
+      ...(worktreeCreated ? ['worktree ' + gitWorktree, 'HEAD abc1234', 'branch refs/heads/' + gitBranch, '', ''] : [''])].join('\0');
+    else if (command.includes('worktree add')) {
+      assert.ok(command.includes(`-b '${gitBranch}' -- '${gitWorktree}' HEAD`));
+      worktreeCreated = true;
+    } else assert.fail('Unexpected Git command');
+    return { stdout: `\0${gitRoot}\0${result}`, stderr: '', exitCode: 0, timedOut: false, truncated: false };
+  }
   writes.push({ type: 'shell', serverId, threadId, command });
   if (holdShell) await new Promise(resolve => { releaseShell = resolve; });
   return { stdout: command === 'pwd' ? '/home/alex/projects/gate\n' : 'shell-ok\n', stderr: command === 'pwd' ? '' : 'shell-error\n',
@@ -973,6 +992,32 @@ try {
   await filePanel.getByRole('searchbox', { name: 'Find in file' }).fill('HTML document');
   await filePanel.getByRole('status').filter({ hasText: /^1 \/ 1$/ }).waitFor();
   await filePanel.getByLabel('File content', { exact: true }).waitFor();
+  assert.equal(gitCommands.length, 0, 'Closed Git pane performs no Git requests');
+  await page.getByRole('button', { name: 'Open Git', exact: true }).click();
+  assert.equal(await filePanel.isVisible(), false);
+  const gitPane = page.getByRole('complementary', { name: 'Session Git', exact: true });
+  await gitPane.getByRole('button', { name: 'View staged diff for src/main.ts', exact: true }).click();
+  await gitPane.getByLabel('File content', { exact: true }).getByText('+staged', { exact: true }).waitFor();
+  assert.ok(gitCommands.at(-1).includes("--cached -- 'src/main.ts'"));
+  await gitPane.getByRole('button', { name: 'Back to changes', exact: true }).click();
+  assert.ok(await gitPane.getByRole('button', { name: 'View unstaged diff for src/main.ts', exact: true }).isVisible());
+  assert.ok(await gitPane.getByRole('button', { name: 'View untracked diff for notes.txt', exact: true }).isVisible());
+  await gitPane.getByRole('button', { name: 'Worktrees', exact: true }).click();
+  await gitPane.getByText('Current', { exact: true }).waitFor();
+  await gitPane.getByRole('button', { name: 'New worktree', exact: true }).click();
+  await gitPane.getByLabel('New branch', { exact: true }).fill(gitBranch);
+  assert.equal(await gitPane.getByLabel('Worktree directory', { exact: true }).inputValue(), gitWorktree);
+  await gitPane.getByRole('button', { name: 'Create worktree', exact: true }).click();
+  await gitPane.getByText(gitBranch, { exact: true }).waitFor();
+  const beforeWorktreeDraft = writes.length;
+  await gitPane.getByRole('button', { name: `New conversation in ${gitWorktree}`, exact: true }).click();
+  const worktreeDraft = page.getByRole('main', { name: 'New conversation', exact: true });
+  await worktreeDraft.getByText('gate-feature-review', { exact: true }).waitFor();
+  assert.equal(writes.length, beforeWorktreeDraft, 'Starting a worktree draft does not send model input');
+  await page.goBack();
+  await page.getByRole('button', { name: 'Open files', exact: true }).click();
+  await filePanel.getByLabel('File content', { exact: true }).waitFor();
+  await bounded();
   await filePanel.getByRole('button', { name: 'Close files', exact: true }).click();
   await page.getByLabel('Message', { exact: true }).fill('');
   detail.items = originalItems;

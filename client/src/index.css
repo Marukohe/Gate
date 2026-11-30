@@ -315,7 +315,7 @@ button.monitor-summary:focus-visible { outline: 2px solid var(--ring); outline-o
   display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0;
 }
 .file-sidebar, .terminal-sidebar { border-left: 1px solid var(--border); background: var(--background); overflow: hidden; }
-.file-sidebar:not([hidden]) + .terminal-stack { border-top: 1px solid var(--border); }
+.file-sidebar:not([hidden]) ~ .terminal-stack { border-top: 1px solid var(--border); }
 .right-sidebar[hidden], .file-sidebar[hidden], .terminal-stack[hidden], .terminal-sidebar[hidden] { display: none; }
 @font-face {
   font-family: 'Gate Terminal';

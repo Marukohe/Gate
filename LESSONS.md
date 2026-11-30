@@ -137,6 +137,8 @@
   worker to listen before reporting the version as active. Keep browser drafts in memory through a reconnect.
 - Group repositories by their full Git root, sharing the common directory for linked worktrees; names and remote URLs
   alone can merge unrelated clones. Directory lookup failure must not hide sessions or change their native status.
+  Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal
+  pathspecs so spaces, renames and unusual filenames retain their meaning. Start a new draft to use another worktree.
 - Persist display filters on the Gate server, match directories at path boundaries, and scope archives by server and native
   session ID. Hiding a session must not stop it or invoke native archive/delete operations.
 - Build filter choices from the unfiltered session snapshot plus saved rules, so hidden or missing directories can still

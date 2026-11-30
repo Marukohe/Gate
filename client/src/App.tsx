@@ -9,6 +9,7 @@ import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
 import { SessionTools } from '@/components/layout/SessionTools';
 import { SessionMonitor, type MonitorFilter } from '@/components/monitor/SessionMonitor';
 import { FileBrowser } from '@/components/files/FileBrowser';
+import { GitPanel } from '@/components/git/GitPanel';
 import { SessionView } from '@/components/chat/SessionView';
 import { NewConversation } from '@/components/chat/NewConversation';
 import { SchedulesDialog, type ScheduleTarget } from '@/components/chat/SchedulesDialog';
@@ -48,10 +49,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const viewport = useSyncExternalStore(subscribeViewport, viewportSnapshot);
   const mobile = viewport < 768;
   const compact = viewport < 1200;
-  const [filesOpen, setFilesOpen] = useState(false);
+  const [workspacePane, setWorkspacePane] = useState<'files' | 'git' | null>(null);
+  const filesOpen = workspacePane === 'files';
+  const gitOpen = workspacePane === 'git';
   const [terminalKey, setTerminalKey] = useState<string | null>(null);
   const [terminals, setTerminals] = useState<TerminalTarget[]>([]);
-  const toolsOpen = !!selected && (filesOpen || terminalKey !== null);
+  const toolsOpen = !!selected && (workspacePane !== null || terminalKey !== null);
   const [mobileOpen, setMobileOpen] = useState(() => !route());
   const sidebarRef = useRef<HTMLElement>(null);
   const desktopOpen = useUIStore((s) => s.sidebarOpen);
@@ -107,7 +110,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     const change = () => {
       const next = route();
       setView(next); setMobileOpen(!next); setTerminalKey(null); setError('');
-      if (mobileQuery.matches || !next || 'draft' in next) setFilesOpen(false);
+      if (mobileQuery.matches || !next || 'draft' in next) setWorkspacePane(null);
       if (!next) setReturnTo(null);
     };
     window.addEventListener('hashchange', change);
@@ -120,23 +123,25 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const open = (serverId: string, threadId: string, message = '', replace = false) => {
     const hash = `#session/${encodeURIComponent(serverId)}/${encodeURIComponent(threadId)}`;
     if (replace) history.replaceState(null, '', hash); else history.pushState(null, '', hash);
-    if (mobileQuery.matches) setFilesOpen(false);
+    if (mobileQuery.matches) setWorkspacePane(null);
     if (selected?.serverId !== serverId || selected.threadId !== threadId) setTerminalKey(null);
     setView({ serverId, threadId }); setMobileOpen(false); setError(message);
     if (mobileQuery.matches) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('button[aria-label="Open sidebar"]')?.focus());
   };
-  const startConversation = (key: string) => {
+  const startConversation = (key: string, directory?: string) => {
     const group = groups.find((group) => group.key === key);
     const connected = group?.connections.filter((tool) => tool.state === 'connected') ?? [];
     const tool = connected.find((tool) => tool.id === selected?.serverId) ?? connected[0];
     if (!tool) return;
     const store = useSessionViewStore.getState();
-    if (!store.drafts[key]) store.updateDraft(key, {
+    if (directory && store.drafts[key]?.busy) return;
+    if (directory || !store.drafts[key]) store.updateDraft(key, {
       serverId: tool.id,
+      directory, error: undefined,
       previousFolder: selected?.serverId === tool.id && cwd ? { serverId: tool.id, path: cwd } : undefined,
     });
     if (draftKey !== key) history.pushState(null, '', `#new/${encodeURIComponent(key)}`);
-    setView({ draft: key }); setMobileOpen(false); setFilesOpen(false); setTerminalKey(null); setReturnTo(null);
+    setView({ draft: key }); setMobileOpen(false); setWorkspacePane(null); setTerminalKey(null); setReturnTo(null);
   };
   const sendFirstMessage = async (key: string, serverId: string, directory: string, prompt: string) => {
     const store = useSessionViewStore.getState();
@@ -167,7 +172,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     if (removed && (selected?.serverId.startsWith(`${removed}~`) ||
       draftGroup?.connections.some((connection) => connection.id.startsWith(`${removed}~`)))) {
       history.replaceState(null, '', location.pathname + location.search);
-      setView(null); setMobileOpen(true); setFilesOpen(false); setTerminalKey(null); setReturnTo(null);
+      setView(null); setMobileOpen(true); setWorkspacePane(null); setTerminalKey(null); setReturnTo(null);
     }
     void refresh(); void useMonitorStore.getState().refresh();
   };
@@ -177,7 +182,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   };
   const canReturn = selected && returnTo && (selected.serverId !== returnTo.serverId || selected.threadId !== returnTo.threadId);
   const showSidebar = () => {
-    if (compact) { setFilesOpen(false); setTerminalKey(null); }
+    if (compact) { setWorkspacePane(null); setTerminalKey(null); }
     setSidebarOpen(true);
     requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLButtonElement>('button')?.focus());
   };
@@ -189,7 +194,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label}"]`)]
       .find((button) => button.getClientRects().length)?.focus());
   };
-  const closeFiles = () => { setFilesOpen(false); focusTool('Open files'); };
+  const closeFiles = () => { setWorkspacePane(null); focusTool('Open files'); };
+  const closeGit = () => { setWorkspacePane(null); focusTool('Open Git'); };
   const closeTerminal = () => { setTerminalKey(null); focusTool('Open terminal'); };
   const toggleTerminal = () => {
     if (terminalKey !== null) { closeTerminal(); return; }
@@ -203,7 +209,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   };
   const tools = {
     filesOpen,
-    onFiles: () => { if (filesOpen) closeFiles(); else { setMobileOpen(false); setFilesOpen(true); } },
+    onFiles: () => { if (filesOpen) closeFiles(); else { setMobileOpen(false); setWorkspacePane('files'); } },
+    gitOpen, onGit: () => { if (gitOpen) closeGit(); else { setMobileOpen(false); setWorkspacePane('git'); } },
     terminalOpen: terminalKey !== null, onTerminal: toggleTerminal, terminalAvailable: !!cwd,
   };
   return <div className="gate-shell" data-sidebar-open={sidebarOpen} data-tools-open={rightSidebarOpen}
@@ -262,11 +269,13 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     <div id="session-tools" className="right-sidebar" hidden={!rightSidebarOpen}>
       {mobile && <div className="gate-header shrink-0">
         <Button size="icon-sm" variant="ghost" aria-label="Back to conversation" title="Back to conversation"
-          onClick={() => { setFilesOpen(false); setTerminalKey(null); focusTool(terminalKey ? 'Open terminal' : 'Open files'); }}><ArrowLeft /></Button>
+          onClick={() => { setWorkspacePane(null); setTerminalKey(null); focusTool(terminalKey ? 'Open terminal' : gitOpen ? 'Open Git' : 'Open files'); }}><ArrowLeft /></Button>
         <div className="flex-1" />
         <SessionTools {...tools} />
       </div>}
       {selected && <FileBrowser key={`${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen && filesOpen} onClose={closeFiles} />}
+      {selected && <GitPanel key={`git:${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen && gitOpen} onClose={closeGit}
+        onStart={selectedGroup ? (path) => startConversation(selectedGroup.key, path) : undefined} />}
       <div id="session-terminals" className="terminal-stack" hidden={terminalKey === null}>
         {terminals.map((target) => <Suspense key={target.key} fallback={target.key === terminalKey && <p role="status" className="p-3 text-sm text-muted-foreground">Loading terminal…</p>}>
           <TerminalPane target={target} open={rightSidebarOpen && target.key === terminalKey} onHide={closeTerminal}
