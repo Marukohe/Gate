@@ -1617,8 +1617,7 @@ try {
   const compilerRow = page.getByRole('region', { name: 'Build server sessions', exact: true }).getByRole('button', { name: /^compiler Running/ });
   await compilerRow.locator('..').getByRole('button', { name: 'Pin compiler · Codex', exact: true }).click();
   const shortcutBounds = await pinned.getByRole('list', { name: 'Pinned shortcuts', exact: true }).boundingBox();
-  const pinSectionBounds = await pinned.boundingBox();
-  assert.ok(shortcutBounds && pinSectionBounds && shortcutBounds.width <= 288 && shortcutBounds.x >= pinSectionBounds.x + 12);
+  assert.ok(shortcutBounds && shortcutBounds.height <= 66, 'Two pinned sessions fit within two compact rows');
   const pinnedAgy = pinned.getByRole('button', { name: 'Shared conversation Running · Antigravity · Development', exact: true });
   await pinnedAgy.waitFor();
   await sharedCard.getByRole('button', { name: 'Collapse Development', exact: true }).click();

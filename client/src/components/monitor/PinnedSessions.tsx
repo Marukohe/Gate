@@ -45,7 +45,8 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
         <PinChoices groups={groups} pinned={pinned} onToggle={togglePin} />
       </DialogContent>
     </Dialog>
-    {shortcuts.length > 0 && <ul aria-label="Pinned shortcuts" className="mx-3 mt-1 max-w-72 divide-y rounded-lg border bg-card p-1">
+    {shortcuts.length > 0 && <ul aria-label="Pinned shortcuts"
+      className="pinned-shortcuts mt-1 max-h-36 divide-y overflow-y-auto overscroll-contain rounded-lg border bg-card px-1 py-0.5">
       {shortcuts.map(({ key, session, source }) => {
         const selected = current?.serverId === session.connectionId && current.threadId === session.id;
         return <li key={key} className="session-row" data-selected={selected}>

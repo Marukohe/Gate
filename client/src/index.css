@@ -281,6 +281,8 @@ button.monitor-summary:focus-visible { outline: 2px solid var(--ring); outline-o
   gap: 0.5rem; border-radius: 0.375rem; text-align: left;
 }
 .monitor-session:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.pinned-shortcuts { scrollbar-width: thin; }
+.pinned-shortcuts .monitor-session { min-height: 1.75rem; padding-block: 0.25rem; }
 .monitor-dot { width: 0.5rem; height: 0.5rem; flex-shrink: 0; border-radius: 50%; background: currentColor; }
 .monitor-running { color: #437bc1; }
 .monitor-waiting { color: #a66c14; }
