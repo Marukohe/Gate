@@ -1,10 +1,11 @@
-import { memo, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowUp, Download, ExternalLink, File, Folder, House, Link, LoaderCircle, PanelRightClose, RefreshCw, WrapText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 import { sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useUIStore } from '@/stores/ui-store';
+import { FileSource } from './FileSource';
 import { RenderedFile } from './RenderedFile';
 import type { DirectoryListing, FilePreview } from '../../../../server/src/types';
 
@@ -13,18 +14,6 @@ const basename = (path: string) => path.split('/').filter(Boolean).at(-1) || '/'
 const parent = (path: string) => path.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
 const sizeLabel = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 type Loaded = { target: string; directory: DirectoryListing } | { target: string; preview: FilePreview };
-
-// One row per source line keeps numbers aligned when the content wraps; numbers never enter copied text.
-const TextPreview = memo(function TextPreview({ text, wrap }: { text: string; wrap: boolean }) {
-  const lines = text.split('\n');
-  return <pre aria-label="File content" className="file-text" data-wrap={wrap} tabIndex={0}
-    style={{ '--line-number-width': `${Math.max(2, String(lines.length).length)}ch` } as CSSProperties}>
-    {lines.map((line, index) => <span className="file-line" key={index}>
-      <span className="file-line-number" aria-hidden="true">{index + 1}</span>
-      <span className="file-line-content">{line}{index < lines.length - 1 ? '\n' : ''}</span>
-    </span>)}
-  </pre>;
-});
 
 export function FileBrowser({ serverId, threadId, open, onClose }: {
   serverId: string; threadId: string; open: boolean; onClose: () => void;
@@ -125,7 +114,7 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
       </ul>}
       {!error && file && preview?.kind === 'text' && (showRendered && format
         ? <RenderedFile text={preview.text} kind={format} endpoint={`/api${base}/file`} directory={parent(file)} />
-        : <TextPreview text={preview.text} wrap={wrap} />)}
+        : <FileSource filename={basename(file)} text={preview.text} wrap={wrap} />)}
       {!error && file && preview?.kind === 'image' && (imageFailed ? <p role="alert" className="p-4 text-xs text-destructive">This image could not be displayed. Refresh or download it.</p>
         : <img key={`${fileUrl}:${revision}`} src={fileUrl} alt={basename(file)} onError={() => setImageFailed(true)} className="mx-auto max-w-full p-3" />)}
       {!error && file && preview?.kind === 'download' && <p className="p-4 text-xs leading-relaxed text-muted-foreground">Preview is unavailable for this file ({sizeLabel(preview.size)}). Use Download to open it locally.</p>}

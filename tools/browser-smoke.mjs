@@ -14,6 +14,7 @@ import { INPUT_BODY_LIMIT } from '../server/dist/images.js';
 const imageFile = { name: '截图.png', mimeType: 'image/png',
   buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
 const imageUrl = 'data:image/png;base64,' + imageFile.buffer.toString('base64');
+const sourceText = `/* preview\n<script>window.fileExecuted = true</script>\n*/\n\nexport const longName = '${'abc'.repeat(180)}';\n`;
 const db = createDb(':memory:');
 
 // Isolated native-session fixtures: no SSH connections or real user conversations.
@@ -184,6 +185,7 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
   assert.ok(serverId === server.id || separateDetails.has(`${serverId}/${threadId}`));
   if (path.endsWith('/slow.txt')) await new Promise(resolve => { releaseSlowFile = resolve; });
   if (path.endsWith('/archive.bin')) return { path, data: Buffer.from([0, 255]) };
+  if (path.endsWith('/main.ts')) return { path, data: Buffer.from(sourceText) };
   if (path.endsWith('/guide.md')) return { path, data: Buffer.from('# File guide\n\n**Rendered markdown**\n\n| Name | Value |\n| --- | --- |\n| Gate | Ready |\n\n![Guide chart](images/chart.png)\n\n[Source](src/main.ts:2)\n\n[File guide](#file-guide)') };
   if (path.endsWith('/page.html')) return { path, data: Buffer.from('<!doctype html><html><head><style>h1{color:rgb(20, 90, 150)}</style><script>window.previewRan=true; parent.fileExecuted=true</script></head><body style="padding:16px"><h1>HTML document</h1><img alt="HTML chart" src="images/chart.png" onload="parent.fileExecuted=true"><iframe src="/api/forbidden-preview-read"></iframe><form action="/api/forbidden-preview-write" method="post"><button>Submit preview form</button></form></body></html>') };
   if (path.endsWith('.png')) return { path, data: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
@@ -714,14 +716,39 @@ try {
     }
     await filePanel.getByRole('button', { name: 'Open folder src', exact: true }).click();
     await filePanel.getByRole('button', { name: 'Open file main.ts', exact: true }).click();
-    await filePanel.getByLabel('File content', { exact: true }).waitFor();
-    assert.match(await filePanel.getByLabel('File content', { exact: true }).innerText(), /<script>/);
+    const source = filePanel.getByLabel('File content', { exact: true });
+    const keyword = source.locator('.token[style*="color"]').filter({ hasText: /^export$/ });
+    await keyword.waitFor();
+    const sourceLines = source.locator('.file-line-content');
+    assert.equal((await sourceLines.allTextContents()).join(''), sourceText);
+    assert.deepEqual(await source.locator('.file-line-number').allTextContents(), ['1', '2', '3', '4', '5', '6']);
+    assert.equal(await sourceLines.nth(1).locator('.token[style*="color"]').textContent(), '<script>window.fileExecuted = true</script>\n');
     assert.equal(await page.evaluate(() => window.fileExecuted), undefined, 'File preview must render HTML as text');
+    if (width === 1365) {
+      const theme = sidebar.getByRole('button', { name: 'Toggle theme', exact: true });
+      const color = () => keyword.evaluate((element) => getComputedStyle(element).color);
+      const initialColor = await color();
+      await theme.click();
+      assert.notEqual(await color(), initialColor, 'Source tokens should follow the Gate theme');
+      await theme.click();
+      assert.equal(await color(), initialColor);
+    }
+    if (width === 320) {
+      const wrap = filePanel.getByRole('button', { name: 'Wrap lines', exact: true });
+      const longLine = sourceLines.nth(4);
+      await wrap.click();
+      assert.equal(await source.getAttribute('data-wrap'), 'true');
+      assert.ok((await longLine.boundingBox()).height > (await sourceLines.first().boundingBox()).height);
+      assert.equal(await source.locator('.file-line-number').nth(4).textContent(), '5');
+      assert.equal((await sourceLines.allTextContents()).join(''), sourceText);
+      await wrap.click();
+    }
     await bounded(); await shot(`files-text-${width}`);
     await filePanel.getByRole('button', { name: 'Back to files', exact: true }).click();
     await filePanel.getByRole('button', { name: 'Parent directory', exact: true }).click();
     await filePanel.getByRole('button', { name: 'Open file 文档 #1 %.txt ', exact: true }).click();
     await filePanel.getByLabel('File content', { exact: true }).waitFor();
+    assert.equal(await filePanel.locator('.file-line-content .token').count(), 0, 'Plain text has no syntax tokens');
     const fileLink = new URL(await filePanel.getByRole('link', { name: 'Open file in new tab', exact: true }).getAttribute('href'), page.url());
     assert.equal(fileLink.searchParams.get('path'), detail.session.cwd + '/文档 #1 %.txt ');
     if (width === 1365) {
