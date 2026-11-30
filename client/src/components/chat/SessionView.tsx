@@ -272,7 +272,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         <div className="flex flex-wrap gap-2 border-t pt-3">
           {capabilities?.todos && <Button variant="ghost" size="sm" onClick={() => { setShowDetails(false); setShowTodos(true); }}>
             <ListTodo />Todo list</Button>}
-          {(capabilities?.rename !== false || displayRename) && <Button variant="outline" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
+          {(capabilities?.rename !== false || displayRename) && <Button variant="ghost" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
             onClick={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}><Pencil />Rename</Button>}
           <Button variant="ghost" size="sm" aria-label="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}Theme</Button>
           <Button variant="ghost" size="sm" aria-label="All sessions" onClick={() => { setShowDetails(false); onHome(); }}>All sessions</Button>
