@@ -162,7 +162,7 @@ Use the same remote OS user and Codex configuration as your terminal.
 - **Schedule:** click the calendar beside the message box and choose an interval in seconds, minutes or hours, or a
   daily or weekly time. From an existing conversation,
   Gate sends the prompt in that conversation when it is available. From a new draft, each run opens a new session.
-  Use the sidebar calendar to manage schedules and open the related session.
+  Use the sidebar calendar to check progress and time until the next run, manage schedules and open the related session.
 - **Respond:** allow/decline the tool's requested operations in the conversation. Codex also supports structured questions;
   unsupported Codex requests remain visible for handling in its terminal.
 - **Interrupt:** stop the current turn without closing the tool connection.

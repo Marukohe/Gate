@@ -1,41 +1,9 @@
 import type { Database } from './db.js';
 import type { AgentService } from './agents/service.js';
-import type { ScheduledPrompt, ScheduleSettings } from './types.js';
+import type { ScheduledPrompt } from './types.js';
+import { nextScheduledRun } from './schedule-timing.js';
 
-const day = 24 * 60 * 60 * 1000;
 const minute = 60_000;
-
-function wallClock(timeZone: string) {
-  const format = new Intl.DateTimeFormat('en-US', {
-    timeZone, calendar: 'gregory', numberingSystem: 'latn', hourCycle: 'h23',
-    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
-  });
-  return (instant: number) => {
-    const p = Object.fromEntries(format.formatToParts(instant).map(({ type, value }) => [type, Number(value)]));
-    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
-  };
-}
-
-export function nextScheduledRun({ time, timeZone, weekday, intervalSeconds }: Pick<ScheduleSettings, 'time' | 'timeZone' | 'weekday' | 'intervalSeconds'>,
-  after: number, anchor = after) {
-  if (intervalSeconds) {
-    const interval = intervalSeconds * 1000;
-    return anchor + (Math.floor((after - anchor) / interval) + 1) * interval;
-  }
-  const local = wallClock(timeZone);
-  const [hour, minuteOfHour] = time.split(':').map(Number);
-  const midnight = Math.floor(local(after) / day) * day;
-  for (let offset = 0; offset <= 14; offset++) {
-    const start = midnight + offset * day;
-    if (weekday !== null && new Date(start).getUTCDay() !== weekday) continue;
-    const wall = start + (hour * 60 + minuteOfHour) * minute;
-    // A DST gap has no matching instant. For a repeated local time, only the first instant qualifies.
-    const matching = [wall - day, wall + day].map((probe) => wall - (local(probe) - probe))
-      .sort((a, b) => a - b).find((candidate) => local(candidate) === wall);
-    if (matching !== undefined && matching > after) return matching;
-  }
-  throw new Error('No upcoming occurrence for this schedule.');
-}
 
 export function createScheduleRunner(db: Database, agents: Pick<AgentService, 'create' | 'input' | 'scheduledInput' | 'scheduleAvailability'>) {
   const active = new Set<string>();

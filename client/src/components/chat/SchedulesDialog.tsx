@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ComponentProps } from 'react';
+import { useEffect, useId, useMemo, useState, type ComponentProps } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
 import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
+import { previousScheduledRun } from '../../../../server/src/schedule-timing';
 import type { ScheduleSettings, ScheduledPrompt } from '../../../../server/src/types';
 
 export type ScheduleTarget = Pick<ScheduledPrompt, 'serverId' | 'cwd' | 'prompt'> & { sessionId?: string; sessionName?: string };
@@ -41,6 +42,36 @@ function dateTime(instant: number, timeZone: string, seconds: boolean) {
     second: seconds ? '2-digit' : undefined }).format(instant);
 }
 
+function timeLeft(ms: number) {
+  const seconds = Math.ceil(ms / 1000);
+  if (seconds <= 0) return 'Due';
+  const parts = [[Math.floor(seconds / 86400), 'd'], [Math.floor(seconds / 3600) % 24, 'h'],
+    [Math.floor(seconds / 60) % 60, 'm'], [seconds % 60, 's']];
+  return `${parts.filter(([value]) => value).slice(0, 2).map(([value, unit]) => `${value}${unit}`).join(' ')} left`;
+}
+
+function ScheduleProgress({ nextRunAt, time, timeZone, weekday, intervalSeconds }: ScheduleSettings & { nextRunAt: number }) {
+  const [now, setNow] = useState(Date.now);
+  const start = useMemo(() => previousScheduledRun({ time, timeZone, weekday, intervalSeconds }, nextRunAt),
+    [time, timeZone, weekday, intervalSeconds, nextRunAt]);
+  const tickRate = intervalSeconds && intervalSeconds < 5 ? 125 : 250;
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), tickRate);
+    return () => clearInterval(timer);
+  }, [tickRate]);
+
+  const remaining = timeLeft(nextRunAt - now);
+  const percent = 100 * Math.min(1, Math.max(0, (now - start) / (nextRunAt - start)));
+  return <div className="flex items-center gap-2">
+    <div role="progressbar" aria-label="Time until next run" aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={Math.floor(percent)} aria-valuetext={remaining}
+      className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+      <div className="h-full rounded-full bg-primary/70" style={{ width: `${percent}%` }} />
+    </div>
+    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{remaining}</span>
+  </div>;
+}
+
 export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   initial: ScheduleTarget | null; groups: ServerGroup[]; onClose: () => void;
   onOpenSession: (serverId: string, sessionId: string) => void;
@@ -63,12 +94,22 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   useEffect(() => {
     if (editing) return;
     const controller = new AbortController();
-    const load = () => void api<ScheduleList>('/schedules', { signal: controller.signal }).then((list) => {
-      if (!controller.signal.aborted) { setList(list); setLoadError(''); }
-    }).catch((error: Error) => { if (!controller.signal.aborted) setLoadError(error.message); });
-    load();
-    const timer = setInterval(load, 5_000);
-    return () => { controller.abort(); clearInterval(timer); };
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      let delay = 5_000;
+      try {
+        const data = await api<ScheduleList>('/schedules', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setList(data); setLoadError('');
+        const now = Date.now();
+        for (const { nextRunAt } of data.schedules) {
+          if (nextRunAt !== null) delay = Math.min(delay, Math.max(1_000, nextRunAt - now + 500));
+        }
+      } catch (error) { if (!controller.signal.aborted) setLoadError((error as Error).message); }
+      if (!controller.signal.aborted) timer = setTimeout(() => void load(), delay);
+    };
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [editing, revision]);
 
   async function change(path: string, method: string, body?: ScheduleSettings & { enabled: boolean }) {
@@ -84,7 +125,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   }
 
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-4 sm:p-6" showCloseButton={!busy}>
+    <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto p-4 sm:p-6" showCloseButton={!busy}>
       <DialogHeader className="pr-6">
         <DialogTitle>{editor ? editor.id ? 'Edit schedule' : 'Schedule prompt' : 'Scheduled prompts'}</DialogTitle>
         <DialogDescription>{editor ? owners.get(editor.serverId) ?? 'Tool connection' : 'Use the calendar beside a conversation’s message input to schedule a prompt.'}</DialogDescription>
@@ -171,6 +212,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
                   ? sessionName(schedule.serverId, schedule.sessionId) ?? 'Existing session' : 'New session each run'}</p>
                 <p className="text-xs">{cadence}</p>
                 <p className="text-xs text-muted-foreground">{schedule.nextRunAt === null ? 'Paused' : `Next run ${dateTime(schedule.nextRunAt, schedule.timeZone, !!interval)}`}</p>
+                {schedule.nextRunAt !== null && <ScheduleProgress {...schedule} nextRunAt={schedule.nextRunAt} />}
                 {schedule.lastRunAt !== null && <p className="text-xs text-muted-foreground">
                   {dateTime(schedule.lastRunAt, schedule.timeZone, !!interval)} · {schedule.lastStatus === 'submitted' ? 'Sent to agent'
                     : schedule.lastStatus === 'skipped' ? 'Skipped'

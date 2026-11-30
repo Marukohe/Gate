@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { createDb } from '../db.js';
-import { createScheduleRunner, nextScheduledRun } from '../schedules.js';
+import { createScheduleRunner } from '../schedules.js';
+import { nextScheduledRun, previousScheduledRun } from '../schedule-timing.js';
 
 const instant = (iso: string) => Date.parse(iso);
 const due = instant('2026-11-29T01:00:00Z');
@@ -20,6 +21,9 @@ it('uses the scheduled wall clock, skips nonexistent times and runs a repeated h
   const repeated = { ...eastern, time: '01:30' };
   expect(nextScheduledRun(repeated, instant('2026-11-01T04:00:00Z'))).toBe(instant('2026-11-01T05:30:00Z'));
   expect(nextScheduledRun(repeated, instant('2026-11-01T05:30:00Z'))).toBe(instant('2026-11-08T06:30:00Z'));
+  expect(previousScheduledRun(repeated, instant('2026-11-08T06:30:00Z'))).toBe(instant('2026-11-01T05:30:00Z'));
+  expect(previousScheduledRun({ ...eastern, time: '02:30' }, instant('2026-03-15T06:30:00Z'))).toBe(instant('2026-03-01T07:30:00Z'));
+  expect(previousScheduledRun({ ...settings, intervalSeconds: 60 }, due)).toBe(due - 60_000);
 });
 
 it('claims one occurrence before dispatch, persists the original session on failure, and does not replay on restart', async () => {

@@ -1418,10 +1418,17 @@ try {
   await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();
   const schedulesPanel = page.getByRole('dialog', { name: 'Scheduled prompts', exact: true });
   await schedulesPanel.getByText(/Every Monday at 09:15/).waitFor();
+  const scheduleProgress = schedulesPanel.getByRole('progressbar', { name: 'Time until next run', exact: true });
+  assert.match(await scheduleProgress.getAttribute('aria-valuetext'), / left$/);
+  assert.ok(await scheduleProgress.evaluate((bar) => {
+    const bounds = bar.getBoundingClientRect();
+    return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
+  }), 'Schedule progress fits the narrow viewport');
   assert.equal(db.schedules.list()[0].serverId, server.id);
   assert.equal(writes.length, beforeNew, 'Saving a schedule does not send a native prompt');
   await schedulesPanel.getByRole('button', { name: 'Pause', exact: true }).click();
   await schedulesPanel.getByText('Paused', { exact: true }).waitFor();
+  await scheduleProgress.waitFor({ state: 'hidden' });
   await schedulesPanel.getByRole('button', { name: 'Edit', exact: true }).click();
   const editSchedule = page.getByRole('dialog', { name: 'Edit schedule', exact: true });
   await editSchedule.getByLabel('Prompt', { exact: true }).fill('Review changes every Monday.');
@@ -1429,6 +1436,7 @@ try {
   await schedulesPanel.getByText('Review changes every Monday.', { exact: true }).waitFor();
   await schedulesPanel.getByRole('button', { name: 'Resume', exact: true }).click();
   await schedulesPanel.getByText(/^Next run /).waitFor();
+  await scheduleProgress.waitFor();
   page.once('dialog', dialog => dialog.accept());
   await schedulesPanel.getByRole('button', { name: 'Delete', exact: true }).click();
   await schedulesPanel.getByText('No scheduled prompts.', { exact: true }).waitFor();

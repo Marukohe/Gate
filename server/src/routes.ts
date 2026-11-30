@@ -8,7 +8,7 @@ import { previewSessionFile, sendSessionFile } from './session-files.js';
 import { sshHosts } from './ssh-config.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
-import { nextScheduledRun } from './schedules.js';
+import { nextScheduledRun } from './schedule-timing.js';
 
 function text(value: unknown, name: string, max = 200_000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`);
