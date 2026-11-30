@@ -244,7 +244,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     try {
       const file = await agents.file(req.params.id, req.params.thread, filePath(req.query.path));
       if (req.query.view === 'preview') return res.json(previewSessionFile(file.path, file.data));
-      sendSessionFile(res, file.path, file.data, req.query.download === '1');
+      await sendSessionFile(res, file.path, file.data, req.query.download === '1');
     } catch (error) {
       if (req.query.view === 'preview') return res.status(400).json({ error: `Cannot open file. ${(error as Error).message}` });
       res.status(400).type('text/plain').send(`Cannot open file. ${(error as Error).message}`);

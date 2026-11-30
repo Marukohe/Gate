@@ -311,15 +311,21 @@ it('applies persistent filters and archives to monitor responses without invokin
 
 it('serves inert text with line anchors, images, downloads, and readable file errors', async () => {
   const path = '/servers/remote/sessions/native/file?path=src%2Ffile.ts';
-  codex.file.mockResolvedValue({ path: '/remote/src/file.ts', data: Buffer.from('first\n<script>window.bad = true</script>') });
+  codex.file.mockResolvedValue({ path: '/remote/src/file.ts', data: Buffer.from('/*\n<script>window.bad = true</script>\n*/\nexport const x = 1;\n') });
   const response = await fetch(origin + path);
   expect(codex.file).toHaveBeenCalledWith('remote', 'native', 'src/file.ts');
   const html = await response.text();
   expect(html).toContain('id="L2"');
+  expect(html).toContain('id="L5"');
+  expect(html).toContain('<span class="token comment">&lt;script&gt;window.bad = true&lt;/script&gt;</span>');
+  expect(html).toContain('<span class="token keyword">export</span>');
   expect(html).toContain('&lt;script&gt;');
   expect(html).not.toContain('<script>');
   expect(response.headers.get('content-security-policy')).toContain('sandbox');
   expect(response.headers.get('cache-control')).toBe('no-store');
+  const large = 'const x = 1;\n'.repeat(12_000);
+  codex.file.mockResolvedValue({ path: '/remote/src/file.ts', data: Buffer.from(large) });
+  expect(await (await fetch(origin + path)).text()).not.toContain('<span class="token keyword">');
   codex.file.mockResolvedValue({ path: '/tmp/chart.png', data: Buffer.from([137, 80, 78, 71]) });
   const image = await fetch(origin + path);
   expect(image.headers.get('content-type')).toBe('image/png');

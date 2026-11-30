@@ -84,6 +84,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - A collapsible right file pane browses the owning session's server through the same SFTP path, without agent turns.
   Keep directory listing bounded, text/image previews read-only, and download/open-in-new-tab available.
   Text previews show source line numbers and a browser-persisted wrap toggle; soft wraps must not renumber lines.
+  Standalone source tabs share filename detection and use escaped, server-rendered syntax tokens with a script-free CSP.
   Markdown/HTML support Source / Preview without rereading the file. Markdown shares the chat renderer; relative assets
   resolve beside the viewed file. HTML is parsed in an inert document and rendered only in an opaque sandboxed iframe
   with restrictive CSP; no scripts, forms, nested frames or external stylesheets. Never inject it into Gate's document.

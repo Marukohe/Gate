@@ -2,6 +2,7 @@ import { posix } from 'node:path';
 import type { Response } from 'express';
 import type { Client, FileEntryWithStats, SFTPWrapper } from 'ssh2';
 import type { DirectoryListing, FilePreview, FolderListing } from './types.js';
+import { renderFileSource } from './file-source.js';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -113,7 +114,6 @@ export function sessionFilePath(cwd: string, path: string) {
   return posix.resolve(cwd, path);
 }
 
-const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const imageTypes: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
   '.webp': 'image/webp', '.avif': 'image/avif', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
@@ -128,7 +128,7 @@ export function previewSessionFile(path: string, data: Buffer): FilePreview {
   return { path, size: data.length, kind: 'download' };
 }
 
-export function sendSessionFile(res: Response, path: string, data: Buffer, download = false) {
+export async function sendSessionFile(res: Response, path: string, data: Buffer, download = false) {
   // Even SVG/HTML artifacts must never execute code on Gate's origin.
   res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer' });
@@ -137,9 +137,5 @@ export function sendSessionFile(res: Response, path: string, data: Buffer, downl
   if (mime) return res.type(mime).send(data);
   const preview = previewSessionFile(path, data);
   if (preview.kind !== 'text') return res.attachment(posix.basename(path)).type('application/octet-stream').send(data);
-  const content = preview.text;
-  const lines = content.split('\n').map((line, i) => `<span class="line" id="L${i + 1}"><a href="#L${i + 1}">${i + 1}</a>${escape(line) || ' '}</span>`).join('');
-  return res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(posix.basename(path))}</title><style>
-    :root{color-scheme:light dark}body{margin:0;font:14px/1.6 ui-monospace,monospace}header{padding:12px 16px;border-bottom:1px solid #8885;overflow-wrap:anywhere}pre{margin:0;padding:12px 0}.line{display:block;min-height:1.6em;padding-right:16px}.line:target{background:#eab30840}.line a{display:inline-block;width:4em;padding-right:1em;text-align:right;color:inherit;opacity:.5;text-decoration:none;user-select:none}
-    </style></head><body><header>${escape(path)}</header><pre>${lines}</pre></body></html>`);
+  return res.type('html').send(await renderFileSource(path, preview.text));
 }

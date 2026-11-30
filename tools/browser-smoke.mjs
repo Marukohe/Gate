@@ -10,6 +10,7 @@ import { gateAuth } from '../server/dist/auth.js';
 import { Gateways } from '../server/dist/gateways.js';
 import { createDb, publicServer } from '../server/dist/db.js';
 import { routes } from '../server/dist/routes.js';
+import { sendSessionFile } from '../server/dist/session-files.js';
 import { INPUT_BODY_LIMIT } from '../server/dist/images.js';
 const imageFile = { name: '截图.png', mimeType: 'image/png',
   buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
@@ -321,7 +322,8 @@ async function checkGateways() {
     remoteItems.push({ id: 'remote-input', kind: 'user', text: req.body.text });
     res.json({});
   });
-  remote.get('/api/servers/:id/sessions/:thread/file', (req, res) => {
+  remote.get('/api/servers/:id/sessions/:thread/file', async (req, res) => {
+    if (req.query.path === '/repo/main.ts') return sendSessionFile(res, '/repo/main.ts', Buffer.from('export const remote = true;'));
     assert.equal(req.query.path, '/repo/notes.txt');
     res.set('Set-Cookie', 'upstream=1').type('text/plain').send('Remote file contents');
   });
@@ -404,6 +406,9 @@ async function checkGateways() {
     assert.equal(await file.text(), 'Remote file contents');
     assert.match(file.headers()['content-security-policy'], /^sandbox/);
     assert.equal(file.headers()['set-cookie'], undefined);
+    const code = await page.request.get(`${hubAddress}/api/servers/${peer.id}~${server.id}/sessions/gate/file?path=%2Frepo%2Fmain.ts`);
+    assert.match(code.headers()['content-security-policy'], /^sandbox;/);
+    assert.match(await code.text(), /<span class="token keyword">export<\/span>/);
     const direct = await (await page.request.get(hubAddress + '/api/monitor?local=1')).json();
     assert.deepEqual(direct.servers.map(({ id }) => id), [server.id]);
     await page.reload();
@@ -882,6 +887,20 @@ try {
       assert.notEqual(await color(), initialColor, 'Source tokens should follow the Gate theme');
       await theme.click();
       assert.equal(await color(), initialColor);
+      const opened = page.waitForEvent('popup');
+      await filePanel.getByRole('link', { name: 'Open file in new tab', exact: true }).click();
+      const fileTab = await opened;
+      const keywordInTab = fileTab.locator('#L5 .token.keyword').filter({ hasText: /^export$/ });
+      await keywordInTab.waitFor();
+      assert.equal(await fileTab.locator('#L2 .token.comment').textContent(), '<script>window.fileExecuted = true</script>');
+      assert.equal(await fileTab.locator('script, #root').count(), 0, 'The highlighted tab contains only a static source preview');
+      await fileTab.emulateMedia({ colorScheme: 'light' });
+      const lightColor = await keywordInTab.evaluate(node => getComputedStyle(node).color);
+      await fileTab.emulateMedia({ colorScheme: 'dark' });
+      assert.notEqual(await keywordInTab.evaluate(node => getComputedStyle(node).color), lightColor);
+      await fileTab.locator('#L2 a').click();
+      await fileTab.waitForURL(/#L2$/);
+      await fileTab.close();
     }
     if (width === 320) {
       const wrap = filePanel.getByRole('button', { name: 'Wrap lines', exact: true });
