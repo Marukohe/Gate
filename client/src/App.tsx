@@ -225,7 +225,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <div className="sidebar-header">
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><span>Gate</span></div>
         <div className="flex items-center gap-1">
-          <GateUpdate />
+          <GateUpdate gateways={gateways} />
           <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>

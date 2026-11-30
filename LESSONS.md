@@ -140,6 +140,8 @@
   Resolve the public latest download to a versioned URL to avoid unauthenticated GitHub API limits and moving assets.
   Stage web updates before stopping the worker. Drain terminals and in-flight operations, and wait for the new
   worker to listen before reporting the version as active. Keep browser drafts in memory through a reconnect.
+  Peer web updates use the saved Gate token and local updater. Treat missing update support and an interrupted
+  connection separately. On uncertain submission, read the peer status before another install request.
 - Group repositories by their full Git root, sharing the common directory for linked worktrees; names and remote URLs
   alone can merge unrelated clones. Directory lookup failure must not hide sessions or change their native status.
   Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal

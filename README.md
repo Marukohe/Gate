@@ -100,6 +100,8 @@ Each SSH account can connect to every supported tool installed on that server. P
    ```
 
    With a global npm installation, use **Update Gate** in the sidebar header to check for and install a release.
+   Under **Gateways**, click **Check gateways**, select the peers to update, then click **Update selected**.
+   Each peer needs web update support and shows its own version and progress.
    Gate switches versions on the same address after open terminals and active Gate-owned turns finish. The browser
    reconnects and keeps the page open if you have unsent drafts. You can also run `gate update` and restart manually.
 

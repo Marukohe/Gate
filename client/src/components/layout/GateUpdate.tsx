@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
 import { useSessionViewStore } from '@/stores/session-view-store';
-import type { GateUpdateStatus } from '../../../../server/src/types';
+import type { Gateway, GateUpdateStatus } from '../../../../server/src/types';
 
 const unsentWork = ({ views, drafts }: ReturnType<typeof useSessionViewStore.getState>) =>
   Object.values(views).some((view) => view.text || view.images.length || view.busy) ||
@@ -31,14 +31,121 @@ async function reloadUpdatedPage() {
   if (!unsentWork(useSessionViewStore.getState())) window.location.reload();
 }
 
-const progress = {
+const progress: Partial<Record<GateUpdateStatus['phase'], string>> = {
   checking: 'Checking GitHub for updates…',
   installing: 'Installing the new version…',
   waiting: 'Waiting for active tasks and terminals to finish.',
   restarting: 'Restarting Gate. The page will reconnect automatically.',
 };
+const availableVersion = ({ latestVersion, version }: GateUpdateStatus) =>
+  latestVersion && latestVersion.localeCompare(version, 'en', { numeric: true }) > 0 ? latestVersion : null;
+type UpdateAction = 'check' | 'install';
+type PeerUpdate = {
+  status?: GateUpdateStatus | null;
+  readError?: string;
+  actionError?: string;
+  action?: UpdateAction;
+};
+const updatePath = (id: string) => `/gateways/${encodeURIComponent(id)}/update`;
+const idlePeer = (row?: PeerUpdate) => row?.status && !row.readError && !row.action && !progress[row.status.phase] ? row.status : null;
 
-export function GateUpdate() {
+function peerStatus(row?: PeerUpdate) {
+  const status = row?.status;
+  const running = status && progress[status.phase];
+  if (row?.action) return 'Sending request…';
+  if (row?.readError) return running && status.phase !== 'checking' ? 'Waiting for Gate to reconnect…' : row.readError;
+  if (status === null) return 'Web updates unavailable.';
+  if (!status) return 'Reading update status…';
+  const available = availableVersion(status);
+  return running ?? (available ? `Version ${available} available` : status.latestVersion ? 'Up to date' : 'Check for a release');
+}
+
+function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
+  const [rows, setRows] = useState<Record<string, PeerUpdate>>({});
+  const [selected, setSelected] = useState<string[]>([]);
+  const read = useEffectEvent(async (signal: AbortSignal) => {
+    await Promise.all(gateways.map(async ({ id }) => {
+      const before = rows[id];
+      if (before?.action) return;
+      let patch: PeerUpdate;
+      try {
+        const status = await api<GateUpdateStatus | null>(updatePath(id), { signal });
+        patch = { status, readError: undefined };
+        if (status && (progress[status.phase] || (before?.status && status.version !== before.status.version))) {
+          patch.actionError = undefined;
+        }
+      } catch (error) { patch = { readError: (error as Error).message }; }
+      // Ignore a read that started before the user submitted an action for this Gate.
+      if (!signal.aborted) setRows((current) => current[id] === before ? { ...current, [id]: { ...before, ...patch } } : current);
+    }));
+  });
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      await read(controller.signal);
+      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 1_000);
+    };
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, []);
+
+  const ready = gateways.flatMap(({ id }) => {
+    const status = idlePeer(rows[id]);
+    return status ? [{ id, status }] : [];
+  });
+  const chosen = ready.filter(({ id, status }) => selected.includes(id) && availableVersion(status));
+  async function perform(action: UpdateAction, targets: typeof ready) {
+    await Promise.all(targets.map(async ({ id, status }) => {
+      const patch = (change: Partial<PeerUpdate>) =>
+        setRows((current) => ({ ...current, [id]: { ...current[id], ...change } }));
+      patch({ action, actionError: undefined });
+      try {
+        await post(updatePath(id), { action });
+        patch({ status: { ...status, phase: action === 'install' ? 'installing' : 'checking', error: undefined }, action: undefined });
+        if (action === 'install') setSelected((current) => current.filter((key) => key !== id));
+      } catch (error) {
+        patch({ actionError: (error as Error).message, action: undefined, readError: 'Refreshing update status…' });
+      }
+    }));
+  }
+
+  return <section aria-label="Gateway updates" className="space-y-3">
+    <h3 className="text-sm font-medium">Gateways</h3>
+    <ul className="max-h-[40dvh] divide-y overflow-y-auto rounded-lg border">
+      {gateways.map(({ id, name }) => {
+        const row = rows[id];
+        const status = row?.status;
+        const idle = idlePeer(row);
+        const available = status && availableVersion(status);
+        const error = row?.actionError || status?.error;
+        return <li key={id} className="px-3 py-2.5">
+          <label className="flex items-start gap-2.5">
+            <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" aria-label={name}
+              disabled={!idle || !available} checked={!!idle && !!available && selected.includes(id)} onChange={(event) => {
+                const checked = event.target.checked;
+                setSelected((current) => checked ? [...current, id] : current.filter((key) => key !== id));
+              }} />
+            <span className="min-w-0 break-words text-sm">
+              <span className="font-medium">{name}</span>
+              {status && <span className="ml-2 text-xs text-muted-foreground">v{status.version}</span>}
+              <span className="mt-0.5 block text-xs text-muted-foreground" role="status">{peerStatus(row)}</span>
+              {error && <span className="mt-0.5 block text-xs text-destructive" role="alert">{error}</span>}
+            </span>
+          </label>
+        </li>;
+      })}
+    </ul>
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button variant="outline" disabled={!ready.length} onClick={() => void perform('check', ready)}>Check gateways</Button>
+      <Button disabled={!chosen.length} onClick={() => void perform('install', chosen)}>
+        Update selected{chosen.length ? ` (${chosen.length})` : ''}
+      </Button>
+    </div>
+  </section>;
+}
+
+export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
   const [status, setStatus] = useState<GateUpdateStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [requested, setRequested] = useState<string | null>(null);
@@ -70,7 +177,7 @@ export function GateUpdate() {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [open, requested]);
 
-  async function perform(action: 'check' | 'install') {
+  async function perform(action: UpdateAction) {
     if (!status || sending || requested) return;
     setSending(true);
     setError('');
@@ -81,34 +188,38 @@ export function GateUpdate() {
     finally { setSending(false); }
   }
 
-  if (!status) return null;
-  const phase = status.phase;
-  const message = phase in progress ? progress[phase as keyof typeof progress] : null;
-  const available = status.latestVersion && status.latestVersion.localeCompare(status.version, 'en', { numeric: true }) > 0;
+  if (!status && !gateways.length) return null;
+  const message = status && progress[status.phase];
+  const available = status && availableVersion(status);
   const busy = !!message || !!requested || sending;
   return <Dialog open={open} onOpenChange={(next) => {
     setOpen(next);
-    if (next && !busy && !installed) void perform('check');
+    if (next && status && !busy && !installed) void perform('check');
   }}>
     <DialogTrigger asChild>
       <Button variant="ghost" size="icon-sm" title="Update Gate" aria-label="Update Gate"><Download /></Button>
     </DialogTrigger>
-    <DialogContent className="grid-cols-1">
+    <DialogContent className="max-h-[min(42rem,calc(100dvh-2rem))] grid-cols-1 overflow-y-auto">
       <DialogHeader className="pr-4">
         <DialogTitle>Update Gate</DialogTitle>
-        <DialogDescription>Current version {status.version}</DialogDescription>
+        <DialogDescription>{gateways.length ? 'Manage updates for this Gate and connected Gateways.'
+          : `Current version ${status?.version}`}</DialogDescription>
       </DialogHeader>
-      {(error || status.error) && <p role="alert" className="break-words text-sm text-destructive">{error || status.error}</p>}
-      <p role="status" className="text-sm text-muted-foreground">{installed
-        ? draftPending ? `Version ${installed} is ready. Reload after sending or clearing your drafts.` : `Version ${installed} is ready.`
-        : message || (requested ? 'Starting update…' : available ? `Version ${status.latestVersion} is available.`
-          : status.latestVersion ? 'Gate is up to date.' : 'Check for a new release.')}</p>
-      <div className="flex justify-end gap-2">
-        {installed ? <Button disabled={draftPending} onClick={() => void reloadUpdatedPage()}>Reload page</Button> : <>
-          <Button variant="outline" disabled={busy} onClick={() => void perform('check')}>Check again</Button>
-          {available && <Button disabled={busy} onClick={() => void perform('install')}>Install update</Button>}
-        </>}
-      </div>
+      {status && <section aria-label="This Gate update" className="space-y-3">
+        {!!gateways.length && <h3 className="text-sm font-medium">This Gate <span className="ml-1 text-xs text-muted-foreground">v{status.version}</span></h3>}
+        {(error || status.error) && <p role="alert" className="break-words text-sm text-destructive">{error || status.error}</p>}
+        <p role="status" className="text-sm text-muted-foreground">{installed
+          ? draftPending ? `Version ${installed} is ready. Reload after sending or clearing your drafts.` : `Version ${installed} is ready.`
+          : message || (requested ? 'Starting update…' : available ? `Version ${available} is available.`
+            : status.latestVersion ? 'Gate is up to date.' : 'Check for a new release.')}</p>
+        <div className="flex justify-end gap-2">
+          {installed ? <Button disabled={draftPending} onClick={() => void reloadUpdatedPage()}>Reload page</Button> : <>
+            <Button variant="outline" disabled={busy} onClick={() => void perform('check')}>Check again</Button>
+            {available && <Button disabled={busy} onClick={() => void perform('install')}>Install update</Button>}
+          </>}
+        </div>
+      </section>}
+      {!!gateways.length && <GatewayUpdates gateways={gateways} />}
     </DialogContent>
   </Dialog>;
 }

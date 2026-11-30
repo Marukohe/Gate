@@ -106,6 +106,7 @@ const gateways = new Gateways(db, (event) => {
   for (const socket of wss.clients) socket.send(JSON.stringify(event));
 });
 app.use('/api', gateways.router());
+app.get('/api/update', (_req, res) => res.json(null));
 app.get('/api/servers', async (_req, res) => res.json([...db.listServers().map(publicServer), ...await gateways.servers()]));
 app.get('/api/servers/:id/folders', (req, res) => {
   const path = req.query.path === '.' ? '/home/alex' : req.query.path;
@@ -420,6 +421,81 @@ async function checkGateways() {
     await remoteGroup.waitFor({ state: 'hidden' });
     assert.equal(db.listGateways().length, 0);
   } finally { await stop(); }
+}
+async function checkGatewayUpdates() {
+  const hubAddress = `http://127.0.0.1:${http.address().port}`;
+  const fixtures = [
+    { id: 'west', name: 'West Gate', version: '1.5.0', requests: [] },
+    { id: 'east', name: 'East Gate', version: '1.5.0', requests: [] },
+    { id: 'legacy', name: 'Legacy Gate', requests: [] },
+  ];
+  try {
+    for (const fixture of fixtures) {
+      const token = `fixture-update-token-${fixture.id}`;
+      const remote = express();
+      remote.use('/api', gateAuth(token, fixture.id).router, express.json());
+      remote.get('/api/gate', (_req, res) => res.json({ protocol: 1, instanceId: fixture.id }));
+      remote.get('/api/monitor', (_req, res) => res.json({ servers: [] }));
+      remote.get('/api/servers', (_req, res) => res.json([]));
+      if (fixture.version) {
+        remote.get('/api/update', (_req, res) => {
+          if (fixture.restarting) return res.sendStatus(503);
+          res.json({ version: fixture.version, latestVersion: fixture.latest ?? null, phase: fixture.phase ?? 'idle' });
+        });
+        remote.post('/api/update', (req, res) => {
+          fixture.requests.push(req.body.action);
+          if (req.body.action === 'check') fixture.latest = '1.6.0';
+          if (req.body.action === 'install') fixture.phase = 'waiting';
+          res.status(202).json({ accepted: true });
+        });
+      }
+      fixture.listener = remote.listen(0, '127.0.0.1');
+      await new Promise(resolve => fixture.listener.once('listening', resolve));
+      const response = await page.request.post(`${hubAddress}/api/gateways`, { data: {
+        name: fixture.name, url: `http://127.0.0.1:${fixture.listener.address().port}`, token,
+      } });
+      assert.equal(response.status(), 201);
+      fixture.gatewayId = (await response.json()).id;
+    }
+    const target = `${hubAddress}/api/gateways/${fixtures[0].gatewayId}/update`;
+    const unauthorized = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"action":"install"}' });
+    assert.equal(unauthorized.status, 401);
+    const invalid = await page.request.post(target, { data: { action: 'restart' } });
+    assert.equal(invalid.status(), 400);
+    assert.deepEqual(fixtures[0].requests, []);
+    await page.goto(hubAddress);
+    await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
+    const panel = page.getByRole('dialog', { name: 'Update Gate', exact: true });
+    assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), 'Peer update dialog fits the viewport');
+    const west = panel.getByRole('checkbox', { name: 'West Gate', exact: true });
+    const east = panel.getByRole('checkbox', { name: 'East Gate', exact: true });
+    await panel.getByText('Web updates unavailable.', { exact: true }).waitFor();
+    assert.equal(await panel.getByRole('checkbox', { name: 'Legacy Gate', exact: true }).isDisabled(), true);
+    await panel.getByText('Check for a release', { exact: true }).nth(1).waitFor();
+    await panel.getByRole('button', { name: 'Check gateways', exact: true }).click();
+    await west.check();
+    await east.check();
+    await east.uncheck();
+    assert.equal(await east.isChecked(), false);
+    await panel.getByRole('button', { name: 'Update selected (1)', exact: true }).click();
+    await panel.getByText('Waiting for active tasks and terminals to finish.', { exact: true }).waitFor();
+    assert.deepEqual(fixtures.map(({ requests }) => requests), [['check', 'install'], ['check'], []]);
+    fixtures[0].restarting = true;
+    await panel.getByText('Waiting for Gate to reconnect…', { exact: true }).waitFor();
+    Object.assign(fixtures[0], { restarting: false, version: '1.6.0', phase: 'idle' });
+    await panel.getByText('Up to date', { exact: true }).waitFor();
+    assert.equal(await west.isDisabled(), true);
+    assert.equal(await east.isEnabled(), true);
+    await page.keyboard.press('Escape');
+  } finally {
+    for (const { listener, gatewayId } of fixtures) {
+      if (gatewayId) await page.request.delete(`${hubAddress}/api/gateways/${gatewayId}`);
+      if (listener) {
+        listener.closeAllConnections();
+        await new Promise(resolve => listener.close(resolve));
+      }
+    }
+  }
 }
 async function checkSignInAgain() {
   const authPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -1952,6 +2028,7 @@ try {
   await page.getByText('Your servers. Your sessions.', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Add server', exact: true }).count(), 1, 'Empty sidebar has one add-server entry');
   await checkGateways();
+  await checkGatewayUpdates();
   assert.deepEqual(errors, []);
   console.log('Browser smoke passed: sign-in, gateway aggregation and relay, sidebar, mobile, SSH import, filters, history, chat, approvals, files, terminal, reconnect.');
 } catch (error) {
