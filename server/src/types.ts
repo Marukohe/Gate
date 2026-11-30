@@ -56,6 +56,9 @@ export interface GitChange { path: string; originalPath?: string; index: string;
 export interface GitStatus { root: string; branch: string | null; changes: GitChange[]; truncated: boolean }
 export type GitDiffKind = 'staged' | 'unstaged' | 'untracked';
 export interface GitDiff { text: string; truncated: boolean }
+export interface GitRef { kind: 'head' | 'branch' | 'remote' | 'tag'; name: string }
+export interface GitCommit { hash: string; parents: string[]; subject: string; author: string; date: string; refs: GitRef[] }
+export interface GitHistory { root: string; commits: GitCommit[]; nextCursor: string | null; truncated: boolean }
 export interface GitWorktree {
   path: string; branch: string | null; head: string | null; bare: boolean; locked: boolean; prunable: boolean;
 }

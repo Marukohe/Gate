@@ -1,12 +1,26 @@
 import { posix } from 'node:path';
 import { quote } from './ssh.js';
-import type { GitChange, GitDiff, GitStatus, GitWorktree, GitWorktrees, ShellResult } from './types.js';
+import type { GitChange, GitCommit, GitDiff, GitHistory, GitRef, GitStatus, GitWorktree, GitWorktrees, ShellResult } from './types.js';
 
 const repository = `export LC_ALL=C
 root=$(git rev-parse --show-toplevel) || exit $?
 printf '\\0%s\\0' "$root"
 git_root() { git --no-optional-locks --literal-pathspecs -C "$root" "$@"; }`;
 const diffOptions = '--no-ext-diff --no-textconv --color=never --patch';
+const historyPageSize = 50;
+const objectId = /^(?:[\da-f]{40}|[\da-f]{64})$/;
+
+function decorations(value: string): GitRef[] {
+  const refs: GitRef[] = [];
+  for (const decoration of value.split(', ')) {
+    const ref = decoration.replace(/^HEAD -> |^tag: /, '');
+    if (decoration === 'HEAD' || decoration.startsWith('HEAD -> ')) refs.push({ kind: 'head', name: 'HEAD' });
+    if (ref.startsWith('refs/heads/')) refs.push({ kind: 'branch', name: ref.slice('refs/heads/'.length) });
+    if (ref.startsWith('refs/remotes/')) refs.push({ kind: 'remote', name: ref.slice('refs/remotes/'.length) });
+    if (ref.startsWith('refs/tags/')) refs.push({ kind: 'tag', name: ref.slice('refs/tags/'.length) });
+  }
+  return refs;
+}
 
 function fileArgument(value: unknown) {
   if (typeof value !== 'string' || !value || value.length > 4096 || value.includes('\0') ||
@@ -66,6 +80,53 @@ export class SessionGit {
          fi`
       : `git_root diff ${diffOptions} ${kind === 'staged' ? '--cached' : ''} -- ${path} ${original}`;
     const result = await this.run(command, kind === 'untracked');
+    if (!result) throw new Error('The session is outside a Git working tree.');
+    return { text: result.text, truncated: result.truncated };
+  }
+
+  async history(cursor?: unknown): Promise<GitHistory | null> {
+    let snapshot = '';
+    let offset = 0;
+    if (cursor !== undefined) {
+      if (typeof cursor !== 'string' || cursor.length > 76) throw new Error('Invalid Git history cursor.');
+      const [id, position, extra] = cursor.split(':');
+      if (extra !== undefined || !objectId.test(id) || !/^\d{1,10}$/.test(position ?? '') || Number(position) > 2_147_483_597) {
+        throw new Error('Invalid Git history cursor.');
+      }
+      snapshot = id; offset = Number(position);
+    }
+    // Check the ref set before each page so a fetch or checkout cannot shift the graph under an older cursor.
+    const result = await this.run(`head=$(git_root rev-parse --verify --quiet HEAD) || head=''
+branch=$(git_root symbolic-ref --quiet HEAD) || branch=''
+refs=$(git_root for-each-ref --sort=refname --format='%(objectname) %(refname)' refs/heads refs/remotes refs/tags) || exit $?
+generation=$(printf '%s\\n' "$head" "$branch" "$refs" | git_root hash-object --stdin) || exit $?
+printf '%s\\0' "$generation"
+[ -z ${quote(snapshot)} ] || [ "$generation" = ${quote(snapshot)} ] || exit 0
+[ -n "$head$refs" ] || exit 0
+set --
+[ -z "$head" ] || set -- "$head"
+git_root log --topo-order --branches --remotes --tags "$@" --no-patch --no-notes --no-show-signature --decorate=full \\
+  --max-count=${historyPageSize + 1} --skip=${offset} -z --format='%H%x00%P%x00%s%x00%an%x00%aI%x00%D' --`);
+    if (!result) return null;
+    const fields = result.text.split('\0');
+    fields.pop();
+    const generation = fields.shift();
+    if (!generation || !objectId.test(generation)) throw new Error('Git did not return a history snapshot.');
+    if (snapshot && generation !== snapshot) throw new Error('Git history changed. Refresh to load the current graph.');
+    const commits: GitCommit[] = [];
+    for (let i = 0; i + 5 < fields.length && commits.length <= historyPageSize; i += 6) {
+      const [hash, parents, subject, author, date, refs] = fields.slice(i, i + 6);
+      commits.push({ hash, parents: parents ? parents.split(' ') : [], subject, author, date, refs: decorations(refs) });
+    }
+    const hasMore = commits.length > historyPageSize || result.truncated;
+    const page = commits.slice(0, historyPageSize);
+    return { root: result.root, commits: page, truncated: result.truncated,
+      nextCursor: hasMore && page.length ? `${generation}:${offset + page.length}` : null };
+  }
+
+  async commitDiff(hash: unknown): Promise<GitDiff> {
+    if (typeof hash !== 'string' || !objectId.test(hash)) throw new Error('Choose a valid Git commit.');
+    const result = await this.run(`git_root show ${diffOptions} --format= --no-notes --no-show-signature --first-parent --diff-merges=first-parent --root ${quote(hash)} --`);
     if (!result) throw new Error('The session is outside a Git working tree.');
     return { text: result.text, truncated: result.truncated };
   }

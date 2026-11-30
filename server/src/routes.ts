@@ -260,6 +260,14 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     res.set('Cache-Control', 'no-store');
     res.json(await git(req.params.id, req.params.thread).diff(req.query.kind, req.query.path, req.query.originalPath));
   });
+  router.get(`${gitPath}/history`, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await git(req.params.id, req.params.thread).history(req.query.cursor));
+  });
+  router.get(`${gitPath}/commit`, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await git(req.params.id, req.params.thread).commitDiff(req.query.hash));
+  });
   router.get(`${gitPath}/worktrees`, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await git(req.params.id, req.params.thread).worktrees());

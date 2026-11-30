@@ -73,4 +73,55 @@ it('identifies directories without a working tree', async () => {
   const outside = inDirectory(directory);
   await expect(outside.status()).resolves.toBeNull();
   await expect(outside.worktrees()).resolves.toBeNull();
+  await expect(outside.history()).resolves.toBeNull();
+});
+
+it('reads the real commit graph with local and remote branches, tags, and a first-parent merge diff', async () => {
+  git('config', 'user.name', 'Gate 访客');
+  git('config', 'user.email', 'test@example.invalid');
+  git('switch', '-c', 'feature/topic');
+  writeFileSync(join(root, 'feature.txt'), 'feature branch\n');
+  git('add', 'feature.txt'); git('commit', '-m', 'Add topic');
+  const topic = git('rev-parse', 'HEAD').trim();
+  git('update-ref', 'refs/remotes/origin/topic', topic);
+  git('switch', 'main');
+  writeFileSync(join(root, 'main.txt'), 'main branch\n');
+  git('add', 'main.txt'); git('commit', '-m', 'Change main');
+  const main = git('rev-parse', 'HEAD').trim();
+  git('merge', '--no-ff', 'feature/topic', '-m', 'Merge topic');
+  git('tag', '-a', 'v1.0', '-m', 'Tag the merge');
+
+  const history = await session.history();
+  expect(history).toMatchObject({ root, nextCursor: null, truncated: false });
+  const merge = history!.commits[0];
+  expect(merge).toMatchObject({ subject: 'Merge topic', author: 'Gate 访客', parents: [main, topic] });
+  expect(merge.refs).toEqual(expect.arrayContaining([{ kind: 'head', name: 'HEAD' }, { kind: 'branch', name: 'main' }, { kind: 'tag', name: 'v1.0' }]));
+  expect(history!.commits.find((commit) => commit.hash === topic)?.refs).toEqual(expect.arrayContaining([
+    { kind: 'branch', name: 'feature/topic' }, { kind: 'remote', name: 'origin/topic' },
+  ]));
+  for (const [index, commit] of history!.commits.entries()) {
+    for (const parent of commit.parents) expect(history!.commits.findIndex((row) => row.hash === parent)).toBeGreaterThan(index);
+  }
+  const diff = await session.commitDiff(merge.hash);
+  expect(diff.text).toContain('+feature branch');
+  expect((await session.commitDiff(history!.commits.at(-1)!.hash)).text).toContain('+first');
+  await expect(session.commitDiff('HEAD')).rejects.toThrow('valid Git commit');
+});
+
+it('pages a stable graph and rejects an older cursor after the refs change', async () => {
+  git('config', 'user.name', 'Gate Test'); git('config', 'user.email', 'test@example.invalid');
+  for (let number = 1; number <= 52; number++) git('commit', '--allow-empty', '-m', `Commit ${number}`);
+  const first = (await session.history())!;
+  expect(first.commits).toHaveLength(50);
+  const second = (await session.history(first.nextCursor!))!;
+  expect(second.commits.map(({ subject }) => subject)).toEqual(['Commit 2', 'Commit 1', 'Initial']);
+  expect(second.nextCursor).toBeNull();
+  git('update-ref', 'refs/remotes/origin/main', second.commits[0].hash);
+  await expect(session.history(first.nextCursor)).rejects.toThrow('Git history changed');
+});
+
+it('returns an empty graph for an unborn repository', async () => {
+  const empty = join(directory, 'empty');
+  execFileSync('git', ['init', '-b', 'main', empty]);
+  await expect(inDirectory(empty).history()).resolves.toEqual({ root: empty, commits: [], nextCursor: null, truncated: false });
 });
