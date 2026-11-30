@@ -2,47 +2,82 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-Gate is a simple panel for coding-agent sessions across SSH servers, supporting **Codex** and **Google Antigravity CLI (agy)**.
-See what needs attention, open conversations, and continue work from your browser.
-Connect other Gate instances to monitor and work with their sessions from the same panel.
+Gate is a browser panel for monitoring and continuing **Codex** and **Google Antigravity CLI (`agy`)** sessions across SSH servers — with an integrated SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
 
-![Sidebar and conversation](assets/session-monitor.png)
+No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or per-message CLI process: each tool owns its native sessions and history while Gate speaks to it directly over SSH.
 
-## How it works
+![Gate session monitor and conversation](assets/session-monitor.png)
 
-Each connection chooses a tool and an SSH account. The tool owns its sessions, history and execution;
-Gate provides the panel, messages, approvals and interruption controls. There is no Gate remote runtime,
-task orchestration, hook observer, transcript scanning or per-message CLI process.
+## Highlights
 
-| Tool | Connection | Session behavior |
+### Unified Multi-Server & Multi-Tool Monitor
+- **One entry per SSH server:** connections sharing an SSH host and port merge into a single server group, combining **Codex** (green tag) and **Antigravity** (purple tag) sessions inside the same Git repository cards. Linked worktrees share their repository group; non-Git folders group by path.
+- **Pinned shortcuts & collapsible layout:** pin frequently used conversations to the top of the sidebar (via **Pinned**, session rows, or conversation details), fold individual servers or repositories, and drag either sidebar edge to resize (double-click or use arrow keys to reset; widths and collapse states persist in the browser).
+- **Attention & quick filters:** filter the sidebar in place by **Running** or **Needs you** while keeping global counts visible. In the conversation header, click **Running** or **Needs you** to jump between sessions, receive brief notices when another session waits or errors, and navigate with **Back** / **Next needs you** arrows.
+- **Directory rules & Gate archives:** hide noisy directories (including future subdirectories via custom parent paths) or archive individual sessions per tool connection without touching native tool data.
+
+### Multi-Gate Federation (Gateways)
+Connect multiple Gate instances across isolated networks, offices, cloud VPCs, or home labs into a single browser panel — without exposing SSH ports across networks or chaining jump hosts.
+
+![Connected Gateways panel](assets/gateways.png)
+
+- **One-step peer connection:** click **Gateways** in the sidebar footer, choose **Add Gate**, and enter a name, the peer Gate's HTTP(S) URL, and its access token. Reopen **Gateways** anytime to rotate a token or disconnect a peer.
+- **Full remote routing:** remote servers appear directly in your sidebar with a source label (keeping private addresses from different Gates distinct). Conversations, live streaming events, approvals, SFTP file previews, Ghostty SSH terminals, and scheduled prompts all proxy seamlessly through the owning Gate.
+- **Direct peering, zero loops:** each peer only publishes its own local servers, so connecting two Gates bidirectionally still produces one copy of each server without relay loops. Connect each remote Gate directly to aggregate its servers (**Add server** always adds SSH accounts to the Gate you signed in to).
+- **Isolated & secure:** server-to-server requests authenticate with Bearer tokens stored on the server — browser cookies are never forwarded to peers and stored tokens are never exposed to the browser. If a peer goes offline, its last observed sessions stay visible as `Unknown` while all other Gates continue updating normally.
+
+### Native Conversations, Controls & Quotas
+- **Rich native chat:** stream responses and tool output, auto-load earlier history upward while staying anchored, attach images via button, drag-and-drop, or `Ctrl+V` / `⌘V` anywhere in the conversation (PNG/JPEG/WebP/GIF, up to 4 images, 5 MB each / 10 MB total; text optional), and click local Markdown file links such as `src/main.ts:42` to inspect remote files.
+- **Model, reasoning & renaming:** switch models and supported reasoning efforts from each tool's native catalog before a new turn (running turns keep their settings). Rename conversations from the title menu — Codex updates its shared native title; Antigravity saves a display name in Gate with **Use original name** to restore it.
+- **Inline `!shell` commands:** send `!pwd`, `!git status`, or any `!command` to run directly over SSH in the session's working directory without triggering a model turn (fresh non-interactive shell, 60-second limit, up to 128,000 output chars, kept in tab memory only; remove image attachments first).
+- **New conversation drafts:** click **+** beside any server to choose a connected tool and browse remote folders over SSH before sending your first message.
+- **Usage & account quotas:** the **Usage** pill beside the reasoning picker shows your remaining seven-day quota when reported (including the range across model groups for Antigravity). Open it to inspect all quota windows, reset times, latest context size, and cumulative session token counts.
+
+![Usage and account quotas popover](assets/usage-popover.png)
+
+### Remote File Browser & Integrated SSH Terminal
+Open **Files** and **Terminal** independently in the resizable right sidebar — stacked together on desktop, full-screen with a back arrow on mobile, and synchronized with Gate's light and dark themes.
+
+![Dark mode workspace with SFTP file preview and Ghostty SSH terminal](assets/workspace-files-terminal.png)
+
+- **SFTP File Sidebar:** starts in the session's native working directory and reads through the existing SSH connection without model turns (up to 1,000 entries per directory, 10 MB per file, 1 MB read-only text preview). Text previews display source line numbers with a persisted **Wrap lines** toggle; images preview inline; open-in-new-tab and download stay one click away.
+- **Markdown & static HTML preview:** `.md` and `.html` files offer **Source / Preview** without rereading. Markdown shares the chat renderer with file-relative assets; HTML renders in an inert, opaque sandboxed iframe with a restrictive CSP (scripts, forms, nested frames, and external stylesheets disabled).
+- **Ghostty Web Terminal:** launches an interactive SSH shell on the owning server (including across peer Gateways) in the session's working directory, complete with bundled Nerd Font prompt glyphs. Folding preserves the running shell in the current tab; `exit`, **End terminal**, or closing the tab ends it.
+
+### Scheduled Prompts
+Automate recurring checks directly on the owning Gate using the calendar button beside the message input or in the sidebar footer.
+
+![Scheduled prompts with live countdown progress](assets/scheduled-prompts.png)
+
+- **Flexible cadences:** run on an **interval** (seconds, minutes, or hours) or on a **daily / weekly** wall-clock schedule in your chosen time zone.
+- **Session-bound or fresh runs:** scheduling from an existing conversation continues that session's context and skips busy turns; scheduling from a new draft creates a fresh session on every run.
+- **Live management:** monitor countdown progress bars and last-run status, pause/resume/edit schedules, or jump directly to the target or most recent session.
+
+## How It Works
+
+Each SSH account can connect to every supported tool installed on that server. Protocol details live inside tool adapters under `server/src/agents/`; SSH access, SFTP browsing, repository grouping, and the UI stay tool-agnostic. See [adding an adapter](docs/session-monitor.md#adding-an-adapter).
+
+| Tool | Transport | Native Session Behavior |
 | --- | --- | --- |
-| Codex | Native shared app-server, with SSH Unix socket forwarding | Shares live terminal sessions. Closing Gate leaves Codex running. |
-| Antigravity (agy) | One persistent `agy acp` process over SSH | Lists and loads native conversations. Live state and approvals cover work started through this connection. Disconnecting may interrupt that work; other terminal processes are untouched. |
+| **Codex** | Shared native `codex app-server` daemon via SSH Unix socket forwarding | Shares live terminal sessions, supports mid-turn steering, native rename, interactive approvals/questions, and native usage/rate limits. Closing Gate leaves Codex running. |
+| **Antigravity (`agy`)** | Persistent `agy acp --dangerously-skip-permissions` stdio stream over SSH | Lists/loads native conversations, auto-approves tool permissions, tracks ACP session usage + CLI `/usage` model-group quotas, and supports Gate display renaming. Live state covers work started through Gate; disconnecting may interrupt that work without affecting other terminal processes. |
 
-Antigravity's ACP interface does not report other terminal clients' live activity or provide session rename/steering.
-Saved sessions are historical entries, not proof that a terminal is idle. Avoid concurrent input to the same conversation
-from different clients. Gate hides unsupported controls; a new agy message waits until the current turn ends or is stopped.
+> **Antigravity notes:** ACP does not report live activity from external terminal clients or support mid-turn steering (new messages wait until the current turn ends or is stopped). `Saved` entries represent stored history rather than proof that a terminal is idle — avoid concurrent input from two clients. `agy 1.5.16` accepts image input but omits images when replaying history after reconnecting.
 
-Gate routes connection actions through a small backend interface. Native protocol handling belongs to the tool adapter;
-SSH access, repository grouping and the browser panel remain independent of it.
-Each tool has its own directory under `server/src/agents/`. See [adding an adapter](docs/session-monitor.md#adding-an-adapter).
+## Get Started
 
-## Get started
-
-1. Install Node.js 20+ on the machine running Gate.
-2. Install and sign in to your chosen tool on the SSH server:
-   - Codex with `codex app-server daemon` support (tested with 0.171.0).
-   - [Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/) (tested with agy 1.5.16).
-     Run `agy acp --login` on that server if you have not signed in.
-3. Install the npm package from the latest [GitHub Release](https://github.com/Marukohe/Gate/releases/latest) and start Gate:
+1. **Install Node.js 20+** on the machine that will run Gate.
+2. **Install and sign in** to your tool(s) on the target SSH server:
+   - **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
+   - **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` on the server if you have not signed in.
+3. **Install and start Gate** from the latest [GitHub Release](https://github.com/Marukohe/Gate/releases/latest):
 
    ```bash
    npm install -g https://github.com/Marukohe/Gate/releases/latest/download/gate.tgz
    gate
    ```
 
-   If you have access to the repository's [GitHub Packages](https://github.com/Marukohe/Gate/packages), you can install
-   by package name. Log in once with your GitHub username and a classic personal access token with `read:packages`:
+   Or install from [GitHub Packages](https://github.com/Marukohe/Gate/packages) (requires a classic PAT with `read:packages`):
 
    ```bash
    npm login --scope=@marukohe --registry=https://npm.pkg.github.com --auth-type=legacy
@@ -50,158 +85,35 @@ Each tool has its own directory under `server/src/agents/`. See [adding an adapt
    gate
    ```
 
-4. Open `http://localhost:3030` and sign in with the access token in `~/.gate/token` on the Gate machine,
-   or the value of `GATE_TOKEN` if you set it. Then choose **Add server**. Select an existing **SSH host** from `~/.ssh/config`
-   on the machine running Gate, or choose **Enter manually…**, then save.
-   Importing fills the name, host, port, username and first available identity-file path; expand the connection summary
-   to edit these fields or switch to password authentication. Passwords must be entered separately.
-   Gate discovers Codex and Antigravity using the SSH account's PATH, including paths set by interactive shell startup.
-   If a tool is only an alias or the shell requires a terminal to initialize, set the tool's absolute executable path
-   in the server settings.
+   Upgrade anytime with `gate update`, check versions with `gate --version`, and restart Gate if it is running.
 
-Run `gate update` to upgrade your global npm installation from the latest stable GitHub Release.
-Use `gate --version` to check the installed version, and restart Gate if it is running to load the update.
-For versions without `gate update`, use the installation command above to upgrade.
+   ```bash
+   gate --port 8080
+   gate --host 127.0.0.1
+   gate --data-dir /custom/path
+   ```
 
-SSH import requires local OpenSSH. It lists concrete `Host` aliases, including `Include` files, and uses `ssh -G`
-to resolve their settings. Gate saves an editable copy, does not change `~/.ssh/config`, and does not track later config edits.
-ProxyJump, ProxyCommand and certificate-based configurations cannot be imported as direct connections; use manual settings
-for a directly reachable server. Imported fields use Gate's existing key/password SSH connection, not every OpenSSH option.
+4. **Sign in & add a server:** open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `GATE_TOKEN`). Click **Add server** to import a host from local `~/.ssh/config` (resolved via OpenSSH `ssh -G`, including `Include` files) or choose **Enter manually…**.
+   - Gate saves an editable copy without modifying `~/.ssh/config`. `ProxyJump`, `ProxyCommand`, and certificate-based hosts cannot be imported directly; enter a directly reachable server manually. Passwords are always entered separately.
+   - Tool discovery checks the remote login PATH (and interactive startup as fallback). Set an absolute executable path in server settings if a tool lives outside PATH or behind an alias.
 
-For Codex, Gate connects to the native daemon, starting it if necessary without restarting an existing backend.
-The SSH server must allow Unix socket forwarding. No public Codex port is required.
-Use the same remote OS user and Codex configuration as your terminal.
+## Security & Data Storage
 
-## Everyday use
-
-- **Sidebar:** servers, search, status filters, new sessions and connection settings live in one collapsible sidebar.
-  Open a session beside it. Each directory card expands to compact session rows with a status dot, name and tool tag.
-  The current session is highlighted.
-  Collapse with the top-left panel button; the desktop preference survives reload. On mobile the list uses
-  the whole pane and closes when you choose a session. Search, filters and expanded groups stay while switching sessions.
-  Drag either sidebar's inner edge to adjust its width; each width survives reload. Double-click the edge to reset it,
-  or focus it and use the arrow keys. Narrower windows temporarily limit widths to leave room for the conversation.
-- **Gateways:** open **Gateways** at the bottom of the sidebar and choose **Add Gate**. Enter a name, the other Gate's
-  HTTP(S) address, and its access token. Its servers appear with a source label. Chat, approvals, file views, and live
-  events go through the owning Gate. Reopen **Gateways** to replace a token or disconnect a peer.
-  **Add server** adds an SSH account to the Gate you signed in to. Connect each remote Gate directly to include its servers.
-- **Monitor:** the sidebar groups sessions by server and repository. Worktrees share their repository group.
-  Click a server heading to fold its repositories and sessions. The browser remembers each server's choice.
-  Search and quick filters temporarily expand matching servers.
-  Use **Pinned** below the status cards to select session shortcuts, or click the pin on a session row or in its details.
-  Pins are saved in the browser.
-  Connections with the same SSH host and port share one group, including sessions from different tools in the same repository.
-  Each session name has a tool tag: green for Codex, purple for Antigravity, in both themes.
-  The **Servers** count reflects these server groups, not the number of tools.
-  Projects needing attention come first. Groups containing an active or current session start expanded; others start collapsed.
-  An expanded group shows all its visible sessions, including idle/saved sessions from every tool.
-  Click a project heading to expand or collapse the entire list.
-  Full paths appear on hover, with short parent paths shown only for duplicate project names. Search reveals matches.
-- **Quick filters:** click **Running** or **Needs you** to show matching sessions, grouped by server and repository.
-  Click the selected filter again to show all sessions. It stays selected while you switch conversations.
-- **Conversation layout:** one compact header contains the sidebar button when collapsed, the session name, and status counts.
-  Click the name for server, directory, full status, rename, theme, or the session list.
-  Mobile status buttons use icons and counts to leave room for the title.
-- **Session status:** while chatting, the header shows other sessions needing attention and all running sessions,
-  including the current conversation. The running list marks it **Current**. Click either count
-  to switch sessions. New waits and native session errors show a brief notice with the server and reason.
-  Opening or dismissing a notice leaves pending work in the list until its state changes.
-  After switching, the back arrow returns to the original conversation; the forward arrow opens the next pending one.
-  Drafts, model/effort choices, and reading positions stay
-  in browser memory while the page remains open; reloading clears them.
-- **Filter:** use the filter icon beside a server. Search **Available directories** and click **Hide**.
-  If the server has multiple tools, select **Tool** in the dialog. Each tool keeps its existing filters and archives.
-  **Blocked directories** stays collapsed; expand it and click **Show** to unblock a path.
-  Use **Add another directory** for a custom parent path.
-  Saved rules include existing and future descendants and match session working paths.
-- **Archive:** use the archive icon on a session to hide it in Gate. Restore it under **Session filters → Archived sessions**.
-  Filtering and archiving affect this Gate only; running sessions continue.
-- **Continue:** open a session to read history and send messages. Codex also accepts updates during a running turn.
-  Scroll up to load earlier messages automatically without losing your reading position. **Earlier messages** also
-  works for manual loading. If loading fails, click it to retry; scrolling does not keep retrying the failed request.
-  Scrolling up pauses automatic following; scroll back down near the bottom to follow new output again.
-  History loads in place; background refreshes preserve newer live output received during the request.
-- **Attach images:** click the image button beside the input or drop images onto the composer. Copy an image or screenshot
-  and press **Ctrl+V** (**⌘V** on macOS) in the conversation to attach it, even without focusing the input first.
-  Pasting adds a preview and focuses the input so you can type a description; it does not send the message.
-  Review thumbnails and remove attachments before sending; text is optional. Supports PNG, JPEG, WebP and GIF,
-  up to 4 images, 5 MB each and 10 MB total per message. Unsent attachments survive session switching in this tab;
-  page reload clears drafts. Click a sent image to enlarge it. Codex restores images from native history;
-  agy 1.5.16 accepts images but omits them when replaying saved history, so they disappear after the tool connection resets.
-  Remove attachments before using a `!` shell command.
-- **Files and images:** local Markdown links open files from the session's server in a new tab, including line references
-  such as `main.ts:42` or `main.ts#L42`. Relative paths use the session's working directory; local images display inline.
-  Gate reads through the existing SSH connection (SFTP), up to 10 MB per file. Text up to 1 MB is previewed; other files download.
-- **File sidebar:** click the panel icon at the top right of a conversation to browse its server's files, starting in
-  the session's working directory. Open folders, go up, return home, enter a path, or refresh. Click a file for a read-only
-  text/image preview, with buttons to open a new tab or download. Each directory shows up to 1,000 entries.
-  Text shows source line numbers; **Wrap lines** toggles automatic wrapping and remembers the choice in this browser.
-  Markdown (`.md`, `.markdown`) and HTML (`.html`, `.htm`) offer **Source / Preview** in the file header.
-  Markdown renders headings, tables, code and images. Relative links/images resolve beside the file.
-  HTML shows a sandboxed static page with inline CSS and images; scripts, forms, embedded pages and external stylesheets
-  are disabled. Switching views reuses the loaded file; opening a new tab and downloading still use the original source.
-  The pane follows the selected session; its last directory/file stays in tab memory. Narrow windows temporarily hide
-  the session list; phones show the right sidebar full-screen. Closing it returns to the conversation with drafts and reading position intact.
-  Browsing uses SFTP for both tools and does not send a model request.
-- **Terminal** opens an interactive SSH shell in the session's working
-  directory. Files and Terminal toggle independently. When both are open, files are above the terminal and share
-  the same resizable sidebar. On phones, use the arrow in the sidebar header to return to the conversation.
-  Folding the terminal keeps the shell running in this tab. Use **End terminal** to stop it and close the pane.
-  After `exit`, the pane keeps the output and offers **New terminal**. Reloading or closing the tab ends its shell.
-  For a session from another Gate, the SSH shell runs through that Gate.
-  The terminal follows Gate's light and dark themes and includes a Nerd Font for shell prompt icons.
-- **Shell:** send `!pwd`, `!git status`, or another `!command` to execute directly through SSH in the session's working
-  directory, without model inference. Results show stdout, stderr, and exit status; they survive switching sessions but
-  clear on page reload and are never added to model context. Each command uses a fresh, non-interactive shell, with a
-  60-second wait limit and up to 128,000 output characters. Directory/environment changes do not carry to later commands.
-- **Model and reasoning:** select a model and its supported reasoning effort above the message input before a new turn.
-  Choices and default efforts come from that tool's native catalog. Changes take effect when the message is sent
-  and become the session defaults; running turns keep their current settings.
-- **Usage** beside the reasoning picker shows the remaining seven-day quota when reported. For Antigravity it shows the
-  range across model groups. Open it for quota windows and reset times, plus context and cumulative session token counts.
-- **Rename:** click the conversation title, then **Rename**. Codex saves the shared native title. Antigravity saves a
-  display name in Gate, with **Use original name** to restore the tool's title.
-- **Start:** click **+** beside a server to open a conversation draft. Type your first message, or use the controls
-  above the input to switch tools and browse folders on that server. Sending creates a native session in the chosen folder.
-- **Schedule:** click the calendar beside the message box and choose an interval in seconds, minutes or hours, or a
-  daily or weekly time. From an existing conversation,
-  Gate sends the prompt in that conversation when it is available. From a new draft, each run opens a new session.
-  Use the sidebar calendar to check progress and time until the next run, manage schedules and open the related session.
-- **Respond:** allow/decline the tool's requested operations in the conversation. Codex also supports structured questions;
-  unsupported Codex requests remain visible for handling in its terminal.
-- **Interrupt:** stop the current turn without closing the tool connection.
-
-For Codex, Gate controls sessions through the connected shared backend. It cannot attach to a separate
-`codex --no-daemon` process. Missing connections show an error; uncertain writes are never resent automatically.
-See [session behavior](docs/session-monitor.md) for status and connection details.
-
-Gate protects its API and event streams with an instance access token. Browser sign-in lasts 30 days and survives a
-refresh or restart. **Sign out** clears the browser session. The generated token file lives in the selected data directory.
-If sign-in expires while Gate is open, enter the instance token in **Sign in again** to resume the current conversation.
-Use HTTPS for browser and inter-Gate access outside a trusted local network. A token grants access to the whole instance.
-Reverse proxies should preserve the browser-facing `Host` header and forward WebSocket upgrades.
-Gate keeps peer addresses and tokens alongside SSH settings, directory filters, and Gate archives in `~/.gate/gate.db`.
-The server retains the remote tokens and uses them to proxy requests. A token change requires updating saved connections to that Gate.
-Display preferences survive Gate restarts and apply to every browser using this Gate.
-Existing databases retain their older Gate data as inactive archives. Active history lives in the native tools.
-
-```bash
-gate --port 8080
-gate --host 127.0.0.1
-gate --data-dir /custom/path
-```
+- **Authentication:** every HTTP API and WebSocket upgrade requires the instance access token. Browser sign-in uses a 30-day `HttpOnly` cookie and prompts with **Sign in again** if access expires in an open tab. Use **Sign out** to clear the session.
+- **Networking:** use HTTPS for browser and inter-Gate access outside trusted local networks. Reverse proxies should preserve the `Host` header and forward WebSocket upgrades.
+- **Local state (`~/.gate/gate.db`):** stores SSH connection settings, peer Gateway addresses/tokens, directory filters, Gate archives, scheduled prompts, and display names. Conversation history remains solely in the native tools. See [session behavior](docs/session-monitor.md) for architecture details.
 
 ## Development
 
 ```bash
 npm install
-npm run dev           # client :5173, server :3030
+npm run dev                         # client :5173, server :3030
 npm run build
 npm test --workspace=server -- --run
+npm run lint --workspace=client
 npx playwright install chromium
-npm run test:ui       # build first
+npm run test:ui                     # build first
 ```
 
-Client: React, TypeScript, Vite, Tailwind. Server: Express, ssh2, ws, SQLite for connection settings and display preferences.
+Stack: React, TypeScript, Vite, Tailwind, Ghostty Web (client) · Express, `ssh2`, `ws`, SQLite (server).
 Read [AGENTS.md](AGENTS.md) and [LESSONS.md](LESSONS.md) before making changes.
-Keep documentation about current usage and architecture; do not commit work journals or validation reports.
