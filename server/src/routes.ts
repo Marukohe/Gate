@@ -46,6 +46,30 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
   router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));
   router.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  router.get('/servers/:id/sessions/:thread/todos', (req, res) => {
+    const { id, thread } = req.params;
+    const server = db.getServer(id);
+    if (!server || server.tool === 'ssh') return res.status(404).json({ error: 'Tool connection not found.' });
+    res.json({ todos: db.todos.list(id, thread) });
+  });
+  router.post('/servers/:id/sessions/:thread/todos', async (req, res) => {
+    const { id, thread } = req.params;
+    const server = db.getServer(id);
+    if (!server || server.tool === 'ssh') return res.status(404).json({ error: 'Tool connection not found.' });
+    if (!agents.supportsTodos(id)) return res.status(409).json({ error: 'This tool does not support todo lists.' });
+    const prompt = text(req.body?.prompt, 'task');
+    if (prompt.startsWith('!')) throw new Error('Enter an AI task without the shell prefix.');
+    const sessionId = text(thread, 'session ID', 200);
+    await agents.workingDirectory(id, sessionId);
+    res.status(201).json(db.todos.add(id, sessionId, prompt));
+  });
+  router.delete('/servers/:id/sessions/:thread/todos/:todo', (req, res) => {
+    const { id, thread, todo } = req.params;
+    const taskId = Number(todo);
+    if (!Number.isSafeInteger(taskId) || taskId < 1) return res.status(400).json({ error: 'Invalid task ID.' });
+    if (!db.todos.remove(id, thread, taskId)) return res.status(409).json({ error: 'This task has already started or was removed.' });
+    res.status(204).end();
+  });
   router.get('/schedules', async (req, res) => {
     const local = db.schedules.list();
     const peers = req.query.local === '1' ? undefined : await gateways?.schedules();

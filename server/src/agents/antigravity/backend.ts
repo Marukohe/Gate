@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { connectAgy, type AcpMessage, type AcpRpc } from './connection.js';
 import { accountUsage } from './usage.js';
-import type { AgentBackend } from '../backend.js';
+import type { AgentBackend, TurnProgress } from '../backend.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -17,6 +17,7 @@ type Cache = { items: Item[]; version: string; config: any[]; legacyModels: any;
   replaying: boolean; sequence: number; lastMessage?: string; skipUserEcho: boolean; dirty: boolean; usage?: SessionUsage };
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: AcpRpc; connecting?: Promise<AcpRpc>;
   sessions: Session[]; cache: Map<string, Cache>; loading: Map<string, Promise<Cache>>; requests: Map<string, { request: Request; message: AcpMessage }>;
+  finishedTurns: Map<string, { sessionId: string; progress: TurnProgress }>;
   projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string };
 
 export class AgyService extends EventEmitter implements AgentBackend {
@@ -33,7 +34,7 @@ export class AgyService extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], cache: new Map(), loading: new Map(),
-        requests: new Map(), projects: new Map(), projectsAt: 0, checkedAt: 0, hasMore: false });
+        requests: new Map(), finishedTurns: new Map(), projects: new Map(), projectsAt: 0, checkedAt: 0, hasMore: false });
     }
   }
   private entry(id: string) { const entry = this.entries.get(id); if (!entry) throw new Error('Server not found'); return entry; }
@@ -211,7 +212,7 @@ export class AgyService extends EventEmitter implements AgentBackend {
       historyVersion: cache.version, toolName: 'Antigravity',
       statusNote: `${statusNote} agy currently omits image attachments when reloading native history after reconnecting.`,
       capabilities: { rename: false, images: !!entry.rpc?.capabilities.promptCapabilities?.image, steer: false,
-        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), interrupt: true, usage: true },
+        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), interrupt: true, usage: true, todos: true },
       usage: cache.usage };
   }
   async create(serverId: string, cwd: string) {
@@ -255,6 +256,13 @@ export class AgyService extends EventEmitter implements AgentBackend {
       }
     } catch (error) { cache.turnId = null; if (entry.rpc === rpc) this.session(entry, id).state = 'idle'; this.publish(entry, id); throw error; }
     const active = cache.turnId; cache.lastMessage = undefined; cache.skipUserEcho = true;
+    const finish = (progress: TurnProgress) => {
+      entry.finishedTurns.set(active, { sessionId: id, progress });
+      if (entry.finishedTurns.size > 128) {
+        const oldest = entry.finishedTurns.keys().next().value;
+        if (oldest !== undefined) entry.finishedTurns.delete(oldest);
+      }
+    };
     this.session(entry, id).updatedAt = Date.now();
     this.setItem(entry, id, { id: `message-${++cache.sequence}`, kind: 'user', text, ...(images.length ? { images } : {}) });
     const prompt = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => {
@@ -266,9 +274,14 @@ export class AgyService extends EventEmitter implements AgentBackend {
       if (entry.rpc !== rpc) return;
       const turnTotal = result?.usage?.totalTokens;
       if (count(turnTotal)) cache.usage = { ...cache.usage, totalTokens: (cache.usage?.totalTokens ?? 0) + turnTotal };
+      const reason = result?.stopReason;
+      finish(reason === 'end_turn' ? { status: 'done' } : { status: 'failed',
+        error: reason === 'cancelled' ? 'Antigravity turn was stopped.' :
+          `Antigravity did not finish the task${reason ? ` (${compact(reason)})` : ''}.` });
       this.session(entry, id).state = 'idle';
     }).catch((error) => {
       if (entry.rpc !== rpc) return;
+      finish({ status: 'failed', error: (error as Error).message });
       this.session(entry, id).state = 'error';
       this.setItem(entry, id, { id: `error-${active}`, kind: 'notice', text: `Turn failed: ${(error as Error).message}` });
     }).finally(() => {
@@ -279,6 +292,15 @@ export class AgyService extends EventEmitter implements AgentBackend {
       this.publish(entry, id);
     });
     return { turnId: active };
+  }
+  async startTrackedTurn(serverId: string, id: string, prompt: string) {
+    return this.input(serverId, id, prompt);
+  }
+  async turnProgress(serverId: string, id: string, turnId: string): Promise<TurnProgress | null> {
+    const entry = this.entry(serverId);
+    const finished = entry.finishedTurns.get(turnId);
+    if (finished?.sessionId === id) return finished.progress;
+    return entry.cache.get(id)?.turnId === turnId && entry.rpc ? { status: 'running' } : null;
   }
   async interrupt(serverId: string, id: string, turnId: string) {
     const entry = this.entry(serverId); const cache = entry.cache.get(id);

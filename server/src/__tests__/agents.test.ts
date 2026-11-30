@@ -37,7 +37,9 @@ it('routes connections and events by tool without mixing native session IDs or r
 it('checks native idle state and coordinates scheduled submissions with concurrent Gate messages', async () => {
   const idle = { session: { state: 'idle', canInput: true }, turnId: null, requests: [] };
   const backend = Object.assign(new EventEmitter(), { sync: vi.fn(), close: vi.fn(),
-    detail: vi.fn().mockResolvedValue(idle), input: vi.fn().mockResolvedValue({}) });
+    detail: vi.fn().mockResolvedValue(idle), input: vi.fn().mockResolvedValue({}),
+    startTrackedTurn: vi.fn().mockResolvedValue({ turnId: 'todo-turn' }),
+    turnProgress: vi.fn().mockResolvedValue({ status: 'done' }) });
   const service = new AgentService([{ tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
     createBackend: () => backend as unknown as AgentBackend }], 'codex');
   service.sync([{ id: 'server' } as Server]);
@@ -54,6 +56,9 @@ it('checks native idle state and coordinates scheduled submissions with concurre
   const scheduled = service.scheduledInput('server', 'native', 'Scheduled');
   await expect(service.input('server', 'native', 'Manual')).rejects.toThrow('submitting a scheduled prompt');
   expect(await service.scheduledInput('server', 'native', 'Another schedule')).toBe('busy');
+  const claim = vi.fn(() => true);
+  expect(await service.todoInput('server', 'native', 'Todo', claim)).toBe('busy');
+  expect(claim).not.toHaveBeenCalled();
   completeCheck(idle);
   expect(await scheduled).toBe('submitted');
   expect(backend.input).toHaveBeenCalledExactlyOnceWith('server', 'native', 'Scheduled');
@@ -63,5 +68,7 @@ it('checks native idle state and coordinates scheduled submissions with concurre
   const manual = service.input('server', 'native', 'Manual');
   expect(await service.scheduledInput('server', 'native', 'Scheduled')).toBe('busy');
   completeManual(); await manual;
+  expect(await service.todoInput('server', 'native', 'Todo', claim)).toEqual({ turnId: 'todo-turn' });
+  expect(claim).toHaveBeenCalledOnce();
   service.close();
 });

@@ -63,6 +63,19 @@ it('opens the existing thread once and reads paginated native history', async ()
   expect(peer.request.mock.calls.some(([m]) => m === 'turn/start')).toBe(false);
 });
 
+it('follows a todo by its confirmed native turn ID even when a newer turn exists', async () => {
+  peer.request.mockImplementation(async (method, params) => {
+    if (method === 'turn/start') return { turn: { id: 'todo-turn' } };
+    if (method === 'thread/turns/list') return params.cursor
+      ? { data: [{ id: 'todo-turn', status: 'completed' }] }
+      : { data: [{ id: 'later-turn', status: 'interrupted' }], nextCursor: 'older' };
+    return {};
+  });
+  expect(await service.startTrackedTurn(server.id, 'native', 'Do this one thing')).toEqual({ turnId: 'todo-turn' });
+  expect(await service.turnProgress(server.id, 'native', 'todo-turn')).toEqual({ status: 'done' });
+  expect(peer.request).toHaveBeenCalledWith('thread/turns/list', expect.objectContaining({ threadId: 'native', cursor: 'older' }));
+});
+
 it('uses the latest native context and cumulative usage of the requested thread', async () => {
   await service.detail(server.id, 'native');
   const usage = { total: { totalTokens: 42000 }, last: { totalTokens: 12000 }, modelContextWindow: 100000 };

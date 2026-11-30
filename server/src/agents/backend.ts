@@ -1,5 +1,7 @@
 import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, ToolDefinition, UsageBucket } from '../types.js';
 
+export type TurnProgress = { status: 'running' | 'done' | 'failed'; error?: string };
+
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
   // Sync receives the complete set of connections owned by this adapter, including an empty set on removal.
@@ -11,6 +13,8 @@ export interface AgentBackend {
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   accountUsage?(serverId: string): Promise<UsageBucket[]>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown): Promise<unknown>;
+  startTrackedTurn?(serverId: string, sessionId: string, prompt: string): Promise<{ turnId: string }>;
+  turnProgress?(serverId: string, sessionId: string, turnId: string): Promise<TurnProgress | null>;
   rename?(serverId: string, sessionId: string, name: string): Promise<void>;
   interrupt(serverId: string, sessionId: string, turnId: string): Promise<unknown>;
   answer(serverId: string, sessionId: string, requestId: string, value: unknown): Promise<void>;

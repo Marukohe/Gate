@@ -100,11 +100,14 @@ it('streams one prompt, auto-approves offered allow choices, tracks usage, and r
   await service.interrupt(server.id, 'native', started.turnId);
   expect(peer.send).toHaveBeenCalledWith({ method: 'session/cancel', params: { sessionId: 'native' } });
   resolvePrompt({ stopReason: 'cancelled', usage: { totalTokens: 15000 } }); await new Promise(resolve => setTimeout(resolve, 0));
+  expect(await service.turnProgress(server.id, 'native', started.turnId)).toEqual({ status: 'failed', error: 'Antigravity turn was stopped.' });
   expect(await service.detail(server.id, 'native')).toMatchObject({ turnId: null, session: { state: 'idle' }, requests: [],
     usage: { contextTokens: 12000, contextWindow: 1048576, totalTokens: 15000 } });
-  await service.input(server.id, 'native', 'Second turn');
+  const second = await service.startTrackedTurn(server.id, 'native', 'Second turn');
+  expect(await service.turnProgress(server.id, 'native', second.turnId)).toEqual({ status: 'running' });
   emit({ sessionUpdate: 'usage_update', used: 18500, size: 1048576 });
   resolvePrompt({ stopReason: 'end_turn', usage: { totalTokens: 20000 } }); await new Promise(resolve => setTimeout(resolve, 0));
+  expect(await service.turnProgress(server.id, 'native', second.turnId)).toEqual({ status: 'done' });
   expect((await service.detail(server.id, 'native')).usage).toEqual({ contextTokens: 18500, contextWindow: 1048576, totalTokens: 35000 });
   expect(peer.request.mock.calls.filter(([method]) => method === 'session/prompt')).toHaveLength(2);
 });

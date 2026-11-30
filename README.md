@@ -53,6 +53,12 @@ Automate recurring checks directly on the owning Gate using the calendar button 
 - **Session-bound or fresh runs:** scheduling from an existing conversation continues that session's context and skips busy turns; scheduling from a new draft creates a fresh session on every run.
 - **Live management:** monitor countdown progress bars and last-run status, pause/resume/edit schedules, or jump directly to the target or most recent session.
 
+### Session Todo List
+
+Open **Todo list** from a conversation’s title menu and add tasks for Codex or Antigravity. Gate saves the list on
+the owning instance and runs tasks in order as the conversation becomes available. A task is done when its turn
+finishes normally. If the turn fails or its outcome is unclear, review the conversation and remove that task to continue.
+
 ## How It Works
 
 Each SSH account can connect to every supported tool installed on that server. Protocol details live inside tool adapters under `server/src/agents/`; SSH access, SFTP browsing, repository grouping, and the UI stay tool-agnostic. See [adding an adapter](docs/session-monitor.md#adding-an-adapter).

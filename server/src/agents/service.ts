@@ -8,7 +8,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
   private owners = new Map<string, AgentBackend>();
   private readonly registrations = new Map<string, { tool: ToolDefinition; backend: AgentBackend }>();
   private readonly pendingInput = new Map<string, number>();
-  private readonly scheduledSubmissions = new Set<string>();
+  private readonly automaticSubmissions = new Map<string, 'scheduled prompt' | 'todo task'>();
   private runningShells = 0;
 
   constructor(adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
@@ -46,7 +46,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
     return backend;
   }
   monitor() { return { servers: [...this.registrations.values()].flatMap(({ backend }) => backend.monitor().servers) }; }
-  get busy() { return this.pendingInput.size > 0 || this.scheduledSubmissions.size > 0 || this.runningShells > 0; }
+  get busy() { return this.pendingInput.size > 0 || this.automaticSubmissions.size > 0 || this.runningShells > 0; }
   detail(id: string, session: string, cursor?: string) { return this.backend(id).detail(id, session, cursor); }
   workingDirectory(id: string, session: string) { return this.backend(id).workingDirectory(id, session); }
   create(id: string, cwd: string) { return this.backend(id).create(id, cwd); }
@@ -77,7 +77,8 @@ export class AgentService extends EventEmitter implements AgentBackend {
       }
     }
     const key = JSON.stringify([id, session]);
-    if (this.scheduledSubmissions.has(key)) throw new Error('Gate is submitting a scheduled prompt. Try again when the turn appears.');
+    const automatic = this.automaticSubmissions.get(key);
+    if (automatic) throw new Error(`Gate is submitting a ${automatic}. Try again when the turn appears.`);
     this.pendingInput.set(key, (this.pendingInput.get(key) ?? 0) + 1);
     try {
       return await this.backend(id).input(id, session, text, turn, model, effort, images);
@@ -87,21 +88,40 @@ export class AgentService extends EventEmitter implements AgentBackend {
     }
   }
   async scheduledInput(id: string, session: string, prompt: string): Promise<'submitted' | 'busy' | 'unavailable'> {
+    return this.withIdleSession(id, session, 'scheduled prompt', async (backend) => {
+      await backend.input(id, session, prompt);
+      return 'submitted' as const;
+    });
+  }
+  supportsTodos(id: string) {
+    const backend = this.backend(id);
+    return !!backend.startTrackedTurn && !!backend.turnProgress;
+  }
+  todoInput(id: string, session: string, prompt: string, claim: () => boolean) {
+    return this.withIdleSession(id, session, 'todo task', async (backend) => {
+      if (!backend.startTrackedTurn || !backend.turnProgress || !claim()) return 'unavailable' as const;
+      return backend.startTrackedTurn(id, session, prompt);
+    });
+  }
+  todoProgress(id: string, session: string, turn: string) {
+    return this.backend(id).turnProgress?.(id, session, turn) ?? Promise.resolve(null);
+  }
+  private async withIdleSession<T>(id: string, session: string, source: 'scheduled prompt' | 'todo task',
+    send: (backend: AgentBackend) => Promise<T>): Promise<T | 'busy' | 'unavailable'> {
     const key = JSON.stringify([id, session]);
-    if (this.pendingInput.has(key) || this.scheduledSubmissions.has(key)) return 'busy';
-    this.scheduledSubmissions.add(key);
+    if (this.pendingInput.has(key) || this.automaticSubmissions.has(key)) return 'busy';
+    this.automaticSubmissions.set(key, source);
     try {
       const backend = this.backend(id);
       const availability = await this.readScheduleAvailability(backend, id, session);
       if (availability !== 'ready') return availability;
       if (this.backend(id) !== backend) return 'unavailable';
-      await backend.input(id, session, prompt);
-      return 'submitted';
-    } finally { this.scheduledSubmissions.delete(key); }
+      return await send(backend);
+    } finally { this.automaticSubmissions.delete(key); }
   }
   async scheduleAvailability(id: string, session: string) {
     const key = JSON.stringify([id, session]);
-    if (this.pendingInput.has(key) || this.scheduledSubmissions.has(key)) return 'busy';
+    if (this.pendingInput.has(key) || this.automaticSubmissions.has(key)) return 'busy';
     return this.readScheduleAvailability(this.backend(id), id, session);
   }
   private async readScheduleAvailability(backend: AgentBackend, id: string, session: string) {

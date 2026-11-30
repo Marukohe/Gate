@@ -29,6 +29,8 @@
   and calculate wall-clock times in the saved time zone with explicit DST gap and repeat handling.
   Give bound schedules a session-scoped creation route so an older peer cannot turn one into a new-session schedule.
   Check native status and coordinate with manual submissions before starting a scheduled turn in a bound session.
+  Use the same idle guard for session todos. Hold the next task until the exact tracked turn finishes, and pause
+  for review after an uncertain send or a lost outcome. Acknowledged input alone does not complete a todo.
   Anchor intervals to the planned occurrence to avoid drift, skip expired slots, and check the previous native session
   before opening another for the same interval schedule.
   Draw schedule progress from the previous planned occurrence and the saved next run. Read the next slot from Gate

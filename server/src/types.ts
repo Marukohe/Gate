@@ -21,7 +21,16 @@ export interface Session {
   state: SessionState; canInput: boolean;
   model?: string; effort?: string; attentionReason?: string;
 }
-export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; interrupt: boolean; usage?: boolean }
+export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; interrupt: boolean; usage?: boolean; todos?: boolean }
+export interface SessionTodo {
+  id: number;
+  serverId: string;
+  sessionId: string;
+  prompt: string;
+  status: 'queued' | 'sending' | 'running' | 'done' | 'needs_review';
+  turnId: string | null;
+  error: string | null;
+}
 export interface ModelOption {
   id: string; name: string; efforts: { id: string; description: string }[]; defaultEffort?: string;
 }

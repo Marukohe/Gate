@@ -13,6 +13,7 @@ import { gateAuth, loadAccessToken } from './auth.js';
 import { Gateways } from './gateways.js';
 import { openTerminal } from './terminal/session.js';
 import { createScheduleRunner } from './schedules.js';
+import { createTodoRunner } from './todos.js';
 import { createUpdateControl } from './update.js';
 
 const app = express();
@@ -32,7 +33,8 @@ const http = createServer(app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const terminalWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 const scheduledPrompts = createScheduleRunner(db, agents);
-const updates = createUpdateControl(() => terminalWss.clients.size > 0 || scheduledPrompts.busy || agents.busy ||
+const todos = createTodoRunner(db.todos, agents);
+const updates = createUpdateControl(() => terminalWss.clients.size > 0 || scheduledPrompts.busy || todos.busy || agents.busy ||
   agents.monitor().servers.some((server) => server.tool === 'agy' &&
     server.sessions.some((session) => session.state === 'running' || session.state === 'waiting')));
 app.use('/api', updates.router);
@@ -88,20 +90,22 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
 }
 const port = Number(process.env.PORT) || 3030;
 const host = process.env.HOST || '0.0.0.0';
-const checkSchedules = () => {
-  if (!updates.draining) void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
+const checkTasks = () => {
+  if (updates.draining) return;
+  void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
+  void todos.tick().catch((error: Error) => console.error('Todo check failed.', error.message));
 };
-const scheduleTimer = setInterval(checkSchedules, 1_000);
+const scheduleTimer = setInterval(checkTasks, 1_000);
 http.listen(port, host, () => {
   console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
   updates.ready();
-  checkSchedules();
+  checkTasks();
 });
 let closing = false;
 function shutdown() {
   if (closing) return;
   closing = true;
-  clearInterval(scheduleTimer); scheduledPrompts.close();
+  clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
   clearInterval(heartbeat); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {
     for (const client of hub.clients) client.terminate();

@@ -34,7 +34,7 @@ async function reloadUpdatedPage() {
 const progress = {
   checking: 'Checking GitHub for updates…',
   installing: 'Installing the new version…',
-  waiting: 'Waiting for active terminals and Antigravity turns to finish.',
+  waiting: 'Waiting for active tasks and terminals to finish.',
   restarting: 'Restarting Gate. The page will reconnect automatically.',
 };
 

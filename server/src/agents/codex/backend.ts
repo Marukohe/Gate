@@ -5,7 +5,7 @@ import { describeRequest, decision } from './requests.js';
 import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
 import { accountUsage, sessionUsage, type NativeRateLimits } from './usage.js';
-import type { AgentBackend } from '../backend.js';
+import type { AgentBackend, TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
 const compact = (text: unknown, length = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
@@ -171,7 +171,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     return { session: sessionFromThread(thread.thread), items,
-      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true },
+      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true },
       usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: latest?.status === 'inProgress' ? latest.id : null,
       requests: [...entry.requests.values()].map((v) => v.request).filter((r) => r.threadId === threadId) };
@@ -241,6 +241,27 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const input = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => ({ type: 'image', url }))];
     return rpc.request(turnId ? 'turn/steer' : 'turn/start', { threadId, input,
       ...(turnId ? { expectedTurnId: turnId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+  }
+  async startTrackedTurn(serverId: string, threadId: string, prompt: string) {
+    const turnId: unknown = (await this.input(serverId, threadId, prompt))?.turn?.id;
+    if (typeof turnId !== 'string' || !turnId) throw new Error('Codex did not confirm the turn ID.');
+    return { turnId };
+  }
+  async turnProgress(serverId: string, threadId: string, turnId: string): Promise<TurnProgress | null> {
+    const rpc = await this.subscribe(this.entry(serverId), threadId);
+    let cursor: string | null = null;
+    do {
+      const page: { data: { id: string; status: string; error?: { message?: string } }[]; nextCursor?: string } =
+        await rpc.request('thread/turns/list', { threadId, limit: 50, sortDirection: 'desc', itemsView: 'notLoaded',
+          ...(cursor ? { cursor } : {}) });
+      const turn = page.data.find((candidate) => candidate.id === turnId);
+      if (turn?.status === 'completed') return { status: 'done' };
+      if (turn?.status === 'inProgress') return { status: 'running' };
+      if (turn) return { status: 'failed', error: turn.error?.message || (turn.status === 'interrupted' ? 'Codex turn was stopped.' : 'Codex could not finish this turn.') };
+      if (page.nextCursor === cursor) break;
+      cursor = page.nextCursor ?? null;
+    } while (cursor);
+    return null;
   }
   async rename(serverId: string, threadId: string, name: string) {
     const entry = this.entry(serverId);

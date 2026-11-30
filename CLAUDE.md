@@ -54,6 +54,9 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - Scheduled prompts are opt-in intervals or daily and weekly settings on the owning Gate. A new draft schedules a fresh
   session per occurrence. A schedule created in an existing conversation targets its native ID and checks live status
   before sending. Persist the next occurrence before native writes, skip busy sessions, and never replay uncertain sends.
+- Todo lists belong to existing native sessions and run on the owning Gate. Use the same idle submission guard as scheduled
+  prompts. Claim tasks before sending and correlate completion with the exact native turn. Pause on a failed or uncertain
+  turn until the user removes that task.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, `session/cancel`, and `--dangerously-skip-permissions` (auto-approving offered ACP allow
   choices if requested). Never infer external live status from saved history. agy shows saved sessions without claiming

@@ -1,5 +1,6 @@
 import BetterSqlite3 from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import { createTodoStore } from './todo-store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
 export type { Server } from './types.js';
 export const publicServer = ({ password, ...server }: Server): PublicServer => ({ ...server, hasPassword: !!password });
@@ -81,6 +82,7 @@ export function createDb(file: string) {
   if (!scheduleColumns.some(({ name }) => name === 'intervalSeconds')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN intervalSeconds INTEGER');
   const store = {
     instanceId,
+    todos: createTodoStore(db),
     schedules: {
       list: () => db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC').all() as ScheduledPrompt[],
       get: (serverId: string, id: string) => db.prepare('SELECT * FROM scheduled_prompts WHERE serverId = ? AND id = ?')

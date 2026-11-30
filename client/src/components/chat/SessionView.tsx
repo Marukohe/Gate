@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, LoaderCircle, Moon, Pencil, Square, Sun, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Moon, Pencil, Square, Sun, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -14,6 +14,7 @@ import { ComposerSelect } from './ComposerSelect';
 import { MessageBubble } from './MessageBubble';
 import { MessageInput } from './MessageInput';
 import { ShellOutput } from './ShellOutput';
+import { TodoDialog } from './TodoDialog';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { SessionFileContext } from '@/lib/message-url';
@@ -58,6 +59,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [savingName, setSavingName] = useState(false);
   const [renameError, setRenameError] = useState('');
   const [showDetails, setShowDetails] = useState(false);
+  const [showTodos, setShowTodos] = useState(false);
   const dark = useUIStore((state) => state.darkMode);
   const toggleDark = useUIStore((state) => state.toggleDarkMode);
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -268,6 +270,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
         {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
         <div className="flex flex-wrap gap-2 border-t pt-3">
+          {capabilities?.todos && <Button variant="ghost" size="sm" onClick={() => { setShowDetails(false); setShowTodos(true); }}>
+            <ListTodo />Todo list</Button>}
           {(capabilities?.rename !== false || displayRename) && <Button variant="outline" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
             onClick={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}><Pencil />Rename</Button>}
           <Button variant="ghost" size="sm" aria-label="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}Theme</Button>
@@ -363,6 +367,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         </div>
       </form>
     </div></div>
+    {showTodos && <TodoDialog path={`${base}/todos`} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} />}
     <Dialog open={renaming} onOpenChange={(open) => { if (!savingName) setRenaming(open); }}>
       <DialogContent><DialogHeader><DialogTitle>Rename session</DialogTitle>
         <DialogDescription>{displayRename ? 'Changes the name shown in Gate.' : `Saved in ${detail?.toolName || 'the agent'} and shared with your terminal.`}</DialogDescription></DialogHeader>
