@@ -41,6 +41,7 @@ Open **Files** and **Terminal** independently in the resizable right sidebar —
 ![Dark mode workspace with SFTP file preview and Ghostty SSH terminal](assets/workspace-files-terminal.png)
 
 - **SFTP File Sidebar:** starts in the session's native working directory and reads through the existing SSH connection without model turns (up to 1,000 entries per directory, 10 MB per file, 1 MB read-only text preview). Source previews have theme-aware syntax highlighting, line numbers, and a persisted **Wrap lines** toggle. Large files and unknown formats use plain text. Images preview inline, and files can open in a new tab or download.
+- **File search:** use the magnifier in the sidebar to filter names in the current folder or find text in the open file's source. In a file, use Enter and Shift+Enter to jump between highlighted matches.
 - **Markdown & static HTML preview:** `.md` and `.html` files offer **Source / Preview** without rereading. Markdown shares the chat renderer with file-relative assets; HTML renders in an inert, opaque sandboxed iframe with a restrictive CSP (scripts, forms, nested frames, and external stylesheets disabled).
 - **Ghostty Web Terminal:** launches an interactive SSH shell on the owning server (including across peer Gateways) in the session's working directory, complete with bundled Nerd Font prompt glyphs. Folding preserves the running shell in the current tab; `exit`, **End terminal**, or closing the tab ends it.
 

@@ -70,6 +70,8 @@
   Cancel stale browser reads on file/session changes so delayed content cannot replace the current selection.
   Keep preview line numbers aligned to source lines across soft wraps, outside copied text; test long unbroken lines at mobile widths.
   Highlight entire source files so tokens can span lines. Verify that highlighted rows preserve blank lines, trailing newlines, and the original text.
+  Find text by source offset, excluding the line-number gutter. Rebuild ranges when syntax highlighting replaces text nodes.
+  Test matches that span tokens and stay visible in long wrapped and unwrapped lines.
   Render file-relative assets against the file's directory, not the session cwd. Parse HTML inertly before isolating it in
   a sandboxed iframe; verify scripts, resource loading, navigation and forms cannot escape the static preview.
   Keep API paths out of PWA navigation fallback. Test file tabs with the service worker controlling the page;
