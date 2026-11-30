@@ -86,6 +86,8 @@ Use the same remote OS user and Codex configuration as your terminal.
   events go through the owning Gate. Reopen **Gateways** to replace a token or disconnect a peer.
   **Add server** adds an SSH account to the Gate you signed in to. Connect each remote Gate directly to include its servers.
 - **Monitor:** the sidebar groups sessions by server and repository. Worktrees share their repository group.
+  Click a server heading to fold its repositories and sessions. The browser remembers each server's choice.
+  Search and quick filters temporarily expand matching servers.
   Connections with the same SSH host and port share one group, including sessions from different tools in the same repository.
   Each session name has a tool tag: green for Codex, purple for Antigravity, in both themes.
   The **Servers** count reflects these server groups, not the number of tools.

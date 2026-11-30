@@ -9,6 +9,8 @@
 - Keep each project heading to one row and toggle the whole folder. An expanded folder must include saved sessions
   from every tool, including after reload or a late monitor update; partial active-only lists falsely look complete.
   Paths and history controls should not add extra rows. Polling must preserve the user's collapsed state.
+  Store server collapse by the gateway-qualified SSH endpoint. Keep child folders mounted and let filters reveal
+  matches without rewriting the saved server preference.
   Repository names should stand out above smaller, regular-weight session names; keep path hints secondary.
   Put the card border and spacing around the project. Use slim separators and a selection fill inside the session list.
 - Keep quick status filters above the monitor's component lifetime so returning from chat preserves the choice.

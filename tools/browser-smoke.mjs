@@ -1587,6 +1587,25 @@ try {
   assert.equal(await sharedCard.getByRole('group', { name: 'Project /home/alex/projects/shared', exact: true }).count(), 1);
   assert.equal(await codexRow.getByText('Codex', { exact: true }).isVisible(), true);
   assert.equal(await agyRow.getByText('Antigravity', { exact: true }).isVisible(), true);
+  const expandServer = sharedCard.getByRole('button', { name: 'Expand Development', exact: true });
+  await sharedCard.getByRole('button', { name: 'Collapse Development', exact: true }).press('Enter');
+  assert.equal(await expandServer.getAttribute('aria-expanded'), 'false');
+  assert.equal(await codexRow.isVisible(), false);
+  assert.equal(await agyRow.isVisible(), false);
+  assert.ok(await page.getByRole('button', { name: /^compiler Running/ }).isVisible());
+  assert.ok(await sharedCard.getByRole('button', { name: 'New session on Development', exact: true }).isVisible());
+  await page.reload();
+  await showSidebar();
+  await expandServer.waitFor();
+  await page.getByLabel('Search sessions').fill('Shared conversation');
+  await agyRow.waitFor();
+  await page.getByLabel('Search sessions').fill('');
+  await expandServer.waitFor();
+  await runningCard.click();
+  await codexRow.waitFor();
+  await runningCard.click();
+  await expandServer.click();
+  await agyRow.waitFor();
   for (const width of [1365, 390, 320]) { await page.setViewportSize({ width, height: 900 }); await bounded(); await shot(`grouped-server-${width}`); }
   // A refresh with a selected idle Codex session must also show saved ACP sessions in its folder.
   shared.state = 'idle'; agyMonitor.sessions[0].state = 'saved';

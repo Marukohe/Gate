@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
+import { useUIStore } from '@/stores/ui-store';
 import { groupServers, serverLabel, toolName, type ServerSession } from '@/lib/server-groups';
 import { ToolTag } from './ToolTag';
 
@@ -18,12 +19,16 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
 }) {
   const { servers, gateways, error, refresh } = useMonitorStore();
+  const collapsedServers = useUIStore((state) => state.collapsedServers);
+  const toggleServerCollapsed = useUIStore((state) => state.toggleServerCollapsed);
   const [query, setQuery] = useState('');
   const [filterServer, setFilterServer] = useState<string | null>(null);
+  const sessionsId = useId();
   const groups = groupServers(servers ?? []);
   const sessions = groups.flatMap((s) => s.sessions);
   const filteringServer = groups.find((s) => s.key === filterServer);
   const search = query.trim().toLowerCase();
+  const filtering = !!search || !!statusFilter;
   const filtered = groups.map((server) => ({ ...server, sessions: server.sessions.filter((session) =>
     (!statusFilter || (!error && session.state === statusFilter)) &&
     `${serverLabel(server)} ${server.host} ${session.toolName} ${session.username} ${session.name} ${session.cwd} ${session.projectPath ?? ''} ${session.preview}`.toLowerCase().includes(search)) }))
@@ -52,29 +57,46 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
     {!servers && !error && <p className="py-12 text-center text-sm text-muted-foreground">Connecting to your servers…</p>}
     {servers?.length === 0 && <div className="monitor-empty"><ServerIcon className="mx-auto mb-4 size-7 text-muted-foreground" />
       <h2 className="font-medium">Your servers. Your sessions.</h2><p className="mt-2 text-sm text-muted-foreground">Add a server below to see its sessions.</p></div>}
-    {filtered.map((server) => <section key={server.key} aria-label={`${serverLabel(server)} sessions`} className="server-group">
-      <div className="server-group-header"><ServerIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <div className="min-w-0 flex-1" title={`${[...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', ')}@${server.host}:${server.port}`}>
-          <h2 className="truncate text-sm font-semibold">{server.name}<span className="ml-2 font-normal text-muted-foreground">{server.sessions.length}</span></h2>
-          {server.gatewayName && <span className="block truncate text-[10px] text-muted-foreground">{server.gatewayName}</span>}
+    {filtered.map((server, index) => {
+      const name = serverLabel(server);
+      const expanded = filtering || !collapsedServers.includes(server.key);
+      const contentId = `${sessionsId}-${index}`;
+      return <section key={server.key} aria-label={`${name} sessions`} className="server-group">
+        <div className="server-group-header">
+          <h2 className="min-w-0 flex-1">
+            <button type="button" className="server-group-toggle" aria-expanded={expanded} aria-controls={contentId}
+              aria-label={`${filtering ? 'Matching sessions on' : expanded ? 'Collapse' : 'Expand'} ${name}`}
+              title={`${[...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', ')}@${server.host}:${server.port}`}
+              disabled={filtering} onClick={() => toggleServerCollapsed(server.key)}>
+              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} />
+              <ServerIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2"><span className="truncate font-semibold">{server.name}</span>
+                  <span className="shrink-0 font-normal text-muted-foreground tabular-nums">{server.sessions.length}</span></span>
+                {server.gatewayName && <span className="block truncate text-[10px] text-muted-foreground">{server.gatewayName}</span>}
+              </span>
+            </button>
+          </h2>
+          {server.connections.length > 0 && <Button variant="ghost" size="icon-sm" aria-label={`Filter sessions on ${name}`} title="Session filters"
+            className={server.connections.some((c) => c.hasFilters) ? 'text-primary bg-accent' : ''} onClick={() => setFilterServer(server.key)}><Filter /></Button>}
+          <Button variant="ghost" size="icon-sm" aria-label={`Edit ${name}`} onClick={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 /></Button>
+          {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
         </div>
-        {server.connections.length > 0 && <Button variant="ghost" size="icon-sm" aria-label={`Filter sessions on ${serverLabel(server)}`} title="Session filters"
-          className={server.connections.some((c) => c.hasFilters) ? 'text-primary bg-accent' : ''} onClick={() => setFilterServer(server.key)}><Filter /></Button>}
-        <Button variant="ghost" size="icon-sm" aria-label={`Edit ${serverLabel(server)}`} onClick={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 /></Button>
-        {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New conversation" aria-label={`New session on ${serverLabel(server)}`} onClick={() => onNew(server.key)}><Plus /></Button>}
-      </div>
-      {server.connections.map((connection) => connection.error
-        ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
-        : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
-      {groupProjects(server.sessions).map((project) => <ProjectSessions key={project.path} project={project}
-        current={current} searching={!!search || !!statusFilter} stale={!!error} onOpen={(session) => onOpen(session.connectionId, session.id)} onArchive={async (session) => {
-          await post(`/servers/${encodeURIComponent(session.connectionId)}/sessions/${encodeURIComponent(session.id)}/archive`, { name: session.name, cwd: session.cwd });
-          await refresh();
-        }} />)}
-      {!server.connections.length && <p className="px-5 py-3 text-xs text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
-      {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="px-5 py-8 text-sm text-muted-foreground">{search || statusFilter ? 'No matching sessions.' : server.connections.some((c) => c.hasFilters) ? 'No visible sessions. Check your session filters.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
-      {server.connections.some((c) => c.hasMore) && <p className="px-5 py-3 text-xs text-muted-foreground">Showing the most recent sessions.</p>}
-    </section>)}
+        <div id={contentId} hidden={!expanded}>
+          {server.connections.map((connection) => connection.error
+            ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
+            : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
+          {groupProjects(server.sessions).map((project) => <ProjectSessions key={project.path} project={project}
+            current={current} searching={filtering} stale={!!error} onOpen={(session) => onOpen(session.connectionId, session.id)} onArchive={async (session) => {
+              await post(`/servers/${encodeURIComponent(session.connectionId)}/sessions/${encodeURIComponent(session.id)}/archive`, { name: session.name, cwd: session.cwd });
+              await refresh();
+            }} />)}
+          {!server.connections.length && <p className="px-5 py-3 text-xs text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
+          {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="px-5 py-8 text-sm text-muted-foreground">{filtering ? 'No matching sessions.' : server.connections.some((c) => c.hasFilters) ? 'No visible sessions. Check your session filters.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
+          {server.connections.some((c) => c.hasMore) && <p className="px-5 py-3 text-xs text-muted-foreground">Showing the most recent sessions.</p>}
+        </div>
+      </section>;
+    })}
     {servers && !error && (search || statusFilter) && !filtered?.length && <p role="status" className="py-12 text-center text-sm text-muted-foreground">
       {search ? 'No matching sessions.' : statusFilter === 'running' ? 'No sessions are running.' : 'No sessions need your attention.'}
     </p>}
