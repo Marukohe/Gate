@@ -1,6 +1,6 @@
 # Gate
 
-[English](README.md) | [中文](README_CN.md) · [Get Started](#get-started) · [Highlights](#highlights) · [How It Works](#how-it-works) · [Development](#development)
+[English](README.md) | [中文](README_CN.md)
 
 Gate is a browser panel for monitoring and continuing **Codex**, **Google Antigravity CLI (`agy`)**, **OpenCode**, and **Pi** sessions across SSH servers — with an integrated SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
 

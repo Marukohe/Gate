@@ -1,6 +1,6 @@
 # Gate
 
-[English](README.md) | [中文](README_CN.md) · [快速开始](#快速开始) · [核心特性](#核心特性) · [工作方式](#工作方式) · [开发](#开发)
+[English](README.md) | [中文](README_CN.md)
 
 Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监控和继续 **Codex**、**Google Antigravity CLI（`agy`）**、**OpenCode** 和 **Pi** 会话——内置 SFTP 文件浏览器、Ghostty SSH 终端、账号配额查看、定时执行以及多 Gate 聚合能力。
 
