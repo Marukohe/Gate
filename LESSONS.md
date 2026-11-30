@@ -31,6 +31,7 @@
   Check native status and coordinate with manual submissions before starting a scheduled turn in a bound session.
   Use the same idle guard for session todos. Hold the next task until the exact tracked turn finishes, and pause
   for review after an uncertain send or a lost outcome. Acknowledged input alone does not complete a todo.
+  Validate and save a batch of todos together so the runner sees the whole batch in order.
   Anchor intervals to the planned occurrence to avoid drift, skip expired slots, and check the previous native session
   before opening another for the same interval schedule.
   Draw schedule progress from the previous planned occurrence and the saved next run. Read the next slot from Gate

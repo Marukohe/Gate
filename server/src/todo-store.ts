@@ -11,11 +11,15 @@ export function createTodoStore(db: BetterSqlite3.Database) {
   CREATE INDEX IF NOT EXISTS session_todos_queue ON session_todos(serverId, sessionId, id);
   CREATE UNIQUE INDEX IF NOT EXISTS session_todos_one_active ON session_todos(serverId, sessionId)
     WHERE status IN ('sending', 'running')`);
+  const insert = db.prepare('INSERT INTO session_todos (serverId, sessionId, prompt) VALUES (?, ?, ?) RETURNING *');
+  const add = (serverId: string, sessionId: string, prompt: string) => insert.get(serverId, sessionId, prompt) as SessionTodo;
+  const insertMany = db.transaction((serverId: string, sessionId: string, prompts: string[]) =>
+    prompts.map((prompt) => add(serverId, sessionId, prompt)));
   return {
     list: (serverId: string, sessionId: string) => db.prepare(
       'SELECT * FROM session_todos WHERE serverId = ? AND sessionId = ? ORDER BY id').all(serverId, sessionId) as SessionTodo[],
-    add: (serverId: string, sessionId: string, prompt: string) => db.prepare(
-      'INSERT INTO session_todos (serverId, sessionId, prompt) VALUES (?, ?, ?) RETURNING *').get(serverId, sessionId, prompt) as SessionTodo,
+    add,
+    addMany: (serverId: string, sessionId: string, prompts: string[]) => insertMany(serverId, sessionId, prompts),
     remove: (serverId: string, sessionId: string, id: number) => db.prepare(
       "DELETE FROM session_todos WHERE serverId = ? AND sessionId = ? AND id = ? AND status NOT IN ('sending', 'running')")
       .run(serverId, sessionId, id).changes === 1,

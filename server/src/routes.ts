@@ -50,18 +50,26 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const { id, thread } = req.params;
     const server = db.getServer(id);
     if (!server || server.tool === 'ssh') return res.status(404).json({ error: 'Tool connection not found.' });
-    res.json({ todos: db.todos.list(id, thread) });
+    res.json({ todos: db.todos.list(id, thread), acceptsBatch: true });
   });
   router.post('/servers/:id/sessions/:thread/todos', async (req, res) => {
     const { id, thread } = req.params;
     const server = db.getServer(id);
     if (!server || server.tool === 'ssh') return res.status(404).json({ error: 'Tool connection not found.' });
     if (!agents.supportsTodos(id)) return res.status(409).json({ error: 'This tool does not support todo lists.' });
-    const prompt = text(req.body?.prompt, 'task');
-    if (prompt.startsWith('!')) throw new Error('Enter an AI task without the shell prefix.');
+    const batch: unknown = req.body?.prompts;
+    if (batch !== undefined && (!Array.isArray(batch) || !batch.length || batch.length > 100)) {
+      throw new Error('Add between 1 and 100 tasks at a time.');
+    }
+    const prompts = (batch ?? [req.body?.prompt]).map((value: unknown) => {
+      const prompt = text(value, 'task');
+      if (prompt.startsWith('!')) throw new Error('Enter an AI task without the shell prefix.');
+      return prompt;
+    });
     const sessionId = text(thread, 'session ID', 200);
     await agents.workingDirectory(id, sessionId);
-    res.status(201).json(db.todos.add(id, sessionId, prompt));
+    if (batch === undefined) res.status(201).json(db.todos.add(id, sessionId, prompts[0]));
+    else res.status(201).json({ todos: db.todos.addMany(id, sessionId, prompts) });
   });
   router.delete('/servers/:id/sessions/:thread/todos/:todo', (req, res) => {
     const { id, thread, todo } = req.params;

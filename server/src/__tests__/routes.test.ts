@@ -13,7 +13,8 @@ const codex = { defaultToolId: 'codex', tools: () => [
   { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
   { id: 'agy', name: 'Antigravity', executable: 'agy', description: '' },
 ], sync: vi.fn(), monitor: vi.fn(), detail: vi.fn(), workingDirectory: vi.fn(), create: vi.fn(), input: vi.fn(),
-  supportsNativeRename: vi.fn(), rename: vi.fn(), emit: vi.fn(), models: vi.fn(), file: vi.fn(), directory: vi.fn(), folders: vi.fn(), shell: vi.fn() };
+  supportsNativeRename: vi.fn(), supportsTodos: vi.fn(), rename: vi.fn(), emit: vi.fn(), models: vi.fn(), file: vi.fn(),
+  directory: vi.fn(), folders: vi.fn(), shell: vi.fn() };
 const hosts = { list: vi.fn(), resolve: vi.fn() };
 const discover = vi.fn();
 beforeEach(async () => {
@@ -128,6 +129,23 @@ it('saves and clears a Gate display name on the owning connection without changi
   expect((await send(path + '/rename', { name: null })).status).toBe(200);
   expect(db.sessionDisplayName(agy.id, session.id)).toBeUndefined();
   expect(await (await fetch(origin + path)).json()).toMatchObject({ renameScope: 'display', session });
+});
+
+it('validates an entire todo batch before saving it in order and accepts single-task clients', async () => {
+  const server = db.createServer({ name: 'Dev', host: 'localhost', port: 22, username: 'test', authType: 'privateKey' });
+  const path = `/servers/${server.id}/sessions/native/todos`;
+  codex.supportsTodos.mockReturnValue(true);
+  codex.workingDirectory.mockResolvedValue('/work');
+  expect((await send(path, { prompts: ['First', ' !pwd', 'Third'] })).status).toBe(400);
+  expect(db.todos.list(server.id, 'native')).toEqual([]);
+  const batch = await send(path, { prompts: [' First ', 'Second', 'Third'] });
+  expect(batch.status).toBe(201);
+  const payload = await batch.json();
+  expect(payload.todos.map((row: { prompt: string }) => row.prompt)).toEqual(['First', 'Second', 'Third']);
+  expect((await (await send(path, { prompt: 'One task\nwith details' })).json()).prompt).toBe('One task\nwith details');
+  const list = await (await fetch(origin + path)).json();
+  expect(list.acceptsBatch).toBe(true);
+  expect(list.todos.slice(0, 3)).toEqual(payload.todos);
 });
 
 it('creates, edits, pauses, and removes validated schedules on the owning tool connection', async () => {

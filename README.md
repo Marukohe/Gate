@@ -55,9 +55,9 @@ Automate recurring checks directly on the owning Gate using the calendar button 
 
 ### Session Todo List
 
-Open **Todo list** from a conversation’s title menu and add tasks for Codex or Antigravity. Gate saves the list on
-the owning instance and runs tasks in order as the conversation becomes available. A task is done when its turn
-finishes normally. If the turn fails or its outcome is unclear, review the conversation and remove that task to continue.
+Open **Todo list** from a conversation’s title menu. Press Enter to add a task for Codex or Antigravity, or paste one
+task per line to add several together. The owning Gate runs them in order and checks off each task when its turn
+finishes normally. If a turn fails or its outcome is unclear, review the conversation and remove that task to continue.
 
 ## How It Works
 
