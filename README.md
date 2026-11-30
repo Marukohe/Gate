@@ -88,7 +88,8 @@ Use the same remote OS user and Codex configuration as your terminal.
 - **Monitor:** the sidebar groups sessions by server and repository. Worktrees share their repository group.
   Click a server heading to fold its repositories and sessions. The browser remembers each server's choice.
   Search and quick filters temporarily expand matching servers.
-  Use **Pinned** below the status cards to select session shortcuts. Pins are saved in the browser.
+  Use **Pinned** below the status cards to select session shortcuts, or click the pin on a session row or in its details.
+  Pins are saved in the browser.
   Connections with the same SSH host and port share one group, including sessions from different tools in the same repository.
   Each session name has a tool tag: green for Codex, purple for Antigravity, in both themes.
   The **Servers** count reflects these server groups, not the number of tools.

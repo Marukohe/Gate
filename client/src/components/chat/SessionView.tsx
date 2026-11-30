@@ -5,6 +5,7 @@ import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, LoaderCircle, 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { api, post } from '@/lib/api';
 import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '../../../../server/src/images';
@@ -257,7 +258,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       </div>
       <Popover.Portal><Popover.Content align="start" sideOffset={10} collisionPadding={16} aria-label="Session details"
         className="z-50 w-[min(24rem,calc(100vw-2rem))] space-y-3 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
-        <p className="break-words text-sm font-semibold">{detail?.session.name ?? 'Session'}</p>
+        <div className="flex items-start gap-2">
+          <p className="min-w-0 flex-1 break-words text-sm font-semibold">{detail?.session.name ?? 'Session'}</p>
+          <SessionPinButton sessionKey={key} disabled={!detail} />
+        </div>
         <dl className="space-y-2 text-xs"><div><dt className="text-muted-foreground">Server</dt><dd className="mt-1 break-words">{serverName}</dd></div>
           <div><dt className="text-muted-foreground">Working directory</dt><dd className="mt-1 break-all">{detail?.session.cwd || 'Loading…'}</dd></div>
           <div><dt className="text-muted-foreground">Status</dt><dd className="mt-1">{offline ? 'Reconnecting…' : detail ? labels[detail.session.state] : 'Loading…'}</dd></div></dl>

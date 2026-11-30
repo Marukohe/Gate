@@ -295,8 +295,9 @@ button.monitor-summary:focus-visible { outline: 2px solid var(--ring); outline-o
 .session-archive { width: 1.5rem; height: 1.75rem; }
 .session-archive svg { width: 0.75rem; height: 0.75rem; }
 @media (hover: hover) {
-  .session-archive { opacity: 0; }
-  .session-row:hover .session-archive, .session-row:focus-within .session-archive { opacity: 1; }
+  .session-archive, .session-pin[data-pinned="false"] { opacity: 0; }
+  .session-row:hover :is(.session-archive, .session-pin),
+  .session-row:focus-within :is(.session-archive, .session-pin) { opacity: 1; }
 }
 @media (max-width: 767px) {
   /* Narrow screens show one pane at a time. The hidden chat stays mounted and unfocusable. */

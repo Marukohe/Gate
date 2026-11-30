@@ -1613,9 +1613,12 @@ try {
   await pinSearch.fill('Shared conversation');
   await pinPicker.getByRole('checkbox', { name: /^Shared conversation .*Antigravity/ }).check();
   assert.equal(await pinPicker.getByRole('checkbox', { name: /^Shared conversation .*Codex/ }).isChecked(), false);
-  await pinSearch.fill('compiler');
-  await pinPicker.getByRole('checkbox', { name: /^compiler / }).check();
   await page.keyboard.press('Escape');
+  const compilerRow = page.getByRole('region', { name: 'Build server sessions', exact: true }).getByRole('button', { name: /^compiler Running/ });
+  await compilerRow.locator('..').getByRole('button', { name: 'Pin compiler · Codex', exact: true }).click();
+  const shortcutBounds = await pinned.getByRole('list', { name: 'Pinned shortcuts', exact: true }).boundingBox();
+  const pinSectionBounds = await pinned.boundingBox();
+  assert.ok(shortcutBounds && pinSectionBounds && shortcutBounds.width <= 288 && shortcutBounds.x >= pinSectionBounds.x + 12);
   const pinnedAgy = pinned.getByRole('button', { name: 'Shared conversation Running · Antigravity · Development', exact: true });
   await pinnedAgy.waitFor();
   await sharedCard.getByRole('button', { name: 'Collapse Development', exact: true }).click();
@@ -1628,6 +1631,10 @@ try {
   await page.getByLabel('Search sessions', { exact: true }).clear();
   await pinnedAgy.click();
   await page.waitForURL((url) => url.hash === `#session/${agy.id}/${shared.id}`);
+  await page.getByRole('button', { name: 'Session details', exact: true }).click();
+  await page.getByRole('button', { name: 'Unpin session', exact: true }).click();
+  await page.getByRole('button', { name: 'Pin session', exact: true }).click();
+  await page.keyboard.press('Escape');
   await showSidebar();
   await pinned.getByRole('button', { name: /^Unpin Shared conversation · Antigravity/ }).click();
   assert.equal(await pinnedAgy.isVisible(), false);

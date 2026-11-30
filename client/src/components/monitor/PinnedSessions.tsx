@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Pin, PinOff, Plus } from 'lucide-react';
+import { Pin, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -8,6 +8,7 @@ import { serverLabel, type ServerGroup, type ServerSession } from '@/lib/server-
 import { sessionKey } from '@/stores/session-view-store';
 import { useUIStore } from '@/stores/ui-store';
 import { SessionLink } from './SessionLink';
+import { SessionPinButton } from './SessionPinButton';
 import { ToolTag } from './ToolTag';
 
 function sessionChoices(groups: ServerGroup[]) {
@@ -44,18 +45,16 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
         <PinChoices groups={groups} pinned={pinned} onToggle={togglePin} />
       </DialogContent>
     </Dialog>
-    {shortcuts.length > 0 && <div className="mt-1 divide-y rounded-lg border bg-card p-1">
+    {shortcuts.length > 0 && <ul aria-label="Pinned shortcuts" className="mx-3 mt-1 max-w-72 divide-y rounded-lg border bg-card p-1">
       {shortcuts.map(({ key, session, source }) => {
         const selected = current?.serverId === session.connectionId && current.threadId === session.id;
-        return <div key={key} className="session-row" data-selected={selected}>
+        return <li key={key} className="session-row" data-selected={selected}>
           <SessionLink session={session} source={source} selected={selected} stale={stale} onOpen={onOpen} />
-          <Button variant="ghost" size="icon-xs" className="text-muted-foreground"
-            aria-label={`Unpin ${session.name} · ${session.toolName} · ${source}`} title="Unpin session" onClick={() => {
-              togglePin(key); trigger.current?.focus();
-            }}><PinOff /></Button>
-        </div>;
+          <SessionPinButton sessionKey={key} label={`${session.name} · ${session.toolName} · ${source}`}
+            onToggle={() => trigger.current?.focus()} />
+        </li>;
       })}
-    </div>}
+    </ul>}
   </section>;
 }
 
