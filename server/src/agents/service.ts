@@ -90,14 +90,23 @@ export class AgentService extends EventEmitter implements AgentBackend {
     this.scheduledSubmissions.add(key);
     try {
       const backend = this.backend(id);
-      const detail = await backend.detail(id, session);
-      const { state, canInput } = detail.session;
-      if (detail.turnId || detail.requests.length || state === 'running' || state === 'waiting') return 'busy';
-      if (state === 'unknown' || !canInput) return 'unavailable';
+      const availability = await this.readScheduleAvailability(backend, id, session);
+      if (availability !== 'ready') return availability;
       if (this.backend(id) !== backend) return 'unavailable';
       await backend.input(id, session, prompt);
       return 'submitted';
     } finally { this.scheduledSubmissions.delete(key); }
+  }
+  async scheduleAvailability(id: string, session: string) {
+    const key = JSON.stringify([id, session]);
+    if (this.pendingInput.has(key) || this.scheduledSubmissions.has(key)) return 'busy';
+    return this.readScheduleAvailability(this.backend(id), id, session);
+  }
+  private async readScheduleAvailability(backend: AgentBackend, id: string, session: string) {
+    const detail = await backend.detail(id, session);
+    const { state, canInput } = detail.session;
+    if (detail.turnId || detail.requests.length || state === 'running' || state === 'waiting') return 'busy';
+    return state === 'unknown' || !canInput ? 'unavailable' : 'ready';
   }
   supportsNativeRename(id: string) { return !!this.backend(id).rename; }
   async rename(id: string, session: string, name: string) {

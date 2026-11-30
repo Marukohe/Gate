@@ -24,13 +24,18 @@ function scheduleSettings(body: Record<string, unknown>): ScheduleSettings {
   if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
   const prompt = text(body.prompt, 'prompt');
   if (prompt.startsWith('!')) throw new Error('Scheduled prompts must be sent to the AI. Enter a prompt without the shell prefix.');
-  const { time, weekday } = body;
+  const timeZone = text(body.timeZone, 'time zone', 128);
+  try { new Intl.DateTimeFormat('en-US', { timeZone }); } catch { throw new Error('Choose a valid time zone.'); }
+  const { intervalSeconds, time, weekday } = body;
+  if (intervalSeconds !== undefined && intervalSeconds !== null) {
+    if (typeof intervalSeconds !== 'number' || !Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 ||
+        Date.now() + intervalSeconds * 1000 > 8.64e15) throw new Error('Choose a valid interval of at least one second.');
+    return { cwd, prompt, time: '00:00', timeZone, weekday: null, intervalSeconds };
+  }
   if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Choose a valid time.');
   if (weekday !== null && (typeof weekday !== 'number' || !Number.isInteger(weekday) || weekday < 0 || weekday > 6)) {
     throw new Error('Choose every day or a day of the week.');
   }
-  const timeZone = text(body.timeZone, 'time zone', 128);
-  try { new Intl.DateTimeFormat('en-US', { timeZone }); } catch { throw new Error('Choose a valid time zone.'); }
   return { cwd, prompt, time, timeZone, weekday };
 }
 export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways) {

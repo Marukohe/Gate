@@ -83,7 +83,7 @@ const port = Number(process.env.PORT) || 3030;
 const host = process.env.HOST || '0.0.0.0';
 const scheduledPrompts = createScheduleRunner(db, agents);
 const checkSchedules = () => void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
-const scheduleTimer = setInterval(checkSchedules, 5_000);
+const scheduleTimer = setInterval(checkSchedules, 1_000);
 http.listen(port, host, () => {
   console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
   checkSchedules();

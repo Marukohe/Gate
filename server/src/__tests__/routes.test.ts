@@ -173,6 +173,25 @@ it('binds a schedule to the selected native session and preserves the target on 
   expect(codex.input).not.toHaveBeenCalled();
 });
 
+it('accepts elapsed intervals without a clock time and validates their units', async () => {
+  const server = db.createServer({ name: 'Dev', host: 'localhost', port: 22, username: 'user', authType: 'password' });
+  const base = `/servers/${server.id}/schedules`;
+  const settings = { cwd: '/work/repo', prompt: 'Review recent changes.', timeZone: 'Asia/Shanghai' };
+  for (const intervalSeconds of [0, -1, 0.5, '1', 1e14]) {
+    expect((await send(base, { ...settings, intervalSeconds })).status).toBe(400);
+  }
+  const start = Date.now();
+  const response = await send(base, { ...settings, intervalSeconds: 1 });
+  expect(response.status).toBe(201);
+  const schedule = await response.json();
+  expect(schedule).toMatchObject({ intervalSeconds: 1, time: '00:00', weekday: null });
+  expect(schedule.nextRunAt).toBeGreaterThanOrEqual(start + 1000);
+  const paused = await send(`${base}/${schedule.id}`, { ...settings, intervalSeconds: 600, enabled: false }, 'PUT');
+  expect(await paused.json()).toMatchObject({ intervalSeconds: 600, nextRunAt: null });
+  const reverted = await send(`${base}/${schedule.id}`, { ...settings, time: '10:00', weekday: 1, enabled: true }, 'PUT');
+  expect(await reverted.json()).toMatchObject({ intervalSeconds: null, time: '10:00', weekday: 1 });
+});
+
 it('lists server models and validates optional model overrides before input', async () => {
   codex.models.mockResolvedValue([{ id: 'model-two', name: 'Model Two' }]);
   expect(await (await fetch(origin + '/servers/server/models')).json()).toEqual({ models: [{ id: 'model-two', name: 'Model Two' }] });

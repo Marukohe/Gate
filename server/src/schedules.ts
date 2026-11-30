@@ -16,7 +16,12 @@ function wallClock(timeZone: string) {
   };
 }
 
-export function nextScheduledRun({ time, timeZone, weekday }: Pick<ScheduleSettings, 'time' | 'timeZone' | 'weekday'>, after: number) {
+export function nextScheduledRun({ time, timeZone, weekday, intervalSeconds }: Pick<ScheduleSettings, 'time' | 'timeZone' | 'weekday' | 'intervalSeconds'>,
+  after: number, anchor = after) {
+  if (intervalSeconds) {
+    const interval = intervalSeconds * 1000;
+    return anchor + (Math.floor((after - anchor) / interval) + 1) * interval;
+  }
   const local = wallClock(timeZone);
   const [hour, minuteOfHour] = time.split(':').map(Number);
   const midnight = Math.floor(local(after) / day) * day;
@@ -32,19 +37,28 @@ export function nextScheduledRun({ time, timeZone, weekday }: Pick<ScheduleSetti
   throw new Error('No upcoming occurrence for this schedule.');
 }
 
-export function createScheduleRunner(db: Database, agents: Pick<AgentService, 'create' | 'input' | 'scheduledInput'>) {
+export function createScheduleRunner(db: Database, agents: Pick<AgentService, 'create' | 'input' | 'scheduledInput' | 'scheduleAvailability'>) {
   const active = new Set<string>();
   let closed = false;
   async function run(schedule: ScheduledPrompt & { nextRunAt: number }) {
-    let sessionId = schedule.sessionId;
+    let sessionId = schedule.sessionId ?? (schedule.intervalSeconds ? schedule.lastSessionId : null);
     try {
       if (schedule.prompt.trimStart().startsWith('!')) throw new Error('Enter an AI prompt for scheduled execution.');
-      if (sessionId) {
+      if (schedule.sessionId) {
         db.schedules.record(schedule.id, schedule.nextRunAt, sessionId, 'submitting', null);
-        const result = await agents.scheduledInput(schedule.serverId, sessionId, schedule.prompt);
+        const result = await agents.scheduledInput(schedule.serverId, schedule.sessionId, schedule.prompt);
         if (!closed) db.schedules.record(schedule.id, schedule.nextRunAt, sessionId, result === 'submitted' ? 'submitted' : 'skipped',
           result === 'busy' ? 'The session was busy.' : result === 'unavailable' ? 'The session could not accept a new turn.' : null);
         return;
+      }
+      if (sessionId) {
+        const availability = await agents.scheduleAvailability(schedule.serverId, sessionId);
+        if (closed) return;
+        if (availability !== 'ready') {
+          db.schedules.record(schedule.id, schedule.nextRunAt, sessionId, 'skipped', availability === 'busy'
+            ? 'The previous run was still active.' : 'The previous run’s status was unavailable.');
+          return;
+        }
       }
       const session = await agents.create(schedule.serverId, schedule.cwd);
       if (closed) return;
@@ -61,8 +75,9 @@ export function createScheduleRunner(db: Database, agents: Pick<AgentService, 'c
       if (closed) return;
       const work: Promise<void>[] = [];
       for (const schedule of db.schedules.due(now)) {
-        const following = nextScheduledRun(schedule, now);
-        if (now - schedule.nextRunAt >= minute || active.has(schedule.id)) {
+        const following = nextScheduledRun(schedule, now, schedule.nextRunAt);
+        const grace = schedule.intervalSeconds ? Math.min(minute, schedule.intervalSeconds * 1000) : minute;
+        if (now - schedule.nextRunAt >= grace || active.has(schedule.id)) {
           db.schedules.advance(schedule.id, schedule.nextRunAt, following);
           continue;
         }

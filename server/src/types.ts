@@ -44,6 +44,7 @@ export interface DirectoryListing {
 export interface FolderListing { path: string; folders: string[]; truncated: boolean }
 export interface ScheduleSettings {
   cwd: string; prompt: string; time: string; timeZone: string; weekday: number | null;
+  intervalSeconds?: number | null;
 }
 export interface ScheduledPrompt extends ScheduleSettings {
   id: string; serverId: string; sessionId: string | null; nextRunAt: number | null; lastRunAt: number | null;
