@@ -29,6 +29,16 @@ function withSftp<T>(ssh: Client, operation: (sftp: SFTPWrapper) => Promise<T>):
   });
 }
 
+export function remoteFileStamp(ssh: Client, path: string): Promise<string | null> {
+  return withSftp(ssh, (sftp) => new Promise((resolve, reject) => {
+    sftp.stat(path, (error, stat) => {
+      if (error && (error as Error & { code?: number }).code === 2) resolve(null);
+      else if (error) reject(error);
+      else resolve(`${stat.mtime}:${stat.size}`);
+    });
+  }));
+}
+
 export function readRemoteFile(ssh: Client, path: string): Promise<Buffer> {
   return withSftp(ssh, (sftp) => new Promise((resolve, reject) => {
     sftp.stat(path, (error, stat) => {

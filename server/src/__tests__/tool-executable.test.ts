@@ -65,6 +65,13 @@ it('uses a configured absolute executable without opening an interactive shell',
   expect(execRemote).toHaveBeenCalledTimes(1);
 });
 
+it('finds a terminal-only runtime for an executable already on the login PATH', async () => {
+  executable(path.join(login, 'pi'), 'exec gate-test-runtime "$@"');
+  const tool = await resolveTool(ssh, 'pi', 'gate-test-runtime');
+  expect(tool.file).toBe(path.join(login, 'pi'));
+  expect(run(toolCommand(tool, ['--mode', 'rpc'], fixture))).toBe('--mode\nrpc');
+});
+
 it('keeps login tools when interactive startup fails and offers a path for missing tools', async () => {
   env.REQUIRE_TTY = '1';
   const tools = await resolveTools(ssh, ['agy', 'gate-tool-not-on-path']);

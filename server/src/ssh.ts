@@ -92,8 +92,9 @@ export function execRemote(ssh: Client, command: string, timeout = 20_000): Prom
       if (error) { done(error); return; }
       channel = stream;
       if (settled) { stream.close(); return; }
-      stream.on('data', (data: Buffer) => { stdout += data; if (stdout.length > 1024 * 1024) done(new Error('Unexpected remote response size')); });
-      stream.stderr.on('data', (data: Buffer) => { stderr = (stderr + data).slice(-2000); });
+      stream.setEncoding('utf8'); stream.stderr.setEncoding('utf8');
+      stream.on('data', (data: string) => { stdout += data; if (stdout.length > 1024 * 1024) done(new Error('Unexpected remote response size')); });
+      stream.stderr.on('data', (data: string) => { stderr = (stderr + data).slice(-2000); });
       stream.on('error', done);
       stream.on('close', (code: number) => done(code === 0 ? undefined : new Error(stderr.trim() || `Remote command exited ${code}`)));
       stream.end();

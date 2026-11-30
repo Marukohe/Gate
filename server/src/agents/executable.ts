@@ -43,14 +43,23 @@ export async function resolveTools(ssh: Client, names: string[]) {
   return found;
 }
 
-export async function resolveTool(ssh: Client, name: string) {
-  const found = (await resolveTools(ssh, [name])).get(name);
-  if (found) return found;
+export async function resolveTool(ssh: Client, name: string, runtime?: string) {
+  const resolved = await resolveTools(ssh, runtime ? [...new Set([name, runtime])] : [name]);
+  const found = resolved.get(name);
+  if (found) {
+    const dependency = runtime ? resolved.get(runtime) : undefined;
+    return dependency ? { ...found, path: `${posix.dirname(dependency.file)}:${found.path}` } : found;
+  }
   throw new Error(`Could not find an executable for "${name}" on the remote SSH account. Set its absolute path in server settings.`);
 }
 
-export function toolCommand(executable: Executable, args: string[]) {
+export function toolShell(executable: Executable, script: string) {
   // Carry the selected PATH into a non-interactive launch, including runtimes such as Node.
   const path = quote(`${posix.dirname(executable.file)}:${executable.path}`);
-  return shell(`export PATH=${path}\nexec ${[executable.file, ...args].map(quote).join(' ')}`);
+  return shell(`export PATH=${path}\n${script}`);
+}
+
+export function toolCommand(executable: Executable, args: string[], cwd?: string) {
+  const enter = cwd === undefined ? '' : `cd -- ${quote(cwd)} || exit $?\n`;
+  return toolShell(executable, `${enter}exec ${[executable.file, ...args].map(quote).join(' ')}`);
 }
