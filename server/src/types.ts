@@ -53,7 +53,9 @@ export interface ShellResult {
   timedOut: boolean; truncated: boolean; error?: string;
 }
 export interface GitChange { path: string; originalPath?: string; index: string; worktree: string }
-export interface GitStatus { root: string; branch: string | null; changes: GitChange[]; truncated: boolean }
+export interface GitStatus { root: string; branch: string | null; upstream?: string | null; changes: GitChange[]; truncated: boolean }
+export type GitSyncAction = 'pull' | 'push';
+export interface GitSyncResult { output: string; truncated: boolean }
 export type GitDiffKind = 'staged' | 'unstaged' | 'untracked';
 export interface GitDiff { text: string; truncated: boolean }
 export interface GitRef { kind: 'head' | 'branch' | 'remote' | 'tag'; name: string }

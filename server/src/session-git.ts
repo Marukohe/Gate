@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { quote } from './ssh.js';
-import type { GitChange, GitCommit, GitDiff, GitHistory, GitRef, GitStatus, GitWorktree, GitWorktrees, ShellResult } from './types.js';
+import type { GitChange, GitCommit, GitDiff, GitHistory, GitRef, GitStatus, GitSyncResult, GitWorktree, GitWorktrees, ShellResult } from './types.js';
 
 const repository = `export LC_ALL=C
 root=$(git rev-parse --show-toplevel) || exit $?
@@ -44,7 +44,8 @@ export class SessionGit {
     }
     const end = result.stdout.indexOf('\0', start + 1);
     if (start < 0 || end < 0) throw new Error('Git did not return a repository path.');
-    return { root: result.stdout.slice(start + 1, end), text: result.stdout.slice(end + 1), truncated: result.truncated };
+    return { root: result.stdout.slice(start + 1, end), text: result.stdout.slice(end + 1), stderr: result.stderr,
+      truncated: result.truncated };
   }
 
   async status(): Promise<GitStatus | null> {
@@ -53,8 +54,9 @@ export class SessionGit {
     const records = result.text.split('\0');
     records.pop(); // Drop the empty tail, or an incomplete record if shell output was truncated.
     const header = records.shift()?.slice(3) ?? '';
-    const branch = !header || header === 'HEAD (no branch)' ? null
-      : header.replace(/^(No commits yet on|Initial commit on) /, '').split('...')[0];
+    const [name, tracking] = header.replace(/^(No commits yet on|Initial commit on) /, '').split('...');
+    const branch = !name || name === 'HEAD (no branch)' ? null : name;
+    const upstream = tracking?.split(' ')[0] || null;
     const changes: GitChange[] = [];
     for (let i = 0; i < records.length; i++) {
       const [index, worktree] = records[i];
@@ -63,7 +65,36 @@ export class SessionGit {
       const originalPath = renamed ? records[++i] : undefined;
       if (path && (!renamed || originalPath)) changes.push({ path, originalPath, index, worktree });
     }
-    return { root: result.root, branch, changes, truncated: result.truncated };
+    return { root: result.root, branch, upstream, changes, truncated: result.truncated };
+  }
+
+  async synchronize(action: unknown, branch: unknown, upstream: unknown): Promise<GitSyncResult> {
+    if (action !== 'pull' && action !== 'push') throw new Error('Choose Pull or Push.');
+    if (typeof branch !== 'string' || !branch || branch.length > 4096 || branch.includes('\0') ||
+        typeof upstream !== 'string' || !upstream || upstream.length > 4096 || upstream.includes('\0')) {
+      throw new Error('Set an upstream for the current branch before pulling or pushing.');
+    }
+    const command = action === 'pull'
+      ? 'git_root pull --ff-only --no-rebase --no-autostash -- "$remote" "$target"'
+      : 'git_root push --porcelain --no-follow-tags --no-mirror --recurse-submodules=no -- "$remote" "$head:$target"';
+    const expectedHead = quote(`refs/heads/${branch}`);
+    // Match the selection from the panel before sending anything to the tracked remote.
+    const result = await this.run(`export GIT_TERMINAL_PROMPT=0
+head=$(git_root symbolic-ref --quiet HEAD) || head=''
+tracking=$(git_root for-each-ref --count=1 --format='%(upstream:short)' -- ${expectedHead}) || exit $?
+if [ "$head" != ${expectedHead} ] || [ "$tracking" != ${quote(upstream)} ]; then
+  printf '%s\\n' 'The branch or upstream changed. Refresh Git before trying again.' >&2
+  exit 2
+fi
+remote=$(git_root for-each-ref --count=1 --format='%(upstream:remotename)' -- "$head") || exit $?
+target=$(git_root for-each-ref --count=1 --format='%(upstream:remoteref)' -- "$head") || exit $?
+if [ -z "$remote" ] || [ -z "$target" ]; then
+  printf '%s\\n' 'The current branch has no upstream configured.' >&2
+  exit 2
+fi
+${command}`);
+    if (!result) throw new Error('The session is outside a Git working tree.');
+    return { output: [result.text.trim(), result.stderr.trim()].filter(Boolean).join('\n'), truncated: result.truncated };
   }
 
   async diff(kind: unknown, file: unknown, originalFile?: unknown): Promise<GitDiff> {

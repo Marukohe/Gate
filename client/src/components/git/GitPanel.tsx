@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, GitBranch, LoaderCircle, MessageSquarePlus, PanelRightClose, Plus, RefreshCw, WrapText } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, GitBranch, LoaderCircle, MessageSquarePlus, PanelRightClose, Plus, RefreshCw, WrapText } from 'lucide-react';
 import { FileSource } from '@/components/files/FileSource';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, post } from '@/lib/api';
 import { useUIStore } from '@/stores/ui-store';
 import { CommitMetadata, GitHistory } from './GitHistory';
-import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitStatus, GitWorktrees } from '../../../../server/src/types';
+import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitStatus, GitSyncAction, GitSyncResult, GitWorktrees } from '../../../../server/src/types';
 
 interface ChangeSelection { change: GitChange; kind: GitDiffKind }
 const tabs = [{ id: 'changes', label: 'Changes' }, { id: 'history', label: 'History' }, { id: 'worktrees', label: 'Worktrees' }] as const;
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+const syncActions = [{ action: 'pull', label: 'Pull', Icon: ArrowDown }, { action: 'push', label: 'Push', Icon: ArrowUp }] as const;
 
 function useGitRead<T>(url: string | null, revision: number): { value?: T; error?: string; loading: boolean } {
   const key = JSON.stringify([url, revision]);
@@ -129,6 +130,8 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   const [selection, setSelection] = useState<ChangeSelection | null>(null);
   const [commit, setCommit] = useState<GitCommit | null>(null);
   const [revision, setRevision] = useState(0);
+  const [syncing, setSyncing] = useState<GitSyncAction | null>(null);
+  const [syncResult, setSyncResult] = useState<{ label: string; result?: GitSyncResult; error?: string }>();
   const wrap = useUIStore((state) => state.fileWrap);
   const toggleWrap = useUIStore((state) => state.toggleFileWrap);
   const close = useRef<HTMLButtonElement>(null);
@@ -137,7 +140,8 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}/git`;
   const params = selection && new URLSearchParams({ kind: selection.kind, path: selection.change.path,
     ...(selection.change.originalPath ? { originalPath: selection.change.originalPath } : {}) });
-  const status = useGitRead<GitStatus | null>(open && tab === 'changes' ? `${base}/status` : null, revision);
+  const status = useGitRead<GitStatus | null>(open ? `${base}/status` : null, revision);
+  const { branch, upstream } = status.value ?? {};
   const trees = useGitRead<GitWorktrees | null>(open && tab === 'worktrees' ? `${base}/worktrees` : null, revision);
   const history = useGitRead<HistoryPage | null>(open && tab === 'history' ? `${base}/history` : null, revision);
   const diff = useGitRead<GitDiff>(open && params ? `${base}/diff?${params}` : null, revision);
@@ -148,6 +152,21 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
     setCommit(next);
   };
   const refresh = () => setRevision((value) => value + 1);
+  const synchronize = async (action: GitSyncAction, label: string) => {
+    if (syncing || !branch || !upstream) return;
+    const target = `${label} · ${upstream}`;
+    setSyncResult(undefined);
+    setSyncing(action);
+    try {
+      const result = await post<GitSyncResult>(`${base}/sync`, { action, branch, upstream });
+      setSyncResult({ label: target, result });
+    } catch (error) {
+      setSyncResult({ label: target, error: (error as Error).message });
+    } finally {
+      refresh();
+      setSyncing(null);
+    }
+  };
   useEffect(() => { if (open) close.current?.focus({ preventScroll: true }); }, [open]);
   useLayoutEffect(() => {
     if (open && tab === 'history') viewport.current?.scrollTo(commit ? { top: 0, left: 0 } : historyScroll.current);
@@ -163,6 +182,11 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   }}>
     <div className="file-sidebar-header">
       <GitBranch className="size-4 text-muted-foreground" /><h2 className="min-w-0 flex-1 text-sm font-semibold">Git</h2>
+      {upstream !== undefined && syncActions.map(({ action, label, Icon }) => <Button key={action} size="sm" variant="ghost"
+        aria-label={label} title={upstream ? `${label} · ${upstream}` : label}
+        disabled={!branch || !upstream || !!syncing} aria-busy={syncing === action} onClick={() => void synchronize(action, label)}>
+        {syncing === action ? <LoaderCircle className="motion-safe:animate-spin" /> : <Icon />}{label}
+      </Button>)}
       <Button size="icon-sm" variant="ghost" aria-label="Refresh Git" title="Refresh Git" disabled={result.loading} onClick={refresh}><RefreshCw /></Button>
       <Button ref={close} size="icon-sm" variant="ghost" aria-label="Close Git" title="Close Git" onClick={onClose}><PanelRightClose /></Button>
     </div>
@@ -172,9 +196,19 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
           if (tab !== id) historyScroll.current = { top: 0, left: 0 };
           setTab(id); setSelection(null); setCommit(null);
         }}>{label}</Button>)}
-      {tab === 'changes' && status.value && <span className="ml-auto truncate px-1 text-xs text-muted-foreground" title={status.value.root}>
-        {status.value.branch ?? 'Detached HEAD'}</span>}
+      {status.value && <span className="ml-auto truncate px-1 text-xs text-muted-foreground"
+        title={upstream ? `${branch} → ${upstream}`
+          : upstream === null && branch ? `${branch} · No upstream configured` : status.value.root}>
+        {upstream ?? branch ?? 'Detached HEAD'}</span>}
     </div>
+    {syncResult && <div role={syncResult.error ? 'alert' : 'status'}
+      className={`max-h-40 overflow-auto border-b px-3 py-2 text-xs ${syncResult.error ? 'text-destructive' : 'text-muted-foreground'}`}>
+      <p className="break-words font-medium">{syncResult.label} {syncResult.error ? 'failed' : 'complete'}</p>
+      {(syncResult.error || syncResult.result?.output) && <pre className="mt-1 whitespace-pre-wrap break-all font-mono">
+        {syncResult.error || syncResult.result?.output}
+      </pre>}
+      {syncResult.result?.truncated && <p className="mt-1">Showing the first part of the Git output.</p>}
+    </div>}
     {(selection || commit) && <div className="flex min-w-0 items-center gap-1 border-b px-2 py-1">
       <Button size="icon-sm" variant="ghost" aria-label={commit ? 'Back to history' : 'Back to changes'} title={commit ? 'Back to history' : 'Back to changes'}
         onClick={() => { setCommit(null); setSelection(null); }}><ArrowLeft /></Button>

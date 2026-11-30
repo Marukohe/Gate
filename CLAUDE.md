@@ -93,6 +93,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Browser-memory directory/file selection is keyed by connection and native session; abort stale reads on navigation.
   The Git pane uses the same session's SSH connection and Git worktree. List local changes and diffs, show the commit
   graph and patches, list worktrees, and create new worktrees from HEAD. A worktree opens a new draft in its directory.
+  Pull fast-forwards the current branch from its upstream. Push sends only that branch to the displayed upstream.
   Compact windows temporarily hide the left sidebar; mobile shows the right sidebar in place of chat, with an explicit return.
   Preserve chat drafts/scroll and keep sidebar paste outside the composer.
 - Files and Terminal toggle independently in the same resizable right sidebar. When both are open, files are above

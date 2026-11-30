@@ -76,6 +76,49 @@ it('identifies directories without a working tree', async () => {
   await expect(outside.history()).resolves.toBeNull();
 });
 
+it('pulls and pushes only the tracked branch and rejects stale or diverged operations', async () => {
+  const remote = join(directory, 'remote.git');
+  const peer = join(directory, 'peer');
+  const terminalGit = (...args: string[]) => execFileSync('git', args, { stdio: 'pipe' }).toString();
+  const fromPeer = (...args: string[]) => terminalGit('-C', peer, ...args);
+  const remoteHead = () => terminalGit('-C', remote, 'rev-parse', 'refs/heads/review').trim();
+  terminalGit('init', '--bare', remote);
+  git('remote', 'add', 'origin', remote);
+  await expect(session.synchronize('push', 'main', undefined)).rejects.toThrow('Set an upstream');
+  git('push', '-u', 'origin', 'main:refs/heads/review');
+  terminalGit('clone', '--branch', 'review', remote, peer);
+  fromPeer('config', 'user.name', 'Gate Peer'); fromPeer('config', 'user.email', 'peer@example.invalid');
+  git('config', 'user.name', 'Gate Test'); git('config', 'user.email', 'test@example.invalid');
+
+  fromPeer('commit', '--allow-empty', '-m', 'Remote update');
+  fromPeer('push', 'origin', 'review');
+  expect(await session.status()).toMatchObject({ branch: 'main', upstream: 'origin/review' });
+  await expect(session.synchronize('pull', 'other', 'origin/review')).rejects.toThrow('branch or upstream changed');
+  await expect(session.synchronize('pull', 'main', 'origin/other')).rejects.toThrow('branch or upstream changed');
+  expect((await session.synchronize('pull', 'main', 'origin/review')).output).toContain('Fast-forward');
+  expect(git('rev-parse', 'HEAD').trim()).toBe(remoteHead());
+
+  git('commit', '--allow-empty', '-m', 'Local update');
+  git('tag', '-a', 'local-only', '-m', 'Do not push tag');
+  git('config', 'push.followTags', 'true');
+  git('config', 'remote.origin.push', 'refs/heads/main:refs/heads/extra');
+  expect((await session.synchronize('push', 'main', 'origin/review')).output).toContain('refs/heads/main:refs/heads/review');
+  expect(remoteHead()).toBe(git('rev-parse', 'HEAD').trim());
+  expect(terminalGit('-C', remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/review\n');
+
+  fromPeer('pull', '--ff-only');
+  fromPeer('commit', '--allow-empty', '-m', 'Diverging remote update');
+  fromPeer('push', 'origin', 'review');
+  git('commit', '--allow-empty', '-m', 'Diverging local update');
+  git('config', 'pull.rebase', 'true');
+  const localBeforePull = git('rev-parse', 'HEAD').trim();
+  const remoteBeforePush = remoteHead();
+  await expect(session.synchronize('pull', 'main', 'origin/review')).rejects.toThrow('Not possible to fast-forward');
+  await expect(session.synchronize('push', 'main', 'origin/review')).rejects.toThrow('failed to push');
+  expect(git('rev-parse', 'HEAD').trim()).toBe(localBeforePull);
+  expect(remoteHead()).toBe(remoteBeforePush);
+});
+
 it('reads the real commit graph with local and remote branches, tags, and a first-parent merge diff', async () => {
   git('config', 'user.name', 'Gate 访客');
   git('config', 'user.email', 'test@example.invalid');

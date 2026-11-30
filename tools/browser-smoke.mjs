@@ -186,7 +186,9 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
     gitCommands.push(command);
     let result = '';
     let truncated = false;
-    if (command.includes('status --porcelain')) result = ['## main', 'MM src/main.ts', '?? notes.txt', ''].join('\0');
+    if (command.includes('status --porcelain')) result = ['## main...origin/main [ahead 1]', 'MM src/main.ts', '?? notes.txt', ''].join('\0');
+    else if (command.includes('git_root pull --ff-only')) result = 'Already up to date.\n';
+    else if (command.includes('git_root push --porcelain')) result = 'Pushed current branch.\n';
     else if (command.includes('diff --no-ext-diff')) result = 'diff --git a/src/main.ts b/src/main.ts\n-old\n+staged\n';
     else if (command.includes('log --topo-order')) {
       truncated = command.includes('--skip=0');
@@ -1141,6 +1143,14 @@ try {
   await page.getByRole('button', { name: 'Open Git', exact: true }).click();
   assert.equal(await filePanel.isVisible(), false);
   const gitPane = page.getByRole('complementary', { name: 'Session Git', exact: true });
+  await gitPane.getByText('origin/main', { exact: true }).waitFor();
+  await gitPane.getByRole('button', { name: 'Pull', exact: true }).click();
+  await gitPane.getByText('Pull · origin/main complete', { exact: true }).waitFor();
+  await gitPane.getByText('Already up to date.', { exact: true }).waitFor();
+  await gitPane.getByRole('button', { name: 'Push', exact: true }).click();
+  await gitPane.getByText('Push · origin/main complete', { exact: true }).waitFor();
+  await gitPane.getByText('Pushed current branch.', { exact: true }).waitFor();
+  await bounded();
   await gitPane.getByRole('button', { name: 'View staged diff for src/main.ts', exact: true }).click();
   await gitPane.getByLabel('File content', { exact: true }).getByText('+staged', { exact: true }).waitFor();
   assert.ok(gitCommands.at(-1).includes("--cached -- 'src/main.ts'"));
