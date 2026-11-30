@@ -70,6 +70,8 @@ export interface DirectoryListing {
   entries: { name: string; kind: 'directory' | 'file' | 'other'; symlink: boolean; size: number }[];
 }
 export interface FolderListing { path: string; folders: string[]; truncated: boolean }
+export interface WorkspaceMatch { path: string; relativePath: string; line?: number; text?: string }
+export interface WorkspaceSearch { root: string; matches: WorkspaceMatch[]; truncated: boolean }
 export interface ScheduleSettings {
   cwd: string; prompt: string; time: string; timeZone: string; weekday: number | null;
   intervalSeconds?: number | null;

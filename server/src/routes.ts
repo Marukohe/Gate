@@ -5,6 +5,7 @@ import { publicServer } from './db.js';
 import type { AgentService } from './agents/service.js';
 import type { ScheduleSettings, Server, ServerEvent } from './types.js';
 import { previewSessionFile, sendSessionFile } from './session-files.js';
+import { searchWorkspace } from './workspace-search.js';
 import { SessionGit } from './session-git.js';
 import { sshHosts } from './ssh-config.js';
 import { discoverTools } from './agents/discovery.js';
@@ -238,6 +239,11 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   router.get('/servers/:id/sessions/:thread/files', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await agents.directory(req.params.id, req.params.thread, req.query.path === undefined ? '.' : filePath(req.query.path)));
+  });
+  router.get('/servers/:id/sessions/:thread/workspace-search', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const { id, thread } = req.params;
+    res.json(await searchWorkspace((command) => agents.shell(id, thread, command), req.query.mode, req.query.q));
   });
   router.get('/servers/:id/sessions/:thread/file', async (req, res) => {
     res.set('Cache-Control', 'no-store');
