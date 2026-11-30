@@ -1065,7 +1065,13 @@ try {
   await page.getByRole('button', { name: 'Open files', exact: true }).click();
   await filePanel.getByRole('button', { name: 'Back to files', exact: true }).click();
   await filePanel.getByRole('button', { name: 'Open file guide.md', exact: true }).click();
-  await filePanel.getByLabel('File content', { exact: true }).waitFor();
+  const markdownSource = filePanel.getByLabel('File content', { exact: true });
+  const tableSourceLines = markdownSource.locator('.file-line-content').filter({ hasText: /^\|/ });
+  await tableSourceLines.first().locator('.token[style*="color"]').first().waitFor();
+  assert.deepEqual(await tableSourceLines.allTextContents(), ['| Name | Value |\n', '| --- | --- |\n', '| Gate | Ready |\n']);
+  const tableRowsFit = await tableSourceLines.evaluateAll(lines => lines.every(line =>
+    line.getBoundingClientRect().height <= parseFloat(getComputedStyle(line).lineHeight) + 0.1));
+  assert.ok(tableRowsFit, 'Highlighted Markdown table rows stay on their original source lines');
   await filePanel.getByRole('button', { name: 'Preview', exact: true }).click();
   await filePanel.getByRole('heading', { name: 'File guide', exact: true }).waitFor();
   assert.equal(await filePanel.locator('strong').innerText(), 'Rendered markdown');
