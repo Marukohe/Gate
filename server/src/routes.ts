@@ -5,6 +5,7 @@ import { publicServer } from './db.js';
 import type { AgentService } from './agents/service.js';
 import type { ScheduleSettings, Server, ServerEvent } from './types.js';
 import { previewSessionFile, sendSessionFile } from './session-files.js';
+import { SessionGit } from './session-git.js';
 import { sshHosts } from './ssh-config.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
@@ -248,6 +249,24 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
       if (req.query.view === 'preview') return res.status(400).json({ error: `Cannot open file. ${(error as Error).message}` });
       res.status(400).type('text/plain').send(`Cannot open file. ${(error as Error).message}`);
     }
+  });
+  const git = (id: string, thread: string) => new SessionGit((command) => agents.shell(id, thread, command));
+  const gitPath = '/servers/:id/sessions/:thread/git';
+  router.get(`${gitPath}/status`, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await git(req.params.id, req.params.thread).status());
+  });
+  router.get(`${gitPath}/diff`, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await git(req.params.id, req.params.thread).diff(req.query.kind, req.query.path, req.query.originalPath));
+  });
+  router.get(`${gitPath}/worktrees`, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await git(req.params.id, req.params.thread).worktrees());
+  });
+  router.post(`${gitPath}/worktrees`, async (req, res) => {
+    await git(req.params.id, req.params.thread).addWorktree(req.body?.branch, req.body?.directory);
+    res.status(204).end();
   });
   router.post('/servers/:id/sessions/:thread/input', async (req, res) => {
     const message = req.body.text === undefined || (typeof req.body.text === 'string' && !req.body.text.trim()) ? '' : text(req.body.text, 'message');

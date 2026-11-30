@@ -52,6 +52,14 @@ export interface ShellResult {
   stdout: string; stderr: string; exitCode: number | null; signal?: string;
   timedOut: boolean; truncated: boolean; error?: string;
 }
+export interface GitChange { path: string; originalPath?: string; index: string; worktree: string }
+export interface GitStatus { root: string; branch: string | null; changes: GitChange[]; truncated: boolean }
+export type GitDiffKind = 'staged' | 'unstaged' | 'untracked';
+export interface GitDiff { text: string; truncated: boolean }
+export interface GitWorktree {
+  path: string; branch: string | null; head: string | null; bare: boolean; locked: boolean; prunable: boolean;
+}
+export interface GitWorktrees { root: string; worktrees: GitWorktree[]; truncated: boolean }
 export interface DirectoryListing {
   cwd: string; path: string; truncated: boolean;
   entries: { name: string; kind: 'directory' | 'file' | 'other'; symlink: boolean; size: number }[];
