@@ -1,6 +1,6 @@
 # Sessions
 
-New servers store one SSH account. Codex and Antigravity have separate native connections using that account.
+New servers store one SSH account. Codex, Antigravity, and OpenCode have separate native connections using that account.
 Routes use `AgentService` and the `AgentBackend` contract; tool adapters own protocol translation. New tools register a
 definition and backend implementation. Session capabilities determine available UI controls.
 
@@ -35,10 +35,10 @@ For Codex, Gate uses one connection to the shared app-server daemon. SSH forward
 Gate installs no remote files and opens no public Codex port. It starts an absent daemon without restarting an existing one.
 The Codex executable is resolved through the SSH login shell or an explicit path in server settings.
 
-Antigravity uses one persistent `agy acp --dangerously-skip-permissions` process over SSH, with no per-message CLI launch.
-ACP lists and loads native conversations, streams messages/tool output, auto-approves tool permissions, reports session
-context and cumulative turn token usage, and supports cancellation. Models and
-reasoning effort come from native config options. Login on the SSH server with `agy acp --login` before connecting.
+Antigravity (`agy acp --dangerously-skip-permissions`) and OpenCode (`opencode acp`) each use a persistent process over SSH.
+ACP lists and loads native conversations, streams messages and tool output, reports session usage, and supports cancellation.
+Models and reasoning effort come from native config options. Sign in on the SSH server with `agy acp --login` or configure
+an OpenCode provider with `opencode auth login`. Save the SSH account again when adding an executable to an existing server.
 Only work started through this connection has known live state. External terminal conversations are saved history;
 ACP does not provide their running status, live takeover, rename, or steering. Disconnecting can interrupt ACP-owned
 work, and Gate never replays uncertain prompts. Other terminal processes are not stopped.
@@ -55,7 +55,7 @@ Mobile uses one pane at a time and closes the sidebar after selection. Search, f
 conversation switches. Hiding chat preserves reading position and prevents it from intercepting image paste in the list.
 
 The right-hand file pane starts at the selected session's native working directory. Directory listings and file reads use
-SFTP over that connection's existing SSH transport for both tools, without prompts or shell commands. Listings are bounded
+SFTP over that connection's existing SSH transport, without prompts or shell commands. Listings are bounded
 to 1,000 entries; valid symlinks are followed, while broken links and special files cannot be opened. Text previews are
 read-only and escaped; images, new-tab opening and downloads reuse the session-scoped file endpoint. Reads are capped at
 10 MB, with text previews up to 1 MB. Each conversation remembers its last directory/file in browser memory; stale reads
@@ -91,7 +91,7 @@ Status changes update the results automatically. Switching conversations keeps t
 A conversation uses a single compact header: sidebar/attention navigation, session title/status dot, and session counts.
 Mobile counts use icons to keep the title visible.
 Click the title to see server, working directory, full status, rename, theme, and session list actions.
-Renaming Antigravity saves a Gate display name on the owning Gate while actions continue to use the original native
+Renaming an ACP session saves a Gate display name on the owning Gate while actions continue to use the original native
 session ID. Use **Use original name** to return to the title reported by the tool. Codex renames its native thread.
 After an attention jump the back arrow returns to the original conversation; the forward arrow opens the next pending one.
 Neither conversation details nor return navigation adds a second toolbar above the messages.
@@ -143,7 +143,7 @@ A failed catalog request can be retried without disabling chat.
 The Usage button beside reasoning effort displays the remaining seven-day quota when reported. Antigravity's button
 shows the range across model groups, with each group's seven-day and five-hour windows and reset times in the popover.
 Gate reads Antigravity account quotas through the CLI's structured `/usage` command over the owning SSH connection.
-Both tools show the latest context and cumulative session token counts when the session reports them.
+Gate shows the latest context and cumulative session token counts when the session reports them.
 
 Codex status comes from its shared backend: running, waiting for input/approval, idle, saved but not loaded, or error.
 Connection failures retain the last list with unknown status. Reconnection reloads state and history, never user input.
@@ -151,7 +151,8 @@ A saved thread can be resumed on this backend; Gate cannot attach to a separate 
 
 Approvals and supported questions are shared across Gate browser clients. Only provider-offered decisions are accepted,
 and answers are sent once. Antigravity runs with `--dangerously-skip-permissions` and auto-selects offered allow choices
-if an ACP permission request still arrives; Codex requests clear on native confirmation and are never auto-approved.
+if an ACP permission request still arrives. OpenCode presents its native allow or reject choices in Gate. Codex requests
+clear on native confirmation.
 Unsupported Codex requests remain visible for handling in its terminal.
 
 SQLite contains connection settings and per-server display preferences. Directory exclusions match the session working
@@ -177,5 +178,5 @@ Implement `AgentBackend` by mapping the tool's native sessions, history, actions
 per-session capabilities so the browser can show the actions the tool supports.
 
 Register the new adapter in `server/src/agents/registry.ts`. Gate uses its metadata for the tool catalog and SSH
-executable discovery. `AgentService` routes each connection to its owning backend. Codex and Antigravity are
-examples. Both use the same SSH, SFTP, and repository helpers.
+executable discovery. `AgentService` routes each connection to its owning backend. Antigravity and OpenCode reuse
+the shared implementation in `server/src/agents/acp/`. All adapters use the same SSH, SFTP, and repository helpers.
