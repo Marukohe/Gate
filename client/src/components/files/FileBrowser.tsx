@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowUp, ChevronDown, ChevronUp, Download, ExternalLink, File, Folder, House, Link, LoaderCircle, PanelRightClose, RefreshCw, Search, WrapText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,7 +11,7 @@ import { useSourceFind } from './use-source-find';
 import type { DirectoryListing, FilePreview } from '../../../../server/src/types';
 import './file-find.css';
 
-const initialFiles = { directory: '.', file: null as string | null };
+const initialFiles: { directory: string; file: string | null; line?: number } = { directory: '.', file: null };
 const basename = (path: string) => path.split('/').filter(Boolean).at(-1) || '/';
 const parent = (path: string) => path.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
 const sizeLabel = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -21,7 +21,8 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
   serverId: string; threadId: string; open: boolean; onClose: () => void;
 }) {
   const key = sessionKey(serverId, threadId);
-  const { directory, file } = useSessionViewStore((state) => state.views[key]?.files ?? initialFiles);
+  const selection = useSessionViewStore((state) => state.views[key]?.files ?? initialFiles);
+  const { directory, file, line } = selection;
   const update = useSessionViewStore((state) => state.update);
   const wrap = useUIStore((state) => state.fileWrap);
   const toggleWrap = useUIStore((state) => state.toggleFileWrap);
@@ -62,7 +63,7 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
   const listing = loaded?.target === target && 'directory' in loaded ? loaded.directory : null;
   const preview = loaded?.target === target && 'preview' in loaded ? loaded.preview : null;
   const format = file && /\.(md|markdown)$/i.test(file) ? 'markdown' : file && /\.html?$/i.test(file) ? 'html' : null;
-  const showRendered = rendered && format !== null && preview?.kind === 'text';
+  const showRendered = rendered && !line && format !== null && preview?.kind === 'text';
   const displayedPath = listing?.path ?? directory;
   const fileUrl = file ? `/api${base}/file?${new URLSearchParams({ path: file })}` : '';
   const findable = preview?.kind === 'text' && !error;
@@ -70,16 +71,37 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
   const entries = listing?.entries.filter((entry) => entry.name.toLowerCase().includes(filter)) ?? [];
   const query = file ? findQuery : nameFilter;
   const canSearch = !file || findable;
-  const searchOpen = canSearch && query !== null;
+  const searchOpen = canSearch && !line && query !== null;
   const searchLabel = file ? 'Find in file' : 'Filter file names';
-  const { count, current } = useSourceFind(viewport, open && findable && !showRendered ? preview.text : '', findQuery ?? '', matchIndex, wrap);
+  const { count, current } = useSourceFind(viewport, open && findable && searchOpen && !showRendered ? preview.text : '', findQuery ?? '', matchIndex, wrap);
+  useLayoutEffect(() => {
+    const pane = viewport.current;
+    if (!open || !line || !pane || preview?.kind !== 'text') return;
+    let highlighted: HTMLElement | null = null;
+    const center = () => {
+      const row = pane.querySelectorAll<HTMLElement>('.file-line')[line - 1];
+      if (!row) return;
+      highlighted?.removeAttribute('data-workspace-match');
+      row.setAttribute('data-workspace-match', '');
+      highlighted = row;
+      pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - (pane.clientHeight - row.offsetHeight) / 2;
+    };
+    center();
+    // Async syntax highlighting can replace the source rows after the initial jump.
+    const observer = new MutationObserver(center);
+    observer.observe(pane, { childList: true, subtree: true });
+    return () => { observer.disconnect(); highlighted?.removeAttribute('data-workspace-match'); };
+  }, [open, line, selection, preview, wrap]);
   const closeSearch = () => {
     if (file) setFindQuery(null);
     else setNameFilter(null);
     searchButton.current?.focus({ preventScroll: true });
   };
   const openSearch = () => {
-    if (file) { setRendered(false); setFindQuery(''); setMatchIndex(0); }
+    if (file) {
+      if (line) update(key, { files: { directory, file } });
+      setRendered(false); setFindQuery(''); setMatchIndex(0);
+    }
     else setNameFilter('');
   };
   const moveMatch = (step: number) => { if (count) setMatchIndex((current + count + step) % count); };
@@ -109,9 +131,12 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
     <div className="file-sidebar-header">
       <Folder className="size-4 text-muted-foreground" /><h2 className="min-w-0 flex-1 text-sm font-semibold">Files</h2>
       {format && preview?.kind === 'text' && <div className="flex gap-0.5" role="group" aria-label="File display">
-        <Button size="xs" variant={!rendered ? 'secondary' : 'ghost'} aria-pressed={!rendered} onClick={() => setRendered(false)}>Source</Button>
-        <Button size="xs" variant={rendered ? 'secondary' : 'ghost'} aria-pressed={rendered}
-          onClick={() => { setFindQuery(null); setRendered(true); }}>Preview</Button>
+        <Button size="xs" variant={!showRendered ? 'secondary' : 'ghost'} aria-pressed={!showRendered} onClick={() => setRendered(false)}>Source</Button>
+        <Button size="xs" variant={showRendered ? 'secondary' : 'ghost'} aria-pressed={showRendered}
+          onClick={() => {
+            if (line) update(key, { files: { directory, file } });
+            setFindQuery(null); setRendered(true);
+          }}>Preview</Button>
       </div>}
       {canSearch && <Button ref={searchButton} size="icon-sm" variant={searchOpen ? 'secondary' : 'ghost'}
         aria-label={searchLabel} title={searchLabel} aria-expanded={searchOpen} onClick={searchOpen ? closeSearch : openSearch}><Search /></Button>}

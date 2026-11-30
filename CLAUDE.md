@@ -42,6 +42,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Fit widths to the viewport while reserving conversation space; viewport changes alone must not overwrite preferences.
   Keep both panes mounted: hiding must preserve list state, chat drafts and scroll. Hidden chat must not capture paste
   or use zero-sized scroll geometry; restore its reading position before paint when visible again.
+- Global search uses the visible monitor snapshot across Gateways for sessions. `@` paths and `#` text search use
+  the owning session's Git worktree or working directory over its existing SSH connection. Text results open source at the matching line.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status/search filters.
 - App polls one shared monitor store across navigation. Header Running includes the current thread and marks it Current;

@@ -3,7 +3,8 @@ import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLe
 import { Button } from '@/components/ui/button';
 import { ServerDialog } from '@/components/server/ServerDialog';
 import { GatewayDialog } from '@/components/server/GatewayDialog';
-import { AppHeader } from '@/components/layout/AppHeader';
+import { AppHeader, SearchGateButton } from '@/components/layout/AppHeader';
+import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { GateUpdate } from '@/components/layout/GateUpdate';
 import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
 import { SessionTools } from '@/components/layout/SessionTools';
@@ -81,9 +82,11 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [sessionTitleTarget, setSessionTitleTarget] = useState<HTMLDivElement | null>(null);
   const [dialog, setDialog] = useState(false);
   const [showGateways, setShowGateways] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
   const [schedules, setSchedules] = useState<ScheduleTarget | 'list' | null>(null);
   const [editing, setEditing] = useState<Server | null>(null);
   const [error, setError] = useState('');
+  const searchReturnFocus = useRef<HTMLElement | null>(null);
   const dark = useUIStore((s) => s.darkMode);
   const servers = useServerStore((s) => s.servers);
   const setServers = useServerStore((s) => s.setServers);
@@ -106,6 +109,18 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   }, []);
   const refresh = () => api<Server[]>('/servers').then(setServers).catch((e) => setError(e.message));
   useEffect(() => { void api<Server[]>('/servers').then(setServers).catch((e) => setError(e.message)); }, [setServers]);
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k' ||
+        (event.target instanceof Element && event.target.closest('[role="dialog"], #session-terminals'))) return;
+      event.preventDefault();
+      searchReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setShowSearch(true);
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
   useEffect(() => {
     const change = () => {
       const next = route();
@@ -184,7 +199,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const showSidebar = () => {
     if (compact) { setWorkspacePane(null); setTerminalKey(null); }
     setSidebarOpen(true);
-    requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLButtonElement>('button')?.focus());
+    requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLButtonElement>('button[aria-label="Close sidebar"]')?.focus());
   };
   const closeSidebar = () => {
     setSidebarOpen(false);
@@ -195,6 +210,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       .find((button) => button.getClientRects().length)?.focus());
   };
   const closeFiles = () => { setWorkspacePane(null); focusTool('Open files'); };
+  const openSearch = () => {
+    searchReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setShowSearch(true);
+  };
   const closeGit = () => { setWorkspacePane(null); focusTool('Open Git'); };
   const closeTerminal = () => { setTerminalKey(null); focusTool('Open terminal'); };
   const toggleTerminal = () => {
@@ -225,6 +244,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <div className="sidebar-header">
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><span>Gate</span></div>
         <div className="flex items-center gap-1">
+          <SearchGateButton onClick={openSearch} />
           <GateUpdate gateways={gateways} />
           <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
@@ -243,7 +263,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     </aside>
     {!mobile && sidebarOpen && resizeHandle('sessions')}
     <div className="gate-workspace">
-      <AppHeader current={selected} onOpen={attentionOpen} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
+      <AppHeader current={selected} onOpen={attentionOpen} onShowSidebar={showSidebar} onSearch={openSearch} sidebarOpen={!!sidebarOpen}
         tools={tools} draftServer={draftGroup && serverLabel(draftGroup)}
         sessionTitleRef={setSessionTitleTarget}
         back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
@@ -271,6 +291,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <Button size="icon-sm" variant="ghost" aria-label="Back to conversation" title="Back to conversation"
           onClick={() => { setWorkspacePane(null); setTerminalKey(null); focusTool(terminalKey ? 'Open terminal' : gitOpen ? 'Open Git' : 'Open files'); }}><ArrowLeft /></Button>
         <div className="flex-1" />
+        <SearchGateButton onClick={openSearch} />
         <SessionTools {...tools} />
       </div>}
       {selected && <FileBrowser key={`${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen && filesOpen} onClose={closeFiles} />}
@@ -283,6 +304,25 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         </Suspense>)}
       </div>
     </div>
+    {showSearch && <GlobalSearch servers={snapshot} scope={selected} cwd={cwd} onClose={() => setShowSearch(false)}
+      onRestoreFocus={() => {
+        const target = searchReturnFocus.current;
+        searchReturnFocus.current = null;
+        if (target?.getClientRects().length) target.focus({ preventScroll: true });
+      }}
+      onSession={({ serverId, threadId }) => {
+        searchReturnFocus.current = null; setShowSearch(false); setReturnTo(null); open(serverId, threadId);
+        if (!mobile) focusTool('Search Gate');
+      }}
+      onFile={({ path, line }) => {
+        if (!selected) return;
+        searchReturnFocus.current = null;
+        useSessionViewStore.getState().update(sessionKey(selected.serverId, selected.threadId), {
+          files: { directory: path.slice(0, path.lastIndexOf('/')) || '/', file: path, line },
+        });
+        setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
+        focusTool('Close files');
+      }} />}
     {showGateways && <GatewayDialog gateways={gateways} onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} />}
     {schedules && <SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}
       onOpenSession={(serverId, threadId) => { setSchedules(null); setReturnTo(null); open(serverId, threadId); }} />}

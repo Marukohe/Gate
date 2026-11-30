@@ -75,6 +75,8 @@
   Highlight standalone source tabs on the server. Split multiline tokens across line anchors and escape every text fragment.
   Find text by source offset, excluding the line-number gutter. Rebuild ranges when syntax highlighting replaces text nodes.
   Test matches that span tokens and stay visible in long wrapped and unwrapped lines.
+  Scope workspace searches to the owning session's worktree. Keep path output NUL-delimited and discard stale UI results
+  when the query or session changes. Verify that source line jumps survive asynchronous highlighting.
   Render file-relative assets against the file's directory, not the session cwd. Parse HTML inertly before isolating it in
   a sandboxed iframe; verify scripts, resource loading, navigation and forms cannot escape the static preview.
   Keep API paths out of PWA navigation fallback. Test file tabs with the service worker controlling the page;
@@ -128,6 +130,7 @@
 - Inspect port ownership before stopping development services. Never stop an unrelated project or a shared Codex daemon.
 - Preserve old database history when removing workflows; connection removal must not erase archived conversations.
 - Check actual control bounds at 320px and 390px. Hidden overflow can conceal clipped controls.
+  Keep space for the session title when attention navigation adds back and next buttons to the mobile header.
   Check the empty composer with all actions visible. Stack native time inputs on narrow screens and measure their
   bounds against the dialog form.
   Check count bounds at the minimum sidebar width too. Use the pane width for responsive cards and reserve space for counts.

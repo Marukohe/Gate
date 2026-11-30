@@ -181,6 +181,11 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
   detail: sessionDetail, supportsNativeRename: (id) => db.getServer(id)?.tool !== 'agy',
   workingDirectory: async (id, thread) => (await sessionDetail(id, thread)).session.cwd,
   emit: (_event, message) => emit(message), async shell(serverId, threadId, command) {
+  if (command.includes('# Gate workspace search\n')) {
+    assert.equal(serverId, server.id); assert.equal(threadId, 'gate');
+    const results = command.includes('--files --null') ? './src/main.ts\0' : './src/search-target.ts\0' + '135:const workspaceNeedle = true;\n';
+    return { stdout: `\0${gitRoot}\0rg\0${results}`, stderr: '', exitCode: 0, timedOut: false, truncated: false };
+  }
   if (command.startsWith('export LC_ALL=C\nroot=')) {
     assert.equal(serverId, server.id); assert.equal(threadId, 'gate');
     gitCommands.push(command);
@@ -225,6 +230,7 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
   if (path.endsWith('/slow.txt')) await new Promise(resolve => { releaseSlowFile = resolve; });
   if (path.endsWith('/archive.bin')) return { path, data: Buffer.from([0, 255]) };
   if (path.endsWith('/main.ts')) return { path, data: Buffer.from(sourceText) };
+  if (path.endsWith('/search-target.ts')) return { path, data: Buffer.from('\n'.repeat(134) + 'const workspaceNeedle = true;\n' + '\n'.repeat(20)) };
   if (path.endsWith('/guide.md')) return { path, data: Buffer.from('# File guide\n\n**Rendered markdown**\n\n| Name | Value |\n| --- | --- |\n| Gate | Ready |\n\n![Guide chart](images/chart.png)\n\n[Source](src/main.ts:2)\n\n[File guide](#file-guide)') };
   if (path.endsWith('/page.html')) return { path, data: Buffer.from('<!doctype html><html><head><style>h1{color:rgb(20, 90, 150)}</style><script>window.previewRan=true; parent.fileExecuted=true</script></head><body style="padding:16px"><h1>HTML document</h1><img alt="HTML chart" src="images/chart.png" onload="parent.fileExecuted=true"><iframe src="/api/forbidden-preview-read"></iframe><form action="/api/forbidden-preview-write" method="post"><button>Submit preview form</button></form></body></html>') };
   if (path.endsWith('.png')) return { path, data: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
@@ -549,6 +555,52 @@ async function checkSignInAgain() {
     assert.equal(await composer.inputValue(), 'Keep this draft after token expiry');
   } finally { await authPage.close(); }
 }
+async function checkGlobalSearch() {
+  const search = await page.context().newPage();
+  const home = new URL('/', page.url()).href;
+  try {
+    await search.setViewportSize({ width: 320, height: 900 });
+    await search.goto(home);
+    await search.getByRole('button', { name: /^api Needs you/ }).waitFor();
+    await search.getByRole('button', { name: 'Search Gate', exact: true }).click();
+    const dialog = search.getByRole('dialog', { name: 'Search Gate', exact: true });
+    const input = dialog.getByRole('combobox');
+    assert.equal(await input.evaluate((element) => element === document.activeElement), true);
+    await input.fill('@main');
+    await dialog.getByText('Open a session to search its workspace.', { exact: true }).waitFor();
+    await input.fill('gate');
+    await dialog.getByRole('option', { name: /^gate Development/ }).waitFor();
+    await input.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(new URL(search.url()).hash, `#session/${server.id}/gate`);
+    await search.getByRole('region', { name: 'Conversation' }).waitFor();
+
+    await search.keyboard.press('Control+k');
+    await input.fill('@main');
+    await dialog.getByRole('option', { name: 'src/main.ts', exact: true }).waitFor();
+    await input.fill('@main ');
+    await dialog.getByRole('option', { name: 'src/main.ts', exact: true }).click();
+    const files = search.getByRole('complementary', { name: 'Session files' });
+    await files.getByLabel('File content').getByText(/longName/).waitFor();
+    await search.getByRole('button', { name: 'Search Gate', exact: true }).click();
+    await input.fill('#workspaceNeedle');
+    await dialog.getByRole('option', { name: /^src\/search-target.ts:135/ }).waitFor();
+    await input.press('Enter');
+    const row = files.locator('[data-workspace-match]');
+    await row.getByText('135', { exact: true }).waitFor();
+    await search.waitForFunction(() => {
+      const row = document.querySelector('[data-workspace-match]');
+      if (!row) return false;
+      const box = row.getBoundingClientRect();
+      return box.top > 100 && box.bottom < innerHeight;
+    });
+    await search.getByRole('button', { name: 'Search Gate', exact: true }).click();
+    await input.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await search.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search Gate');
+  } finally { await search.close(); }
+}
+
 try {
   await page.goto(`http://127.0.0.1:${http.address().port}`);
   // Exercise production navigation routing; disabling the worker hides file tabs opening the app shell.
@@ -560,6 +612,7 @@ try {
   await page.getByLabel('Access token', { exact: true }).fill(accessToken);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: /^api Needs you/ }).waitFor();
+  await checkGlobalSearch();
   await checkSignInAgain();
   assert.equal(await page.getByRole('navigation', { name: 'Server sessions' }).count(), 1);
   const sidebar = page.getByRole('complementary', { name: 'Sessions', exact: true });
