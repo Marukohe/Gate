@@ -1,12 +1,26 @@
 # Gate
 
-[English](README.md) | [中文](README_CN.md)
+[English](README.md) | [中文](README_CN.md) · [Get Started](#get-started) · [Highlights](#highlights) · [How It Works](#how-it-works) · [Development](#development)
 
 Gate is a browser panel for monitoring and continuing **Codex**, **Google Antigravity CLI (`agy`)**, **OpenCode**, and **Pi** sessions across SSH servers — with an integrated SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
 
 No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or per-message CLI process: each tool owns its native sessions and history while Gate speaks to it directly over SSH.
 
 ![Gate session monitor and conversation](assets/session-monitor.png)
+
+## Contents
+
+- [Highlights](#highlights)
+  - [Unified Multi-Server & Multi-Tool Monitor](#unified-multi-server--multi-tool-monitor)
+  - [Multi-Gate Federation (Gateways)](#multi-gate-federation-gateways)
+  - [Native Conversations, Controls & Quotas](#native-conversations-controls--quotas)
+  - [Remote File Browser & Integrated SSH Terminal](#remote-file-browser--integrated-ssh-terminal)
+  - [Scheduled Prompts](#scheduled-prompts)
+  - [Session Todo List](#session-todo-list)
+- [How It Works](#how-it-works)
+- [Get Started](#get-started)
+- [Security & Data Storage](#security--data-storage)
+- [Development](#development)
 
 ## Highlights
 
