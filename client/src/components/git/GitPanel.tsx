@@ -168,6 +168,13 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
     }
   };
   useEffect(() => { if (open) close.current?.focus({ preventScroll: true }); }, [open]);
+  useEffect(() => {
+    if (!syncResult?.result) return;
+    const timeout = setTimeout(() => {
+      setSyncResult((current) => current === syncResult ? undefined : current);
+    }, 4_000);
+    return () => clearTimeout(timeout);
+  }, [syncResult]);
   useLayoutEffect(() => {
     if (open && tab === 'history') viewport.current?.scrollTo(commit ? { top: 0, left: 0 } : historyScroll.current);
   }, [open, commit, tab]);

@@ -1148,8 +1148,10 @@ try {
   await gitPane.getByText('Pull · origin/main complete', { exact: true }).waitFor();
   await gitPane.getByText('Already up to date.', { exact: true }).waitFor();
   await gitPane.getByRole('button', { name: 'Push', exact: true }).click();
-  await gitPane.getByText('Push · origin/main complete', { exact: true }).waitFor();
+  const pushComplete = gitPane.getByText('Push · origin/main complete', { exact: true });
+  await pushComplete.waitFor();
   await gitPane.getByText('Pushed current branch.', { exact: true }).waitFor();
+  await pushComplete.waitFor({ state: 'detached', timeout: 6000 });
   await bounded();
   await gitPane.getByRole('button', { name: 'View staged diff for src/main.ts', exact: true }).click();
   await gitPane.getByLabel('File content', { exact: true }).getByText('+staged', { exact: true }).waitFor();
