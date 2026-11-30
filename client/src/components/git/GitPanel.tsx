@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, GitBranch, LoaderCircle, MessageSquarePlus, PanelRightClose, Plus, RefreshCw, WrapText } from 'lucide-react';
 import { FileSource } from '@/components/files/FileSource';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, post } from '@/lib/api';
 import { useUIStore } from '@/stores/ui-store';
-import type { GitChange, GitDiff, GitDiffKind, GitStatus, GitWorktrees } from '../../../../server/src/types';
+import { CommitMetadata, GitHistory } from './GitHistory';
+import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitStatus, GitWorktrees } from '../../../../server/src/types';
 
 interface ChangeSelection { change: GitChange; kind: GitDiffKind }
+const tabs = [{ id: 'changes', label: 'Changes' }, { id: 'history', label: 'History' }, { id: 'worktrees', label: 'Worktrees' }] as const;
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
 function useGitRead<T>(url: string | null, revision: number): { value?: T; error?: string; loading: boolean } {
@@ -24,6 +26,14 @@ function useGitRead<T>(url: string | null, revision: number): { value?: T; error
     return () => controller.abort();
   }, [key, url]);
   return result?.key === key ? { ...result, loading: false } : { loading: url !== null };
+}
+
+function DiffBody({ diff, wrap, empty }: { diff: GitDiff; wrap: boolean; empty: string }) {
+  return <>
+    {diff.text ? <FileSource filename="changes.diff" text={diff.text} wrap={wrap} />
+      : <p className="p-3 text-xs text-muted-foreground">{empty}</p>}
+    {diff.truncated && <p className="p-3 text-xs text-muted-foreground">Showing the first part of the diff.</p>}
+  </>;
 }
 
 function ChangeList({ status, onSelect }: { status: GitStatus; onSelect: (selection: ChangeSelection) => void }) {
@@ -115,25 +125,40 @@ function WorktreeList({ data, base, onCreated, onStart }: {
 export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   serverId: string; threadId: string; open: boolean; onClose: () => void; onStart?: (path: string) => void;
 }) {
-  const [tab, setTab] = useState<'changes' | 'worktrees'>('changes');
+  const [tab, setTab] = useState<(typeof tabs)[number]['id']>('changes');
   const [selection, setSelection] = useState<ChangeSelection | null>(null);
+  const [commit, setCommit] = useState<GitCommit | null>(null);
   const [revision, setRevision] = useState(0);
   const wrap = useUIStore((state) => state.fileWrap);
   const toggleWrap = useUIStore((state) => state.toggleFileWrap);
   const close = useRef<HTMLButtonElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const historyScroll = useRef({ top: 0, left: 0 });
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}/git`;
   const params = selection && new URLSearchParams({ kind: selection.kind, path: selection.change.path,
     ...(selection.change.originalPath ? { originalPath: selection.change.originalPath } : {}) });
   const status = useGitRead<GitStatus | null>(open && tab === 'changes' ? `${base}/status` : null, revision);
   const trees = useGitRead<GitWorktrees | null>(open && tab === 'worktrees' ? `${base}/worktrees` : null, revision);
+  const history = useGitRead<HistoryPage | null>(open && tab === 'history' ? `${base}/history` : null, revision);
   const diff = useGitRead<GitDiff>(open && params ? `${base}/diff?${params}` : null, revision);
-  const result = selection ? diff : tab === 'changes' ? status : trees;
+  const commitDiff = useGitRead<GitDiff>(open && commit ? `${base}/commit?${new URLSearchParams({ hash: commit.hash })}` : null, revision);
+  const result = selection ? diff : commit ? commitDiff : tab === 'changes' ? status : tab === 'worktrees' ? trees : history;
+  const selectCommit = (next: GitCommit) => {
+    historyScroll.current = { top: viewport.current?.scrollTop ?? 0, left: viewport.current?.scrollLeft ?? 0 };
+    setCommit(next);
+  };
   const refresh = () => setRevision((value) => value + 1);
   useEffect(() => { if (open) close.current?.focus({ preventScroll: true }); }, [open]);
+  useLayoutEffect(() => {
+    if (open && tab === 'history') viewport.current?.scrollTo(commit ? { top: 0, left: 0 } : historyScroll.current);
+  }, [open, commit, tab]);
 
   return <aside id="session-git" aria-label="Session Git" className="file-sidebar" hidden={!open} onKeyDown={(event) => {
     if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-      event.preventDefault(); if (selection) setSelection(null); else onClose();
+      event.preventDefault();
+      if (selection) setSelection(null);
+      else if (commit) setCommit(null);
+      else onClose();
     }
   }}>
     <div className="file-sidebar-header">
@@ -142,28 +167,30 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
       <Button ref={close} size="icon-sm" variant="ghost" aria-label="Close Git" title="Close Git" onClick={onClose}><PanelRightClose /></Button>
     </div>
     <div className="flex min-w-0 items-center gap-1 border-b px-2 py-2" role="group" aria-label="Git views">
-      <Button size="sm" variant={tab === 'changes' ? 'secondary' : 'ghost'} aria-pressed={tab === 'changes'}
-        onClick={() => { setTab('changes'); setSelection(null); }}>Changes</Button>
-      <Button size="sm" variant={tab === 'worktrees' ? 'secondary' : 'ghost'} aria-pressed={tab === 'worktrees'}
-        onClick={() => { setTab('worktrees'); setSelection(null); }}>Worktrees</Button>
+      {tabs.map(({ id, label }) => <Button key={id} size="sm" variant={tab === id ? 'secondary' : 'ghost'} aria-pressed={tab === id}
+        onClick={() => {
+          if (tab !== id) historyScroll.current = { top: 0, left: 0 };
+          setTab(id); setSelection(null); setCommit(null);
+        }}>{label}</Button>)}
       {tab === 'changes' && status.value && <span className="ml-auto truncate px-1 text-xs text-muted-foreground" title={status.value.root}>
         {status.value.branch ?? 'Detached HEAD'}</span>}
     </div>
-    {selection && <div className="flex min-w-0 items-center gap-1 border-b px-2 py-1">
-      <Button size="icon-sm" variant="ghost" aria-label="Back to changes" title="Back to changes" onClick={() => setSelection(null)}><ArrowLeft /></Button>
-      <span className="min-w-0 flex-1 truncate text-xs font-medium" title={selection.change.path}>{selection.change.path}</span>
+    {(selection || commit) && <div className="flex min-w-0 items-center gap-1 border-b px-2 py-1">
+      <Button size="icon-sm" variant="ghost" aria-label={commit ? 'Back to history' : 'Back to changes'} title={commit ? 'Back to history' : 'Back to changes'}
+        onClick={() => { setCommit(null); setSelection(null); }}><ArrowLeft /></Button>
+      <span className="min-w-0 flex-1 truncate text-xs font-medium" title={selection?.change.path}>{commit ? 'Commit diff' : selection?.change.path}</span>
       <Button size="icon-sm" variant={wrap ? 'secondary' : 'ghost'} aria-label="Wrap diff" aria-pressed={wrap} onClick={toggleWrap}><WrapText /></Button>
     </div>}
-    <div className="min-h-0 flex-1 overflow-auto" aria-busy={result.loading}>
+    <div ref={viewport} className="min-h-0 flex-1 overflow-auto" aria-busy={result.loading}>
+      {commit && <CommitMetadata commit={commit} />}
       {result.loading && <p role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><LoaderCircle className="size-3.5 motion-safe:animate-spin" /> Loading Git…</p>}
       {result.error && <p role="alert" className="p-3 text-xs break-words text-destructive">{result.error}</p>}
       {result.value === null && <p className="p-3 text-xs text-muted-foreground">This session is outside a Git working tree.</p>}
-      {selection ? diff.value && <>
-        {diff.value.text ? <FileSource filename="changes.diff" text={diff.value.text} wrap={wrap} />
-          : <p className="p-3 text-xs text-muted-foreground">No diff for this file. Refresh the change list.</p>}
-        {diff.value.truncated && <p className="p-3 text-xs text-muted-foreground">Showing the first part of the diff.</p>}
-      </> : tab === 'changes' ? status.value && <ChangeList status={status.value} onSelect={setSelection} />
-        : trees.value && <WorktreeList data={trees.value} base={base} onCreated={refresh} onStart={onStart} />}
+      {selection && diff.value && <DiffBody diff={diff.value} wrap={wrap} empty="No diff for this file. Refresh the change list." />}
+      {commit && commitDiff.value && <DiffBody diff={commitDiff.value} wrap={wrap} empty="No file changes in this commit." />}
+      {tab === 'changes' && !selection && status.value && <ChangeList status={status.value} onSelect={setSelection} />}
+      {tab === 'worktrees' && trees.value && <WorktreeList data={trees.value} base={base} onCreated={refresh} onStart={onStart} />}
+      {tab === 'history' && history.value && <GitHistory key={revision} initial={history.value} base={base} hidden={!!commit} onCommit={selectCommit} />}
     </div>
   </aside>;
 }

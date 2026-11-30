@@ -46,6 +46,12 @@ const gitCommands = [];
 const gitRoot = '/home/alex/projects/gate';
 const gitBranch = 'feature/review';
 const gitWorktree = `${gitRoot}-feature-review`;
+const gitMerge = 'a'.repeat(40);
+const gitLeft = 'b'.repeat(40);
+const gitRight = 'c'.repeat(40);
+const gitInitial = 'd'.repeat(40);
+const gitSnapshot = 'e'.repeat(40);
+const historyCommit = (hash, parents, subject, refs = '') => [hash, parents, subject, 'Alex', '2026-11-01T12:00:00Z', refs];
 let worktreeCreated = false;
 const createdOn = [];
 const directoryReads = [];
@@ -177,15 +183,25 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
     assert.equal(serverId, server.id); assert.equal(threadId, 'gate');
     gitCommands.push(command);
     let result = '';
+    let truncated = false;
     if (command.includes('status --porcelain')) result = ['## main', 'MM src/main.ts', '?? notes.txt', ''].join('\0');
     else if (command.includes('diff --no-ext-diff')) result = 'diff --git a/src/main.ts b/src/main.ts\n-old\n+staged\n';
-    else if (command.includes('worktree list')) result = ['worktree ' + gitRoot, 'HEAD abc1234', 'branch refs/heads/main', '',
+    else if (command.includes('log --topo-order')) {
+      truncated = command.includes('--skip=0');
+      const rows = truncated ? [historyCommit(gitMerge, `${gitLeft} ${gitRight}`, 'Merge feature', 'HEAD -> refs/heads/main'),
+        historyCommit(gitLeft, gitInitial, 'Update main'), historyCommit(gitRight, gitInitial, 'Add feature', 'refs/remotes/origin/feature, tag: refs/tags/v1.0')]
+        : [historyCommit(gitInitial, '', 'Initial commit')];
+      result = [gitSnapshot, ...rows.flat(), ''].join('\0');
+    } else if (command.includes('show --no-ext-diff')) {
+      assert.ok(command.includes(gitMerge));
+      result = 'diff --git a/src/main.ts b/src/main.ts\n+merged\n';
+    } else if (command.includes('worktree list')) result = ['worktree ' + gitRoot, 'HEAD abc1234', 'branch refs/heads/main', '',
       ...(worktreeCreated ? ['worktree ' + gitWorktree, 'HEAD abc1234', 'branch refs/heads/' + gitBranch, '', ''] : [''])].join('\0');
     else if (command.includes('worktree add')) {
       assert.ok(command.includes(`-b '${gitBranch}' -- '${gitWorktree}' HEAD`));
       worktreeCreated = true;
     } else assert.fail('Unexpected Git command');
-    return { stdout: `\0${gitRoot}\0${result}`, stderr: '', exitCode: 0, timedOut: false, truncated: false };
+    return { stdout: `\0${gitRoot}\0${result}`, stderr: '', exitCode: 0, timedOut: false, truncated };
   }
   writes.push({ type: 'shell', serverId, threadId, command });
   if (holdShell) await new Promise(resolve => { releaseShell = resolve; });
@@ -1002,6 +1018,22 @@ try {
   await gitPane.getByRole('button', { name: 'Back to changes', exact: true }).click();
   assert.ok(await gitPane.getByRole('button', { name: 'View unstaged diff for src/main.ts', exact: true }).isVisible());
   assert.ok(await gitPane.getByRole('button', { name: 'View untracked diff for notes.txt', exact: true }).isVisible());
+  await gitPane.getByRole('button', { name: 'History', exact: true }).click();
+  const mergeCommit = gitPane.getByRole('button', { name: /^View commit .*Merge feature$/ });
+  await mergeCommit.waitFor();
+  assert.equal(await mergeCommit.locator('[data-parent-edge]').count(), 2);
+  assert.ok(await mergeCommit.getByText('HEAD', { exact: true }).isVisible());
+  assert.ok(await gitPane.getByText('origin/feature', { exact: true }).isVisible());
+  assert.ok(await gitPane.getByText('v1.0', { exact: true }).isVisible());
+  await gitPane.getByRole('button', { name: 'Load older commits', exact: true }).click();
+  const initialCommit = gitPane.getByRole('button', { name: /^View commit .*Initial commit$/ });
+  await initialCommit.waitFor();
+  await mergeCommit.click();
+  await gitPane.getByText('Merge diff against its first parent', { exact: true }).waitFor();
+  await gitPane.getByLabel('File content', { exact: true }).getByText('+merged', { exact: true }).waitFor();
+  await gitPane.getByRole('button', { name: 'Back to history', exact: true }).click();
+  await initialCommit.waitFor();
+  await bounded();
   await gitPane.getByRole('button', { name: 'Worktrees', exact: true }).click();
   await gitPane.getByText('Current', { exact: true }).waitFor();
   await gitPane.getByRole('button', { name: 'New worktree', exact: true }).click();

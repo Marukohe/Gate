@@ -143,6 +143,8 @@
   alone can merge unrelated clones. Directory lookup failure must not hide sessions or change their native status.
   Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal
   pathspecs so spaces, renames and unusual filenames retain their meaning. Start a new draft to use another worktree.
+  Draw Git history from topologically ordered parent IDs. Invalidate pagination when refs or HEAD change, and keep
+  loaded graph rows when opening and closing a commit diff.
 - Persist display filters on the Gate server, match directories at path boundaries, and scope archives by server and native
   session ID. Hiding a session must not stop it or invoke native archive/delete operations.
 - Build filter choices from the unfiltered session snapshot plus saved rules, so hidden or missing directories can still

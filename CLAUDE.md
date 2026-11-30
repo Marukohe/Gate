@@ -88,8 +88,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   resolve beside the viewed file. HTML is parsed in an inert document and rendered only in an opaque sandboxed iframe
   with restrictive CSP; no scripts, forms, nested frames or external stylesheets. Never inject it into Gate's document.
   Browser-memory directory/file selection is keyed by connection and native session; abort stale reads on navigation.
-  The Git pane uses the same session's SSH connection and Git worktree. List local changes and diffs, list worktrees,
-  and create new worktrees from HEAD. Opening a conversation in a worktree prefills a new draft's directory.
+  The Git pane uses the same session's SSH connection and Git worktree. List local changes and diffs, show the commit
+  graph and patches, list worktrees, and create new worktrees from HEAD. A worktree opens a new draft in its directory.
   Compact windows temporarily hide the left sidebar; mobile shows the right sidebar in place of chat, with an explicit return.
   Preserve chat drafts/scroll and keep sidebar paste outside the composer.
 - Files and Terminal toggle independently in the same resizable right sidebar. When both are open, files are above
@@ -130,7 +130,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.
 - `server/src/session-files.ts`: bounded SFTP directory/file reads, inert text previews with line anchors, images, and downloads.
-- `server/src/session-git.ts`: session-scoped Git status, diffs, and worktrees over the existing SSH command path.
+- `server/src/session-git.ts`: session-scoped Git status, history, diffs, and worktrees over the existing SSH command path.
 - `server/src/terminal/session.ts` and `client/src/components/terminal/TerminalPane.tsx`: SSH PTY bridge and browser renderer.
 - `server/src/types.ts`: shared browser/server response types.
 - `server/src/db.ts`: server settings, persistent visibility rules/archives, and one-time preservation of old Gate data.
