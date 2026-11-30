@@ -34,9 +34,7 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const terminalWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 const scheduledPrompts = createScheduleRunner(db, agents);
 const todos = createTodoRunner(db.todos, agents);
-const updates = createUpdateControl(() => terminalWss.clients.size > 0 || scheduledPrompts.busy || todos.busy || agents.busy ||
-  agents.monitor().servers.some((server) => server.tool === 'agy' &&
-    server.sessions.some((session) => session.state === 'running' || session.state === 'waiting')));
+const updates = createUpdateControl(() => terminalWss.clients.size > 0 || scheduledPrompts.busy || todos.busy || agents.busy);
 app.use('/api', updates.router);
 const localOnly = new WeakSet<WebSocket>();
 // Session event sockets are read-only. Interactive terminals have their own byte stream.

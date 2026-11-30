@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgyService } from '../backend.js';
-import type { AcpRpc } from '../connection.js';
+import type { AcpRpc } from '../../acp/connection.js';
 import type { Server } from '../../../types.js';
 
 const server: Server = { id: 'agy', name: 'AGY', tool: 'agy', host: 'localhost', port: 22, username: 'user', authType: 'password', createdAt: 1 };
@@ -9,7 +9,7 @@ const config = [
   { id: 'model', category: 'model', currentValue: 'vision', options: [{ value: 'vision', name: 'Vision' }] },
   { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
 ];
-let peer: EventEmitter & { listDirectory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; readQuota: ReturnType<typeof vi.fn>;
+let peer: EventEmitter & { listDirectory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; runTool: ReturnType<typeof vi.fn>;
   projectPaths: (paths: string[]) => Promise<string[]> };
 let service: AgyService;
 let resolvePrompt: (value: unknown) => void;
@@ -19,7 +19,7 @@ beforeEach(() => {
     capabilities: { promptCapabilities: { image: true } }, projectPaths: async (paths: string[]) => paths,
     listDirectory: vi.fn(async () => ({ entries: [], truncated: false })),
     readFile: vi.fn(async () => Buffer.from('remote')), shell: vi.fn(async () => ({ stdout: '/repo', exitCode: 0 })),
-    send: vi.fn(async () => {}), close: vi.fn(), readQuota: vi.fn(),
+    send: vi.fn(async () => {}), close: vi.fn(), runTool: vi.fn(),
     request: vi.fn(async (method: string, params: any) => {
       if (method === 'session/list') return { sessions: [{ sessionId: 'native', cwd: '/repo', title: 'Existing', updatedAt: '2026-11-25T00:00:00Z' }] };
       if (method === 'session/load') {
@@ -37,7 +37,7 @@ afterEach(() => service.close());
 
 it('reads grouped account quotas without loading a session or prompting ACP', async () => {
   const reset = '2026-12-05T09:55:58Z';
-  peer.readQuota.mockResolvedValueOnce(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: {
+  peer.runTool.mockResolvedValueOnce(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: {
     name: 'usage', data: { groups: [
       { name: 'Gemini Models', buckets: [
         { window: '5h', remaining_fraction: 0.5, reset_time: '1970-01-01T00:00:00Z' },
@@ -55,7 +55,7 @@ it('reads grouped account quotas without loading a session or prompting ACP', as
     { id: 'Claude and GPT models', name: 'Claude and GPT models', windows: [{ durationMinutes: 10080, usedPercent: 100 }] },
   ]);
   expect(peer.request).not.toHaveBeenCalled();
-  peer.readQuota.mockResolvedValueOnce('{"status":"SUCCESS","num_turns":1,"usage":{"total_tokens":100}}');
+  peer.runTool.mockResolvedValueOnce('{"status":"SUCCESS","num_turns":1,"usage":{"total_tokens":100}}');
   await expect(service.accountUsage(server.id)).rejects.toThrow('did not return structured quota data');
 });
 

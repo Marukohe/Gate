@@ -4,6 +4,7 @@ export type TurnProgress = { status: 'running' | 'done' | 'failed'; error?: stri
 
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
+  hasActiveWork?(): boolean;
   // Sync receives the complete set of connections owned by this adapter, including an empty set on removal.
   sync(servers: Server[]): void;
   monitor(): { servers: MonitorServer[] };

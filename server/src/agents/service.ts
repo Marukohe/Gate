@@ -46,7 +46,10 @@ export class AgentService extends EventEmitter implements AgentBackend {
     return backend;
   }
   monitor() { return { servers: [...this.registrations.values()].flatMap(({ backend }) => backend.monitor().servers) }; }
-  get busy() { return this.pendingInput.size > 0 || this.automaticSubmissions.size > 0 || this.runningShells > 0; }
+  get busy() {
+    return this.pendingInput.size > 0 || this.automaticSubmissions.size > 0 || this.runningShells > 0 ||
+      [...this.registrations.values()].some(({ backend }) => backend.hasActiveWork?.());
+  }
   detail(id: string, session: string, cursor?: string) { return this.backend(id).detail(id, session, cursor); }
   workingDirectory(id: string, session: string) { return this.backend(id).workingDirectory(id, session); }
   create(id: string, cwd: string) { return this.backend(id).create(id, cwd); }
