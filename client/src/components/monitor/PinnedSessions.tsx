@@ -1,0 +1,85 @@
+import { useRef, useState } from 'react';
+import { Pin, PinOff, Plus } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import type { SessionTarget } from '@/lib/attention';
+import { serverLabel, type ServerGroup, type ServerSession } from '@/lib/server-groups';
+import { sessionKey } from '@/stores/session-view-store';
+import { useUIStore } from '@/stores/ui-store';
+import { SessionLink } from './SessionLink';
+import { ToolTag } from './ToolTag';
+
+function sessionChoices(groups: ServerGroup[]) {
+  return groups.flatMap((group) => {
+    const source = serverLabel(group);
+    return group.sessions.map((session) => ({ key: sessionKey(session.connectionId, session.id), session, source }));
+  });
+}
+
+export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }: {
+  groups: ServerGroup[]; visibleGroups: ServerGroup[]; current: SessionTarget | null; stale: boolean;
+  onOpen: (session: ServerSession) => void;
+}) {
+  const pinned = useUIStore((state) => state.pinnedSessions);
+  const togglePin = useUIStore((state) => state.toggleSessionPin);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const visible = pinned.length ? new Map(sessionChoices(visibleGroups).map((choice) => [choice.key, choice])) : null;
+  const shortcuts = pinned.flatMap((key) => visible?.get(key) ?? []);
+
+  return <section aria-label="Pinned sessions" className="mx-1 mb-2">
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button ref={trigger} variant="ghost" size="sm" className="w-full justify-start has-[>svg]:px-2"
+          aria-label="Choose pinned sessions" disabled={!groups.some((group) => group.sessions.length)}>
+          <Pin className="size-3.5 text-muted-foreground" /> Pinned
+          <Plus className="ml-auto size-3.5 text-muted-foreground" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="grid-cols-1 overflow-hidden p-4 sm:p-6">
+        <DialogHeader className="pr-5">
+          <DialogTitle>Pin sessions</DialogTitle>
+          <DialogDescription className="sr-only">Choose which sessions appear at the top of the sidebar.</DialogDescription>
+        </DialogHeader>
+        <PinChoices groups={groups} pinned={pinned} onToggle={togglePin} />
+      </DialogContent>
+    </Dialog>
+    {shortcuts.length > 0 && <div className="mt-1 divide-y rounded-lg border bg-card p-1">
+      {shortcuts.map(({ key, session, source }) => {
+        const selected = current?.serverId === session.connectionId && current.threadId === session.id;
+        return <div key={key} className="session-row" data-selected={selected}>
+          <SessionLink session={session} source={source} selected={selected} stale={stale} onOpen={onOpen} />
+          <Button variant="ghost" size="icon-xs" className="text-muted-foreground"
+            aria-label={`Unpin ${session.name} · ${session.toolName} · ${source}`} title="Unpin session" onClick={() => {
+              togglePin(key); trigger.current?.focus();
+            }}><PinOff /></Button>
+        </div>;
+      })}
+    </div>}
+  </section>;
+}
+
+function PinChoices({ groups, pinned, onToggle }: {
+  groups: ServerGroup[]; pinned: string[]; onToggle: (key: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const search = query.trim().toLowerCase();
+  const choices = sessionChoices(groups).filter(({ session, source }) =>
+    `${session.name} ${session.cwd} ${source} ${session.toolName}`.toLowerCase().includes(search));
+  return <>
+    <Input aria-label="Search sessions to pin" placeholder="Find a session…" value={query} onChange={(event) => setQuery(event.target.value)} />
+    <ul className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto rounded-lg border">
+      {choices.map(({ key, session, source }) => <li key={key}>
+        <label className="flex min-h-11 cursor-pointer items-center gap-2.5 px-2.5 py-1.5 hover:bg-accent">
+          <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={pinned.includes(key)} onChange={() => onToggle(key)} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm">{session.name}</span>
+            <span className="block truncate text-xs text-muted-foreground" title={session.cwd}>{source} · {session.cwd}</span>
+          </span>
+          <ToolTag name={session.toolName} />
+        </label>
+      </li>)}
+      {!choices.length && <li className="p-3 text-sm text-muted-foreground">No matching sessions.</li>}
+    </ul>
+  </>;
+}

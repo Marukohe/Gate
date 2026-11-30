@@ -1606,6 +1606,33 @@ try {
   await runningCard.click();
   await expandServer.click();
   await agyRow.waitFor();
+  const pinned = page.getByRole('region', { name: 'Pinned sessions', exact: true });
+  await pinned.getByRole('button', { name: 'Choose pinned sessions', exact: true }).click();
+  const pinPicker = page.getByRole('dialog', { name: 'Pin sessions', exact: true });
+  const pinSearch = pinPicker.getByLabel('Search sessions to pin');
+  await pinSearch.fill('Shared conversation');
+  await pinPicker.getByRole('checkbox', { name: /^Shared conversation .*Antigravity/ }).check();
+  assert.equal(await pinPicker.getByRole('checkbox', { name: /^Shared conversation .*Codex/ }).isChecked(), false);
+  await pinSearch.fill('compiler');
+  await pinPicker.getByRole('checkbox', { name: /^compiler / }).check();
+  await page.keyboard.press('Escape');
+  const pinnedAgy = pinned.getByRole('button', { name: 'Shared conversation Running · Antigravity · Development', exact: true });
+  await pinnedAgy.waitFor();
+  await sharedCard.getByRole('button', { name: 'Collapse Development', exact: true }).click();
+  await page.reload(); await showSidebar();
+  await expandServer.waitFor();
+  await pinnedAgy.waitFor();
+  await page.getByLabel('Search sessions', { exact: true }).fill('compiler');
+  await pinned.getByRole('button', { name: /^compiler Running/ }).waitFor();
+  assert.equal(await pinnedAgy.isVisible(), false);
+  await page.getByLabel('Search sessions', { exact: true }).clear();
+  await pinnedAgy.click();
+  await page.waitForURL((url) => url.hash === `#session/${agy.id}/${shared.id}`);
+  await showSidebar();
+  await pinned.getByRole('button', { name: /^Unpin Shared conversation · Antigravity/ }).click();
+  assert.equal(await pinnedAgy.isVisible(), false);
+  await pinned.getByRole('button', { name: /^Unpin compiler/ }).click();
+  await expandServer.click();
   for (const width of [1365, 390, 320]) { await page.setViewportSize({ width, height: 900 }); await bounded(); await shot(`grouped-server-${width}`); }
   // A refresh with a selected idle Codex session must also show saved ACP sessions in its folder.
   shared.state = 'idle'; agyMonitor.sessions[0].state = 'saved';

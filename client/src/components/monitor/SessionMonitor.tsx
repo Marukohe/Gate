@@ -7,10 +7,9 @@ import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { useUIStore } from '@/stores/ui-store';
 import { groupServers, serverLabel, toolName, type ServerSession } from '@/lib/server-groups';
-import { ToolTag } from './ToolTag';
-
+import { PinnedSessions } from './PinnedSessions';
 import { SessionFilters } from './SessionFilters';
-import { labels } from '@/lib/session';
+import { SessionLink } from './SessionLink';
 import type { SessionTarget } from '@/lib/attention';
 import { groupProjects, isPastSession, type ProjectGroup } from '@/lib/project-groups';
 export type MonitorFilter = 'running' | 'waiting' | null;
@@ -51,6 +50,8 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
       </div>
     </div>
     <nav aria-label="Server sessions" className="sidebar-list">
+    <PinnedSessions groups={groups} visibleGroups={filtered} current={current} stale={!!error}
+      onOpen={(session) => onOpen(session.connectionId, session.id)} />
     {error && <p role="alert" className="break-words text-sm text-destructive">Updates paused. {error} Retrying automatically.</p>}
     {gateways.filter((gateway) => gateway.error).map((gateway) => <p key={gateway.id} role="status"
       className="break-words px-2 py-2 text-xs text-destructive">{gateway.name} · {gateway.error}</p>)}
@@ -154,11 +155,7 @@ function SessionRow({ session, selected, stale, onOpen, onArchive }: {
   }
   return <div className="project-session">
     <div className="session-row" data-selected={selected}>
-      <button aria-current={selected ? 'page' : undefined} title={`${session.name} · ${stale ? 'Unknown' : labels[session.state]}`} className="monitor-session min-w-0 flex-1" aria-label={`${session.name} ${stale ? 'Unknown' : labels[session.state]} · ${session.toolName}`} onClick={() => onOpen(session)}>
-        <span className={`monitor-dot monitor-${stale ? 'unknown' : session.state}`} aria-hidden="true" />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5"><span className="min-w-0 flex-1 truncate text-xs">{session.name}</span>
-          <ToolTag name={session.toolName} title={[session.toolName, session.username, session.toolNote].filter(Boolean).join(' · ')} /></span>
-      </button>
+      <SessionLink session={session} selected={selected} stale={stale} onOpen={onOpen} />
       <Button variant="ghost" size="icon-sm" className="session-archive shrink-0 text-muted-foreground" disabled={busy}
         aria-label={`Archive ${session.name}`} title="Archive in Gate" onClick={() => void archive()}><Archive /></Button>
     </div>
