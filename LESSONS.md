@@ -24,6 +24,8 @@
   and calculate wall-clock times in the saved time zone with explicit DST gap and repeat handling.
   Give bound schedules a session-scoped creation route so an older peer cannot turn one into a new-session schedule.
   Check native status and coordinate with manual submissions before starting a scheduled turn in a bound session.
+  Anchor intervals to the planned occurrence to avoid drift, skip expired slots, and check the previous native session
+  before opening another for the same interval schedule.
   A refresh response may predate live events received during the request. Preserve those updated items instead of
   overwriting them with the snapshot; test a delayed response after streamed output, including conversation height.
   Merge live status after asynchronous metadata lookup. A tool's own saved timestamp must not discard completed output

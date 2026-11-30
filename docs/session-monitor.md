@@ -115,11 +115,13 @@ Click **+** beside a server to open a conversation draft. The composer selects a
 current conversation's folder when available. Use the folder picker to browse that SSH account, select a recent
 directory, or enter an absolute path. Gate creates the native session when you send the first message.
 
-The calendar next to the message input schedules a fixed prompt daily or weekly in the browser's time zone. The owning
-Gate persists the schedule. From an existing conversation, Gate checks the native session status and submits to the
+The calendar next to the message input schedules a fixed prompt on an interval in seconds, minutes or hours, or daily
+or weekly in the browser's time zone. The owning Gate persists the schedule. From an existing conversation,
+Gate checks the native session status and submits to the
 same session when it can accept a turn. A busy session skips that occurrence. From a new draft, each run opens a fresh
 native session in the selected directory.
-The browser can be closed. Gate skips occurrences missed by a minute or more and does not replay uncertain submissions.
+The browser can be closed. Intervals start from saving or resuming, and keep their cadence when a slot is missed or the
+previous run is active. Gate skips expired occurrences and does not replay uncertain submissions.
 The sidebar calendar lists local and peer schedules. Edit the prompt or time, pause future runs, or open the latest session.
 
 For Codex, the panel reads native threads without starting turns. Opening a conversation subscribes through `thread/resume`

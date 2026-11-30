@@ -1444,10 +1444,27 @@ try {
   await page.getByRole('button', { name: 'Schedule prompt', exact: true }).click();
   await scheduleEditor.getByText(/Runs in this session/).waitFor();
   await scheduleEditor.getByLabel('Prompt', { exact: true }).fill('Review progress in this conversation.');
+  const repeat = scheduleEditor.getByLabel('Repeat', { exact: true });
+  await repeat.selectOption('interval');
+  await scheduleEditor.getByLabel('Every', { exact: true }).fill('10');
+  await scheduleEditor.getByLabel('Unit', { exact: true }).selectOption('minute');
+  assert.equal(await scheduleEditor.getByLabel('Time', { exact: true }).count(), 0);
+  const chevronInset = await repeat.evaluate(select =>
+    select.getBoundingClientRect().right - select.nextElementSibling.getBoundingClientRect().right);
+  assert.ok(chevronInset >= 10, 'Repeat chevron has visible right padding');
   await bounded();
   await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();
   await schedulesPanel.getByRole('button', { name: 'Open session', exact: true }).waitFor();
+  await schedulesPanel.getByText('Every 10 minutes', { exact: true }).waitFor();
   assert.equal(db.schedules.list()[0].sessionId, 'created');
+  assert.equal(db.schedules.list()[0].intervalSeconds, 600);
+  await schedulesPanel.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await editSchedule.getByLabel('Every', { exact: true }).inputValue(), '10');
+  await editSchedule.getByLabel('Every', { exact: true }).fill('1');
+  await editSchedule.getByLabel('Unit', { exact: true }).selectOption('second');
+  await editSchedule.getByRole('button', { name: 'Save schedule', exact: true }).click();
+  await schedulesPanel.getByText('Every 1 second', { exact: true }).waitFor();
+  assert.equal(db.schedules.list()[0].intervalSeconds, 1);
   assert.equal(writes.length, beforeBoundSchedule);
   page.once('dialog', dialog => dialog.accept());
   await schedulesPanel.getByRole('button', { name: 'Delete', exact: true }).click();

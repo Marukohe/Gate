@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ComponentProps } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -8,9 +9,26 @@ import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-gro
 import type { ScheduleSettings, ScheduledPrompt } from '../../../../server/src/types';
 
 export type ScheduleTarget = Pick<ScheduledPrompt, 'serverId' | 'cwd' | 'prompt'> & { sessionId?: string; sessionName?: string };
-type Editor = ScheduleSettings & { serverId: string; sessionId?: string | null; sessionName?: string; id?: string; enabled: boolean };
+type Editor = ScheduleSettings & {
+  serverId: string; sessionId?: string | null; sessionName?: string; id?: string; enabled: boolean;
+  interval?: { amount: string; unit: IntervalUnit };
+};
 type ScheduleList = { schedules: ScheduledPrompt[]; unavailable: string[] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const units = { second: 1, minute: 60, hour: 3600 };
+type IntervalUnit = keyof typeof units;
+
+function intervalFields(seconds: number) {
+  const unit: IntervalUnit = seconds % units.hour === 0 ? 'hour' : seconds % units.minute === 0 ? 'minute' : 'second';
+  return { amount: String(seconds / units[unit]), unit };
+}
+
+function ScheduleSelect(props: ComponentProps<'select'>) {
+  return <span className="relative min-w-0">
+    <select {...props} className="h-9 w-full min-w-0 appearance-none truncate rounded-md border bg-background pl-2.5 pr-9 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
+    <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+  </span>;
+}
 
 function schedulePath({ serverId, sessionId, id }: { serverId: string; sessionId?: string | null; id?: string }) {
   const base = `/servers/${encodeURIComponent(serverId)}`;
@@ -18,8 +36,9 @@ function schedulePath({ serverId, sessionId, id }: { serverId: string; sessionId
   return sessionId ? `${base}/sessions/${encodeURIComponent(sessionId)}/schedules` : `${base}/schedules`;
 }
 
-function dateTime(instant: number, timeZone: string) {
-  return new Intl.DateTimeFormat(undefined, { timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(instant);
+function dateTime(instant: number, timeZone: string, seconds: boolean) {
+  return new Intl.DateTimeFormat(undefined, { timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    second: seconds ? '2-digit' : undefined }).format(instant);
 }
 
 export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
@@ -52,11 +71,13 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
     return () => { controller.abort(); clearInterval(timer); };
   }, [editing, revision]);
 
-  async function change(path: string, method: string, body?: Editor) {
+  async function change(path: string, method: string, body?: ScheduleSettings & { enabled: boolean }) {
     if (busy) return;
     setBusy(true); setError('');
     try {
-      await api(path, { method, body: body && JSON.stringify(body) });
+      // An older peer must reject an interval instead of silently treating it as daily.
+      const payload = body?.intervalSeconds ? { ...body, time: undefined } : body;
+      await api(path, { method, body: payload && JSON.stringify(payload) });
       setRevision(value => value + 1); setEditor(null);
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
@@ -70,7 +91,10 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
       </DialogHeader>
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
       {editor ? <form className="space-y-4" onSubmit={(event) => {
-        event.preventDefault(); void change(schedulePath(editor), editor.id ? 'PUT' : 'POST', editor);
+        event.preventDefault();
+        const { interval, ...settings } = editor;
+        const intervalSeconds = interval ? Number(interval.amount) * units[interval.unit] : null;
+        void change(schedulePath(editor), editor.id ? 'PUT' : 'POST', { ...settings, intervalSeconds });
       }}>
         <p className="break-all text-xs text-muted-foreground">{editor.cwd}</p>
         {editor.sessionId && <p className="break-words text-sm font-medium">
@@ -81,23 +105,44 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
           <Textarea id={`${fields}-prompt`} rows={4} maxLength={200_000} className="max-h-44 min-h-24" required value={editor.prompt} disabled={busy}
             onChange={(event) => setEditor({ ...editor, prompt: event.target.value })} />
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className={`grid gap-3 ${editor.interval ? '' : 'grid-cols-2'}`}>
           <div className="form-field">
             <label htmlFor={`${fields}-repeat`}>Repeat</label>
-            <select id={`${fields}-repeat`} value={editor.weekday ?? ''} disabled={busy} className="h-9 rounded-md border bg-background px-2"
-              onChange={(event) => setEditor({ ...editor, weekday: event.target.value === '' ? null : Number(event.target.value) })}>
+            <ScheduleSelect id={`${fields}-repeat`} value={editor.interval ? 'interval' : editor.weekday ?? ''} disabled={busy}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (value === 'interval') setEditor({ ...editor, interval: { amount: '1', unit: 'minute' } });
+                else setEditor({ ...editor, interval: undefined, weekday: value === '' ? null : Number(value) });
+              }}>
+              <option value="interval">Interval</option>
               <option value="">Every day</option>
               {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
-            </select>
+            </ScheduleSelect>
           </div>
-          <div className="form-field">
+          {editor.interval ? <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] gap-3">
+            <div className="form-field">
+              <label htmlFor={`${fields}-amount`}>Every</label>
+              <Input id={`${fields}-amount`} type="number" min={1} step={1} required value={editor.interval.amount} disabled={busy}
+                onChange={(event) => setEditor({ ...editor, interval: { ...editor.interval!, amount: event.target.value } })} />
+            </div>
+            <div className="form-field">
+              <label htmlFor={`${fields}-unit`}>Unit</label>
+              <ScheduleSelect id={`${fields}-unit`} value={editor.interval.unit} disabled={busy}
+                onChange={(event) => setEditor({ ...editor, interval: { ...editor.interval!, unit: event.target.value as IntervalUnit } })}>
+                <option value="second">Seconds</option>
+                <option value="minute">Minutes</option>
+                <option value="hour">Hours</option>
+              </ScheduleSelect>
+            </div>
+          </div> : <div className="form-field">
             <label htmlFor={`${fields}-time`}>Time</label>
             <Input id={`${fields}-time`} type="time" required value={editor.time} disabled={busy}
               onChange={(event) => setEditor({ ...editor, time: event.target.value })} />
-          </div>
+          </div>}
         </div>
-        <p className="text-xs text-muted-foreground">Times use {editor.timeZone}. {editor.sessionId
-          ? 'Runs in this session and skips times when it is busy.' : 'Each run opens a new session.'}</p>
+        <p className="text-xs text-muted-foreground">{!editor.interval && `Times use ${editor.timeZone}. `}{editor.sessionId
+          ? 'Runs in this session and skips times when it is busy.' : editor.interval
+            ? 'Each run opens a new session. While a run is active, scheduled times are skipped.' : 'Each run opens a new session.'}</p>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => {
             if (editor.id) { setEditor(null); setError(''); } else onClose();
@@ -114,7 +159,9 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
         {!!list?.schedules.length && <ul className="space-y-2">
           {list.schedules.map((schedule) => {
             const enabled = schedule.nextRunAt !== null;
-            const cadence = schedule.weekday === null ? 'Every day' : `Every ${weekdays[schedule.weekday]}`;
+            const interval = schedule.intervalSeconds ? intervalFields(schedule.intervalSeconds) : null;
+            const cadence = interval ? `Every ${interval.amount} ${interval.unit}${interval.amount === '1' ? '' : 's'}`
+              : `${schedule.weekday === null ? 'Every day' : `Every ${weekdays[schedule.weekday]}`} at ${schedule.time} · ${schedule.timeZone}`;
             const targetSession = schedule.sessionId ?? schedule.lastSessionId;
             return <li key={JSON.stringify([schedule.serverId, schedule.id])} className="space-y-2 rounded-lg border p-3">
               <div className="min-w-0 space-y-1">
@@ -122,10 +169,10 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
                 <p className="truncate text-xs text-muted-foreground" title={schedule.cwd}>{owners.get(schedule.serverId) ?? 'Tool connection'} · {schedule.cwd}</p>
                 <p className="truncate text-xs text-muted-foreground">{schedule.sessionId
                   ? sessionName(schedule.serverId, schedule.sessionId) ?? 'Existing session' : 'New session each run'}</p>
-                <p className="text-xs">{cadence} at {schedule.time} · {schedule.timeZone}</p>
-                <p className="text-xs text-muted-foreground">{schedule.nextRunAt === null ? 'Paused' : `Next run ${dateTime(schedule.nextRunAt, schedule.timeZone)}`}</p>
+                <p className="text-xs">{cadence}</p>
+                <p className="text-xs text-muted-foreground">{schedule.nextRunAt === null ? 'Paused' : `Next run ${dateTime(schedule.nextRunAt, schedule.timeZone, !!interval)}`}</p>
                 {schedule.lastRunAt !== null && <p className="text-xs text-muted-foreground">
-                  {dateTime(schedule.lastRunAt, schedule.timeZone)} · {schedule.lastStatus === 'submitted' ? 'Sent to agent'
+                  {dateTime(schedule.lastRunAt, schedule.timeZone, !!interval)} · {schedule.lastStatus === 'submitted' ? 'Sent to agent'
                     : schedule.lastStatus === 'skipped' ? 'Skipped'
                       : schedule.lastStatus === 'failed' ? 'Submission failed or unconfirmed' : 'Awaiting confirmation'}
                 </p>}
@@ -134,7 +181,9 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
               <div className="flex flex-wrap gap-1">
                 {targetSession && <Button size="xs" variant="outline" disabled={busy}
                   onClick={() => onOpenSession(schedule.serverId, targetSession)}>{schedule.sessionId ? 'Open session' : 'Open last session'}</Button>}
-                <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setError(''); setEditor({ ...schedule, enabled }); }}>Edit</Button>
+                <Button size="xs" variant="ghost" disabled={busy} onClick={() => {
+                  setError(''); setEditor({ ...schedule, enabled, interval: interval ?? undefined });
+                }}>Edit</Button>
                 <Button size="xs" variant="ghost" disabled={busy}
                   onClick={() => void change(schedulePath(schedule), 'PUT', { ...schedule, enabled: !enabled })}>{enabled ? 'Pause' : 'Resume'}</Button>
                 <Button size="xs" variant="ghost" disabled={busy} onClick={() => {
