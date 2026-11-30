@@ -10,6 +10,12 @@ export interface GatewayStatus extends Gateway { error?: string }
 export interface SshHost { alias: string; host: string; port: number; username: string; identityFiles: string[] }
 export interface ToolDefinition { id: string; name: string; executable: string; description: string }
 export type SessionState = 'running' | 'waiting' | 'idle' | 'saved' | 'error' | 'unknown';
+export interface GateUpdateStatus {
+  version: string;
+  latestVersion: string | null;
+  phase: 'idle' | 'checking' | 'installing' | 'waiting' | 'restarting' | 'failed';
+  error?: string;
+}
 export interface Session {
   id: string; name: string; cwd: string; projectPath?: string; preview: string; updatedAt: number;
   state: SessionState; canInput: boolean;

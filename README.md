@@ -85,7 +85,9 @@ Each SSH account can connect to every supported tool installed on that server. P
    gate
    ```
 
-   Upgrade anytime with `gate update`, check versions with `gate --version`, and restart Gate if it is running.
+   With a global npm installation, use **Update Gate** in the sidebar header to check for and install a release.
+   Gate switches versions on the same address after open terminals and active Antigravity turns finish. The browser
+   reconnects and keeps the page open if you have unsent drafts. You can also run `gate update` and restart manually.
 
    ```bash
    gate --port 8080

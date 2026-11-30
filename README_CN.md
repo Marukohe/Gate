@@ -85,7 +85,8 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
    gate
    ```
 
-   随时运行 `gate update` 升级到最新稳定版，用 `gate --version` 查看版本，升级后重启正在运行的 Gate 生效。
+   全局安装后，可从侧栏顶部的 **Update Gate** 检查并安装新版本。Gate 会等已打开的终端和正在运行的 Antigravity
+   轮次结束，再在原地址切换版本。浏览器会重新连接，有未发送的草稿时会保留当前页面。也可运行 `gate update` 后手动重启。
 
    ```bash
    gate --port 8080

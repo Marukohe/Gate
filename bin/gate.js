@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { parseArgs } from 'node:util';
-import { installedVersion, update } from './update.js';
+import { installedVersion, installPrefix, update } from './update.js';
+import { serve } from './serve.js';
 
 const { values, positionals } = parseArgs({
   options: {
@@ -49,5 +50,8 @@ if (values.version) {
     process.env.GATE_DATA_DIR = values['data-dir'];
   }
 
-  await import(new URL('../server/dist/index.js', import.meta.url).href);
+  let prefix;
+  try { prefix = installPrefix(); } catch { /* Source and local installations can still run Gate. */ }
+  if (prefix) serve(prefix);
+  else await import(new URL('../server/dist/index.js', import.meta.url).href);
 }

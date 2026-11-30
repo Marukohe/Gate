@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { ServerDialog } from '@/components/server/ServerDialog';
 import { GatewayDialog } from '@/components/server/GatewayDialog';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { GateUpdate } from '@/components/layout/GateUpdate';
 import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
 import { SessionTools } from '@/components/layout/SessionTools';
 import { SessionMonitor, type MonitorFilter } from '@/components/monitor/SessionMonitor';
@@ -216,8 +217,11 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       }}>
       <div className="sidebar-header">
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><span>Gate</span></div>
-        <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
-          aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
+        <div className="flex items-center gap-1">
+          <GateUpdate />
+          <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
+            aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
+        </div>
       </div>
       <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={(...args) => { setReturnTo(null); open(...args); }}
         onNew={startConversation}

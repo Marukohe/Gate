@@ -13,6 +13,7 @@ import { gateAuth, loadAccessToken } from './auth.js';
 import { Gateways } from './gateways.js';
 import { openTerminal } from './terminal/session.js';
 import { createScheduleRunner } from './schedules.js';
+import { createUpdateControl } from './update.js';
 
 const app = express();
 const dataDir = process.env.GATE_DATA_DIR || path.join(os.homedir(), '.gate');
@@ -30,6 +31,11 @@ const agents = createAgentService();
 const http = createServer(app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const terminalWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+const scheduledPrompts = createScheduleRunner(db, agents);
+const updates = createUpdateControl(() => terminalWss.clients.size > 0 || scheduledPrompts.busy || agents.busy ||
+  agents.monitor().servers.some((server) => server.tool === 'agy' &&
+    server.sessions.some((session) => session.state === 'running' || session.state === 'waiting')));
+app.use('/api', updates.router);
 const localOnly = new WeakSet<WebSocket>();
 // Session event sockets are read-only. Interactive terminals have their own byte stream.
 const broadcast = (event: object, relayed = false) => {
@@ -45,6 +51,7 @@ http.on('upgrade', (req, socket, head) => {
   const hub = pathname === '/ws' ? wss : pathname === '/ws/terminal' ? terminalWss : undefined;
   if (!hub) { socket.destroy(); return; }
   if (!access.auth(req)) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); return; }
+  if (hub === terminalWss && updates.draining) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); return; }
   const query = new URLSearchParams(search);
   hub.handleUpgrade(req, socket, head, (client) => {
     if (hub === wss && query.get('local') === '1') localOnly.add(client);
@@ -81,14 +88,19 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
 }
 const port = Number(process.env.PORT) || 3030;
 const host = process.env.HOST || '0.0.0.0';
-const scheduledPrompts = createScheduleRunner(db, agents);
-const checkSchedules = () => void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
+const checkSchedules = () => {
+  if (!updates.draining) void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
+};
 const scheduleTimer = setInterval(checkSchedules, 1_000);
 http.listen(port, host, () => {
   console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
+  updates.ready();
   checkSchedules();
 });
+let closing = false;
 function shutdown() {
+  if (closing) return;
+  closing = true;
   clearInterval(scheduleTimer); scheduledPrompts.close();
   clearInterval(heartbeat); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {
@@ -96,5 +108,7 @@ function shutdown() {
     hub.close();
   }
   http.close(() => process.exit(0));
+  if (updates.draining) http.closeAllConnections();
 }
 process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
+if (process.send) process.on('disconnect', shutdown);

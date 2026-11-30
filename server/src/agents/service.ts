@@ -9,6 +9,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
   private readonly registrations = new Map<string, { tool: ToolDefinition; backend: AgentBackend }>();
   private readonly pendingInput = new Map<string, number>();
   private readonly scheduledSubmissions = new Set<string>();
+  private runningShells = 0;
 
   constructor(adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
     super();
@@ -45,6 +46,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
     return backend;
   }
   monitor() { return { servers: [...this.registrations.values()].flatMap(({ backend }) => backend.monitor().servers) }; }
+  get busy() { return this.pendingInput.size > 0 || this.scheduledSubmissions.size > 0 || this.runningShells > 0; }
   detail(id: string, session: string, cursor?: string) { return this.backend(id).detail(id, session, cursor); }
   workingDirectory(id: string, session: string) { return this.backend(id).workingDirectory(id, session); }
   create(id: string, cwd: string) { return this.backend(id).create(id, cwd); }
@@ -119,6 +121,10 @@ export class AgentService extends EventEmitter implements AgentBackend {
   directory(id: string, session: string, path: string) { return this.backend(id).directory(id, session, path); }
   folders(id: string, path: string) { return this.backend(id).folders(id, path); }
   file(id: string, session: string, path: string) { return this.backend(id).file(id, session, path); }
-  shell(id: string, session: string, command: string) { return this.backend(id).shell(id, session, command); }
+  async shell(id: string, session: string, command: string) {
+    this.runningShells++;
+    try { return await this.backend(id).shell(id, session, command); }
+    finally { this.runningShells--; }
+  }
   close() { this.owners.clear(); for (const { backend } of this.registrations.values()) backend.close(); }
 }

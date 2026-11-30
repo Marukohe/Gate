@@ -39,6 +39,7 @@ export function createScheduleRunner(db: Database, agents: Pick<AgentService, 'c
     } finally { active.delete(schedule.id); }
   }
   return {
+    get busy() { return active.size > 0; },
     async tick(now = Date.now()) {
       if (closed) return;
       const work: Promise<void>[] = [];

@@ -125,6 +125,8 @@
   Check that Actions fetched the annotated tag before using it as release notes.
   Self-updates must target the prefix of the CLI that was invoked. npm's default global prefix can point to another install.
   Resolve the public latest download to a versioned URL to avoid unauthenticated GitHub API limits and moving assets.
+  Stage web updates before stopping the worker. Drain terminals and in-flight operations, and wait for the new
+  worker to listen before reporting the version as active. Keep browser drafts in memory through a reconnect.
 - Group repositories by their full Git root, sharing the common directory for linked worktrees; names and remote URLs
   alone can merge unrelated clones. Directory lookup failure must not hide sessions or change their native status.
 - Persist display filters on the Gate server, match directories at path boundaries, and scope archives by server and native

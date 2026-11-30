@@ -1,0 +1,169 @@
+import { fork } from 'node:child_process';
+import { access, mkdtemp, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compareVersions, installRelease, installedVersion, latestRelease, packageDir } from './update.js';
+
+const entry = fileURLToPath(new URL('../server/dist/index.js', import.meta.url));
+const clean = (candidate) => rm(candidate.root, { recursive: true, force: true }).catch(console.error);
+
+async function stageRelease(prefix, release, signal) {
+  const dataDir = await realpath(process.env.GATE_DATA_DIR || path.join(homedir(), '.gate'));
+  const relativeData = path.relative(await realpath(packageDir), dataDir);
+  if (relativeData !== '..' && !relativeData.startsWith('..' + path.sep) && !path.isAbsolute(relativeData)) {
+    throw new Error('Move the Gate data directory outside the npm package before updating.');
+  }
+  const root = await mkdtemp(path.join(path.dirname(packageDir), '.gate-update-'));
+  const installed = path.join(root, path.relative(prefix, packageDir));
+  try {
+    await installRelease(root, release, signal);
+    const manifest = JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8'));
+    if (manifest.name !== '@marukohe/gate' || manifest.version !== release.version) {
+      throw new Error('The installed package does not match the selected release.');
+    }
+    await Promise.all(['server/dist/index.js', 'client/dist/index.html'].map((file) => access(path.join(installed, file))));
+    return { root, installed, previous: path.join(root, 'previous'), version: release.version };
+  } catch (error) {
+    await clean({ root });
+    throw error;
+  }
+}
+
+export function serve(prefix) {
+  const cwd = process.cwd();
+  let status = { version: installedVersion(), latestVersion: null, phase: 'idle' };
+  let release;
+  let staged;
+  let activated;
+  let worker;
+  let installation;
+  let stopping = false;
+  function send(message) {
+    if (worker?.connected) worker.send(message, () => {});
+  }
+  function publish(patch) {
+    status = { ...status, ...patch };
+    send({ type: 'gate:update-status', status });
+  }
+  function fail(error) {
+    if (!stopping) publish({ phase: 'failed', error: error.message });
+  }
+  async function check() {
+    if (!['idle', 'failed'].includes(status.phase)) return;
+    publish({ phase: 'checking', error: undefined });
+    try {
+      release = await latestRelease();
+      publish({ phase: 'idle', latestVersion: release.version });
+    } catch (error) { fail(error); }
+  }
+  async function install() {
+    if (!['idle', 'failed'].includes(status.phase) || !release || compareVersions(release.version, status.version) <= 0) return;
+    publish({ phase: 'installing', error: undefined });
+    installation = new AbortController();
+    const timeout = setTimeout(() => installation.abort(), 300_000);
+    try {
+      const candidate = await stageRelease(prefix, release, installation.signal);
+      if (stopping) { await clean(candidate); return; }
+      staged = candidate;
+      publish({ phase: 'waiting' });
+      send({ type: 'gate:prepare-update' });
+    } catch (error) { fail(error); }
+    finally { clearTimeout(timeout); installation = undefined; }
+  }
+  function restart() {
+    if (status.phase !== 'waiting' || !staged) return;
+    publish({ phase: 'restarting' });
+    const child = worker;
+    child.kill('SIGTERM');
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000);
+    child.once('close', () => clearTimeout(timeout));
+  }
+  async function activate(candidate) {
+    if (installedVersion() !== status.version) throw new Error('Gate was updated by another process. Restart it to load that version.');
+    await rename(packageDir, candidate.previous);
+    try { await rename(candidate.installed, packageDir); }
+    catch (error) { await rename(candidate.previous, packageDir); throw error; }
+    activated = candidate;
+  }
+  async function exited(code, signal) {
+    if (stopping) {
+      const remaining = staged ?? activated;
+      if (remaining) await clean(remaining);
+      return;
+    }
+    try {
+      if (activated) {
+        // The new worker exited before it could listen. Restore the previous package at the same prefix.
+        await rename(packageDir, path.join(activated.root, 'failed'));
+        await rename(activated.previous, packageDir);
+        await clean(activated); activated = undefined;
+        fail(new Error('The new Gate could not start. The previous version was restored.'));
+        if (!stopping) launch();
+      } else if (staged && status.phase === 'restarting') {
+        const candidate = staged;
+        staged = undefined;
+        try { await activate(candidate); }
+        catch (error) {
+          // Keep the backup if it could not be moved back into place.
+          await access(candidate.previous).then(() => {}, () => clean(candidate));
+          fail(error);
+        }
+        if (!stopping) launch();
+        else if (activated) await clean(activated);
+      } else {
+        stopping = true;
+        installation?.abort();
+        if (staged) await clean(staged);
+        process.exitCode = code ?? (signal ? 1 : 0);
+      }
+    } catch (error) {
+      console.error('Gate could not restore the previous installation.', error);
+      process.exitCode = 1;
+    }
+  }
+  function launch() {
+    const child = fork(entry, [], {
+      cwd,
+      env: { ...process.env, GATE_UPDATE_WORKER: '1' },
+      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+    });
+    worker = child;
+    const startup = activated && setTimeout(() => child.kill('SIGTERM'), 30_000);
+    child.on('message', (message) => {
+      if (stopping) return;
+      switch (message?.type) {
+        case 'gate:ready':
+          if (startup) clearTimeout(startup);
+          if (activated) {
+            const candidate = activated;
+            activated = undefined;
+            publish({ version: candidate.version, phase: 'idle', error: undefined });
+            void clean(candidate);
+          } else publish({});
+          break;
+        case 'gate:check-update': void check(); break;
+        case 'gate:install-update': void install(); break;
+        case 'gate:update-ready': restart(); break;
+      }
+    });
+    child.once('error', (error) => console.error('Gate server process error.', error));
+    child.once('close', (code, signal) => {
+      if (startup) clearTimeout(startup);
+      void exited(code, signal);
+    });
+  }
+  const wait = setInterval(() => {
+    if (status.phase === 'waiting') send({ type: 'gate:prepare-update' });
+  }, 1_000);
+  wait.unref();
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
+    installation?.abort();
+    worker?.kill('SIGTERM');
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  launch();
+}
