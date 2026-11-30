@@ -251,7 +251,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <div className="min-h-0 flex-1">
         {selected ? <SessionView key={`${selected.serverId}:${selected.threadId}`} {...selected} initialError={error} visible={!mobile || (!sidebarOpen && !rightSidebarOpen)}
           serverName={selectedGroup ? serverLabel(selectedGroup) : servers.find((s) => s.id === selected.serverId)?.name ?? 'Server'}
-          headerTarget={sessionTitleTarget} onHome={showSidebar} onSchedule={setSchedules} />
+          headerTarget={sessionTitleTarget} onSchedule={setSchedules} />
           : draftKey ? draftGroup ? <NewConversation key={draftKey} group={draftGroup} draft={draft}
             onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}

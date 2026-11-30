@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Moon, Pencil, Square, Sun, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -23,7 +23,6 @@ import { ApprovalRequest } from './ApprovalRequest';
 import { labels } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { useUIStore } from '@/stores/ui-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '../../../../server/src/types';
 
 function mergeItems(old: Item[], incoming: Item[]) {
@@ -31,9 +30,9 @@ function mergeItems(old: Item[], incoming: Item[]) {
   for (const item of incoming) result.set(item.id, item);
   return [...result.values()];
 }
-export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onHome, onSchedule }: {
+export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
-  headerTarget: HTMLElement | null; visible: boolean; onHome: () => void;
+  headerTarget: HTMLElement | null; visible: boolean;
   onSchedule: (target: ScheduleTarget) => void;
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
@@ -50,6 +49,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [detail, setDetail] = useState<SessionDetail | null>(() => saved.detail ? { ...saved.detail, requests: [] } : null);
   const capabilities = detail?.capabilities;
   const displayRename = detail?.renameScope === 'display';
+  const canRename = capabilities?.rename !== false || displayRename;
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
   const [error, setError] = useState(initialError);
   const [offline, setOffline] = useState(!!saved.detail);
@@ -62,8 +62,6 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [renameError, setRenameError] = useState('');
   const [showDetails, setShowDetails] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
-  const dark = useUIStore((state) => state.darkMode);
-  const toggleDark = useUIStore((state) => state.toggleDarkMode);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelError, setModelError] = useState('');
   const [modelRevision, setModelRevision] = useState(0);
@@ -271,14 +269,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <div><dt className="text-muted-foreground">Status</dt><dd className="mt-1">{offline ? 'Reconnecting…' : detail ? labels[detail.session.state] : 'Loading…'}</dd></div></dl>
         {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
         {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
-        <div className="flex flex-wrap gap-2 border-t pt-3">
+        {(capabilities?.todos || canRename) && <div className="flex flex-wrap gap-2 border-t pt-3">
           {capabilities?.todos && <Button variant="ghost" size="sm" onClick={() => { setShowDetails(false); setShowTodos(true); }}>
             <ListTodo />Todo list</Button>}
-          {(capabilities?.rename !== false || displayRename) && <Button variant="ghost" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
+          {canRename && <Button variant="ghost" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
             onClick={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}><Pencil />Rename</Button>}
-          <Button variant="ghost" size="sm" aria-label="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}Theme</Button>
-          <Button variant="ghost" size="sm" aria-label="All sessions" onClick={() => { setShowDetails(false); onHome(); }}>All sessions</Button>
-        </div>
+        </div>}
       </Popover.Content></Popover.Portal>
     </Popover.Root>, headerTarget)}
     <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto" ref={viewport} onScroll={() => {
