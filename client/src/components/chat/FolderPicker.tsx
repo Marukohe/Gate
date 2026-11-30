@@ -3,6 +3,7 @@ import { ArrowUp, ChevronDown, Folder, House } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { SelectMenu } from '@/components/ui/select-menu';
 import { absoluteDirectory, readFolders } from '@/lib/folders';
 import type { FolderListing } from '../../../../server/src/types';
 
@@ -59,11 +60,8 @@ function FolderMenu({ serverId, path, recent, onSelect }: {
         maxLength={4096} placeholder="/home/me/project" onChange={(event) => setEntered(event.target.value)} />
       <Button size="sm" variant="ghost" disabled={!go}>Go</Button>
     </form>
-    {recent.length > 0 && <select aria-label="Recent folders" value="" onChange={(event) => onSelect(event.target.value)}
-      className="h-8 w-full min-w-0 truncate rounded-md border bg-background px-2 text-xs">
-      <option value="" disabled>Recent folders</option>
-      {recent.map((path) => <option key={path} value={path}>{path}</option>)}
-    </select>}
+    {recent.length > 0 && <SelectMenu aria-label="Recent folders" value="" placeholder="Recent folders" onValueChange={onSelect}
+      className="h-8 px-2 text-xs" options={recent.map((path) => ({ value: path, label: path, title: path }))} />}
     <div className="max-h-44 overflow-y-auto" aria-label="Folders">
       {error ? <p role="status" className="break-words px-2 py-2 text-xs text-muted-foreground">{error}</p>
         : !listing ? <p role="status" className="px-2 py-2 text-xs text-muted-foreground">Loading folders…</p>

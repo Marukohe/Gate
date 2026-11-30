@@ -240,7 +240,7 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
   async resolve(alias) {
     if (alias === 'broken') throw new Error('This host requires a proxy that Gate cannot import.');
     if (alias === 'delayed') await new Promise(resolve => { releaseSshHost = resolve; });
-    return { alias, host: 'configured.local', port: 2200, username: 'configured-user', identityFiles: ['/keys/configured'] };
+    return { alias, host: 'configured.local', port: 2200, username: 'configured-user', identityFiles: ['/keys/configured', '/keys/alternate'] };
   },
 }, async ({ host }) => host === 'other.local' ? ['codex', 'agy'] : [], gateways));
 app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
@@ -260,6 +260,12 @@ async function bounded() {
     const box = await controls.boundingBox();
     assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height);
   }
+}
+async function chooseOption(trigger, label) {
+  await trigger.click();
+  const menu = page.getByRole('listbox');
+  await menu.getByRole('option', { name: label, exact: true }).click();
+  await menu.waitFor({ state: 'hidden' });
 }
 async function checkFieldGaps(dialog, labels) {
   for (const name of labels) {
@@ -1491,19 +1497,29 @@ try {
   await page.setViewportSize(previousSize);
   await page.evaluate(() => document.fonts.ready);
   const modelPicker = page.getByLabel('Model', { exact: true });
-  const controlWidth = (control) => control.evaluate((select) => select.offsetWidth);
+  const controlWidth = (control) => control.evaluate((button) => button.offsetWidth);
   const effortWidth = await controlWidth(reasoning);
   const modelWidth = await controlWidth(modelPicker);
-  await reasoning.selectOption('high');
+  await reasoning.press('ArrowDown');
+  const selectList = page.getByRole('listbox');
+  await selectList.getByRole('option', { name: 'High', exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[role="listbox"]')?.contains(document.activeElement));
+  await page.keyboard.press('End');
+  await page.waitForFunction(() => document.activeElement?.textContent === 'High');
+  await page.keyboard.press('Enter');
+  await selectList.waitFor({ state: 'hidden' });
+  assert.equal(await reasoning.textContent(), 'High');
   assert.ok(await controlWidth(reasoning) < effortWidth, 'A short selected effort shrinks its control');
-  await modelPicker.selectOption('fixture-other');
+  await chooseOption(modelPicker, 'Other model');
   assert.ok(await controlWidth(modelPicker) < modelWidth, 'A short selected model shrinks its control');
-  assert.equal(await reasoning.inputValue(), '', 'Changing models resets the effort draft');
-  assert.equal(await reasoning.getByRole('option', { name: 'High', exact: true }).count(), 0, 'Only show efforts supported by the selected model');
-  await reasoning.selectOption('medium');
+  assert.equal(await reasoning.textContent(), 'Default: low', 'Changing models resets the effort draft');
+  await reasoning.click();
+  await selectList.getByRole('option', { name: 'Medium', exact: true }).waitFor();
+  assert.equal(await selectList.getByRole('option', { name: 'High', exact: true }).count(), 0, 'Only show efforts supported by the selected model');
+  await selectList.getByRole('option', { name: 'Medium', exact: true }).click();
   await page.waitForResponse(response => response.url().includes('/sessions/gate') && !response.url().includes('cursor'));
-  assert.equal(await page.getByLabel('Model', { exact: true }).inputValue(), 'fixture-other', 'Polling must retain an unsent model selection');
-  assert.equal(await reasoning.inputValue(), 'medium', 'Polling must retain an unsent effort selection');
+  assert.equal(await modelPicker.textContent(), 'Other model', 'Polling must retain an unsent model selection');
+  assert.equal(await reasoning.textContent(), 'Medium', 'Polling must retain an unsent effort selection');
   const composer = page.getByLabel('Message', { exact: true });
   await composer.fill('!');
   assert.equal(await page.getByRole('button', { name: 'Run shell command', exact: true }).isDisabled(), true);
@@ -1516,8 +1532,8 @@ try {
   await page.getByLabel('Standard error', { exact: true }).waitFor();
   await page.getByText('Exit 7', { exact: true }).waitFor();
   assert.deepEqual(writes.slice(beforeShell), [{ type: 'shell', serverId: server.id, threadId: 'gate', command: shellCommand }]);
-  assert.equal(await page.getByLabel('Model', { exact: true }).inputValue(), 'fixture-other');
-  assert.equal(await reasoning.inputValue(), 'medium', 'Shell execution preserves the next model turn settings');
+  assert.equal(await modelPicker.textContent(), 'Other model');
+  assert.equal(await reasoning.textContent(), 'Medium', 'Shell execution preserves the next model turn settings');
   // A pending command belongs to its original session and is never submitted again after navigation.
   holdShell = true;
   const originalHash = await page.evaluate(() => location.hash);
@@ -1583,8 +1599,8 @@ try {
   assert.equal(writes.at(-1).type, 'interrupt');
   // The monitor and all conversations share snapshots; switching preserves local work.
   await page.getByLabel('Message', { exact: true }).fill('Unsaved original draft');
-  await page.getByLabel('Model', { exact: true }).selectOption('fixture-current');
-  await reasoning.selectOption('high');
+  await chooseOption(modelPicker, 'Current');
+  await chooseOption(reasoning, 'High');
   const viewport = page.getByRole('region', { name: 'Conversation', exact: true });
   await viewport.evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
   assert.equal(await page.getByRole('button', { name: 'Dismiss session notice' }).count(), 0, 'Existing pending work must not toast on entry');
@@ -1598,9 +1614,9 @@ try {
   await page.getByRole('button', { name: /^Return to 修复登录/ }).click();
   await page.getByRole('heading', { name: '修复登录 · Gate', exact: true }).waitFor();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Unsaved original draft');
-  await page.waitForFunction(() => !document.querySelector('select[aria-label="Model"]').disabled);
-  assert.equal(await page.getByLabel('Model', { exact: true }).inputValue(), 'fixture-current');
-  assert.equal(await reasoning.inputValue(), 'high');
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Model"]:enabled'));
+  assert.equal(await modelPicker.textContent(), 'Current');
+  assert.equal(await reasoning.textContent(), 'High');
   assert.equal(await viewport.evaluate(node => node.scrollTop), 0);
   const attentionButton = page.getByRole('button', { name: 'Other sessions: Needs you', exact: true });
   await attentionButton.click();
@@ -1631,9 +1647,9 @@ try {
   assert.equal(await page.getByRole('button', { name: 'View session', exact: true }).count(), 0, 'Dismissed pending work must not toast again');
   sessions[1].state = 'running'; delete sessions[1].attentionReason;
   await page.getByLabel('Message', { exact: true }).fill('');
-  await reasoning.selectOption('');
-  await page.getByLabel('Model', { exact: true }).selectOption('');
-  assert.equal(await reasoning.getByRole('option', { selected: true }).textContent(), 'Current: medium');
+  await chooseOption(reasoning, 'Default: medium');
+  await chooseOption(modelPicker, 'fixture-other');
+  assert.equal(await reasoning.textContent(), 'Current: medium');
   const writesBeforeSwitch = writes.length;
   holdInput = true;
   await imageInput.setInputFiles(imageFile);
@@ -1661,7 +1677,7 @@ try {
   assert.equal(await page.getByLabel('Message', { exact: true }).isEnabled(), true, 'Catalog failure must not disable chat');
   modelsUnavailable = false;
   await page.getByRole('button', { name: 'Retry models', exact: true }).click();
-  await page.getByLabel('Model', { exact: true }).selectOption('fixture-current');
+  await chooseOption(modelPicker, 'Current');
   detail.requests = [{ id: 'approval', threadId: 'gate', kind: 'approval', title: 'Allow this command?', detail: 'npm test', choices: ['accept', 'decline'], questions: [], answering: false }]; emit();
   await page.getByRole('button', { name: 'Allow once' }).click();
   await page.getByText('Allow this command?', { exact: true }).waitFor({ state: 'hidden' });
@@ -1709,7 +1725,7 @@ try {
     return control.left >= form.left - 1 && control.right <= form.right + 1;
   }), 'Time input fits within the narrow schedule form');
   await timeInput.fill('09:15');
-  await scheduleEditor.getByLabel('Repeat', { exact: true }).selectOption('1');
+  await chooseOption(scheduleEditor.getByLabel('Repeat', { exact: true }), 'Monday');
   await bounded();
   await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();
   const schedulesPanel = page.getByRole('dialog', { name: 'Scheduled prompts', exact: true });
@@ -1749,12 +1765,19 @@ try {
   await scheduleEditor.getByText(/Runs in this session/).waitFor();
   await scheduleEditor.getByLabel('Prompt', { exact: true }).fill('Review progress in this conversation.');
   const repeat = scheduleEditor.getByLabel('Repeat', { exact: true });
-  await repeat.selectOption('interval');
+  await repeat.press('Enter');
+  await selectList.waitFor();
+  const listBounds = await selectList.boundingBox();
+  assert.ok(listBounds && listBounds.x >= 0 && listBounds.x + listBounds.width < page.viewportSize().width);
+  await page.keyboard.press('Escape');
+  await selectList.waitFor({ state: 'hidden' });
+  assert.ok(await scheduleEditor.isVisible(), 'Escape closes the select before the schedule dialog');
+  await chooseOption(repeat, 'Interval');
   await scheduleEditor.getByLabel('Every', { exact: true }).fill('10');
-  await scheduleEditor.getByLabel('Unit', { exact: true }).selectOption('minute');
+  await chooseOption(scheduleEditor.getByLabel('Unit', { exact: true }), 'Minutes');
   assert.equal(await scheduleEditor.getByLabel('Time', { exact: true }).count(), 0);
-  const chevronInset = await repeat.evaluate(select =>
-    select.getBoundingClientRect().right - select.nextElementSibling.getBoundingClientRect().right);
+  const chevronInset = await repeat.evaluate(trigger =>
+    trigger.getBoundingClientRect().right - trigger.querySelector('svg').getBoundingClientRect().right);
   assert.ok(chevronInset >= 10, 'Repeat chevron has visible right padding');
   await bounded();
   await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();
@@ -1765,7 +1788,7 @@ try {
   await schedulesPanel.getByRole('button', { name: 'Edit', exact: true }).click();
   assert.equal(await editSchedule.getByLabel('Every', { exact: true }).inputValue(), '10');
   await editSchedule.getByLabel('Every', { exact: true }).fill('1');
-  await editSchedule.getByLabel('Unit', { exact: true }).selectOption('second');
+  await chooseOption(editSchedule.getByLabel('Unit', { exact: true }), 'Seconds');
   await editSchedule.getByRole('button', { name: 'Save schedule', exact: true }).click();
   await schedulesPanel.getByText('Every 1 second', { exact: true }).waitFor();
   assert.equal(db.schedules.list()[0].intervalSeconds, 1);
@@ -1803,8 +1826,11 @@ try {
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Keep this draft while agy runs');
   await showSidebar();
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
-  await page.getByLabel('SSH host', { exact: true }).selectOption('@manual');
+  await chooseOption(page.getByLabel('SSH host', { exact: true }), 'Enter manually…');
   await checkFieldGaps(page.getByRole('dialog'), ['SSH host', 'Name', 'Host', 'Port', 'Username', 'Authentication', "Key path on Gate's machine"]);
+  await chooseOption(page.getByLabel('Authentication', { exact: true }), 'Password');
+  await page.getByLabel('Password', { exact: true }).waitFor();
+  await chooseOption(page.getByLabel('Authentication', { exact: true }), 'SSH key');
   assert.equal(await page.getByLabel('Tool', { exact: true }).count(), 0);
   assert.equal(await page.getByLabel('Tool executable', { exact: true }).count(), 0);
   assert.equal(await page.getByLabel('Default working directory', { exact: true }).count(), 0);
@@ -1819,7 +1845,7 @@ try {
   assert.deepEqual(db.listServers().filter(server => server.sshAccountId === added.id).map(server => server.tool).sort(), ['agy', 'codex']);
   db.deleteServer(added.id);
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
-  await page.getByLabel('SSH host', { exact: true }).selectOption('configured');
+  await chooseOption(page.getByLabel('SSH host', { exact: true }), 'configured');
   await page.getByText('configured-user@configured.local:2200', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Name', { exact: true }).inputValue(), 'configured');
   assert.equal(await page.getByLabel('Host', { exact: true }).isVisible(), false, 'Imported connection details stay collapsed');
@@ -1828,12 +1854,14 @@ try {
   assert.equal(await page.getByLabel('Host', { exact: true }).inputValue(), 'configured.local');
   assert.equal(await page.getByLabel('Port', { exact: true }).inputValue(), '2200');
   assert.equal(await page.getByLabel("Key path on Gate's machine", { exact: true }).inputValue(), '/keys/configured');
+  await chooseOption(page.getByLabel('Configured SSH keys', { exact: true }), '/keys/alternate');
+  assert.equal(await page.getByLabel("Key path on Gate's machine", { exact: true }).inputValue(), '/keys/alternate');
   await page.getByLabel('Host', { exact: true }).fill('overridden.local');
   await page.getByLabel('Name', { exact: true }).fill('Imported host');
   await page.getByRole('button', { name: 'Save server', exact: true }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   const imported = db.listServers().find(s => s.name === 'Imported host' && s.tool === 'ssh');
-  assert.ok(imported && imported.host === 'overridden.local' && imported.port === 2200 && imported.privateKeyPath === '/keys/configured');
+  assert.ok(imported && imported.host === 'overridden.local' && imported.port === 2200 && imported.privateKeyPath === '/keys/alternate');
   await page.getByText('No tools found. Open server settings to set a tool path.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Edit Imported host', exact: true }).click();
   const agyPath = page.getByLabel('Antigravity (agy) executable', { exact: true });
@@ -1845,14 +1873,14 @@ try {
   assert.ok(db.listServers().some(s => s.sshAccountId === imported.id && s.tool === 'agy' && s.executablePath === '/opt/agy'));
   db.deleteServer(imported.id);
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
-  await page.getByLabel('SSH host', { exact: true }).selectOption('delayed');
+  await chooseOption(page.getByLabel('SSH host', { exact: true }), 'delayed');
   await page.getByRole('status').filter({ hasText: 'Reading connection settings' }).waitFor();
-  await page.getByLabel('SSH host', { exact: true }).selectOption('@manual');
+  await chooseOption(page.getByLabel('SSH host', { exact: true }), 'Enter manually…');
   await page.getByLabel('Host', { exact: true }).fill('manual.local');
   while (!releaseSshHost) await new Promise(resolve => setTimeout(resolve, 10));
   releaseSshHost(); await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(await page.getByLabel('Host', { exact: true }).inputValue(), 'manual.local', 'Late resolution must not overwrite manual input');
-  await page.getByLabel('SSH host', { exact: true }).selectOption('broken');
+  await chooseOption(page.getByLabel('SSH host', { exact: true }), 'broken');
   await page.getByText('This host requires a proxy that Gate cannot import.', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Save server', exact: true }).isDisabled(), true);
   await page.keyboard.press('Escape');
@@ -1860,7 +1888,7 @@ try {
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await page.getByText('Could not read SSH hosts. You can enter the connection manually.', { exact: true }).waitFor();
   await page.getByLabel('Host', { exact: true }).fill('fallback.local');
-  assert.equal(await page.getByLabel('SSH host', { exact: true }).inputValue(), '@manual');
+  assert.equal(await page.getByLabel('SSH host', { exact: true }).textContent(), 'Enter manually…');
   await page.keyboard.press('Escape');
   // Different agents can return the same native ID. Group only the presentation, never their action routes or drafts.
   const agy = db.createServer({ ...server, name: 'Development · Antigravity', tool: 'agy', executablePath: 'agy', defaultWorkingDir: '/work/agy' });
@@ -2013,7 +2041,7 @@ try {
   assert.ok(db.getVisibility(agy.id).archivedSessions.some(s => s.id === shared.id));
   assert.equal(db.getVisibility(server.id).archivedSessions.some(s => s.id === shared.id), false);
   await page.getByRole('button', { name: 'Filter sessions on Development', exact: true }).click();
-  await page.getByLabel('Tool', { exact: true }).selectOption(agy.id);
+  await chooseOption(page.getByLabel('Tool', { exact: true }), 'Antigravity');
   await page.getByText('Archived sessions (1)', { exact: true }).click();
   await page.getByRole('button', { name: 'Restore Shared conversation', exact: true }).click();
   await page.getByRole('button', { name: `Hide ${shared.cwd}`, exact: true }).click();
@@ -2022,12 +2050,12 @@ try {
   assert.deepEqual(db.getVisibility(agy.id).excludedDirectories, [shared.cwd]);
   assert.equal(db.getVisibility(server.id).excludedDirectories.includes(shared.cwd), false);
   await page.getByRole('button', { name: 'Filter sessions on Development', exact: true }).click();
-  await page.getByLabel('Tool', { exact: true }).selectOption(agy.id);
+  await chooseOption(page.getByLabel('Tool', { exact: true }), 'Antigravity');
   await page.getByText('Blocked directories (1)', { exact: true }).click();
   await page.getByRole('button', { name: `Show ${shared.cwd}`, exact: true }).click();
   await page.getByRole('button', { name: 'Save filters', exact: true }).click(); await agyRow.waitFor();
   await page.getByRole('button', { name: 'Edit Development', exact: true }).click();
-  await page.getByLabel('Tool', { exact: true }).selectOption(agy.id);
+  await chooseOption(page.getByLabel('Tool', { exact: true }), 'Antigravity');
   assert.equal(await page.getByLabel('Tool executable', { exact: true }).inputValue(), 'agy');
   const codexSettings = db.getServer(server.id);
   await page.getByLabel('Tool executable', { exact: true }).fill('/tools/agy');
@@ -2036,7 +2064,7 @@ try {
   assert.equal(db.getServer(agy.id).executablePath, '/tools/agy'); assert.deepEqual(db.getServer(server.id), codexSettings);
   await page.getByRole('button', { name: 'New session on Development', exact: true }).click();
   await page.getByLabel('Message', { exact: true }).fill('Create with the selected agent');
-  await page.getByLabel('Tool', { exact: true }).selectOption(agy.id);
+  await chooseOption(page.getByLabel('Tool', { exact: true }), 'Antigravity');
   assert.equal(await workingFolder.getAttribute('title'), '/work/agy');
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Create with the selected agent');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();

@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useState, type ComponentProps } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { SelectMenu } from '@/components/ui/select-menu';
 import { api } from '@/lib/api';
 import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
 import { previousScheduledRun } from '../../../../server/src/schedule-timing';
@@ -16,19 +16,15 @@ type Editor = ScheduleSettings & {
 };
 type ScheduleList = { schedules: ScheduledPrompt[]; unavailable: string[] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const repeats = [{ value: 'interval', label: 'Interval' }, { value: '', label: 'Every day' },
+  ...weekdays.map((label, index) => ({ value: String(index), label }))];
 const units = { second: 1, minute: 60, hour: 3600 };
 type IntervalUnit = keyof typeof units;
+const intervalUnits = [{ value: 'second', label: 'Seconds' }, { value: 'minute', label: 'Minutes' }, { value: 'hour', label: 'Hours' }];
 
 function intervalFields(seconds: number) {
   const unit: IntervalUnit = seconds % units.hour === 0 ? 'hour' : seconds % units.minute === 0 ? 'minute' : 'second';
   return { amount: String(seconds / units[unit]), unit };
-}
-
-function ScheduleSelect(props: ComponentProps<'select'>) {
-  return <span className="relative min-w-0">
-    <select {...props} className="h-9 w-full min-w-0 appearance-none truncate rounded-md border bg-background pl-2.5 pr-9 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
-    <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-  </span>;
 }
 
 function schedulePath({ serverId, sessionId, id }: { serverId: string; sessionId?: string | null; id?: string }) {
@@ -149,16 +145,11 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
         <div className={`grid grid-cols-1 gap-3 ${editor.interval ? '' : 'sm:grid-cols-2'}`}>
           <div className="form-field">
             <label htmlFor={`${fields}-repeat`}>Repeat</label>
-            <ScheduleSelect id={`${fields}-repeat`} value={editor.interval ? 'interval' : editor.weekday ?? ''} disabled={busy}
-              onChange={(event) => {
-                const value = event.target.value;
+            <SelectMenu id={`${fields}-repeat`} value={editor.interval ? 'interval' : String(editor.weekday ?? '')} disabled={busy} options={repeats}
+              onValueChange={(value) => {
                 if (value === 'interval') setEditor({ ...editor, interval: { amount: '1', unit: 'minute' } });
                 else setEditor({ ...editor, interval: undefined, weekday: value === '' ? null : Number(value) });
-              }}>
-              <option value="interval">Interval</option>
-              <option value="">Every day</option>
-              {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
-            </ScheduleSelect>
+              }} />
           </div>
           {editor.interval ? <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] gap-3">
             <div className="form-field">
@@ -168,12 +159,8 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
             </div>
             <div className="form-field">
               <label htmlFor={`${fields}-unit`}>Unit</label>
-              <ScheduleSelect id={`${fields}-unit`} value={editor.interval.unit} disabled={busy}
-                onChange={(event) => setEditor({ ...editor, interval: { ...editor.interval!, unit: event.target.value as IntervalUnit } })}>
-                <option value="second">Seconds</option>
-                <option value="minute">Minutes</option>
-                <option value="hour">Hours</option>
-              </ScheduleSelect>
+              <SelectMenu id={`${fields}-unit`} value={editor.interval.unit} disabled={busy} options={intervalUnits}
+                onValueChange={(value) => setEditor({ ...editor, interval: { ...editor.interval!, unit: value as IntervalUnit } })} />
             </div>
           </div> : <div className="form-field">
             <label htmlFor={`${fields}-time`}>Time</label>

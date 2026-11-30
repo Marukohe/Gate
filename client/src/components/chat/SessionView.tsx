@@ -4,6 +4,7 @@ import { Popover } from 'radix-ui';
 import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { SelectMenu } from '@/components/ui/select-menu';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { api, post } from '@/lib/api';
@@ -11,7 +12,6 @@ import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '../../../../server/src/images';
 import { useEvents } from '@/hooks/use-events';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
-import { ComposerSelect } from './ComposerSelect';
 import { MessageBubble } from './MessageBubble';
 import { MessageInput } from './MessageInput';
 import { ShellOutput } from './ShellOutput';
@@ -316,15 +316,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <div className="flex min-w-0 max-w-full items-center gap-2">
-          {capabilities?.models !== false && <ComposerSelect aria-label="Model" value={draftModel}
-            onChange={(e) => { setModel(e.target.value); setEffort(''); }}
+          {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
+            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={(model) => { setModel(model); setEffort(''); }}
             disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
             title={detail?.turnId ? 'Change model after this turn finishes' : 'Model for your next message'}
             options={[{ value: '', label: detail?.session.model || 'Current model' }, ...models
               .filter((option) => option.id !== detail?.session.model)
               .map((option) => ({ value: option.id, label: option.name }))]} />}
-          {capabilities?.effort !== false && <ComposerSelect aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort}
-            onChange={(e) => setEffort(e.target.value)}
+          {capabilities?.effort !== false && <SelectMenu aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} side="top"
+            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setEffort}
             disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
             title={detail?.turnId ? 'Change reasoning effort after this turn finishes' : 'Reasoning effort for your next message'}
             options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { SelectMenu } from '@/components/ui/select-menu';
 import type { Server } from '@/stores/server-store';
 import { api } from '@/lib/api';
 import type { MonitorServer, SshHost, ToolDefinition } from '../../../../server/src/types';
 import { ToolConnectionSelect } from './ToolConnectionSelect';
+
+const authenticationOptions = [{ value: 'privateKey', label: 'SSH key' }, { value: 'password', label: 'Password' }];
 
 export function ServerDialog({ open, onOpenChange, editServer, onSaved, connections = [], accounts = [], accountTools = [], onSelectConnection }: {
   open: boolean; onOpenChange: (value: boolean) => void; editServer: Server | null; onSaved: () => void;
@@ -27,6 +29,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   const [fields, setFields] = useState({ name: '', host: '', port: '22', username: '', privateKeyPath: '' });
   const account = editServer?.tool === 'ssh';
   const accountChoices = [...accounts, ...connections];
+  const identityFiles = [...new Set(profile?.identityFiles ?? [])];
   const currentOverride = (tool: ToolDefinition) => {
     const path = accountTools.find((server) => server.tool === tool.id)?.executablePath;
     return path && path !== tool.executable ? path : '';
@@ -89,11 +92,20 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
       <label className="form-field w-20">Port<Input name="port" type="number" min="1" max="65535" required value={fields.port} onChange={(e) => field('port', e.target.value)} /></label>
     </div>
     <label className="form-field">Username<Input name="username" required value={fields.username} onChange={(e) => field('username', e.target.value)} /></label>
-    <label className="form-field">Authentication<select aria-label="Authentication" className="h-9 w-full rounded-md border bg-background px-3"
-      value={auth} onChange={(e) => setAuth(e.target.value)}><option value="privateKey">SSH key</option><option value="password">Password</option></select></label>
-    {auth === 'privateKey' ? <label className="form-field">Key path on Gate's machine<Input name="privateKeyPath" required
-      list="ssh-identity-files" value={fields.privateKeyPath} onChange={(e) => field('privateKeyPath', e.target.value)} placeholder="~/.ssh/id_ed25519" />
-      <datalist id="ssh-identity-files">{profile?.identityFiles.map((file) => <option key={file} value={file} />)}</datalist></label>
+    <label className="form-field">Authentication
+      <SelectMenu aria-label="Authentication" value={auth} onValueChange={setAuth} options={authenticationOptions} />
+    </label>
+    {auth === 'privateKey' ? <div className="form-field">
+      <label htmlFor="ssh-key-path">Key path on Gate's machine</label>
+      <div className="flex min-w-0 gap-2">
+        <Input id="ssh-key-path" name="privateKeyPath" required className="min-w-0 flex-1"
+          value={fields.privateKeyPath} onChange={(e) => field('privateKeyPath', e.target.value)} placeholder="~/.ssh/id_ed25519" />
+        {(identityFiles.length > 1 || identityFiles.length === 1 && identityFiles[0] !== fields.privateKeyPath) &&
+          <SelectMenu aria-label="Configured SSH keys" value="" placeholder="SSH keys" className="w-auto shrink-0"
+            disabled={busy} onValueChange={(value) => field('privateKeyPath', value)}
+            options={identityFiles.map((file) => ({ value: file, label: file, title: file }))} />}
+      </div>
+    </div>
       : <label className="form-field">Password<Input key={alias} name="password" type="password" autoComplete="new-password"
         required={!editServer?.hasPassword} placeholder={editServer?.hasPassword ? 'Leave empty to keep saved password' : ''} /></label>}
   </>;
@@ -103,21 +115,18 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     <form key={editServer?.id ?? 'new'} onSubmit={save} className="space-y-4">
       {!editServer && <div className="form-field">
         <label htmlFor="ssh-host">SSH host</label>
-        <div className="relative"><select id="ssh-host" value={mode === 'manual' ? '@manual' : alias} disabled={busy}
-          className="h-10 w-full min-w-0 appearance-none rounded-md border bg-background pl-3 pr-9" onChange={(event) => void chooseHost(event.target.value)}>
-          <option value="" disabled>{loadingHosts ? 'Reading SSH config…' : 'Choose an existing host…'}</option>
-          {hosts.map((host) => <option key={host} value={host}>{host}</option>)}
-          <option value="@manual">Enter manually…</option>
-        </select><ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /></div>
+        <SelectMenu id="ssh-host" value={mode === 'manual' ? '@manual' : alias} disabled={busy} className="h-10"
+          placeholder={loadingHosts ? 'Reading SSH config…' : 'Choose an existing host…'} onValueChange={(value) => void chooseHost(value)}
+          options={[...hosts.map((host) => ({ value: host, label: host })), { value: '@manual', label: 'Enter manually…' }]} />
         <p className="text-xs text-muted-foreground">From ~/.ssh/config on the machine running Gate.</p>
         {resolving && <p role="status" className="text-xs text-muted-foreground">Reading connection settings…</p>}
         {hostError && <p role="alert" className="break-words text-xs text-destructive">{hostError}</p>}
       </div>}
       {editServer && onSelectConnection && (accounts.length && accountChoices.length > 1
-        ? <label className="form-field">SSH account<select value={editServer.id} disabled={busy}
-          className="h-9 w-full rounded-md border bg-background px-3" onChange={(event) => onSelectConnection(event.target.value)}>
-          {accountChoices.map((choice) => <option key={choice.id} value={choice.id}>{choice.username} · {choice.toolName ?? choice.name}</option>)}
-        </select></label>
+        ? <label className="form-field">SSH account
+          <SelectMenu aria-label="SSH account" value={editServer.id} disabled={busy} onValueChange={onSelectConnection}
+            options={accountChoices.map((choice) => ({ value: choice.id, label: `${choice.username} · ${choice.toolName ?? choice.name}` }))} />
+        </label>
         : !accounts.length && connections.length > 1
           ? <ToolConnectionSelect connections={connections} value={editServer.id} onChange={onSelectConnection} disabled={busy} />
           : null)}

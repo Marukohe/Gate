@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ArrowUp, CalendarClock, ChevronDown, LoaderCircle } from 'lucide-react';
+import { ArrowUp, CalendarClock, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SelectMenu } from '@/components/ui/select-menu';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { connectionLabel, type ServerGroup } from '@/lib/server-groups';
 import { useServerStore } from '@/stores/server-store';
@@ -46,16 +47,11 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
         <div className="flex min-w-0 items-center gap-2">
           <FolderPicker key={serverId} serverId={serverId} path={directory} recent={recent.filter((path) => path !== directory).slice(0, 12)}
             disabled={!connected || busy} onSelect={(directory) => onChange({ directory, error: undefined })} />
-          <span className="relative min-w-0 max-w-[55%] shrink-0">
-            <select aria-label="Tool" value={serverId} disabled={busy} onChange={(event) => onChange({ serverId: event.target.value, error: undefined })}
-              className="h-8 w-full min-w-0 truncate appearance-none rounded-md border bg-background pl-2.5 pr-7 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
-              {!connection && <option value={serverId} disabled>Choose tool</option>}
-              {group.connections.map((tool) => <option key={tool.id} value={tool.id} disabled={tool.state !== 'connected'}>
-                {connectionLabel(tool, group.connections)}
-              </option>)}
-            </select>
-            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          </span>
+          <SelectMenu aria-label="Tool" value={serverId} placeholder="Choose tool" disabled={busy} side="top"
+            className="h-8 w-auto max-w-[55%] shrink-0 px-2.5"
+            onValueChange={(serverId) => onChange({ serverId, error: undefined })}
+            options={group.connections.map((tool) => ({ value: tool.id, label: connectionLabel(tool, group.connections),
+              disabled: tool.state !== 'connected' }))} />
         </div>
         {draft.error && <p role="alert" className="break-words text-sm text-destructive">{draft.error}</p>}
         {!connected && <p role="status" className="text-xs text-muted-foreground">Choose a connected tool.</p>}
