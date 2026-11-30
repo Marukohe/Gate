@@ -15,6 +15,7 @@ import { openTerminal } from './terminal/session.js';
 import { createScheduleRunner } from './schedules.js';
 import { createTodoRunner } from './todos.js';
 import { createUpdateControl } from './update.js';
+import { startMigratedToolDiscovery } from './agents/discovery.js';
 
 const app = express();
 const dataDir = process.env.GATE_DATA_DIR || path.join(os.homedir(), '.gate');
@@ -25,6 +26,7 @@ const db = createDb(databaseFile);
 for (const file of [databaseFile, databaseFile + '-wal', databaseFile + '-shm']) {
   if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
 }
+db.migrateSshAccounts();
 const access = gateAuth(token, db.instanceId);
 app.use('/api', access.router);
 app.use(express.json({ limit: INPUT_BODY_LIMIT }));
@@ -94,6 +96,7 @@ const checkTasks = () => {
   void todos.tick().catch((error: Error) => console.error('Todo check failed.', error.message));
 };
 const scheduleTimer = setInterval(checkTasks, 1_000);
+const stopToolDiscovery = startMigratedToolDiscovery(db, agents);
 http.listen(port, host, () => {
   console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
   updates.ready();
@@ -103,6 +106,7 @@ let closing = false;
 function shutdown() {
   if (closing) return;
   closing = true;
+  stopToolDiscovery();
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
   clearInterval(heartbeat); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {

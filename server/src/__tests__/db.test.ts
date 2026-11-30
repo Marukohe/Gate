@@ -1,9 +1,10 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, publicServer } from '../db.js';
+import { startMigratedToolDiscovery } from '../agents/discovery.js';
 
 it('keeps server credentials private and ignores unexpected update fields', () => {
   const db = createDb(':memory:');
@@ -67,4 +68,67 @@ it('persists independent session display preferences across restarts, scoped to 
     expect(db.getVisibility(a.id)).toEqual({ excludedDirectories: [], archivedSessions: [] });
     expect(db.sessionDisplayNames(a.id).size).toBe(0);
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('adopts legacy tools by exact SSH credentials and keeps discovery pending across restarts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-ssh-migration-'));
+  const file = join(dir, 'gate.db');
+  let db = createDb(file);
+  try {
+    const ssh = { name: 'Dev', host: 'example.test', port: 22, username: 'dev', authType: 'password' as const, password: 'first' };
+    const account = db.saveSshAccount(ssh, new Map());
+    const codex = db.createServer({ ...ssh, tool: 'codex', executablePath: '/opt/codex', defaultWorkingDir: '/repo' });
+    const duplicate = db.createServer({ ...ssh, tool: 'codex', executablePath: '/opt/other-codex' });
+    const agy = db.createServer({ ...ssh, password: 'second', tool: 'agy', executablePath: '/opt/agy' });
+    db.setExcludedDirectories(codex.id, ['/excluded']);
+    db.archiveSession(codex.id, { id: 'archived', name: 'Past work', cwd: '/repo' });
+    db.setSessionDisplayName(agy.id, 'native', 'Named session');
+
+    db.migrateSshAccounts();
+    db.close();
+    db = createDb(file);
+    db.migrateSshAccounts();
+    const pending = db.pendingSshDiscovery();
+    expect(pending).toHaveLength(2);
+    const second = pending.find(({ id }) => id !== account.id)!;
+    expect(second.password).toBe('second');
+    expect(db.getServer(codex.id)).toMatchObject({ sshAccountId: account.id, executablePath: '/opt/codex', defaultWorkingDir: '/repo' });
+    expect(db.getServer(duplicate.id)).toMatchObject({ sshAccountId: null, executablePath: '/opt/other-codex' });
+    expect(db.getServer(agy.id)).toMatchObject({ sshAccountId: second.id, password: 'second', executablePath: '/opt/agy' });
+    expect(db.getVisibility(codex.id)).toMatchObject({ excludedDirectories: ['/excluded'], archivedSessions: [{ id: 'archived' }] });
+    expect(db.sessionDisplayName(agy.id, 'native')).toBe('Named session');
+
+    const tools = new Map([['codex', 'codex'], ['agy', 'agy'], ['pi', 'pi'], ['opencode', 'opencode']]);
+    expect(db.completeSshDiscovery({ ...second, password: 'old' }, tools)).toBe(false);
+    for (const scanned of pending) expect(db.completeSshDiscovery(scanned, tools)).toBe(true);
+    expect(db.listServers().map(({ tool }) => tool).sort()).toEqual(['agy', 'codex', 'codex', 'opencode', 'pi', 'ssh', 'ssh']);
+    db.migrateSshAccounts();
+    expect(db.pendingSshDiscovery()).toEqual([]);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('retries failed migration discovery while a reachable SSH account gets its tools immediately', async () => {
+  const db = createDb(':memory:');
+  const ssh = { name: 'Dev', port: 22, username: 'dev', authType: 'privateKey' as const, privateKeyPath: '/key' };
+  db.createServer({ ...ssh, host: 'online.test', tool: 'codex' });
+  db.createServer({ ...ssh, host: 'offline.test', tool: 'codex' });
+  db.migrateSshAccounts();
+  const agents = { sync: vi.fn(), tools: () => [{ id: 'pi', executable: 'pi', name: 'Pi', description: '' }] };
+  let online = false;
+  const discover = vi.fn(async ({ host }: { host: string }) => {
+    if (host === 'offline.test' && !online) throw new Error('Connection refused');
+    return ['pi'];
+  });
+  vi.useFakeTimers();
+  const stop = startMigratedToolDiscovery(db, agents, discover);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(db.pendingSshDiscovery().map(({ host }) => host)).toEqual(['offline.test']);
+    expect(db.listServers().filter(({ tool }) => tool === 'pi').map(({ host }) => host)).toEqual(['online.test']);
+    online = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(db.pendingSshDiscovery()).toEqual([]);
+    expect(db.listServers().filter(({ tool }) => tool === 'pi').map(({ host }) => host).sort()).toEqual(['offline.test', 'online.test']);
+    expect(discover).toHaveBeenCalledTimes(3);
+  } finally { stop(); vi.useRealTimers(); db.close(); }
 });

@@ -161,7 +161,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const detected = await discover(ssh, tools);
     const executables = new Map(tools.filter((tool) => detected.includes(tool.id)).map((tool) => [tool.id, tool.executable]));
     for (const [tool, executable] of manual) executables.set(tool, executable);
-    const account = db.saveSshAccount(ssh, executables, existing?.id, overrides);
+    const account = db.saveSshAccount(ssh, executables, existing?.id, overrides, new Set(manual.keys()));
     sync();
     return publicServer(account);
   }

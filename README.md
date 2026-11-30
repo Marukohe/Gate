@@ -126,6 +126,7 @@ Each SSH account can connect to every supported tool installed on that server. P
    ```
 
 4. **Sign in & add a server:** open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `GATE_TOKEN`). Click the **+** at the bottom left to import a host from local `~/.ssh/config` (resolved via OpenSSH `ssh -G`, including `Include` files) or choose **Enter manually…**.
+   - On startup, Gate automatically adopts existing per-tool SSH settings and discovers available tools for those accounts.
    - Gate saves an editable copy without modifying `~/.ssh/config`. `ProxyJump`, `ProxyCommand`, and certificate-based hosts cannot be imported directly; enter a directly reachable server manually. Passwords are always entered separately.
    - Tool discovery checks the remote login PATH (and interactive startup as fallback). Set an absolute executable path in server settings if a tool lives outside PATH or behind an alias.
 

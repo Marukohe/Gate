@@ -6,6 +6,10 @@ export type { Server } from './types.js';
 export const publicServer = ({ password, ...server }: Server): PublicServer => ({ ...server, hasPassword: !!password });
 const sshSettings = ({ name, host, port, username, authType, password, privateKeyPath }: Server) =>
   ({ name, host, port, username, authType, password, privateKeyPath });
+type SshSettings = Pick<Server, 'name' | 'host' | 'port' | 'username' | 'authType' | 'password' | 'privateKeyPath'>;
+const sshEndpoint = ({ host, port, username }: SshSettings) => JSON.stringify([host.toLowerCase(), port ?? 22, username]);
+const sshProfile = (settings: SshSettings) =>
+  JSON.stringify([sshEndpoint(settings), settings.authType, settings.password || '', settings.privateKeyPath || '']);
 export type Database = ReturnType<typeof createDb>;
 export type GatewayConnection = Gateway & { instanceId: string; token: string };
 
@@ -70,6 +74,9 @@ export function createDb(file: string) {
     serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
     sessionId TEXT NOT NULL, name TEXT NOT NULL,
     PRIMARY KEY (serverId, sessionId)
+  );
+  CREATE TABLE IF NOT EXISTS ssh_discovery_pending (
+    accountId TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE
   );
   CREATE TABLE IF NOT EXISTS scheduled_prompts (
     id TEXT PRIMARY KEY, serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
@@ -153,7 +160,7 @@ export function createDb(file: string) {
       else db.prepare(`INSERT INTO session_display_names (serverId, sessionId, name) VALUES (?, ?, ?)
         ON CONFLICT(serverId, sessionId) DO UPDATE SET name = excluded.name`).run(serverId, sessionId, name);
     },
-    listServers: () => (db.prepare('SELECT * FROM servers ORDER BY createdAt DESC').all() as Server[]).map(inheritSsh),
+    listServers: () => (db.prepare('SELECT * FROM servers ORDER BY createdAt DESC, rowid DESC').all() as Server[]).map(inheritSsh),
     getServer(id: string) { const server = rawServer(id); return server && inheritSsh(server); },
     createServer(input: Omit<Server, 'id' | 'createdAt'>): Server {
       const server = { ...input, tool: input.tool || 'codex', executablePath: input.executablePath || input.codexPath,
@@ -170,46 +177,87 @@ export function createDb(file: string) {
     deleteServer: (id: string) => { db.prepare('DELETE FROM servers WHERE id = ?').run(id); },
     close: () => { db.close(); },
   };
+
+  const attach = db.prepare("UPDATE servers SET sshAccountId = ?, password = '', privateKeyPath = '' WHERE id = ?");
+  const queueDiscovery = db.prepare('INSERT OR IGNORE INTO ssh_discovery_pending (accountId) VALUES (?)');
+  const finishDiscovery = db.prepare('DELETE FROM ssh_discovery_pending WHERE accountId = ?');
+  function attachLegacyTools(account: Server, servers: Server[]) {
+    const tools = new Set(servers.filter((server) => server.sshAccountId === account.id).map((server) => server.tool));
+    const profile = sshProfile(account);
+    let attached = false;
+    // Prefer the oldest record per tool. Additional legacy connections keep their independent executable settings.
+    for (const server of [...servers].reverse()) {
+      if (server.tool === 'ssh' || server.sshAccountId || tools.has(server.tool) || sshProfile(server) !== profile) continue;
+      attach.run(account.id, server.id);
+      tools.add(server.tool);
+      attached = true;
+    }
+    return attached;
+  }
+
+  function addDiscoveredTools(account: Server, executables: Map<string, string>, explicit = new Set<string>()) {
+    const endpoint = sshEndpoint(account);
+    // Distinct saved credentials for the same SSH user can reach the same native sessions.
+    const servers = store.listServers();
+    const connected = new Set(servers.filter((server) => sshEndpoint(server) === endpoint).map((server) => server.tool));
+    const attached = new Set(servers.filter((server) => server.sshAccountId === account.id).map((server) => server.tool));
+    for (const [tool, executablePath] of executables) {
+      if (!attached.has(tool) && (!connected.has(tool) || explicit.has(tool))) {
+        store.createServer({ ...sshSettings(account), password: '', privateKeyPath: '',
+          tool, executablePath, sshAccountId: account.id });
+      }
+    }
+  }
+
   return {
     ...store,
+    migrateSshAccounts() {
+      db.transaction(() => {
+        const servers = store.listServers();
+        const accounts = new Map(servers.filter((server) => server.tool === 'ssh').map((server) => [sshProfile(server), server]));
+        const legacyProfiles = new Map(servers.filter((server) => server.tool !== 'ssh' && !server.sshAccountId)
+          .map((server) => [sshProfile(server), server]));
+        for (const [profile, legacy] of legacyProfiles) {
+          const account = accounts.get(profile) ?? store.createServer({ ...sshSettings(legacy), tool: 'ssh' });
+          if (attachLegacyTools(account, servers)) queueDiscovery.run(account.id);
+        }
+      }).immediate();
+    },
+    pendingSshDiscovery: () => db.prepare('SELECT servers.* FROM ssh_discovery_pending JOIN servers ON servers.id = accountId')
+      .all() as Server[],
+    completeSshDiscovery(scanned: Server, executables: Map<string, string>) {
+      return db.transaction(() => {
+        const account = rawServer(scanned.id);
+        if (account?.tool !== 'ssh' || sshProfile(account) !== sshProfile(scanned) || !finishDiscovery.run(scanned.id).changes) return false;
+        addDiscoveredTools(account, executables);
+        return true;
+      }).immediate();
+    },
     saveSshAccount(
-      settings: ReturnType<typeof sshSettings>,
+      settings: SshSettings,
       executables: Map<string, string>,
       accountId?: string,
       overrides = new Map<string, string>(),
+      explicit = new Set<string>(),
     ) {
       return db.transaction(() => {
-        const sameAccount = (server: Server) => server.host.toLowerCase() === settings.host.toLowerCase() &&
-          server.port === settings.port && server.username === settings.username;
         const servers = store.listServers();
+        const profile = sshProfile(settings);
         if (accountId && rawServer(accountId)?.tool !== 'ssh') throw new Error('Server no longer exists');
-        if (servers.some((server) => server.tool === 'ssh' && server.id !== accountId && sameAccount(server))) {
+        if (servers.some((server) => server.tool === 'ssh' && server.id !== accountId && sshProfile(server) === profile)) {
           throw new Error('This SSH account is already in Gate. Edit it from the sidebar.');
         }
         const account = accountId ? rawServer(accountId)! : store.createServer({ ...settings, tool: 'ssh' });
         store.updateServer(account.id, settings);
-        // Adopt legacy connections only when their SSH credentials match exactly.
-        const legacy = accountId ? [] : servers.filter((server) => server.tool !== 'ssh' && !server.sshAccountId &&
-          sameAccount(server) && server.authType === settings.authType &&
-          (server.password || '') === (settings.password || '') && (server.privateKeyPath || '') === (settings.privateKeyPath || ''));
-        // Keep additional legacy connections for the same tool independently editable.
-        const reusedLegacy = [...new Map(legacy.map((server) => [server.tool, server])).values()];
-        const reusable = [...servers.filter((server) => server.sshAccountId === account.id), ...reusedLegacy];
-        for (const server of reusable) {
-          if (!server.sshAccountId) {
-            db.prepare("UPDATE servers SET sshAccountId = ?, password = '', privateKeyPath = '' WHERE id = ?").run(account.id, server.id);
-          }
+        const updated = { ...account, ...settings };
+        attachLegacyTools(updated, servers);
+        addDiscoveredTools(updated, executables, explicit);
+        for (const [id, executablePath] of overrides) {
+          if (rawServer(id)?.sshAccountId === account.id) store.updateServer(id, { executablePath });
         }
-        for (const [tool, executablePath] of executables) {
-          const existing = reusable.find((server) => server.tool === tool);
-          if (!existing) store.createServer({ ...settings, password: '', privateKeyPath: '', tool, executablePath, sshAccountId: account.id });
-        }
-        for (const server of reusable) {
-          const path = overrides.get(server.id);
-          if (path !== undefined) store.updateServer(server.id, { executablePath: path });
-        }
+        finishDiscovery.run(account.id);
         return store.getServer(account.id)!;
-      })();
+      }).immediate();
     },
   };
 }

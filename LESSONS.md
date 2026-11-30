@@ -122,6 +122,8 @@
   SSH config import reads Gate's machine, not the browser's. Use OpenSSH for effective values, preserve manual entry,
   abort stale selections, and reject proxy/certificate settings instead of silently discarding their connection requirements.
   Keep transport signatures limited to SSH credentials, endpoint and executable so renames preserve active work.
+  Migrate SSH settings independently of network availability. Keep legacy connection IDs and separate credentials,
+  persist pending discovery, and deduplicate auto-added tools even when different profiles reach the same SSH user.
 - Native addons follow the active Node.js ABI. For `ERR_DLOPEN_FAILED`, rebuild `better-sqlite3` with that Node installation.
 - Inspect port ownership before stopping development services. Never stop an unrelated project or a shared Codex daemon.
 - Preserve old database history when removing workflows; connection removal must not erase archived conversations.

@@ -1,5 +1,7 @@
+import type { Database } from '../db.js';
 import { connectSsh, type ConnectionSettings } from '../ssh.js';
 import { resolveTools } from './executable.js';
+import type { AgentService } from './service.js';
 import type { ToolDefinition } from '../types.js';
 
 export async function discoverTools(settings: ConnectionSettings, tools: ToolDefinition[]) {
@@ -10,4 +12,31 @@ export async function discoverTools(settings: ConnectionSettings, tools: ToolDef
   } finally {
     ssh.end();
   }
+}
+
+export function startMigratedToolDiscovery(db: Database, agents: Pick<AgentService, 'tools' | 'sync'>, discover = discoverTools) {
+  const tools = agents.tools();
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  async function scan() {
+    try {
+      await Promise.all(db.pendingSshDiscovery().map(async (account) => {
+        // A failed SSH probe stays pending, including across Gate restarts.
+        const detected = await discover(account, tools).catch(() => null);
+        if (stopped || !detected) return;
+        const executables = new Map(tools.filter((tool) => detected.includes(tool.id)).map((tool) => [tool.id, tool.executable]));
+        if (db.completeSshDiscovery(account, executables)) {
+          agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
+        }
+      }));
+    } catch (error) {
+      console.error('Could not save discovered tools.', (error as Error).message);
+    }
+    if (!stopped && db.pendingSshDiscovery().length) {
+      retry = setTimeout(() => void scan(), 30_000);
+      retry.unref();
+    }
+  }
+  void scan();
+  return () => { stopped = true; clearTimeout(retry); };
 }

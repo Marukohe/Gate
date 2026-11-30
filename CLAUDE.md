@@ -13,6 +13,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   tool connections. Add server only asks for SSH details. Discovery and launch share executable lookup, preferring
   the login PATH with interactive startup as a fallback. Launch native protocols without a terminal using the resolved
   executable and its PATH. Keep accounts with no matches visible and allow absolute path overrides in server settings.
+  Adopt legacy tool connections at startup by exact SSH profile, then discover missing tools in the background.
+  Retry failed migration scans. Automatic discovery adds a tool once per SSH endpoint and username.
   SSH, SFTP, repository lookup and direct shell execution live outside tool-specific transports.
 - Keep each tool's metadata, native adapter, transport and protocol tests under its own directory in
   `server/src/agents/`. Export a typed factory from its `index.ts` and register it explicitly in the common registry.
