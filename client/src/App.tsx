@@ -227,7 +227,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         onNew={startConversation}
         onEditServer={(id) => void editServer(id)} />
       <div className="sidebar-footer">
-        <Button size="sm" variant="ghost" className="min-w-0 flex-1 justify-start" aria-label="Add server" onClick={add}><Plus /><span className="truncate">Add server</span></Button>
+        <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => setShowGateways(true)}><Network /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}</Button>
