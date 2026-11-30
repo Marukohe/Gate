@@ -3,11 +3,11 @@ import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLe
 import { Button } from '@/components/ui/button';
 import { ServerDialog } from '@/components/server/ServerDialog';
 import { GatewayDialog } from '@/components/server/GatewayDialog';
-import { AppHeader, SearchGateButton } from '@/components/layout/AppHeader';
+import { AppHeader } from '@/components/layout/AppHeader';
 import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { GateUpdate } from '@/components/layout/GateUpdate';
 import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
-import { SessionTools } from '@/components/layout/SessionTools';
+import { SearchGateButton, SessionTools } from '@/components/layout/SessionTools';
 import { SessionMonitor, type MonitorFilter } from '@/components/monitor/SessionMonitor';
 import { FileBrowser } from '@/components/files/FileBrowser';
 import { GitPanel } from '@/components/git/GitPanel';
@@ -227,6 +227,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     if (mobile) focusTool('Hide terminal');
   };
   const tools = {
+    onSearch: openSearch,
     filesOpen,
     onFiles: () => { if (filesOpen) closeFiles(); else { setMobileOpen(false); setWorkspacePane('files'); } },
     gitOpen, onGit: () => { if (gitOpen) closeGit(); else { setMobileOpen(false); setWorkspacePane('git'); } },
@@ -244,7 +245,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <div className="sidebar-header">
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><span>Gate</span></div>
         <div className="flex items-center gap-1">
-          <SearchGateButton onClick={openSearch} />
+          {mobile && <SearchGateButton onClick={openSearch} />}
           <GateUpdate gateways={gateways} />
           <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
@@ -263,7 +264,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     </aside>
     {!mobile && sidebarOpen && resizeHandle('sessions')}
     <div className="gate-workspace">
-      <AppHeader current={selected} onOpen={attentionOpen} onShowSidebar={showSidebar} onSearch={openSearch} sidebarOpen={!!sidebarOpen}
+      <AppHeader current={selected} onOpen={attentionOpen} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
         tools={tools} draftServer={draftGroup && serverLabel(draftGroup)}
         sessionTitleRef={setSessionTitleTarget}
         back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
@@ -291,7 +292,6 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <Button size="icon-sm" variant="ghost" aria-label="Back to conversation" title="Back to conversation"
           onClick={() => { setWorkspacePane(null); setTerminalKey(null); focusTool(terminalKey ? 'Open terminal' : gitOpen ? 'Open Git' : 'Open files'); }}><ArrowLeft /></Button>
         <div className="flex-1" />
-        <SearchGateButton onClick={openSearch} />
         <SessionTools {...tools} />
       </div>}
       {selected && <FileBrowser key={`${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen && filesOpen} onClose={closeFiles} />}

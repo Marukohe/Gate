@@ -19,12 +19,14 @@ type Result =
 
 function sessionResults(servers: MonitorServer[] | null, query: string): Result[] {
   const terms = query.toLowerCase().split(/\s+/);
+  const connections = new Map(servers?.map((server) => [server.id, server]));
   return otherSessions(servers, null)
     .map(({ serverId, threadId, serverName, toolName, session }) => {
       const title = session.name || 'Untitled session';
       const detail = [serverName, toolName, session.cwd].filter(Boolean).join(' · ');
       const name = title.toLowerCase();
-      const haystack = `${name}\n${detail.toLowerCase()}`;
+      const connection = connections.get(serverId);
+      const haystack = [name, detail, connection?.host, connection?.username, session.projectPath, session.preview].join('\n').toLowerCase();
       return {
         title, detail, target: { serverId, threadId }, updatedAt: session.updatedAt,
         rank: terms.every((term) => name.includes(term)) ? 2 : terms.every((term) => haystack.includes(term)) ? 1 : 0,

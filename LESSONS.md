@@ -17,7 +17,7 @@
   Repository names should stand out above smaller, regular-weight session names; keep path hints secondary.
   Put the card border and spacing around the project. Use slim separators and a selection fill inside the session list.
 - Keep quick status filters above the monitor's component lifetime so returning from chat preserves the choice.
-  Summary counts use the visible server snapshot before quick status/search filtering; filtered results expand automatically.
+  Summary counts use the visible server snapshot before quick status filtering; filtered results expand automatically.
 - Keep monitoring alive while viewing a session, with one shared poller. Notify on observed waiting/error transitions,
   excluding the current thread; initial snapshots, unchanged polls, and reconnects must not repeat old notices.
   Header Running includes the current session; Needs you and notices concern other sessions.
@@ -77,6 +77,7 @@
   Test matches that span tokens and stay visible in long wrapped and unwrapped lines.
   Scope workspace searches to the owning session's worktree. Keep path output NUL-delimited and discard stale UI results
   when the query or session changes. Verify that source line jumps survive asynchronous highlighting.
+  Prefer the shared search beside the file toggle. Local keyboard find should restore focus to the open file pane on Escape.
   Render file-relative assets against the file's directory, not the session cwd. Parse HTML inertly before isolating it in
   a sandboxed iframe; verify scripts, resource loading, navigation and forms cannot escape the static preview.
   Keep API paths out of PWA navigation fallback. Test file tabs with the service worker controlling the page;

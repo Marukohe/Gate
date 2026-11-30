@@ -289,6 +289,12 @@ async function showSidebar() {
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
   }
 }
+async function searchGate(query) {
+  await page.keyboard.press('ControlOrMeta+k');
+  const dialog = page.getByRole('dialog', { name: 'Search Gate', exact: true });
+  await dialog.getByRole('combobox').fill(query);
+  return dialog;
+}
 async function dragSidebar(side, dx) {
   const handle = page.getByRole('separator', { name: `Resize ${side} sidebar` });
   const box = await handle.boundingBox();
@@ -375,7 +381,6 @@ async function checkGateways() {
     const remoteGroup = page.getByRole('region', { name: 'Development · Office Gate sessions', exact: true });
     const localGroup = page.getByRole('region', { name: 'Development sessions', exact: true });
     await remoteGroup.waitFor(); await localGroup.waitFor();
-    await page.getByLabel('Search sessions', { exact: true }).fill('compilation');
     const remoteServerId = `${peer.id}~${server.id}`;
     const scheduleButton = page.getByRole('button', { name: 'Schedule prompt', exact: true });
     const openRemoteDraft = () => remoteGroup.getByRole('button', { name: 'New session on Development · Office Gate', exact: true }).click();
@@ -392,9 +397,8 @@ async function checkGateways() {
     await page.reload();
     await scheduleButton.waitFor();
     await showSidebar();
-    await page.getByLabel('Search sessions', { exact: true }).fill('compilation');
     probe = scheduleProbe(sessionSchedulePath);
-    await remoteGroup.getByRole('button', { name: /^Peer compilation/ }).click();
+    await (await searchGate('compilation')).getByRole('option', { name: /^Peer compilation.*Office Gate/ }).click();
     await page.getByText('Conversation from the remote Gate.', { exact: true }).waitFor();
     assert.equal((await probe).status(), 404);
     assert.equal(await scheduleButton.count(), 0, 'Draft support alone does not enable session scheduling');
@@ -574,6 +578,9 @@ async function checkGlobalSearch() {
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(new URL(search.url()).hash, `#session/${server.id}/gate`);
     await search.getByRole('region', { name: 'Conversation' }).waitFor();
+    const searchButton = search.getByRole('button', { name: 'Search Gate', exact: true });
+    const previousLabel = (element) => element.previousElementSibling?.getAttribute('aria-label');
+    assert.equal(await search.getByRole('button', { name: 'Open files', exact: true }).evaluate(previousLabel), 'Search Gate');
 
     await search.keyboard.press('Control+k');
     await input.fill('@main');
@@ -582,7 +589,8 @@ async function checkGlobalSearch() {
     await dialog.getByRole('option', { name: 'src/main.ts', exact: true }).click();
     const files = search.getByRole('complementary', { name: 'Session files' });
     await files.getByLabel('File content').getByText(/longName/).waitFor();
-    await search.getByRole('button', { name: 'Search Gate', exact: true }).click();
+    assert.equal(await search.getByRole('button', { name: 'Hide files', exact: true }).evaluate(previousLabel), 'Search Gate');
+    await searchButton.click();
     await input.fill('#workspaceNeedle');
     await dialog.getByRole('option', { name: /^src\/search-target.ts:135/ }).waitFor();
     await input.press('Enter');
@@ -594,7 +602,7 @@ async function checkGlobalSearch() {
       const box = row.getBoundingClientRect();
       return box.top > 100 && box.bottom < innerHeight;
     });
-    await search.getByRole('button', { name: 'Search Gate', exact: true }).click();
+    await searchButton.click();
     await input.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await search.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search Gate');
@@ -616,10 +624,11 @@ try {
   await checkSignInAgain();
   assert.equal(await page.getByRole('navigation', { name: 'Server sessions' }).count(), 1);
   const sidebar = page.getByRole('complementary', { name: 'Sessions', exact: true });
-  const searchNode = await page.getByLabel('Search sessions').elementHandle();
+  assert.equal(await sidebar.getByLabel('Search sessions', { exact: true }).count(), 0);
+  const monitorNode = await sidebar.getByRole('navigation', { name: 'Server sessions' }).elementHandle();
   await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   assert.equal(await sidebar.isVisible(), false);
-  assert.equal(await searchNode.evaluate(node => node.isConnected), true, 'Collapsing keeps the monitor mounted');
+  assert.equal(await monitorNode.evaluate(node => node.isConnected), true, 'Collapsing keeps the monitor mounted');
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open sidebar');
   await page.reload();
   assert.equal(await sidebar.isVisible(), false, 'Desktop sidebar preference survives reload');
@@ -655,15 +664,13 @@ try {
   assert.equal(await project.getByRole('button', { name: /^Past API session/ }).count(), 12);
   await project.getByRole('button', { name: 'Collapse sessions in api (projects)' }).click();
   assert.equal(await project.getByRole('button', { name: /^Validate migrations/ }).count(), 0);
-  await page.getByLabel('Search sessions').fill('Migration notes 7');
-  await page.getByRole('button', { name: /^Past API session 7/ }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Show all sessions in api (projects)' }).count(), 0);
-  await page.getByLabel('Search sessions').fill('');
+  await (await searchGate('Migration notes 7')).getByRole('option', { name: /^Past API session 7 Development/ }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Show all sessions in api (projects)' }).waitFor();
   assert.equal(await page.getByRole('button', { name: /^Past API session/ }).count(), 0);
   assert.equal(await project.getByRole('button', { name: /^Validate migrations/ }).count(), 0);
   await page.reload();
   await page.getByRole('button', { name: /^api Needs you/ }).waitFor();
-  await page.getByLabel('Search sessions').blur();
   await shot('session-monitor');
   for (const width of [390, 320]) { await page.setViewportSize({ width, height: 844 }); await bounded(); }
   await shot('monitor-mobile');
@@ -681,10 +688,7 @@ try {
   await runningProject.getByRole('button', { name: /^website Running/ }).waitFor();
   assert.equal(await page.getByRole('button', { name: /^api Needs you/ }).count(), 0);
   assert.equal(await savedProject.count(), 0);
-  await page.getByLabel('Search sessions').fill('Validate migrations');
-  assert.equal(await page.locator('.monitor-session').count(), 1);
   assert.match(await runningCard.innerText(), /3/);
-  await page.getByLabel('Search sessions').fill('');
   await bounded(); await shot('running-mobile');
   await waitingCard.click();
   assert.equal(await runningCard.getAttribute('aria-pressed'), 'false');
@@ -757,9 +761,8 @@ try {
   await page.getByText('Blocked directories (1)', { exact: true }).click();
   await page.getByRole('button', { name: 'Show /home/alex/projects/website', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByLabel('Search sessions').fill('website');
-  await page.getByText('No matching sessions.', { exact: true }).waitFor();
-  await page.getByLabel('Search sessions').fill('');
+  await (await searchGate('website')).getByText('No matching sessions.', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Archive Validate migrations', exact: true }).click();
   await page.getByRole('button', { name: /^Validate migrations/ }).waitFor({ state: 'hidden' });
   assert.equal(db.getVisibility(server.id).archivedSessions[0].id, 'api-worktree');
@@ -813,8 +816,7 @@ try {
   await page.getByRole('button', { name: 'Show /home/alex/not-yet-created', exact: true }).click();
   await page.getByRole('button', { name: 'Save filters', exact: true }).click();
   sessions.splice(sessions.findIndex(s => s.id === 'dated-old'), 3);
-  await page.getByLabel('Search sessions').fill('gate');
-  await page.getByRole('button', { name: /^gate Idle/ }).click();
+  await (await searchGate('gate')).getByRole('option', { name: /^gate Development/ }).click();
   await page.getByText('The panel now groups sessions by server.').waitFor();
   await page.getByRole('button', { name: 'Session details', exact: true }).click();
   await page.getByRole('button', { name: 'Rename session', exact: true }).click();
@@ -870,6 +872,8 @@ try {
   await page.getByLabel('Message', { exact: true }).fill('Draft stays while browsing files');
   for (const width of [1365, 1000, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.getByRole('button', { name: 'Open files', exact: true }).evaluate(
+      (element) => element.previousElementSibling?.getAttribute('aria-label')), 'Search Gate');
     await page.getByRole('button', { name: 'Open files', exact: true }).click();
     await filePanel.getByRole('button', { name: 'Open folder src', exact: true }).waitFor();
     if (width >= 1200) assert.equal(await sidebar.isVisible(), true);
@@ -918,19 +922,9 @@ try {
       await rightHandle.press('Home'); await sidebarWidth('files', 320);
       await leftHandle.dblclick(); await sidebarWidth('sessions', 320);
       await rightHandle.dblclick(); await sidebarWidth('files', 352);
-      const readsBeforeFilter = directoryReads.length;
-      await filePanel.getByRole('button', { name: 'Filter file names', exact: true }).click();
-      const names = filePanel.getByRole('searchbox', { name: 'Filter file names' });
-      await names.fill('文档 #1 %.TXT ');
-      await filePanel.getByRole('button', { name: 'Open file 文档 #1 %.txt ', exact: true }).waitFor();
-      assert.equal(await filePanel.locator('.file-entry').count(), 1);
-      await names.fill('no-such-file');
-      await filePanel.getByText('No matching names.', { exact: true }).waitFor();
-      assert.equal(directoryReads.length, readsBeforeFilter, 'Filtering names uses the existing directory listing');
-      await names.fill('SR');
+      assert.equal(await filePanel.getByRole('button', { name: 'Filter file names', exact: true }).count(), 0);
     }
     await filePanel.getByRole('button', { name: 'Open folder src', exact: true }).click();
-    assert.equal(await filePanel.getByRole('searchbox', { name: 'Filter file names' }).count(), 0);
     await filePanel.getByRole('button', { name: 'Open file main.ts', exact: true }).click();
     const source = filePanel.getByLabel('File content', { exact: true });
     const keyword = source.locator('.token[style*="color"]').filter({ hasText: /^export$/ });
@@ -972,7 +966,7 @@ try {
       assert.equal(await source.locator('.file-line-number').nth(4).textContent(), '5');
       assert.equal((await sourceLines.allTextContents()).join(''), sourceText);
       await wrap.click();
-      const findButton = filePanel.getByRole('button', { name: 'Find in file', exact: true });
+      assert.equal(await filePanel.getByRole('button', { name: 'Find in file', exact: true }).count(), 0);
       const find = filePanel.getByRole('searchbox', { name: 'Find in file' });
       await source.press('ControlOrMeta+f');
       await find.fill("LONGNAME = '");
@@ -992,7 +986,7 @@ try {
       await filePanel.getByRole('status').filter({ hasText: /^No matches$/ }).waitFor();
       await find.press('Escape');
       assert.equal(await find.isVisible(), false);
-      assert.equal(await findButton.evaluate(button => document.activeElement === button), true);
+      assert.equal(await source.evaluate(element => document.activeElement === element), true);
       assert.deepEqual(await activeMatch(), []);
       assert.equal((await sourceLines.allTextContents()).join(''), sourceText);
       await wrap.click();
@@ -1194,7 +1188,7 @@ try {
   assert.equal(await page.evaluate(() => window.fileExecuted), undefined);
   assert.deepEqual(forbiddenPreviewRequests, []); page.off('request', watchPreview);
   await bounded(); await shot('files-html');
-  await filePanel.getByRole('button', { name: 'Find in file', exact: true }).click();
+  await filePanel.getByRole('button', { name: 'Preview', exact: true }).press('ControlOrMeta+f');
   await filePanel.getByRole('searchbox', { name: 'Find in file' }).fill('HTML document');
   await filePanel.getByRole('status').filter({ hasText: /^1 \/ 1$/ }).waitFor();
   await filePanel.getByLabel('File content', { exact: true }).waitFor();
@@ -1974,9 +1968,8 @@ try {
   await page.reload();
   await showSidebar();
   await expandServer.waitFor();
-  await page.getByLabel('Search sessions').fill('Shared conversation');
-  await agyRow.waitFor();
-  await page.getByLabel('Search sessions').fill('');
+  await (await searchGate('Shared conversation')).getByRole('option', { name: /^Shared conversation.*Antigravity/ }).waitFor();
+  await page.keyboard.press('Escape');
   await expandServer.waitFor();
   await runningCard.click();
   await codexRow.waitFor();
@@ -2001,10 +1994,9 @@ try {
   await page.reload(); await showSidebar();
   await expandServer.waitFor();
   await pinnedAgy.waitFor();
-  await page.getByLabel('Search sessions', { exact: true }).fill('compiler');
-  await pinned.getByRole('button', { name: /^compiler Running/ }).waitFor();
+  await waitingCard.click();
   assert.equal(await pinnedAgy.isVisible(), false);
-  await page.getByLabel('Search sessions', { exact: true }).clear();
+  await waitingCard.click();
   await pinnedAgy.click();
   await page.waitForURL((url) => url.hash === `#session/${agy.id}/${shared.id}`);
   await page.getByRole('button', { name: 'Session details', exact: true }).click();
@@ -2139,9 +2131,8 @@ try {
   await codexRow.waitFor(); await agyRow.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: 'Shared conversation Unknown · Antigravity', exact: true }).waitFor();
   assert.equal(await page.locator('.server-group').count(), 2, 'A failed tool remains in its existing server card');
-  await page.getByLabel('Search sessions', { exact: true }).fill('Shared conversation');
-  await page.getByRole('button', { name: 'Needs you', exact: true }).click();
-  await page.getByText('No matching sessions.', { exact: true }).waitFor();
+  await (await searchGate('Shared conversation Antigravity')).getByText('No matching sessions.', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
   monitor.servers = [];
   await page.getByText('Your servers. Your sessions.', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Add server', exact: true }).count(), 1, 'Empty sidebar has one add-server entry');

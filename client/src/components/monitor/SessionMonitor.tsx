@@ -1,7 +1,6 @@
 import { useId, useState } from 'react';
-import { Archive, Filter, ChevronRight, Folder, Plus, Search, Server as ServerIcon, Settings2 } from 'lucide-react';
+import { Archive, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
@@ -21,23 +20,18 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   const { servers, gateways, error, refresh } = useMonitorStore();
   const collapsedServers = useUIStore((state) => state.collapsedServers);
   const toggleServerCollapsed = useUIStore((state) => state.toggleServerCollapsed);
-  const [query, setQuery] = useState('');
   const [filterServer, setFilterServer] = useState<string | null>(null);
   const sessionsId = useId();
   const groups = groupServers(servers ?? []);
   const sessions = groups.flatMap((s) => s.sessions);
   const filteringServer = groups.find((s) => s.key === filterServer);
-  const search = query.trim().toLowerCase();
-  const filtering = !!search || !!statusFilter;
-  const filtered = groups.map((server) => ({ ...server, sessions: server.sessions.filter((session) =>
-    (!statusFilter || (!error && session.state === statusFilter)) &&
-    `${serverLabel(server)} ${server.host} ${session.toolName} ${session.username} ${session.name} ${session.cwd} ${session.projectPath ?? ''} ${session.preview}`.toLowerCase().includes(search)) }))
-    .filter((s) => statusFilter ? s.sessions.length || s.connections.some((c) => c.error) : !search || s.sessions.length || `${serverLabel(s)} ${s.host}`.toLowerCase().includes(search));
+  const filtering = statusFilter !== null;
+  const filtered = filtering ? groups.map((server) => ({ ...server,
+    sessions: server.sessions.filter((session) => !error && session.state === statusFilter),
+  })).filter((server) => server.sessions.length || server.connections.some((connection) => connection.error)) : groups;
   return <div className="session-monitor">
     <div className="sidebar-controls">
-      <div className="relative"><Search className="absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
-        <Input className="h-9 bg-background/70 pl-8 text-sm" aria-label="Search sessions" placeholder="Find a session…" value={query} onChange={(e) => setQuery(e.target.value)} /></div>
-      <div role="group" aria-label="Session summary" className="mt-2 grid grid-cols-3 gap-1.5">
+      <div role="group" aria-label="Session summary" className="grid grid-cols-3 gap-1.5">
         {([
           { label: 'Needs you', count: sessions.filter((s) => s.state === 'waiting').length, tone: 'waiting' },
           { label: 'Running', count: sessions.filter((s) => s.state === 'running').length, tone: 'running' },
@@ -89,7 +83,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
             ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
             : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
           {groupProjects(server.sessions).map((project) => <ProjectSessions key={project.path} project={project}
-            current={current} searching={filtering} stale={!!error} onOpen={(session) => onOpen(session.connectionId, session.id)} onArchive={async (session) => {
+            current={current} filtering={filtering} stale={!!error} onOpen={(session) => onOpen(session.connectionId, session.id)} onArchive={async (session) => {
               await post(`/servers/${encodeURIComponent(session.connectionId)}/sessions/${encodeURIComponent(session.id)}/archive`, { name: session.name, cwd: session.cwd });
               await refresh();
             }} />)}
@@ -99,8 +93,8 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
         </div>
       </section>;
     })}
-    {servers && !error && (search || statusFilter) && !filtered?.length && <p role="status" className="py-12 text-center text-sm text-muted-foreground">
-      {search ? 'No matching sessions.' : statusFilter === 'running' ? 'No sessions are running.' : 'No sessions need your attention.'}
+    {servers && !error && filtering && !filtered.length && <p role="status" className="py-12 text-center text-sm text-muted-foreground">
+      {statusFilter === 'running' ? 'No sessions are running.' : 'No sessions need your attention.'}
     </p>}
     </nav>
   {filteringServer && <SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
@@ -108,13 +102,13 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   </div>;
 }
 
-function ProjectSessions({ project, current, searching, stale, onOpen, onArchive }: {
-  project: ProjectGroup<ServerSession>; current: SessionTarget | null; searching: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
+function ProjectSessions({ project, current, filtering, stale, onOpen, onArchive }: {
+  project: ProjectGroup<ServerSession>; current: SessionTarget | null; filtering: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
 }) {
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const sessionsId = useId();
   // Expansion applies to the whole folder, including saved sessions arriving from another tool.
-  const expanded = searching || (expandedOverride ?? project.sessions.some((session) =>
+  const expanded = filtering || (expandedOverride ?? project.sessions.some((session) =>
     !isPastSession(session) || (current?.serverId === session.connectionId && current.threadId === session.id)));
   const visible = expanded ? project.sessions : [];
   const waiting = project.sessions.filter((session) => session.state === 'waiting').length;
@@ -124,9 +118,9 @@ function ProjectSessions({ project, current, searching, stale, onOpen, onArchive
   return <div className="project-group" role="group" aria-label={`Project ${project.path || project.name}`}>
     <h3>
       <button type="button" className="project-heading" title={project.path || 'Directory unavailable'}
-        disabled={searching} aria-controls={sessionsId}
+        disabled={filtering} aria-controls={sessionsId}
         aria-expanded={expanded}
-        aria-label={`${searching ? 'Matching sessions in' : expanded ? 'Collapse sessions in' : 'Show all sessions in'} ${project.name}${project.context ? ` (${project.context})` : ''}`}
+        aria-label={`${filtering ? 'Matching sessions in' : expanded ? 'Collapse sessions in' : 'Show all sessions in'} ${project.name}${project.context ? ` (${project.context})` : ''}`}
         onClick={() => setExpandedOverride(!expanded)}>
         <Folder aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate font-semibold">{project.name}
