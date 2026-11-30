@@ -146,7 +146,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
           <Textarea id={`${fields}-prompt`} rows={4} maxLength={200_000} className="max-h-44 min-h-24" required value={editor.prompt} disabled={busy}
             onChange={(event) => setEditor({ ...editor, prompt: event.target.value })} />
         </div>
-        <div className={`grid gap-3 ${editor.interval ? '' : 'grid-cols-2'}`}>
+        <div className={`grid grid-cols-1 gap-3 ${editor.interval ? '' : 'sm:grid-cols-2'}`}>
           <div className="form-field">
             <label htmlFor={`${fields}-repeat`}>Repeat</label>
             <ScheduleSelect id={`${fields}-repeat`} value={editor.interval ? 'interval' : editor.weekday ?? ''} disabled={busy}
@@ -177,7 +177,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
             </div>
           </div> : <div className="form-field">
             <label htmlFor={`${fields}-time`}>Time</label>
-            <Input id={`${fields}-time`} type="time" required value={editor.time} disabled={busy}
+            <Input id={`${fields}-time`} type="time" className="max-w-full appearance-none sm:appearance-auto" required value={editor.time} disabled={busy}
               onChange={(event) => setEditor({ ...editor, time: event.target.value })} />
           </div>}
         </div>

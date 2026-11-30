@@ -61,7 +61,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
           event.preventDefault();
           if (canSend) onSend(serverId, directory, draft.text);
         }}>
-          <MessageInput autoFocus placeholder="Send a message…" value={draft.text} disabled={busy}
+          <MessageInput autoFocus value={draft.text} disabled={busy}
             onChange={(event) => onChange({ serverId, text: event.target.value, error: undefined })} />
           <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
             disabled={!canSend || draft.text.trimStart().startsWith('!')} onClick={() => onSchedule(serverId, directory, draft.text)}><CalendarClock /></Button>

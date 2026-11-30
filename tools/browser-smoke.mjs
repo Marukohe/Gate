@@ -1169,6 +1169,14 @@ try {
   assert.deepEqual(writes.at(-1).images, [imageUrl]);
   assert.equal(writes.at(-1).text, '', 'Images can be sent without text');
   assert.equal(writes.at(-1).turnId, 'turn-two');
+  assert.equal(await imageComposer.inputValue(), '');
+  assert.ok(await imageComposer.evaluate((input) => {
+    const style = getComputedStyle(input, '::placeholder');
+    const box = getComputedStyle(input);
+    const canvas = document.createElement('canvas').getContext('2d');
+    canvas.font = `${style.fontSize} ${style.fontFamily}`;
+    return canvas.measureText(input.placeholder).width <= input.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
+  }), 'The placeholder fits beside all four composer actions');
   await page.getByRole('button', { name: 'Stop current turn' }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await page.reload();
@@ -1412,7 +1420,13 @@ try {
   await page.getByRole('button', { name: 'Schedule prompt', exact: true }).click();
   const scheduleEditor = page.getByRole('dialog', { name: 'Schedule prompt', exact: true });
   assert.equal(await scheduleEditor.getByLabel('Prompt', { exact: true }).inputValue(), 'Add a focused regression test.');
-  await scheduleEditor.getByLabel('Time', { exact: true }).fill('09:15');
+  const timeInput = scheduleEditor.getByLabel('Time', { exact: true });
+  assert.ok(await timeInput.evaluate((input) => {
+    const form = input.form.getBoundingClientRect();
+    const control = input.getBoundingClientRect();
+    return control.left >= form.left - 1 && control.right <= form.right + 1;
+  }), 'Time input fits within the narrow schedule form');
+  await timeInput.fill('09:15');
   await scheduleEditor.getByLabel('Repeat', { exact: true }).selectOption('1');
   await bounded();
   await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();

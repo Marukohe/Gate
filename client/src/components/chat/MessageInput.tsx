@@ -3,7 +3,7 @@ import { Textarea } from '@/components/ui/textarea';
 
 export function MessageInput(props: Omit<ComponentProps<typeof Textarea>, 'onKeyDown' | 'onBlur' | 'onCompositionStart' | 'onCompositionEnd'>) {
   const composing = useRef(false);
-  return <Textarea aria-label="Message" rows={1} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none py-[9px] leading-5" {...props}
+  return <Textarea aria-label="Message" placeholder="Message" rows={1} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none py-[9px] leading-5" {...props}
     onCompositionStart={() => { composing.current = true; }}
     onCompositionEnd={() => { composing.current = false; }}
     onBlur={() => { composing.current = false; }}

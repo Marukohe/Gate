@@ -351,7 +351,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         {capabilities?.images !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><ImageIcon className="size-4" /></Button>}
-        <MessageInput ref={messageInput} placeholder={capabilities?.images === false ? 'Send a message…' : 'Message or paste an image…'} value={text}
+        <MessageInput ref={messageInput} value={text}
           onChange={(e) => setText(e.target.value)} disabled={busy || !detail?.session.canInput || offline} />
         <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
           disabled={busy || offline || !detail?.session.canInput || isShell || !!images.length} onClick={() => {

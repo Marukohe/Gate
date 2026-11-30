@@ -113,6 +113,8 @@
 - Inspect port ownership before stopping development services. Never stop an unrelated project or a shared Codex daemon.
 - Preserve old database history when removing workflows; connection removal must not erase archived conversations.
 - Check actual control bounds at 320px and 390px. Hidden overflow can conceal clipped controls.
+  Check the empty composer with all actions visible. Stack native time inputs on narrow screens and measure their
+  bounds against the dialog form.
   Check count bounds at the minimum sidebar width too. Use the pane width for responsive cards and reserve space for counts.
   Keep composer actions consistent in icon size and button shape; decorative icon badges can add disproportionate visual weight.
   Use a column gap for field labels that contain plain text. Sibling margins only see elements, so the first control touches bare text.
