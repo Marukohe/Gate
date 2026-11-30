@@ -91,6 +91,8 @@
   ACP session list/load provides history, not other clients' live status or takeover. Keep protocols inside adapters,
   derive controls from capabilities, preserve native approval options, and replace replayed history when IDs are unstable.
   Share ACP transport and session handling across tools. Keep approval policy, launch flags and quota queries tool-specific.
+  For Pi, use the SDK catalog and the native session file identity. Check for external edits before resuming writes.
+  Prompt acknowledgement and `agent_end` can precede retries or queued work. Use `agent_settled` to advance a todo.
   Keep tool metadata, factories and protocol tests beside each implementation. Centralize registration and keep the
   legacy default explicit so adding or reordering adapters does not change how old connection records resolve.
 - Correlate JSON-RPC responses by ID. Server requests with IDs are approvals/questions, not ordinary responses.
@@ -112,7 +114,7 @@
   response, preserve model groups, and treat an epoch reset timestamp as absent.
 - Non-interactive SSH can have a different PATH. Share lookup between discovery and launch, and check interactive
   startup for missing tools. Carry its PATH into the native process so it can find runtimes such as Node.
-  When an executable wrapper delegates to an npm shim elsewhere, include the shim's Node directory in the wrapper's PATH.
+  When a Pi executable is a wrapper, resolve Node separately if it is missing from the SSH login PATH.
   Resolve actual executables without running aliases or mixing interactive startup output into the protocol stream.
   SSH config import reads Gate's machine, not the browser's. Use OpenSSH for effective values, preserve manual entry,
   abort stale selections, and reject proxy/certificate settings instead of silently discarding their connection requirements.

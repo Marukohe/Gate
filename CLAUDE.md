@@ -2,7 +2,8 @@
 
 Gate is a simple Server → repository groups → native sessions panel. Keep it simple.
 Codex uses its native shared app-server daemon through SSH Unix socket forwarding. Antigravity (agy) and OpenCode
-use persistent ACP stdio connections over SSH. Add tools through the backend contract and registration, not protocol branches in the UI.
+use persistent ACP stdio connections over SSH. Pi uses persistent native RPC processes for opened sessions over SSH.
+Add tools through the backend contract and registration, not protocol branches in the UI.
 Do not add project workflows, a Gate remote runtime, transcript scanners, hook observers, or per-message CLI execution.
 
 ## Architecture
@@ -61,6 +62,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   `session/prompt`, updates, and `session/cancel`. Antigravity's adapter keeps its own auto-approval policy and launch flags.
   OpenCode presents the offered native permission choices for the user to resolve. Only Gate-initiated ACP turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
+- Pi discovers saved sessions through the installed Pi SDK and opens their original files and cwd through native RPC.
+  Track Pi completion with `agent_settled`. Check the native file stamp before writing through an idle RPC process.
 - UI controls follow per-session capabilities. Gate saves a display name keyed by connection and native session ID when
   the tool lacks native rename. agy does not expose steering through Gate. ACP config options provide its
   model/effort choices. A changed history version replaces cached items after replay when native message IDs are unavailable.
@@ -123,6 +126,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - `server/src/agents/codex/`: Codex sessions, approval translation and native WebSocket transport over SSH.
 - `server/src/agents/acp/`: shared ACP session behavior and persistent SSH transport.
 - `server/src/agents/antigravity/` and `server/src/agents/opencode/`: tool registration, ACP launch and native policy.
+- `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.
 - `server/src/session-files.ts`: bounded SFTP directory/file reads, inert text previews with line anchors, images, and downloads.

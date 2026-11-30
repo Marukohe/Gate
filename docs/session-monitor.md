@@ -1,6 +1,6 @@
 # Sessions
 
-New servers store one SSH account. Codex, Antigravity, and OpenCode have separate native connections using that account.
+New servers store one SSH account. Codex, Antigravity, OpenCode, and Pi have separate native connections using that account.
 Routes use `AgentService` and the `AgentBackend` contract; tool adapters own protocol translation. New tools register a
 definition and backend implementation. Session capabilities determine available UI controls.
 
@@ -48,6 +48,10 @@ it repeatedly. A new history version after reconnect replaces the browser's cach
 the agent supplies no stable message IDs. Credentials and conversation history are never added to Gate's database.
 agy 1.5.16 accepts image input but omits images from `session/load` replay. Images remain visible in connection memory;
 they cannot be restored after reconnecting. Gate does not create a separate persistent attachment/history store.
+
+Pi lists saved sessions using the SDK shipped with the remote Pi executable. Opening a session uses `pi --mode rpc`
+in the native working directory and loads its active history. Gate owns that RPC process and follows streaming events,
+tool execution and confirm/select requests until Pi settles. Finish a terminal turn before continuing the same saved session.
 
 The collapsible sidebar contains search, status filters, server settings and session creation. Conversations open in the
 adjacent pane; list and conversation remain mounted when collapsed. Desktop collapse state is saved in browser storage.
