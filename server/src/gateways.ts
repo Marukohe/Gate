@@ -5,7 +5,7 @@ import { Router, type RequestHandler } from 'express';
 import { WebSocket } from 'ws';
 import { validToken } from './auth.js';
 import type { Database, GatewayConnection } from './db.js';
-import type { Gateway, GatewayStatus, MonitorServer, PublicServer, ScheduledPrompt, ServerEvent } from './types.js';
+import type { Gateway, GatewayStatus, GateUpdateStatus, MonitorServer, PublicServer, ScheduledPrompt, ServerEvent } from './types.js';
 
 const protocol = 1;
 const publicGateway = ({ id, name, url }: GatewayConnection): Gateway => ({ id, name, url });
@@ -23,16 +23,24 @@ function gatewayUrl(value: unknown) {
   throw new Error('Enter the HTTP or HTTPS address of another Gate.');
 }
 
-async function peerJson<T>(peer: Pick<GatewayConnection, 'url' | 'token'>, path: string) {
+class PeerApiError extends Error {
+  constructor(readonly status: number) {
+    super(status === 401 || status === 403 ? 'Gate rejected its access token.' : `Gate API returned HTTP ${status}.`);
+  }
+}
+
+async function peerJson<T>(peer: Pick<GatewayConnection, 'url' | 'token'>, path: string, body?: object) {
   let response: globalThis.Response;
   try {
     response = await fetch(peer.url + path, {
-      headers: { Authorization: `Bearer ${peer.token}` }, redirect: 'error', signal: AbortSignal.timeout(3_000),
+      headers: { Authorization: `Bearer ${peer.token}`, ...(body && { 'Content-Type': 'application/json' }) },
+      method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+      redirect: 'error', signal: AbortSignal.timeout(3_000),
     });
     if (response.ok) return await response.json() as T;
   } catch { throw new Error('Could not reach the Gate API.'); }
   await response.body?.cancel();
-  throw new Error(response.status === 401 || response.status === 403 ? 'Gate rejected its access token.' : `Gate API returned HTTP ${response.status}.`);
+  throw new PeerApiError(response.status);
 }
 
 interface Link {
@@ -241,10 +249,48 @@ export class Gateways {
     };
   }
 
+  private update: RequestHandler = async (req, res) => {
+    const peer = this.links.get(String(req.params.id))?.peer;
+    if (!peer) { res.status(404).json({ error: 'Gate connection not found.' }); return; }
+    const write = req.method === 'POST';
+    const action = req.body?.action;
+    if (write && action !== 'check' && action !== 'install') {
+      res.status(400).json({ error: 'Invalid update action.' }); return;
+    }
+    try {
+      if (write) {
+        const result = await peerJson<{ accepted: boolean }>(peer, '/api/update', { action });
+        if (result?.accepted !== true) throw new Error('The peer did not acknowledge the update request.');
+        res.status(202).json({ accepted: true });
+      } else {
+        const status = await peerJson<GateUpdateStatus | null>(peer, '/api/update');
+        if (status === null) { res.json(null); return; }
+        const { version, latestVersion, phase, error } = status;
+        if (typeof version !== 'string' || (latestVersion !== null && typeof latestVersion !== 'string') ||
+            !['idle', 'checking', 'installing', 'waiting', 'restarting', 'failed'].includes(phase)) {
+          throw new Error('Invalid Gate update status.');
+        }
+        res.json({ version, latestVersion, phase, error: typeof error === 'string' ? error.replaceAll(peer.token, '[redacted]') : undefined });
+      }
+    } catch (error) {
+      if (error instanceof PeerApiError && error.status === 404) {
+        if (write) res.status(409).json({ error: 'This Gate does not support web updates.' });
+        else res.json(null);
+      } else if (error instanceof PeerApiError && error.status === 409) {
+        res.status(409).json({ error: 'This Gate declined the request. Check its update status again.' });
+      } else {
+        const message = (error as Error).message;
+        res.status(502).json({ error: write ? `${message} Check the update status before retrying.` : message });
+      }
+    }
+  };
+
   router() {
     const router = Router();
     router.get('/gate', (_req, res) => res.json({ protocol, instanceId: this.db.instanceId }));
     router.get('/gateways', (_req, res) => res.json([...this.links.values()].map(({ peer }) => publicGateway(peer))));
+    router.get('/gateways/:id/update', this.update);
+    router.post('/gateways/:id/update', this.update);
     router.post('/gateways', async (req, res) => res.status(201).json(await this.save(req.body ?? {})));
     router.put('/gateways/:id', async (req, res) => res.json(await this.save(req.body ?? {}, req.params.id)));
     router.delete('/gateways/:id', (req, res) => {
