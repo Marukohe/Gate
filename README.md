@@ -48,7 +48,8 @@ Open **Files** and **Terminal** independently in the resizable right sidebar —
 - **Ghostty Web Terminal:** launches an interactive SSH shell on the owning server (including across peer Gateways) in the session's working directory, complete with bundled Nerd Font prompt glyphs. Folding preserves the running shell in the current tab; `exit`, **End terminal**, or closing the tab ends it.
 
 ### Scheduled Prompts
-Automate recurring checks directly on the owning Gate using the calendar button beside the message input or in the sidebar footer.
+Create recurring prompts with the calendar beside the message input when the owning Gate supports scheduling in that view.
+Manage schedules from the calendar in the sidebar footer.
 
 ![Scheduled prompts with live countdown progress](assets/scheduled-prompts.png)
 
@@ -58,7 +59,7 @@ Automate recurring checks directly on the owning Gate using the calendar button 
 
 ### Session Todo List
 
-Open **Todo list** from a conversation’s title menu. Press Enter to add a task, or paste one
+When the conversation supports **Todo list**, open it from the title menu. Press Enter to add a task, or paste one
 task per line to add several together. The owning Gate runs them in order and checks off each task when its turn
 finishes normally. If a turn fails or its outcome is unclear, review the conversation and remove that task to continue.
 

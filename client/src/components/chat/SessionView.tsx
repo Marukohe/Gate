@@ -10,6 +10,7 @@ import { api, post } from '@/lib/api';
 import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '../../../../server/src/images';
 import { useEvents } from '@/hooks/use-events';
+import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ComposerSelect } from './ComposerSelect';
 import { MessageBubble } from './MessageBubble';
 import { MessageInput } from './MessageInput';
@@ -52,6 +53,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
   const [error, setError] = useState(initialError);
   const [offline, setOffline] = useState(!!saved.detail);
+  const supportsSchedules = useScheduleSupport(base, !!detail && !offline);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -357,10 +359,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><ImageIcon className="size-4" /></Button>}
         <MessageInput ref={messageInput} value={text}
           onChange={(e) => setText(e.target.value)} disabled={busy || !detail?.session.canInput || offline} />
-        <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
+        {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
           disabled={busy || offline || !detail?.session.canInput || isShell || !!images.length} onClick={() => {
             if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: text, sessionName: detail.session.name });
-          }}><CalendarClock /></Button>
+          }}><CalendarClock /></Button>}
         {!isShell && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
         <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : detail?.turnId ? 'Send update' : 'Send message'}
           disabled={busy || offline || !detail?.session.canInput || (isShell ? !command || !!images.length : runningInputBlocked || !text.trim() && !images.length)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>

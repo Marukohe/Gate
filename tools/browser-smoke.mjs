@@ -298,6 +298,8 @@ async function checkGateways() {
   monitor.servers = [{ ...server, state: 'connected', sessions: [localSession], hasMore: false }];
   const remoteItems = [{ id: 'remote-hello', kind: 'assistant', text: 'Conversation from the remote Gate.' }];
   const remoteWrites = [];
+  const remoteTasks = express.Router();
+  remote.use('/api/servers/:id', remoteTasks);
   remote.get('/api/gate', (_req, res) => res.json({ protocol: 1, instanceId: 'remote-fixture' }));
   remote.get('/api/monitor', (req, res) => {
     assert.equal(req.query.local, '1');
@@ -357,9 +359,35 @@ async function checkGateways() {
     const localGroup = page.getByRole('region', { name: 'Development sessions', exact: true });
     await remoteGroup.waitFor(); await localGroup.waitFor();
     await page.getByLabel('Search sessions', { exact: true }).fill('compilation');
+    const remoteServerId = `${peer.id}~${server.id}`;
+    const scheduleButton = page.getByRole('button', { name: 'Schedule prompt', exact: true });
+    const openRemoteDraft = () => remoteGroup.getByRole('button', { name: 'New session on Development · Office Gate', exact: true }).click();
+    const draftSchedulePath = `/api/servers/${remoteServerId}/schedules`;
+    const sessionSchedulePath = `/api/servers/${remoteServerId}/sessions/gate/schedules`;
+    const scheduleProbe = (path) => page.waitForResponse((response) =>
+      new URL(response.url()).pathname === path && response.request().method() === 'OPTIONS');
+    let probe = scheduleProbe(draftSchedulePath);
+    await openRemoteDraft();
+    assert.equal((await probe).status(), 404);
+    assert.equal(await scheduleButton.count(), 0, 'A peer without schedules has no draft schedule button');
+    // An older peer can expose just the new-session route.
+    remoteTasks.post('/schedules', () => assert.fail('Capability checks must not create schedules'));
+    await page.reload();
+    await scheduleButton.waitFor();
+    await showSidebar();
+    await page.getByLabel('Search sessions', { exact: true }).fill('compilation');
+    probe = scheduleProbe(sessionSchedulePath);
     await remoteGroup.getByRole('button', { name: /^Peer compilation/ }).click();
     await page.getByText('Conversation from the remote Gate.', { exact: true }).waitFor();
-    assert.equal(new URL(page.url()).hash, `#session/${peer.id}~${server.id}/gate`);
+    assert.equal((await probe).status(), 404);
+    assert.equal(await scheduleButton.count(), 0, 'Draft support alone does not enable session scheduling');
+    await page.getByRole('button', { name: 'Session details', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: 'Todo list', exact: true }).count(), 0);
+    await page.keyboard.press('Escape');
+    remoteTasks.post('/sessions/:thread/schedules', () => assert.fail('Capability checks must not create schedules'));
+    await page.reload();
+    await scheduleButton.waitFor();
+    assert.equal(new URL(page.url()).hash, `#session/${remoteServerId}/gate`);
     const event = { type: 'item', serverId: server.id, threadId: 'gate',
       item: { id: 'remote-event', kind: 'assistant', text: 'Streamed through the remote Gate.' } };
     assert.ok(peerSocket.clients.size);

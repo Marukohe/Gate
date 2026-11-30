@@ -28,6 +28,7 @@
   For scheduled prompts persist the next occurrence before native writes, keep the session ID even after a failed send,
   and calculate wall-clock times in the saved time zone with explicit DST gap and repeat handling.
   Give bound schedules a session-scoped creation route so an older peer cannot turn one into a new-session schedule.
+  Check each creation route with OPTIONS through the owning Gate before showing its calendar button.
   Check native status and coordinate with manual submissions before starting a scheduled turn in a bound session.
   Use the same idle guard for session todos. Hold the next task until the exact tracked turn finishes, and pause
   for review after an uncertain send or a lost outcome. Acknowledged input alone does not complete a todo.

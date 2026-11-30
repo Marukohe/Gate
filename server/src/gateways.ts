@@ -225,7 +225,7 @@ export class Gateways {
           res.status(502).json({ error: `${link.peer.name} rejected its access token.` }); return;
         }
         // Keep proxy credentials and cookies out of the browser. File navigations remain inert on this origin.
-        for (const header of ['content-type', 'content-disposition']) {
+        for (const header of ['allow', 'content-type', 'content-disposition']) {
           const value = upstream.headers.get(header);
           if (value) res.set(header, value);
         }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowUp, CalendarClock, ChevronDown, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { connectionLabel, type ServerGroup } from '@/lib/server-groups';
 import { useServerStore } from '@/stores/server-store';
 import type { ConversationDraft } from '@/stores/session-view-store';
@@ -19,6 +20,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
   const serverId = draft.serverId ?? initialTool ?? '';
   const connection = group.connections.find((tool) => tool.id === serverId);
   const connected = connection?.state === 'connected';
+  const supportsSchedules = useScheduleSupport(`/servers/${encodeURIComponent(serverId)}`, connected);
   const serverDefault = useServerStore((state) => state.servers.find((server) => server.id === serverId)?.defaultWorkingDir);
   const recent = [...new Set(connection?.sessions.flatMap((session) => [session.cwd, session.projectPath ?? '']).filter(absoluteDirectory) ?? [])];
   const currentFolder = draft.previousFolder?.serverId === serverId ? draft.previousFolder.path : undefined;
@@ -63,8 +65,8 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
         }}>
           <MessageInput autoFocus value={draft.text} disabled={busy}
             onChange={(event) => onChange({ serverId, text: event.target.value, error: undefined })} />
-          <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
-            disabled={!canSend || draft.text.trimStart().startsWith('!')} onClick={() => onSchedule(serverId, directory, draft.text)}><CalendarClock /></Button>
+          {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
+            disabled={!canSend || draft.text.trimStart().startsWith('!')} onClick={() => onSchedule(serverId, directory, draft.text)}><CalendarClock /></Button>}
           <Button type="submit" size="icon-lg" aria-label="Send message" aria-busy={busy} disabled={!canSend}>
             {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}
           </Button>

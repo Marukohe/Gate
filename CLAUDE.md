@@ -118,6 +118,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - Gateways join direct peer snapshots and events through authenticated server-to-server connections. Namespace remote
   connection IDs before they reach client state and include the gateway in the server group key. Forward session
   actions and file requests to their owner. Peer subscriptions and lists include only local data to prevent loops.
+  Show schedule creation only when the owning Gate accepts POST on that specific route. Read Todo support from the
+  owning session's capabilities.
   Keep peer failures isolated. Do not expose stored tokens, pass browser cookies to peers, or replay failed writes.
 
 ## Key files
