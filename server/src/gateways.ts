@@ -225,7 +225,9 @@ export class Gateways {
       try {
         const upstream = await fetch(target, {
           method: req.method, redirect: 'error', signal: controller.signal,
-          headers: { Authorization: `Bearer ${link.peer.token}`, 'Content-Type': 'application/json' },
+          headers: { Authorization: `Bearer ${link.peer.token}`, 'Content-Type': 'application/json',
+            ...(req.method === 'GET' && req.headers['if-none-match']
+              ? { 'If-None-Match': req.headers['if-none-match'], 'Cache-Control': 'max-age=0' } : {}) },
           body: ['GET', 'HEAD'].includes(req.method) || req.body === undefined ? undefined : JSON.stringify(req.body),
         });
         if (upstream.status === 401 || upstream.status === 403) {
@@ -233,7 +235,7 @@ export class Gateways {
           res.status(502).json({ error: `${link.peer.name} rejected its access token.` }); return;
         }
         // Keep proxy credentials and cookies out of the browser. File navigations remain inert on this origin.
-        for (const header of ['allow', 'content-type', 'content-disposition']) {
+        for (const header of ['allow', 'content-type', 'content-disposition', 'etag']) {
           const value = upstream.headers.get(header);
           if (value) res.set(header, value);
         }

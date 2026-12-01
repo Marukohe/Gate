@@ -198,15 +198,15 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   router.delete('/servers/:id', (req, res) => { db.deleteServer(req.params.id); sync(); res.sendStatus(204); });
   router.get('/monitor', async (req, res) => {
     const snapshot = agents.monitor();
-    const accounts = db.listServers().filter((server) => server.tool === 'ssh').map(({ id, name, host, port, username, createdAt }) =>
-      ({ id, name, host, port, username, createdAt, tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
+    const accounts = db.monitorAccounts().map(account => ({ ...account, tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
     const local = [...accounts, ...snapshot.servers.map((server) => {
       const visibility = db.getVisibility(server.id);
       const names = agents.supportsNativeRename(server.id) ? undefined : db.sessionDisplayNames(server.id);
-      const sessions = visibleSessions(server.sessions, visibility).map((session) => {
-        const name = names?.get(session.id);
+      const visible = visibleSessions(server.sessions, visibility);
+      const sessions = names?.size ? visible.map((session) => {
+        const name = names.get(session.id);
         return name === undefined ? session : { ...session, name };
-      });
+      }) : visible;
       return { ...server, sessions,
         hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0 };
     })];

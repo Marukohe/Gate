@@ -91,6 +91,10 @@ export function createDb(file: string) {
   const scheduleColumns = db.prepare('PRAGMA table_info(scheduled_prompts)').all() as { name: string }[];
   if (!scheduleColumns.some(({ name }) => name === 'sessionId')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN sessionId TEXT');
   if (!scheduleColumns.some(({ name }) => name === 'intervalSeconds')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN intervalSeconds INTEGER');
+  const monitorAccounts = db.prepare("SELECT id, name, host, port, username, createdAt FROM servers WHERE tool = 'ssh' ORDER BY createdAt DESC, rowid DESC");
+  const directoryRules = db.prepare('SELECT excludedDirectories FROM monitor_preferences WHERE serverId = ?');
+  const archives = db.prepare('SELECT sessionId AS id, name, cwd, archivedAt FROM session_archives WHERE serverId = ? ORDER BY archivedAt DESC');
+  const displayNames = db.prepare('SELECT sessionId, name FROM session_display_names WHERE serverId = ?');
   const store = {
     instanceId,
     todos: createTodoStore(db),
@@ -131,12 +135,12 @@ export function createDb(file: string) {
         ON CONFLICT(id) DO UPDATE SET name = excluded.name, url = excluded.url, token = excluded.token`).run(gateway);
     },
     deleteGateway(id: string) { db.prepare('DELETE FROM gateways WHERE id = ?').run(id); },
+    monitorAccounts: () => monitorAccounts.all() as Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[],
     getVisibility(serverId: string): VisibilitySettings {
-      const row = db.prepare('SELECT excludedDirectories FROM monitor_preferences WHERE serverId = ?').get(serverId) as
+      const row = directoryRules.get(serverId) as
         { excludedDirectories: string } | undefined;
       return { excludedDirectories: row ? JSON.parse(row.excludedDirectories) : [],
-        archivedSessions: db.prepare('SELECT sessionId AS id, name, cwd, archivedAt FROM session_archives WHERE serverId = ? ORDER BY archivedAt DESC')
-          .all(serverId) as ArchivedSession[] };
+        archivedSessions: archives.all(serverId) as ArchivedSession[] };
     },
     setExcludedDirectories(serverId: string, directories: string[]) {
       db.prepare(`INSERT INTO monitor_preferences (serverId, excludedDirectories) VALUES (?, ?)
@@ -150,7 +154,7 @@ export function createDb(file: string) {
       db.prepare('DELETE FROM session_archives WHERE serverId = ? AND sessionId = ?').run(serverId, id);
     },
     sessionDisplayNames(serverId: string) {
-      const rows = db.prepare('SELECT sessionId, name FROM session_display_names WHERE serverId = ?').all(serverId) as
+      const rows = displayNames.all(serverId) as
         { sessionId: string; name: string }[];
       return new Map(rows.map(({ sessionId, name }) => [sessionId, name]));
     },

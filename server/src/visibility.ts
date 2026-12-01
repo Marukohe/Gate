@@ -12,9 +12,11 @@ export function excludedDirectories(value: unknown): string[] {
 }
 
 export function visibleSessions(sessions: Session[], settings: VisibilitySettings): Session[] {
+  if (!settings.archivedSessions.length && !settings.excludedDirectories.length) return sessions;
   const archived = new Set(settings.archivedSessions.map((session) => session.id));
   return sessions.filter((session) => {
     if (archived.has(session.id)) return false;
+    if (!settings.excludedDirectories.length) return true;
     const cwd = posix.normalize(session.cwd);
     return !settings.excludedDirectories.some((directory) => cwd === directory || cwd.startsWith(directory === '/' ? '/' : `${directory}/`));
   });

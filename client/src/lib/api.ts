@@ -5,10 +5,10 @@ export function requestSignIn() {
   window.dispatchEvent(new Event(signInEvent));
 }
 
-export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+async function request(path: string, options?: RequestInit, allowNotModified = false): Promise<Response> {
   const revision = signInRevision;
   const response = await fetch(`/api${path}`, { ...options, headers: { 'Content-Type': 'application/json', ...options?.headers } });
-  if (!response.ok) {
+  if (!response.ok && !(allowNotModified && response.status === 304)) {
     const body = await response.json().catch(() => null);
     const message = typeof body?.error === 'string' ? body.error : 'Request failed';
     // Ignore authentication failures from requests issued before the current sign-in.
@@ -16,7 +16,19 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
       (response.status === 401 || /^Access token required\.?$/.test(message))) requestSignIn();
     throw new Error(message);
   }
+  return response;
+}
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await request(path, options);
   return response.status === 204 ? null as T : response.json();
+}
+
+export interface Snapshot<T> { etag: string | null; data: T }
+
+export async function readSnapshot<T>(path: string, previous?: Snapshot<T>): Promise<Snapshot<T>> {
+  const response = await request(path, previous?.etag ? { headers: { 'If-None-Match': previous.etag } } : undefined, !!previous?.etag);
+  if (response.status === 304 && previous) return previous;
+  return { etag: response.headers.get('ETag'), data: await response.json() };
 }
 export const post = <T>(path: string, body: object) => api<T>(path, { method: 'POST', body: JSON.stringify(body) });
 

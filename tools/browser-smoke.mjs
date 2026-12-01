@@ -392,6 +392,11 @@ async function checkGateways() {
     const localGroup = page.getByRole('region', { name: 'Development sessions', exact: true });
     await remoteGroup.waitFor(); await localGroup.waitFor();
     const remoteServerId = `${peer.id}~${server.id}`;
+    const remoteDetailUrl = `${hubAddress}/api/servers/${remoteServerId}/sessions/gate`;
+    const previousDetail = await page.request.get(remoteDetailUrl);
+    const validator = previousDetail.headers().etag;
+    assert.ok(validator);
+    assert.equal((await page.request.get(remoteDetailUrl, { headers: { 'If-None-Match': validator } })).status(), 304);
     const scheduleButton = page.getByRole('button', { name: 'Schedule prompt', exact: true });
     const openRemoteDraft = () => remoteGroup.getByRole('button', { name: 'New session on Development · Office Gate', exact: true }).click();
     const draftSchedulePath = `/api/servers/${remoteServerId}/schedules`;
@@ -429,6 +434,7 @@ async function checkGateways() {
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     await page.getByText('Send only to the peer', { exact: true }).waitFor();
     assert.deepEqual(remoteWrites, ['Send only to the peer']);
+    assert.equal((await page.request.get(remoteDetailUrl, { headers: { 'If-None-Match': validator } })).status(), 200);
     assert.equal(writes.length, localWrites);
     const file = await page.request.get(`${hubAddress}/api/servers/${peer.id}~${server.id}/sessions/gate/file?path=%2Frepo%2Fnotes.txt`);
     assert.equal(await file.text(), 'Remote file contents');
@@ -2135,9 +2141,10 @@ try {
   await page.evaluate(hash => { location.hash = hash; }, `session/${server.id}/${shared.id}`);
   // Reproduce a slower tool: its saved session arrives on the next monitor poll.
   await page.route('**/api/monitor', async route => {
-    const response = await route.fetch(); const snapshot = await response.json();
-    snapshot.servers.find(connection => connection.id === agy.id).sessions = [];
-    await route.fulfill({ response, json: snapshot });
+    const savedSessions = agyMonitor.sessions;
+    agyMonitor.sessions = [];
+    try { await route.fulfill({ response: await route.fetch() }); }
+    finally { agyMonitor.sessions = savedSessions; }
   }, { times: 1 });
   await page.reload(); await showSidebar();
   const sharedProject = sharedCard.getByRole('group', { name: 'Project /home/alex/projects/shared', exact: true });
