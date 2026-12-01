@@ -1114,6 +1114,34 @@ try {
   assert.equal(await chat.isVisible(), false);
   assert.equal(terminalConnections.length, 1, 'Opening a hidden terminal reuses its socket');
   assert.ok(terminalConnections[0].sizes.length > 0, 'Fit changes are sent to the PTY');
+  await terminalCanvas.click();
+  await terminalScreen.evaluate(() => {
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', keyCode: 229, bubbles: true, cancelable: true }));
+  });
+  await page.keyboard.insertText('abc');
+  const terminalIme = await context.newCDPSession(page);
+  await terminalIme.send('Input.imeSetComposition', { text: 'zhongwen', selectionStart: 8, selectionEnd: 8 });
+  await terminalIme.send('Input.insertText', { text: '中文' });
+  await terminalIme.detach();
+  await terminalScreen.evaluate(() => {
+    const input = document.activeElement;
+    const commit = (type, data) => input.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    const edit = (inputType, data = null, isComposing = false) => input.dispatchEvent(
+      new InputEvent('beforeinput', { inputType, data, isComposing, bubbles: true, cancelable: true }));
+    commit('compositionstart', '');
+    edit('insertCompositionText', 'nihao', true);
+    edit('insertText', '你好');
+    commit('compositionend', '你好');
+    edit('insertText', '你好');
+    edit('insertText', '朋友');
+    commit('compositionend', '朋友');
+    edit('insertText', '朋友');
+    edit('deleteContentBackward');
+    edit('insertLineBreak');
+  });
+  const expectedSoftInput = 'pwd\rabc中文你好朋友朋友\x7f\r';
+  for (let i = 0; i < 20 && terminalConnections[0].input.length < expectedSoftInput.length; i++) await page.waitForTimeout(50);
+  assert.equal(terminalConnections[0].input, expectedSoftInput, 'The PTY gets committed soft-keyboard input once in either event order');
   await page.getByRole('button', { name: 'Back to conversation', exact: true }).click();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Draft stays while browsing files');
   await page.getByRole('button', { name: 'Open terminal', exact: true }).click();

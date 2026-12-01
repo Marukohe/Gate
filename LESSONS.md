@@ -53,6 +53,8 @@
   because Ghostty Web 0.4 does not apply theme changes through its options after opening.
   Hide the browser caret on Ghostty's editable host and keep the canvas cursor. Capture focused screenshots with
   the browser caret enabled so screenshot defaults do not mask duplicate cursors.
+  Ghostty Web 0.4 cancels DOM edits without forwarding Android's beforeinput events. Test soft-keyboard commits and
+  composition in both event orders, and assert that the PTY receives each committed string once.
   On PTY exit, retain the existing output, hide the canvas cursor, and show the closed state near the terminal output.
 - Keep chat navigation, title, and status in one header row, including after attention jumps. Move metadata into the title
   popover and verify the conversation starts directly below the header at 320px, 390px, and desktop widths.

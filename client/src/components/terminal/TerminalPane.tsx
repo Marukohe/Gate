@@ -3,6 +3,7 @@ import { RotateCw, Square, X } from 'lucide-react';
 import { FitAddon, Ghostty, Terminal } from 'ghostty-web';
 import { Button } from '@/components/ui/button';
 import { useUIStore } from '@/stores/ui-store';
+import { attachTerminalInput } from './terminal-input';
 import { darkTheme, lightTheme, updateTerminalTheme } from './terminal-theme';
 
 export type TerminalTarget = { key: string; serverId: string; threadId: string; cwd: string };
@@ -35,6 +36,7 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
     let observer: ResizeObserver | undefined;
     let applyTheme: ReturnType<typeof updateTerminalTheme>;
     let unsubscribeTheme: (() => void) | undefined;
+    let detachInput: (() => void) | undefined;
     const close = (message: string) => {
       if (stopped || closed) return;
       closed = true;
@@ -56,6 +58,7 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
       const fit = new FitAddon();
       terminal.loadAddon(fit);
       terminal.open(element);
+      detachInput = attachTerminalInput(element, terminal);
       applyTheme = updateTerminalTheme(terminal);
       applyTheme?.(useUIStore.getState().darkMode);
       unsubscribeTheme = useUIStore.subscribe((state, previous) => {
@@ -116,6 +119,7 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
     }).catch((error: Error) => close(error.message));
     return () => {
       stopped = true;
+      detachInput?.();
       unsubscribeTheme?.();
       observer?.disconnect();
       socket?.close();
