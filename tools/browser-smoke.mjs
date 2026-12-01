@@ -374,6 +374,7 @@ async function checkGateways() {
     await page.reload();
     await showSidebar();
     await page.getByRole('button', { name: 'Gateways', exact: true }).click();
+    await page.getByRole('button', { name: 'Add Gate', exact: true }).click();
     await checkFieldGaps(page.getByRole('dialog'), ['Name', 'Gate address', 'Access token']);
     await page.getByLabel('Name', { exact: true }).fill('Office Gate');
     await page.getByLabel('Gate address', { exact: true }).fill(address);
@@ -1999,6 +2000,14 @@ try {
   assert.ok(added);
   assert.equal(added.desktopSocket, '/fixture/desktop.sock');
   assert.deepEqual(db.listServers().filter(server => server.sshAccountId === added.id).map(server => server.tool).sort(), ['agy', 'codex']);
+  await page.getByRole('button', { name: 'Gateways', exact: true }).click();
+  const desktopEntries = page.getByRole('dialog').getByRole('button', { name: /Mac desktop ·/ });
+  await desktopEntries.first().waitFor();
+  assert.equal(await desktopEntries.count(), 1, 'List the deployed account once across its tool connections');
+  await desktopEntries.click();
+  await page.getByText('Mac desktop Gate is deployed on this SSH account.', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Host', { exact: true }).inputValue(), 'other.local');
+  await page.keyboard.press('Escape');
   db.deleteServer(added.id);
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('SSH host', { exact: true }), 'configured');

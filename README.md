@@ -35,6 +35,8 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 ![Connected Gateways panel](assets/gateways.png)
 
+**Gateways** also lists each Mac desktop Gate deployed by this instance. Select its name to open its SSH settings.
+
 - **Mac servers.** Save the SSH account and choose **Deploy Gate** when Gate detects macOS. The desktop child starts at user login and runs Antigravity and Claude Code with that user’s keychain. It needs Node.js 20+, a signed-in Mac desktop, the installed tool executables, and SSH Unix socket forwarding. Existing accounts can enable it by editing and saving. Choose **Use SSH only** to skip installation.
 - **One-step peer connection:** click **Gateways** in the sidebar footer, choose **Add Gate**, and enter a name, the peer Gate's HTTP(S) URL, and its access token. Reopen **Gateways** anytime to rotate a token or disconnect a peer.
 - **Full remote routing:** remote servers appear directly in your sidebar with a source label (keeping private addresses from different Gates distinct). Conversations, live streaming events, approvals, SFTP file previews, Ghostty SSH terminals, and scheduled prompts all proxy seamlessly through the owning Gate.

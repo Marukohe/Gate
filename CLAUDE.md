@@ -18,6 +18,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   SSH endpoint and username.
   macOS accounts can opt into a per-user launchd desktop Gate when saved. Keep the existing server and session IDs.
   The child owns Antigravity and Claude native state across SSH reconnects and accepts only user-private Unix socket connections.
+  Gateways lists directly deployed Mac desktop children by owning SSH account alongside HTTP peers.
   SSH, SFTP, repository lookup and direct shell execution live outside tool-specific transports.
 - Keep each tool's metadata, native adapter, transport and protocol tests under its own directory in
   `server/src/agents/`. Export a typed factory from its `index.ts` and register it explicitly in the common registry.

@@ -257,7 +257,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <div className="sidebar-footer">
         <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => setShowGateways(true)}><Network /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}</Button>
         <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
       </div>
@@ -323,7 +323,9 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
       }} />}
-    {showGateways && <GatewayDialog gateways={gateways} onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} />}
+    {showGateways && <GatewayDialog gateways={gateways} desktops={servers.filter(s => !s.gatewayId && s.tool === 'ssh' && s.desktopSocket)}
+      onEditDesktop={account => { setShowGateways(false); setEditing(account); setDialog(true); }}
+      onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} />}
     {schedules && <SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}
       onOpenSession={(serverId, threadId) => { setSchedules(null); setReturnTo(null); open(serverId, threadId); }} />}
     <ServerDialog open={dialog} onOpenChange={setDialog} editServer={editing} accounts={editingGroup?.accounts}

@@ -132,7 +132,8 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     </DialogContent></Dialog>;
   return <Dialog open={open} onOpenChange={value => { if (!busy) onOpenChange(value); }}><DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
     <DialogHeader><DialogTitle>{editServer ? 'Edit server' : 'Add server'}</DialogTitle>
-      <DialogDescription>{editServer ? 'SSH connection settings.' : 'Connect over SSH to find your sessions.'}</DialogDescription></DialogHeader>
+      <DialogDescription>{account && editServer.desktopSocket ? 'Mac desktop Gate is deployed on this SSH account.'
+        : editServer ? 'SSH connection settings.' : 'Connect over SSH to find your sessions.'}</DialogDescription></DialogHeader>
     <form key={editServer?.id ?? 'new'} onSubmit={save} className="space-y-4">
       {!editServer && <div className="form-field">
         <label htmlFor="ssh-host">SSH host</label>
