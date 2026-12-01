@@ -11,7 +11,7 @@ export function SessionPinButton({ sessionKey, label = 'session', className, dis
   const action = pinned ? 'Unpin' : 'Pin';
   const Icon = pinned ? PinOff : Pin;
   return <Button type="button" variant="ghost" size="icon-xs" className={cn('text-muted-foreground', className)}
-    aria-label={`${action} ${label}`} title={`${action} session`} data-pinned={pinned} disabled={disabled}
+    aria-label={`${action} ${label}`} title={`${action} session`} disabled={disabled}
     onClick={() => { togglePin(sessionKey); onToggle?.(); }}>
     <Icon aria-hidden="true" />
   </Button>;

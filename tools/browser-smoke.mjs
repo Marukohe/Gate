@@ -644,6 +644,12 @@ try {
   assert.equal(await runningProject.getByRole('button', { name: /^website Running/ }).count(), 0);
   await runningProject.getByRole('button', { name: 'Show all sessions in website' }).click();
   await runningProject.getByRole('button', { name: /^website Running/ }).waitFor();
+  await page.mouse.move(0, 0);
+  assert.equal(await page.evaluate(() => matchMedia('(hover: hover)').matches), true);
+  for (const name of ['Pin website · Codex', 'Archive website']) {
+    const action = runningProject.getByRole('button', { name, exact: true });
+    assert.equal(await action.evaluate((button) => getComputedStyle(button).opacity), '1', `${name} is visible at rest`);
+  }
   const project = page.getByRole('group', { name: 'Project /home/alex/projects/api', exact: true });
   assert.equal(await page.getByRole('group', { name: 'Project /home/alex/worktrees/api-fix', exact: true }).count(), 0);
   await project.getByRole('button', { name: /^Validate migrations/ }).waitFor();

@@ -151,7 +151,7 @@ function SessionRow({ session, selected, stale, onOpen, onArchive }: {
   return <div className="project-session">
     <div className="session-row" data-selected={selected}>
       <SessionLink session={session} selected={selected} stale={stale} onOpen={onOpen} />
-      <SessionPinButton sessionKey={sessionKey(session.connectionId, session.id)} label={`${session.name} · ${session.toolName}`} className="session-pin h-7" />
+      <SessionPinButton sessionKey={sessionKey(session.connectionId, session.id)} label={`${session.name} · ${session.toolName}`} className="h-7" />
       <Button variant="ghost" size="icon-sm" className="session-archive shrink-0 text-muted-foreground" disabled={busy}
         aria-label={`Archive ${session.name}`} title="Archive in Gate" onClick={() => void archive()}><Archive /></Button>
     </div>
