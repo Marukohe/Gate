@@ -15,7 +15,7 @@ import { Terminals } from './terminal/session.js';
 import { createScheduleRunner } from './schedules.js';
 import { createTodoRunner } from './todos.js';
 import { createUpdateControl } from './update.js';
-import { startMigratedToolDiscovery } from './agents/discovery.js';
+import { startToolDiscovery } from './agents/discovery.js';
 
 const app = express();
 const dataDir = process.env.GATE_DATA_DIR || path.join(os.homedir(), '.gate');
@@ -100,7 +100,7 @@ const checkTasks = () => {
   void todos.tick().catch((error: Error) => console.error('Todo check failed.', error.message));
 };
 const scheduleTimer = setInterval(checkTasks, 1_000);
-const stopToolDiscovery = startMigratedToolDiscovery(db, agents);
+const stopToolDiscovery = startToolDiscovery(db, agents);
 http.listen(port, host, () => {
   console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
   updates.ready();

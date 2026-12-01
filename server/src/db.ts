@@ -78,6 +78,9 @@ export function createDb(file: string) {
   CREATE TABLE IF NOT EXISTS ssh_discovery_pending (
     accountId TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE
   );
+  CREATE TABLE IF NOT EXISTS ssh_discovery_tools (
+    toolId TEXT PRIMARY KEY
+  );
   CREATE TABLE IF NOT EXISTS scheduled_prompts (
     id TEXT PRIMARY KEY, serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
     cwd TEXT NOT NULL, prompt TEXT NOT NULL, time TEXT NOT NULL, timeZone TEXT NOT NULL, weekday INTEGER,
@@ -225,6 +228,13 @@ export function createDb(file: string) {
     },
     pendingSshDiscovery: () => db.prepare('SELECT servers.* FROM ssh_discovery_pending JOIN servers ON servers.id = accountId')
       .all() as Server[],
+    queueNewToolDiscovery(toolIds: readonly string[]) {
+      db.transaction(() => {
+        const register = db.prepare('INSERT OR IGNORE INTO ssh_discovery_tools (toolId) VALUES (?)');
+        const added = toolIds.map((id) => register.run(id)).some(({ changes }) => changes > 0);
+        if (added) db.prepare("INSERT OR IGNORE INTO ssh_discovery_pending SELECT id FROM servers WHERE tool = 'ssh'").run();
+      }).immediate();
+    },
     completeSshDiscovery(scanned: Server, executables: Map<string, string>) {
       return db.transaction(() => {
         const account = rawServer(scanned.id);

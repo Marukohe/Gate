@@ -14,8 +14,9 @@ export async function discoverTools(settings: ConnectionSettings, tools: ToolDef
   }
 }
 
-export function startMigratedToolDiscovery(db: Database, agents: Pick<AgentService, 'tools' | 'sync'>, discover = discoverTools) {
+export function startToolDiscovery(db: Database, agents: Pick<AgentService, 'tools' | 'sync'>, discover = discoverTools) {
   const tools = agents.tools();
+  db.queueNewToolDiscovery(tools.map(({ id }) => id));
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   async function scan() {

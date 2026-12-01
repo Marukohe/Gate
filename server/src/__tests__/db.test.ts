@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, publicServer } from '../db.js';
-import { startMigratedToolDiscovery } from '../agents/discovery.js';
+import { startToolDiscovery } from '../agents/discovery.js';
 
 it('keeps server credentials private and ignores unexpected update fields', () => {
   const db = createDb(':memory:');
@@ -120,7 +120,7 @@ it('retries failed migration discovery while a reachable SSH account gets its to
     return ['pi'];
   });
   vi.useFakeTimers();
-  const stop = startMigratedToolDiscovery(db, agents, discover);
+  const stop = startToolDiscovery(db, agents, discover);
   try {
     await vi.advanceTimersByTimeAsync(0);
     expect(db.pendingSshDiscovery().map(({ host }) => host)).toEqual(['offline.test']);
@@ -131,4 +131,26 @@ it('retries failed migration discovery while a reachable SSH account gets its to
     expect(db.listServers().filter(({ tool }) => tool === 'pi').map(({ host }) => host).sort()).toEqual(['offline.test', 'online.test']);
     expect(discover).toHaveBeenCalledTimes(3);
   } finally { stop(); vi.useRealTimers(); db.close(); }
+});
+
+it('probes saved SSH accounts again when a tool is added to the registry', () => {
+  const db = createDb(':memory:');
+  try {
+    const settings = { name: 'Dev', host: 'dev.example', port: 22, username: 'dev', authType: 'privateKey' as const, privateKeyPath: '/key' };
+    const existing = new Map([['codex', '/opt/codex']]);
+    const account = db.saveSshAccount(settings, existing);
+    const codex = db.listServers().find(({ tool }) => tool === 'codex')!;
+    db.queueNewToolDiscovery(['codex']);
+    expect(db.pendingSshDiscovery().map(({ id }) => id)).toEqual([account.id]);
+    expect(db.completeSshDiscovery(account, existing)).toBe(true);
+    db.queueNewToolDiscovery(['codex']);
+    expect(db.pendingSshDiscovery()).toEqual([]);
+    db.queueNewToolDiscovery(['codex', 'claude']);
+    expect(db.pendingSshDiscovery().map(({ id }) => id)).toEqual([account.id]);
+    expect(db.completeSshDiscovery(account, new Map([['codex', 'codex'], ['claude', 'claude-agent-acp']]))).toBe(true);
+    expect(db.getServer(codex.id)?.executablePath).toBe('/opt/codex');
+    expect(db.listServers().find(({ tool }) => tool === 'claude')).toMatchObject({
+      executablePath: 'claude-agent-acp', sshAccountId: account.id,
+    });
+  } finally { db.close(); }
 });
