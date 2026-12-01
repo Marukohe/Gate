@@ -10,6 +10,7 @@ import { SessionGit } from './session-git.js';
 import { sshHosts } from './ssh-config.js';
 import { desktopTool } from './mac/tools.js';
 import { deployDesktop } from './mac/deploy.js';
+import { updateDesktop } from './mac/update.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
 import { nextScheduledRun } from './schedule-timing.js';
@@ -42,7 +43,7 @@ function scheduleSettings(body: Record<string, unknown>): ScheduleSettings {
   }
   return { cwd, prompt, time, timeZone, weekday };
 }
-export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways, deploy = deployDesktop) {
+export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways, deploy = deployDesktop, updateMac = updateDesktop) {
   const router = Router();
   const sync = () => agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
   sync();
@@ -188,6 +189,13 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     db.setDesktopSocket(account.id, path);
     sync();
     res.json({ deployed: true });
+  });
+  router.post('/ssh/accounts/:id/desktop/update', async (req, res) => {
+    const account = db.getServer(req.params.id);
+    if (account?.tool !== 'ssh' || !account.desktopSocket) return res.status(404).json({ error: 'Mac desktop Gate not found.' });
+    const ids = db.listServers().filter(s => s.sshAccountId === account.id && desktopTool(s.tool)).map(s => s.id);
+    if (!agents.canMoveToDesktop(ids)) return res.status(409).json({ error: 'A desktop tool is busy. Retry after its current turn finishes.' });
+    res.json({ result: await updateMac(account, req.body?.confirmLegacyRestart === true) });
   });
   router.post('/servers', (req, res) => { const server = db.createServer(settings(req.body)); sync(); res.status(201).json(publicServer(server)); });
   router.put('/servers/:id', (req, res) => {

@@ -45,8 +45,15 @@ lines.on('line', line => {
     first.close();
     const second = await attach();
     await expect.poll(async () => (await second.request('detail', {args:['session']})).requests.length).toBe(1);
+    await expect(second.request('prepareUpdate')).rejects.toThrow(/busy/);
     await second.request('answer', {args:['session','decision',{decision:'allow'}]});
     await expect.poll(() => second.request('turnProgress', {args:['session',turnId]})).toEqual({status:'done'});
+    expect((await second.request('health')).build).toMatch(/^[a-f0-9]{64}$/);
+    expect(await second.request('prepareUpdate')).toBe(true);
+    await expect(second.request('create', {args:[dir]})).rejects.toThrow(/restarting/);
+    second.close();
+    const third = await attach();
+    expect(await third.request('prepareUpdate')).toBe(true);
   } finally {
     wire?.close();
     child.kill();

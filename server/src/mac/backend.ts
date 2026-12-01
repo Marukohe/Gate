@@ -34,6 +34,10 @@ export class DesktopBackend extends EventEmitter implements AgentBackend {
     if (!entry) throw new Error('Desktop connection not found.');
     return entry;
   }
+  hasActiveWork(id?: string) {
+    const entries = id ? [this.entry(id)] : [...this.entries.values()];
+    return entries.some(entry => entry.snapshot.sessions.some(session => session.state === 'running' || session.state === 'waiting'));
+  }
   private connection(entry: Entry): Promise<Connection> {
     if (entry.connection) return entry.connection;
     const { server } = entry;

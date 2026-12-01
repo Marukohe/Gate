@@ -12,7 +12,7 @@ export async function desktopWire(ssh: Client, path: string) {
   return new AcpRpc(channel, () => channel.close());
 }
 
-function upload(ssh: Client, path: string, data: Buffer | string) {
+export function upload(ssh: Client, path: string, data: Buffer | string) {
   return new Promise<void>((resolve, reject) => {
     const lost = () => reject(new Error('SSH closed during desktop Gate upload.'));
     ssh.once('close', lost);
@@ -29,7 +29,7 @@ function upload(ssh: Client, path: string, data: Buffer | string) {
 }
 
 const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-const label = 'com.marukohe.gate.desktop.v1';
+export const label = 'com.marukohe.gate.desktop.v1';
 export async function deployDesktop(account: ConnectionSettings) {
   const ssh = await connectSsh(account, AbortSignal.timeout(60000));
   let temps: string[] = [];

@@ -1,6 +1,7 @@
 // The desktop child owns Gate's native session adapters across SSH reconnects.
 import { createServer } from 'node:net';
-import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
+import { chmodSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
@@ -12,6 +13,9 @@ import type { Server, ServerEvent } from '../types.js';
 import { projectPathsCommand } from '../ssh.js';
 
 const socketPath = process.argv[2];
+const build = createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
+let updateOwner: AcpRpc | undefined;
+let activeCalls = 0;
 const exec = promisify(execFile);
 const instances = new Map<string, AcpBackend>();
 const methods = ['detail', 'workingDirectory', 'create', 'models', 'accountUsage', 'input',
@@ -59,11 +63,23 @@ const server = createServer((stream) => {
   let backend: ReturnType<typeof openTool> | undefined;
   let tool: string;
   const event = (params: ServerEvent) => { void wire.send({ method: 'event', params }).catch(() => {}); };
-  wire.once('disconnected', () => { backend?.off('event', event); });
+  wire.once('disconnected', () => {
+    backend?.off('event', event);
+    if (updateOwner === wire) updateOwner = undefined;
+  });
   wire.on('event', async ({ id, method, params }) => {
+    activeCalls++;
     try {
       let result;
-      if (method === 'health') result = { protocol: 1 };
+      if (method === 'health') result = { protocol: 1, build };
+      else if (updateOwner) throw new Error('Desktop Gate is restarting for an update.');
+      else if (method === 'prepareUpdate') {
+        if (activeCalls > 1 || [...instances.values()].some(instance => instance.hasActiveWork())) {
+          throw new Error('Desktop Gate is busy. Retry after active turns and requests finish.');
+        }
+        updateOwner = wire;
+        result = true;
+      }
       else if (method === 'attach' && !backend) {
         tool = params.tool;
         backend = openTool(tool, params.file, params.path);
@@ -82,6 +98,7 @@ const server = createServer((stream) => {
       } else throw new Error('Unsupported desktop request');
       await wire.send({ id, result: result ?? null });
     } catch (error) { await wire.send({ id, error: { code: -32603, message: (error as Error).message } }).catch(() => {}); }
+    finally { activeCalls--; }
   });
 });
 server.listen(socketPath, () => chmodSync(socketPath, 0o600));
