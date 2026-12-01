@@ -1,4 +1,5 @@
 import express from 'express';
+import compression from 'compression';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -89,6 +90,7 @@ for (const hub of hubs) hub.on('connection', (client, req) => {
 });
 const clientDist = fileURLToPath(new URL('../../client/dist/', import.meta.url));
 if (fs.existsSync(path.join(clientDist, 'index.html'))) {
+  app.use(compression({ filter: (req, res) => !req.headers.range && compression.filter(req, res) }));
   app.use(express.static(clientDist));
   app.get('/{*path}', (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
 }
