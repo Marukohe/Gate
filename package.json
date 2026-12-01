@@ -1,7 +1,7 @@
 {
   "name": "@marukohe/gate",
   "version": "1.6.0",
-  "description": "Monitor and continue Codex, Antigravity, OpenCode, and Pi sessions across SSH servers",
+  "description": "Monitor and continue Codex, Claude Code, Antigravity, OpenCode, and Pi sessions across SSH servers",
   "type": "module",
   "bin": {
     "gate": "bin/gate.js"

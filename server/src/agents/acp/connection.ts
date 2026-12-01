@@ -72,10 +72,10 @@ export class AcpRpc extends EventEmitter {
 }
 
 export async function connectAcp(settings: ConnectionSettings, signal: AbortSignal,
-  launch: { executable: string; args: string[]; name: string }): Promise<AcpRpc> {
+  launch: { executable: string; args: string[]; name: string; runtime?: string }): Promise<AcpRpc> {
   const ssh = await connectSsh(settings, signal);
   try {
-    const executable = await resolveTool(ssh, settings.executablePath || launch.executable);
+    const executable = await resolveTool(ssh, settings.executablePath || launch.executable, launch.runtime);
     const stream = await new Promise<import('ssh2').ClientChannel>((resolve, reject) => {
       ssh.exec(toolCommand(executable, launch.args), (error, stream) => error ? reject(error) : resolve(stream));
     });

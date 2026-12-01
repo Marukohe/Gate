@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-Gate is a browser panel for monitoring and continuing **Codex**, **Google Antigravity CLI (`agy`)**, **OpenCode**, and **Pi** sessions across SSH servers — with an integrated SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
+Gate is a browser panel for monitoring and continuing **Codex**, **Claude Code**, **Google Antigravity CLI (`agy`)**, **OpenCode**, and **Pi** sessions across SSH servers. It includes an SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
 
 No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or per-message CLI process: each tool owns its native sessions and history while Gate speaks to it directly over SSH.
 
@@ -25,7 +25,7 @@ No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or 
 ## Highlights
 
 ### Unified Multi-Server & Multi-Tool Monitor
-- **One entry per SSH server:** connections sharing an SSH host and port merge into a single server group, combining **Codex** (green), **Antigravity** (purple), **OpenCode** (amber), and **Pi** (blue) sessions inside the same Git repository cards. Linked worktrees share their repository group; non-Git folders group by path.
+- **One entry per SSH server.** Connections sharing an SSH host and port merge into a single server group. Tool tags distinguish sessions within each repository card. Linked worktrees share their repository group. Non-Git folders group by path.
 - **Pinned shortcuts & collapsible layout:** pin frequently used conversations to the top of the sidebar (via **Pinned**, session rows, or conversation details), fold individual servers or repositories, and drag either sidebar edge to resize (double-click or use arrow keys to reset; widths and collapse states persist in the browser).
 - **Attention & quick filters:** filter the sidebar in place by **Running** or **Needs you** while keeping global counts visible. In the conversation header, click **Running** or **Needs you** to jump between sessions, receive brief notices when another session waits or errors, and navigate with **Back** / **Next needs you** arrows.
 - **Directory rules & Gate archives:** hide noisy directories (including future subdirectories via custom parent paths) or archive individual sessions per tool connection without touching native tool data.
@@ -42,7 +42,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 ### Native Conversations, Controls & Quotas
 - **Rich native chat:** stream responses and tool output, auto-load earlier history upward while staying anchored, attach images via button, drag-and-drop, or `Ctrl+V` / `⌘V` anywhere in the conversation (PNG/JPEG/WebP/GIF, up to 4 images, 5 MB each / 10 MB total; text optional), and click local Markdown file links such as `src/main.ts:42` to inspect remote files.
-- **Model, reasoning & renaming:** switch models and supported reasoning efforts from each tool's native catalog before a new turn (running turns keep their settings). Rename conversations from the title menu. Codex and Pi save native titles. Antigravity and OpenCode save a display name in Gate with **Use original name** to restore it.
+- **Model, reasoning & renaming.** Switch models and supported reasoning efforts from each tool's native catalog before a new turn. Rename conversations from the title menu. Codex and Pi save native titles. Antigravity, OpenCode, and Claude Code save a display name in Gate with **Use original name** to restore it.
 - **Inline `!shell` commands:** send `!pwd`, `!git status`, or any `!command` to run directly over SSH in the session's working directory without triggering a model turn (fresh non-interactive shell, 60-second limit, up to 128,000 output chars, kept in tab memory only; remove image attachments first).
 - **New conversation drafts:** click **+** beside any server to choose a connected tool and browse remote folders over SSH before sending your first message.
 - **Usage & account quotas:** the **Usage** pill beside the reasoning picker shows your remaining seven-day quota when reported (including the range across model groups for Antigravity). Open it to inspect all quota windows, reset times, latest context size, and cumulative session token counts.
@@ -87,6 +87,7 @@ Each SSH account can connect to every supported tool installed on that server. P
 | **Codex** | Shared native `codex app-server` daemon via SSH Unix socket forwarding | Shares live terminal sessions, supports mid-turn steering, native rename, interactive approvals/questions, and native usage/rate limits. Closing Gate leaves Codex running. |
 | **Antigravity (`agy`)** | Persistent `agy acp --dangerously-skip-permissions` stdio stream over SSH | Lists/loads native conversations, auto-approves tool permissions, tracks ACP session usage + CLI `/usage` model-group quotas, and supports Gate display renaming. Live state covers work started through Gate; disconnecting may interrupt that work without affecting other terminal processes. |
 | **OpenCode** | Persistent `opencode acp` stdio stream over SSH | Lists and loads native conversations, starts and streams turns, supports native permission choices and cancellation, and shows models and usage reported by OpenCode. Live state covers turns started through Gate. |
+| **Claude Code** | Persistent `claude-agent-acp` stdio stream over SSH | Lists saved Claude Code conversations, loads native history, and starts and continues sessions with streaming, permission choices, cancellation, model and effort selection, and image input. Live state covers turns started through Gate. |
 | **Pi** | Persistent `pi --mode rpc` process for each opened session over SSH | Discovers the account's saved sessions through the Pi SDK. Continue the active history, stream replies and tool output, steer or stop Gate-started turns, rename natively, and resolve confirm/select dialogs. |
 
 > **ACP sessions:** `Saved` represents stored history. Live status tracks Gate-started turns, and each turn must finish or be stopped before sending another message. Continue a saved session after work in the original terminal finishes. `agy 1.5.16` accepts image input but omits images when replaying history after reconnecting.
@@ -98,6 +99,7 @@ Each SSH account can connect to every supported tool installed on that server. P
    - **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
    - **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` on the server if you have not signed in.
    - **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server. Save an existing SSH account again to discover OpenCode after installing it.
+   - **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`. Save an existing SSH account again if the bridge was installed after Gate last scanned it.
    - **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Save an existing SSH account again after installing Pi. Finish work in the original Pi terminal before continuing its session in Gate.
 3. **Install and start Gate** from the latest [GitHub Release](https://github.com/Marukohe/Gate/releases/latest):
 

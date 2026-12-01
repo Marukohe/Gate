@@ -1,6 +1,6 @@
 # Sessions
 
-New servers store one SSH account. Codex, Antigravity, OpenCode, and Pi have separate native connections using that account.
+New servers store one SSH account. Each installed tool, including Claude Code, uses its own native connection with that account.
 Routes use `AgentService` and the `AgentBackend` contract; tool adapters own protocol translation. New tools register a
 definition and backend implementation. Session capabilities determine available UI controls.
 
@@ -35,10 +35,12 @@ For Codex, Gate uses one connection to the shared app-server daemon. SSH forward
 Gate installs no remote files and opens no public Codex port. It starts an absent daemon without restarting an existing one.
 The Codex executable is resolved through the SSH login shell or an explicit path in server settings.
 
-Antigravity (`agy acp --dangerously-skip-permissions`) and OpenCode (`opencode acp`) each use a persistent process over SSH.
+Antigravity (`agy acp --dangerously-skip-permissions`), OpenCode (`opencode acp`), and Claude Code (`claude-agent-acp`)
+each use a persistent process over SSH.
 ACP lists and loads native conversations, streams messages and tool output, reports session usage, and supports cancellation.
 Models and reasoning effort come from native config options. Sign in on the SSH server with `agy acp --login` or configure
-an OpenCode provider with `opencode auth login`. Save the SSH account again when adding an executable to an existing server.
+an OpenCode provider with `opencode auth login`. For Claude Code, install `@agentclientprotocol/claude-agent-acp` on
+the SSH account and sign in using `claude auth login`. Save the SSH account again when adding an executable after discovery.
 Only work started through this connection has known live state. External terminal conversations are saved history;
 ACP does not provide their running status, live takeover, rename, or steering. Disconnecting can interrupt ACP-owned
 work, and Gate never replays uncertain prompts. Other terminal processes are not stopped.
@@ -182,5 +184,5 @@ Implement `AgentBackend` by mapping the tool's native sessions, history, actions
 per-session capabilities so the browser can show the actions the tool supports.
 
 Register the new adapter in `server/src/agents/registry.ts`. Gate uses its metadata for the tool catalog and SSH
-executable discovery. `AgentService` routes each connection to its owning backend. Antigravity and OpenCode reuse
+executable discovery. `AgentService` routes each connection to its owning backend. Antigravity, OpenCode, and Claude Code reuse
 the shared implementation in `server/src/agents/acp/`. All adapters use the same SSH, SFTP, and repository helpers.

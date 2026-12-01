@@ -104,6 +104,7 @@
   ACP session list/load provides history, not other clients' live status or takeover. Keep protocols inside adapters,
   derive controls from capabilities, preserve native approval options, and replace replayed history when IDs are unstable.
   Share ACP transport and session handling across tools. Keep approval policy, launch flags and quota queries tool-specific.
+  Claude Code uses the upstream ACP bridge on the SSH account. Verify its native catalog and history independently of authentication for new turns.
   For Pi, use the SDK catalog and the native session file identity. Check for external edits before resuming writes.
   Prompt acknowledgement and `agent_end` can precede retries or queued work. Use `agent_settled` to advance a todo.
   Keep tool metadata, factories and protocol tests beside each implementation. Centralize registration and keep the
@@ -134,6 +135,7 @@
   Keep transport signatures limited to SSH credentials, endpoint and executable so renames preserve active work.
   Migrate SSH settings independently of network availability. Keep legacy connection IDs and separate credentials,
   persist pending discovery, and deduplicate auto-added tools even when different profiles reach the same SSH user.
+  Register new tool IDs and queue saved SSH accounts in the same transaction so discovery survives a restart.
 - Native addons follow the active Node.js ABI. For `ERR_DLOPEN_FAILED`, rebuild `better-sqlite3` with that Node installation.
 - Inspect port ownership before stopping development services. Never stop an unrelated project or a shared Codex daemon.
 - Preserve old database history when removing workflows; connection removal must not erase archived conversations.

@@ -1,7 +1,7 @@
 # Gate
 
 Gate is a simple Server → repository groups → native sessions panel. Keep it simple.
-Codex uses its native shared app-server daemon through SSH Unix socket forwarding. Antigravity (agy) and OpenCode
+Codex uses its native shared app-server daemon through SSH Unix socket forwarding. Antigravity (agy), OpenCode, and Claude Code
 use persistent ACP stdio connections over SSH. Pi uses persistent native RPC processes for opened sessions over SSH.
 Add tools through the backend contract and registration, not protocol branches in the UI.
 Do not add project workflows, a Gate remote runtime, transcript scanners, hook observers, or per-message CLI execution.
@@ -14,7 +14,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   the login PATH with interactive startup as a fallback. Launch native protocols without a terminal using the resolved
   executable and its PATH. Keep accounts with no matches visible and allow absolute path overrides in server settings.
   Adopt legacy tool connections at startup by exact SSH profile, then discover missing tools in the background.
-  Retry failed migration scans. Automatic discovery adds a tool once per SSH endpoint and username.
+  Recheck saved accounts when a tool is first registered and retry failed scans. Discovery adds each tool once per
+  SSH endpoint and username.
   SSH, SFTP, repository lookup and direct shell execution live outside tool-specific transports.
 - Keep each tool's metadata, native adapter, transport and protocol tests under its own directory in
   `server/src/agents/`. Export a typed factory from its `index.ts` and register it explicitly in the common registry.
@@ -66,7 +67,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   turn until the user removes that task.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Antigravity's adapter keeps its own auto-approval policy and launch flags.
-  OpenCode presents the offered native permission choices for the user to resolve. Only Gate-initiated ACP turns have known live state.
+  OpenCode and Claude Code present native permission choices. Only Gate-initiated ACP turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
 - Pi discovers saved sessions through the installed Pi SDK and opens their original files and cwd through native RPC.
   Track Pi completion with `agent_settled`. Check the native file stamp before writing through an idle RPC process.
@@ -136,7 +137,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - `server/src/agents/backend.ts`, `service.ts`, `registry.ts`: adapter contract, connection routing and built-in registrations.
 - `server/src/agents/codex/`: Codex sessions, approval translation and native WebSocket transport over SSH.
 - `server/src/agents/acp/`: shared ACP session behavior and persistent SSH transport.
-- `server/src/agents/antigravity/` and `server/src/agents/opencode/`: tool registration, ACP launch and native policy.
+- `server/src/agents/antigravity/`, `opencode/` and `claude/`: tool registration, ACP launch and native policy.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.
