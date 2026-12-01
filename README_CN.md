@@ -95,7 +95,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 1. 在运行 Gate 的机器上安装 **Node.js 20+**。
 2. 在目标 SSH 服务器安装并登录工具：
    - 支持 `codex app-server daemon` 的 **Codex CLI**（已验证 `0.171.0`）。SSH 服务器需允许 Unix socket 转发，无需公开 Codex 端口。
-   - **[支持 ACP 的 Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)**（已验证 `agy 1.5.16`）。首次使用在该服务器运行 `agy acp --login`。
+   - **[支持 ACP 的 Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)**（已验证 `agy 1.5.16`）。用同一 SSH 账号运行 `agy acp --login`。如果 macOS 本地登录后 ACP 仍提示登录，[检查 SSH 会话能否访问登录钥匙串](https://antigravity.google/docs/cli/troubleshooting/)。
    - **[支持 ACP 会话列表和加载的 OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（已验证 `1.1.51` 和 `1.19.6`）。在该服务器配置模型提供商或运行 `opencode auth login` 登录。如果 SSH 账号已在 Gate 中保存，安装后编辑并保存该账号即可发现 OpenCode。
    - **[Claude Code ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)**（已验证 `0.113.0`）。在目标 SSH 账号下运行 `claude auth login` 登录，并用 Node.js 22+ 执行 `npm install -g @agentclientprotocol/claude-agent-acp`。如果 Gate 已经扫描过该账号，安装后重新保存 SSH 账号即可探测。
    - **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（已验证 `1.7.0`）。在 SSH 服务器上配置模型提供商，安装后重新保存已有的 SSH 账号即可发现 Pi。请等原终端的工作结束后再从 Gate 继续同一会话。
