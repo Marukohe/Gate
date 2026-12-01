@@ -103,8 +103,9 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - Files and Terminal toggle independently in the same resizable right sidebar. When both are open, files are above
   the terminal. Render the terminal with Ghostty Web only when requested. Its authenticated WebSocket carries byte
   input/output and PTY sizes. Start the shell on the owning SSH account in the native session cwd, via the owning Gate
-  for peer sessions. The shell has its own SSH connection and remains mounted while folded. Closing the connection
-  ends the shell without interrupting the tool backend.
+  for peer sessions. The shell has its own SSH connection and remains mounted while folded. Preserve the same PTY
+  during a 60-second browser reconnect window. Resume using the output byte offset and never replay input.
+  A normal end closes only the shell. Offer visible buffer links through a client-side open and copy control.
   Load the bundled terminal font before measuring cells. Apply Gate theme changes to the canvas and its existing
   output while preserving the Ghostty buffer and SSH connection.
 - Scrolling upward near the chat top loads one native history page at a time. Prepending anchors the visible message

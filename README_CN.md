@@ -60,7 +60,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 - **Git 面板**：点击会话顶部的分支图标，查看当前 Worktree 的已暂存、未暂存、未跟踪改动及 Diff。**Pull** 从当前分支的上游快进更新，**Push** 把当前分支推送到该上游。也可查看关联的 Worktree、从当前 HEAD 创建新分支和 Worktree，或在指定 Worktree 中打开新会话草稿。
 - **Git 历史**：在 Git 面板打开 **History**，查看提交分支图、合并、本地分支、远程跟踪分支、标签和 HEAD。可加载更早的提交，也可点击提交查看 Diff。合并提交的 Diff 以第一父提交为基准。
 - **Markdown 与静态 HTML 预览**：`.md` 和 `.html` 文件顶部提供 **Source / Preview** 即时切换（复用已读取内容）。Markdown 共用对话渲染器并按文件目录解析相对资源；HTML 经惰性解析后运行在严格 CSP 的隔离沙箱 iframe 中，禁用脚本、表单、嵌套页面与外部样式表。
-- **Ghostty Web 终端**：按需在会话工作目录启动交互式 SSH shell（支持跨 Gate 远端会话），内置 Nerd Font 字体正常渲染提示符图标。手机端可点击终端输出上方的方向键移动光标或翻阅历史命令。收起面板保留当前标签页中的 shell，`exit`、**End terminal** 或关闭标签页时结束。
+- **Ghostty Web 终端**：在会话所在服务器启动交互式 SSH shell，支持跨 Gate 连接。手机端可使用输出上方的方向键。点 **Terminal links** 可打开或复制当前屏幕上的网址和最近的 OSC 8 链接。浏览器连接中断后，Gate 会保留原 shell 60 秒供重连。用 `exit` 或 **End terminal** 结束 shell。
 
 ### 定时执行（Scheduled Prompts）
 会话所属的 Gate 支持当前场景的定时时，点击输入框旁的日历即可创建任务。侧栏底部的日历用于管理已有任务。

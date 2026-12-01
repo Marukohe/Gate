@@ -83,6 +83,7 @@ const http = createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 const terminalWss = new WebSocketServer({ noServer: true });
 const terminalConnections = [];
+const terminalPrompt = Buffer.from('gate fixture> \uE0A0 \uE73C \x1b[41m \x1b[48;2;17;111;201m \x1b[0m');
 http.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, 'http://localhost');
   const hub = url.pathname === '/ws/terminal' ? terminalWss : url.pathname === '/ws' ? wss : null;
@@ -92,8 +93,9 @@ http.on('upgrade', (req, socket, head) => {
 terminalWss.on('connection', (socket, params) => {
   const connection = { socket, params, input: '', sizes: [] };
   terminalConnections.push(connection);
-  socket.send(JSON.stringify({ type: 'ready', cwd: detail.session.cwd }));
-  socket.send(Buffer.from('gate fixture> \uE0A0 \uE73C \x1b[41m \x1b[48;2;17;111;201m \x1b[0m'));
+  socket.send(JSON.stringify({ type: 'ready', cwd: detail.session.cwd,
+    terminalId: params.get('resume') ?? `fixture-${terminalConnections.length}` }));
+  if (!params.has('resume')) socket.send(terminalPrompt);
   socket.on('message', (data, binary) => {
     if (binary) connection.input += data.toString();
     else connection.sizes.push(JSON.parse(data.toString()));
@@ -1161,6 +1163,34 @@ try {
   for (let i = 0; i < 20 && !terminalConnections[0].input.endsWith('\x1bOA'); i++) await page.waitForTimeout(50);
   assert.equal(terminalConnections[0].input, expectedArrows + '\x1b[0n\x1bOA');
   terminalConnections[0].socket.send(Buffer.from('\x1b[?1l'));
+  const wrappedUrl = 'https://example.test/' + 'long-path/'.repeat(9) + '?first=1&second=2';
+  const outputFrames = [
+    '\r\n' + wrappedUrl + '\r\n\x1b]',
+    '8;;https://example.test/target\x1b',
+    '\\Docs\x1b]8;;\x1b\\\r\n\x1b]8;;file:///home/alex/projects/gate/src/main.ts#L2\x1b\\Source\x1b]8;;\x1b\\\x1b[5n',
+  ];
+  for (const frame of outputFrames) terminalConnections[0].socket.send(Buffer.from(frame));
+  for (let i = 0; i < 20 && !terminalConnections[0].input.endsWith('\x1bOA\x1b[0n'); i++) await page.waitForTimeout(50);
+  assert.ok(terminalConnections[0].input.endsWith('\x1bOA\x1b[0n'));
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await terminalPanel.getByRole('button', { name: 'Terminal links', exact: true }).click();
+  const linksDialog = page.getByRole('dialog', { name: 'Terminal links', exact: true });
+  const wrapped = linksDialog.getByRole('link', { name: wrappedUrl, exact: true });
+  await wrapped.waitFor();
+  const oscUrl = 'https://example.test/target';
+  await linksDialog.getByRole('listitem').filter({ hasText: oscUrl }).getByRole('button', { name: 'Copy link', exact: true }).click();
+  await linksDialog.getByRole('button', { name: 'Copied link', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), oscUrl);
+  const terminalFile = linksDialog.getByRole('link', { name: 'file:///home/alex/projects/gate/src/main.ts#L2', exact: true });
+  const openedFile = page.waitForEvent('popup');
+  await terminalFile.click();
+  const terminalFileTab = await openedFile;
+  await terminalFileTab.waitForLoadState();
+  assert.equal(new URL(terminalFileTab.url()).hash, '#L2');
+  await terminalFileTab.locator('#L2').waitFor();
+  await terminalFileTab.close();
+  await page.keyboard.press('Escape');
+  await linksDialog.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: 'Back to conversation', exact: true }).click();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Draft stays while browsing files');
   await page.getByRole('button', { name: 'Open terminal', exact: true }).click();
@@ -1186,6 +1216,18 @@ try {
   await terminalPanel.getByRole('button', { name: 'New terminal', exact: true }).click();
   await terminalPanel.getByRole('status').waitFor({ state: 'hidden' });
   assert.equal(terminalConnections.length, 2);
+  const resumedCanvas = await terminalCanvas.elementHandle();
+  const statusQuery = Buffer.from('\x1b[5n');
+  terminalConnections[1].socket.send(statusQuery);
+  for (let i = 0; i < 20 && !terminalConnections[1].input.endsWith('\x1b[0n'); i++) await page.waitForTimeout(50);
+  assert.equal(terminalConnections[1].input, '\x1b[0n');
+  terminalConnections[1].socket.terminate();
+  await terminalPanel.getByText('Reconnecting to the same terminal…', { exact: true }).waitFor();
+  await terminalPanel.getByRole('status').waitFor({ state: 'hidden' });
+  assert.equal(terminalConnections.length, 3);
+  assert.equal(terminalConnections[2].params.get('resume'), 'fixture-2');
+  assert.equal(terminalConnections[2].params.get('offset'), String(terminalPrompt.byteLength + statusQuery.byteLength));
+  assert.ok(await terminalCanvas.evaluate((canvas, original) => canvas === original, resumedCanvas));
   await terminalPanel.getByRole('button', { name: 'End terminal', exact: true }).click();
   assert.equal(await chat.isVisible(), true);
   // Format previews reuse source content, resolve assets beside the file, and isolate untrusted HTML.
@@ -2194,8 +2236,8 @@ try {
   assert.deepEqual(errors, []);
   console.log('Browser smoke passed: sign-in, gateway aggregation and relay, sidebar, mobile, SSH import, filters, history, chat, approvals, files, terminal, reconnect.');
 } catch (error) {
-  await shot('failure');
-  console.error(await page.locator('body').innerText());
+  await shot('failure').catch(() => undefined);
+  console.error(await page.locator('body').innerText({ timeout: 1_000 }).catch(() => 'Page content unavailable'));
   console.error(errors);
   throw error;
 } finally {

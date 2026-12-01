@@ -11,7 +11,7 @@ import { routes } from './routes.js';
 import { INPUT_BODY_LIMIT } from './images.js';
 import { gateAuth, loadAccessToken } from './auth.js';
 import { Gateways } from './gateways.js';
-import { openTerminal } from './terminal/session.js';
+import { Terminals } from './terminal/session.js';
 import { createScheduleRunner } from './schedules.js';
 import { createTodoRunner } from './todos.js';
 import { createUpdateControl } from './update.js';
@@ -36,8 +36,6 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const terminalWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 const scheduledPrompts = createScheduleRunner(db, agents);
 const todos = createTodoRunner(db.todos, agents);
-const updates = createUpdateControl(() => terminalWss.clients.size > 0 || scheduledPrompts.busy || todos.busy || agents.busy);
-app.use('/api', updates.router);
 const localOnly = new WeakSet<WebSocket>();
 // Session event sockets are read-only. Interactive terminals have their own byte stream.
 const broadcast = (event: object, relayed = false) => {
@@ -48,6 +46,9 @@ const broadcast = (event: object, relayed = false) => {
 };
 agents.on('event', broadcast);
 const gateways = new Gateways(db, (event) => broadcast(event, true));
+const terminals = new Terminals(db, agents, gateways);
+const updates = createUpdateControl(() => terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy);
+app.use('/api', updates.router);
 http.on('upgrade', (req, socket, head) => {
   const [pathname, search] = (req.url ?? '').split('?', 2);
   const hub = pathname === '/ws' ? wss : pathname === '/ws/terminal' ? terminalWss : undefined;
@@ -58,7 +59,7 @@ http.on('upgrade', (req, socket, head) => {
   hub.handleUpgrade(req, socket, head, (client) => {
     if (hub === wss && query.get('local') === '1') localOnly.add(client);
     hub.emit('connection', client, req);
-    if (hub === terminalWss) void openTerminal(client, query, db, agents, gateways);
+    if (hub === terminalWss) void terminals.open(client, query);
   });
 });
 app.use('/api', gateways.router());
@@ -67,19 +68,22 @@ app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   res.status(400).json({ error: error.message });
 });
-const alive = new WeakSet<WebSocket>();
+const lastPong = new WeakMap<WebSocket, number>();
 const hubs = [wss, terminalWss];
-const heartbeat = setInterval(() => {
-  for (const hub of hubs) for (const client of hub.clients) {
-    if (!alive.delete(client)) { client.terminate(); continue; }
+const pulse = (hub: WebSocketServer, timeout: number) => {
+  const now = Date.now();
+  for (const client of hub.clients) {
+    if (now - (lastPong.get(client) ?? now) >= timeout) { client.terminate(); continue; }
     if (client.readyState === WebSocket.OPEN) client.ping();
   }
-}, 30_000);
+};
+const heartbeat = setInterval(() => pulse(wss, 60_000), 30_000);
+const terminalHeartbeat = setInterval(() => pulse(terminalWss, 45_000), 15_000);
 for (const hub of hubs) hub.on('connection', (client, req) => {
-  alive.add(client);
+  lastPong.set(client, Date.now());
   client.on('error', () => client.terminate());
   client.on('pong', () => {
-    if (access.auth(req)) alive.add(client);
+    if (access.auth(req)) lastPong.set(client, Date.now());
     else client.close(1008, 'Access expired');
   });
 });
@@ -108,7 +112,8 @@ function shutdown() {
   closing = true;
   stopToolDiscovery();
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
-  clearInterval(heartbeat); gateways.close(); agents.close(); db.close();
+  clearInterval(heartbeat); clearInterval(terminalHeartbeat);
+  terminals.close(); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {
     for (const client of hub.clients) client.terminate();
     hub.close();

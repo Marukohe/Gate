@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ClientChannel } from 'ssh2';
 import { WebSocket, type RawData } from 'ws';
 import { connectSsh, quote } from '../ssh.js';
@@ -6,11 +7,12 @@ import type { AgentService } from '../agents/service.js';
 import type { Gateways } from '../gateways.js';
 
 const bufferLimit = 1024 * 1024;
-const terminalMaximum = 500;
+const frameSize = 32 * 1024;
+const reconnectWindow = 60_000;
 
 function size(cols: unknown, rows: unknown) {
   return typeof cols === 'number' && typeof rows === 'number' && Number.isInteger(cols) && Number.isInteger(rows) &&
-    cols >= 2 && rows >= 2 && cols <= terminalMaximum && rows <= terminalMaximum ? { cols, rows } : undefined;
+    cols >= 2 && rows >= 2 && cols <= 500 && rows <= 500 ? { cols, rows } : undefined;
 }
 
 function send(socket: WebSocket, data: RawData | string, binary = false) {
@@ -25,11 +27,15 @@ function fail(socket: WebSocket, message: string) {
 }
 
 function relay(socket: WebSocket, peer: WebSocket) {
-  const close = () => peer.terminate();
-  socket.once('close', close);
+  socket.once('close', (code) => {
+    if ((code === 1000 || code === 1008) && peer.readyState === WebSocket.OPEN) peer.close(1000, 'Terminal ended');
+    else peer.terminate();
+  });
   peer.on('message', (data, binary) => send(socket, data, binary));
   socket.on('message', (data, binary) => send(peer, data, binary));
-  peer.on('error', () => fail(socket, 'Could not connect to the remote Gate terminal.'));
+  peer.on('error', () => {
+    if (socket.readyState === WebSocket.OPEN) socket.close(1011, 'Could not reach the remote Gate terminal');
+  });
   peer.on('close', (code, reason) => {
     if (socket.readyState !== WebSocket.OPEN) return;
     if (code === 1000 || code === 1008 || code === 1011) socket.close(code, reason);
@@ -37,55 +43,144 @@ function relay(socket: WebSocket, peer: WebSocket) {
   });
 }
 
-export async function openTerminal(socket: WebSocket, query: URLSearchParams, db: Database, agents: AgentService, gateways: Gateways) {
-  const serverId = query.get('server');
-  const sessionId = query.get('session');
-  const dimensions = size(Number(query.get('cols')), Number(query.get('rows')));
-  const stop = new AbortController();
-  socket.once('close', () => stop.abort());
-  try {
-    if (!serverId || serverId.length > 260 || !sessionId || sessionId.length > 200 || !dimensions) {
-      throw new Error('Invalid terminal request.');
-    }
-    const peer = gateways.terminal(serverId, query);
-    if (peer) { relay(socket, peer); return; }
+class TerminalSession {
+  private socket?: WebSocket;
+  private expiry?: NodeJS.Timeout;
+  private ended = false;
+  private offset = 0;
+  private history = Buffer.alloc(bufferLimit);
 
-    const server = db.getServer(serverId);
-    if (!server || server.tool === 'ssh') throw new Error('Server not found.');
-    const cwd = await agents.workingDirectory(serverId, sessionId);
-    if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('Session working directory is unavailable.');
-    if (stop.signal.aborted || socket.readyState !== WebSocket.OPEN) return;
-    // The PTY owns a separate SSH connection so closing it cannot stop the AI backend.
-    const ssh = await connectSsh(server, stop.signal);
-    ssh.once('close', () => {
-      if (socket.readyState === WebSocket.OPEN) socket.close(1011, 'SSH closed');
-    });
-    const command = `sh -c ${quote('cd -- ' + quote(cwd) + ' && exec "${SHELL:-/bin/sh}" -il')}`;
-    const channel = await new Promise<ClientChannel>((resolve, reject) => {
-      ssh.exec(command, { pty: { term: 'xterm-256color', ...dimensions } }, (error, stream) => error ? reject(error) : resolve(stream));
-    });
-    if (stop.signal.aborted || socket.readyState !== WebSocket.OPEN) { channel.close(); return; }
-    send(socket, JSON.stringify({ type: 'ready', cwd }));
-    channel.on('data', (data: Buffer) => send(socket, data, true));
-    channel.stderr.on('data', (data: Buffer) => send(socket, data, true));
-    channel.on('error', () => fail(socket, 'SSH terminal closed unexpectedly.'));
-    channel.once('close', () => {
-      if (socket.readyState === WebSocket.OPEN) socket.close(1000, 'Shell exited');
-    });
+  constructor(readonly id: string, readonly server: string, readonly thread: string, private cwd: string,
+    private channel: ClientChannel, private stop: AbortController, private onEnd: () => void) {
+    let shellExited = false;
+    channel.once('exit', () => { shellExited = true; });
+    channel.on('data', (data: Buffer) => this.output(data));
+    channel.stderr.on('data', (data: Buffer) => this.output(data));
+    channel.on('error', () => this.end('SSH terminal closed unexpectedly.'));
+    channel.once('close', () => this.end(shellExited ? undefined : 'SSH terminal connection was lost.'));
+  }
+
+  private output(data: Buffer) {
+    if (this.ended) return;
+    // Keep byte offsets across transports so the browser can resume without repeating VT sequences.
+    const tail = data.subarray(Math.max(0, data.length - bufferLimit));
+    const index = (this.offset + data.length - tail.length) % bufferLimit;
+    const first = Math.min(tail.length, bufferLimit - index);
+    tail.copy(this.history, index, 0, first);
+    tail.copy(this.history, 0, first);
+    this.offset += data.length;
+    if (this.socket) {
+      for (let start = 0; start < data.length; start += frameSize) send(this.socket, data.subarray(start, start + frameSize), true);
+    }
+  }
+
+  attach(socket: WebSocket, offset: number) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > this.offset) throw new Error('Invalid terminal output offset.');
+    if (offset < this.offset - bufferLimit) throw new Error('This terminal fell too far behind to restore its screen.');
+    if (socket.readyState !== WebSocket.OPEN) return;
+    clearTimeout(this.expiry);
+    const prior = this.socket;
+    this.socket = socket;
+    if (prior?.readyState === WebSocket.OPEN) prior.close(1000, 'Terminal reattached');
+    send(socket, JSON.stringify({ type: 'ready', cwd: this.cwd, terminalId: this.id }));
+    while (offset < this.offset && socket.readyState === WebSocket.OPEN) {
+      const index = offset % bufferLimit;
+      const length = Math.min(this.offset - offset, bufferLimit - index, frameSize);
+      send(socket, Buffer.from(this.history.subarray(index, index + length)), true);
+      offset += length;
+    }
     socket.on('message', (data, binary) => {
+      if (this.socket !== socket || this.ended) return;
       if (binary) {
-        if (channel.writableLength > bufferLimit) socket.terminate();
-        else if (Buffer.isBuffer(data)) channel.write(data);
+        if (this.channel.writableLength > bufferLimit) this.end('Terminal input exceeded the connection buffer.');
+        else if (Buffer.isBuffer(data)) this.channel.write(data);
         return;
       }
       try {
         const update = JSON.parse(data.toString());
         const next = update?.type === 'resize' ? size(update.cols, update.rows) : undefined;
-        if (next) channel.setWindow(next.rows, next.cols, 0, 0);
+        if (next) this.channel.setWindow(next.rows, next.cols, 0, 0);
       } catch { /* Ignore malformed control messages. */ }
     });
-  } catch (error) {
-    fail(socket, (error as Error).message);
-    stop.abort();
+    socket.once('close', (code) => {
+      if (this.socket !== socket) return;
+      this.socket = undefined;
+      if (code === 1000 || code === 1008) this.end();
+      else {
+        this.expiry = setTimeout(() => this.end(), reconnectWindow);
+        this.expiry.unref();
+      }
+    });
+  }
+
+  end(error?: string) {
+    if (this.ended) return;
+    this.ended = true;
+    clearTimeout(this.expiry);
+    const socket = this.socket;
+    this.socket = undefined;
+    this.onEnd();
+    if (socket) {
+      if (error) fail(socket, error);
+      else if (socket.readyState === WebSocket.OPEN) socket.close(1000, 'Shell exited');
+    }
+    this.stop.abort();
+  }
+}
+
+export class Terminals {
+  private sessions = new Map<string, TerminalSession>();
+  constructor(private db: Database, private agents: AgentService, private gateways: Gateways) {}
+
+  get busy() { return this.sessions.size > 0; }
+  close() { for (const session of this.sessions.values()) session.end(); }
+
+  async open(socket: WebSocket, query: URLSearchParams) {
+    const serverId = query.get('server');
+    const sessionId = query.get('session');
+    const dimensions = size(Number(query.get('cols')), Number(query.get('rows')));
+    const stop = new AbortController();
+    const cancelSetup = () => stop.abort();
+    socket.once('close', cancelSetup);
+    try {
+      if (!serverId || serverId.length > 260 || !sessionId || sessionId.length > 200 || !dimensions) {
+        throw new Error('Invalid terminal request.');
+      }
+      const peer = this.gateways.terminal(serverId, query);
+      if (peer) { relay(socket, peer); return; }
+
+      const resume = query.get('resume');
+      if (resume !== null) {
+        const terminal = this.sessions.get(resume);
+        if (!terminal || terminal.server !== serverId || terminal.thread !== sessionId) {
+          throw new Error('The previous terminal is no longer available.');
+        }
+        socket.off('close', cancelSetup);
+        terminal.attach(socket, Number(query.get('offset')));
+        return;
+      }
+
+      const server = this.db.getServer(serverId);
+      if (!server || server.tool === 'ssh') throw new Error('Server not found.');
+      const cwd = await this.agents.workingDirectory(serverId, sessionId);
+      if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('Session working directory is unavailable.');
+      if (stop.signal.aborted || socket.readyState !== WebSocket.OPEN) return;
+      // The PTY owns a separate SSH connection so closing it cannot stop the AI backend.
+      const ssh = await connectSsh(server, stop.signal);
+      const command = `sh -c ${quote('cd -- ' + quote(cwd) + ' && exec "${SHELL:-/bin/sh}" -il')}`;
+      const channel = await new Promise<ClientChannel>((resolve, reject) => {
+        ssh.exec(command, { pty: { term: 'xterm-256color', ...dimensions } }, (error, stream) => error ? reject(error) : resolve(stream));
+      });
+      if (stop.signal.aborted || socket.readyState !== WebSocket.OPEN) { stop.abort(); return; }
+      socket.off('close', cancelSetup);
+      const id = randomUUID();
+      const terminal = new TerminalSession(id, serverId, sessionId, cwd, channel, stop, () => this.sessions.delete(id));
+      this.sessions.set(id, terminal);
+      ssh.once('close', () => terminal.end('SSH connection was lost.'));
+      terminal.attach(socket, 0);
+    } catch (error) {
+      fail(socket, (error as Error).message);
+      stop.abort();
+    }
   }
 }
