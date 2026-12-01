@@ -123,6 +123,8 @@
   `turn/steer` cannot override a model or effort. A catalog failure must not disable ordinary chat.
 - Use the latest native context count and cumulative token count separately. Read quota windows only from the
   selected session's owning account and display the durations and reset times the backend actually reports.
+  For Claude plan limits, send only the native `get_usage` control request and skip transcript scans. Check the
+  owning desktop login on macOS. A missing utilization value is distinct from zero percent used.
   Identify the seven-day window by its duration. Its position can vary and some accounts have no seven-day window.
   Antigravity ACP usage events are session token counts. Read account quotas from the CLI's structured `/usage`
   response, preserve model groups, and treat an epoch reset timestamp as absent.

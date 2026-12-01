@@ -17,7 +17,8 @@ export class AcpRpc extends EventEmitter {
     readonly shell: (cwd: string, command: string) => Promise<ShellResult> = async () => { throw new Error('Shell unavailable'); },
     readonly listDirectory: (path: string) => Promise<Pick<DirectoryListing, 'entries' | 'truncated'>> = async () => { throw new Error('Directory access unavailable'); },
     readonly listFolders: (path: string) => Promise<FolderListing> = async () => { throw new Error('Folder access unavailable'); },
-    readonly runTool: (args: string[], timeout?: number) => Promise<string> = async () => { throw new Error('Tool command unavailable'); }) {
+    readonly runTool: (args: string[], timeout?: number, options?: { executable: string; stdin: string }) => Promise<string> =
+      async () => { throw new Error('Tool command unavailable'); }) {
     super();
     stream.setEncoding('utf8');
     stream.on('data', (chunk: string) => {

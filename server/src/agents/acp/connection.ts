@@ -21,7 +21,10 @@ export async function connectAcp(settings: ConnectionSettings, signal: AbortSign
       return directories.map((cwd, i) => paths[i]?.startsWith('/') ? paths[i] : cwd);
     }, (path) => readRemoteFile(ssh, path), (cwd, command) => runShell(ssh, cwd, command),
     (path) => listRemoteDirectory(ssh, path), (path) => listRemoteFolders(ssh, path),
-    (args, timeout) => execRemote(ssh, toolCommand(executable, args), timeout));
+    async (args, timeout, options) => {
+      const cli = options ? await resolveTool(ssh, options.executable) : executable;
+      return execRemote(ssh, toolCommand(cli, args), timeout, options?.stdin);
+    });
     ssh.once('close', () => rpc.close());
     return await initializeAcp(rpc, launch.name);
   } catch (error) { ssh.destroy(); throw error; }

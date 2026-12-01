@@ -1,6 +1,7 @@
 import { AcpBackend } from '../acp/backend.js';
 import { connectAcp, type AcpConnector } from '../acp/connection.js';
 import type { AgentAdapter } from '../backend.js';
+import { readClaudeUsage } from './usage.js';
 
 const tool = {
   id: 'claude', name: 'Claude Code', executable: 'claude-agent-acp',
@@ -9,8 +10,14 @@ const tool = {
 
 const connectClaude: AcpConnector = (settings, signal) => connectAcp(settings, signal, { ...tool, args: [], runtime: 'node' });
 
+class ClaudeBackend extends AcpBackend {
+  async accountUsage(serverId: string) {
+    return readClaudeUsage(await this.agentConnection(serverId));
+  }
+}
+
 export function createClaudeBackend(connector: AcpConnector = connectClaude) {
-  return new AcpBackend(tool, connector);
+  return new ClaudeBackend(tool, connector);
 }
 
 export const claudeAdapter: AgentAdapter = { tool, createBackend: createClaudeBackend };

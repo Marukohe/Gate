@@ -48,7 +48,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 - **Model, reasoning & renaming.** Switch models and supported reasoning efforts from each tool's native catalog before a new turn. Rename conversations from the title menu. Codex and Pi save native titles. Antigravity, OpenCode, and Claude Code save a display name in Gate with **Use original name** to restore it.
 - **Inline `!shell` commands:** send `!pwd`, `!git status`, or any `!command` to run directly over SSH in the session's working directory without triggering a model turn (fresh non-interactive shell, 60-second limit, up to 128,000 output chars, kept in tab memory only; remove image attachments first).
 - **New conversation drafts:** click **+** beside any server to choose a connected tool and browse remote folders over SSH before sending your first message.
-- **Usage & account quotas:** the **Usage** pill beside the reasoning picker shows your remaining seven-day quota when reported (including the range across model groups for Antigravity). Open it to inspect all quota windows, reset times, latest context size, and cumulative session token counts.
+- **Usage & account quotas:** the **Usage** pill beside the reasoning picker shows your remaining seven-day quota when reported (including the range across model groups for Antigravity). Open it to inspect all quota windows, reset times, latest context size, and cumulative session token counts. Claude Code reads the signed-in account’s five-hour, weekly, and available per-model limits through the native Claude CLI.
 
 ![Usage and account quotas popover](assets/usage-popover.png)
 

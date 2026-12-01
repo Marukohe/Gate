@@ -34,8 +34,8 @@ function windowName(minutes: number | undefined) {
 }
 
 function weeklySummary(buckets: UsageBucket[]) {
-  const codex = buckets.find(({ id }) => id === 'codex');
-  const remaining = (codex ? [codex] : buckets).flatMap(({ windows }) =>
+  const account = buckets.find(({ id }) => id === 'codex' || id === 'claude');
+  const remaining = (account ? [account] : buckets).flatMap(({ windows }) =>
     windows.filter(({ durationMinutes }) => durationMinutes === weeklyMinutes).map(({ usedPercent }) => remainingPercent(usedPercent)));
   if (!remaining.length) return '';
   const min = Math.min(...remaining);

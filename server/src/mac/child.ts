@@ -31,8 +31,11 @@ function openTool(tool: string, file: string, path: string) {
       if (!dirs.length) return [];
       const { stdout } = await exec('/bin/sh', ['-c', projectPathsCommand(dirs)], { env, timeout: 10000 });
       return stdout.split('\0').slice(0, dirs.length);
-    }, undefined, undefined, undefined, undefined, async (args, timeout) =>
-      (await exec(file, args, { env, timeout: timeout ?? 20000, maxBuffer: 1024 * 1024 })).stdout);
+    }, undefined, undefined, undefined, undefined, async (args, timeout, options) => {
+      const command = exec(options?.executable ?? file, args, { env, timeout: timeout ?? 20000, maxBuffer: 1024 * 1024 });
+      command.child.stdin?.on('error', () => {}).end(options?.stdin);
+      return (await command).stdout;
+    });
     child.on('error', () => rpc.close('Could not start the desktop tool.'));
     child.once('close', () => rpc.close());
     try { return await initializeAcp(rpc, tool); } catch (error) { rpc.close(); throw error; }

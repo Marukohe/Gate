@@ -76,7 +76,7 @@ export function projectPathsCommand(directories: string[]) {
   done`;
 }
 
-export function execRemote(ssh: Client, command: string, timeout = 20_000): Promise<string> {
+export function execRemote(ssh: Client, command: string, timeout = 20_000, stdin?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     let channel: ClientChannel | undefined;
     let stdout = '', stderr = '', settled = false;
@@ -97,7 +97,7 @@ export function execRemote(ssh: Client, command: string, timeout = 20_000): Prom
       stream.stderr.on('data', (data: string) => { stderr = (stderr + data).slice(-2000); });
       stream.on('error', done);
       stream.on('close', (code: number) => done(code === 0 ? undefined : new Error(stderr.trim() || `Remote command exited ${code}`)));
-      stream.end();
+      stream.end(stdin);
     });
   });
 }

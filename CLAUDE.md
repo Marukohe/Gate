@@ -122,7 +122,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - Usage sits beside reasoning effort and shows the remaining seven-day quota when the owning account reports it.
   Share recent quota reads by connection. The popover shows the native thread's context and cumulative token counts.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
-  and their native quota windows, and show a weekly range when groups differ.
+  and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` through
+  the native CLI in the owning login context, without submitting a prompt or persisting a session.
 - Backend disconnect/restart must never restart a turn, resend an uncertain input, or stop Codex.
 - Gate requires an instance token for HTTP APIs and WebSocket upgrades. Browser access uses a persistent HttpOnly
   cookie. Only the login page and its static assets are public. Use HTTPS outside trusted networks.

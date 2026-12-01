@@ -96,7 +96,14 @@ export class DesktopBackend extends EventEmitter implements AgentBackend {
   workingDirectory(id: string, session: string) { return this.call<string>(id, 'workingDirectory', session); }
   create(id: string, cwd: string) { return this.call<Session>(id, 'create', cwd); }
   models(id: string, session?: string) { return this.call<ModelOption[]>(id, 'models', session); }
-  accountUsage(id: string) { return this.call<UsageBucket[]>(id, 'accountUsage'); }
+  async accountUsage(id: string) {
+    const buckets = await this.call<UsageBucket[]>(id, 'accountUsage');
+    // Older desktop children answered every unimplemented quota request with an empty list.
+    if (!buckets.length && this.entry(id).server.tool === 'claude') {
+      throw new Error('Update the Mac desktop Gate to read Claude Code plan limits.');
+    }
+    return buckets;
+  }
   input(id: string, session: string, text: string, turn?: string, model?: string, effort?: string, images?: unknown) {
     return this.call(id, 'input', session, text, turn, model, effort, images);
   }
