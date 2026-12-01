@@ -81,7 +81,18 @@ export class DesktopBackend extends EventEmitter implements AgentBackend {
       return { ...entry.snapshot, id, name, host, username, port, createdAt };
     }) };
   }
-  detail(id: string, session: string, cursor?: string) { return this.call<SessionDetail>(id, 'detail', session, cursor); }
+  async detail(id: string, session: string, cursor?: string) {
+    try { return await this.call<SessionDetail>(id, 'detail', session, cursor); }
+    catch (error) {
+      const entry = this.entry(id);
+      const cwd = entry.snapshot.sessions.find(s => s.id === session)?.cwd ?? '';
+      if (error instanceof Error && error.message.includes('request timed out') &&
+        /^\/Users\/[^/]+\/(Desktop|Documents|Downloads)(?:\/|$)/.test(cwd)) {
+        throw new Error('Opening the session timed out. Check the Mac desktop for a folder access prompt, then reopen the session.');
+      }
+      throw error;
+    }
+  }
   workingDirectory(id: string, session: string) { return this.call<string>(id, 'workingDirectory', session); }
   create(id: string, cwd: string) { return this.call<Session>(id, 'create', cwd); }
   models(id: string, session?: string) { return this.call<ModelOption[]>(id, 'models', session); }
