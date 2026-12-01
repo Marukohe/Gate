@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ServerDialog } from '@/components/server/ServerDialog';
@@ -135,14 +135,17 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     document.documentElement.classList.toggle('dark', dark);
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#171717' : '#ffffff');
   }, [dark]);
-  const open = (serverId: string, threadId: string, message = '', replace = false) => {
+  const open = useCallback((serverId: string, threadId: string, message = '', replace = false) => {
     const hash = `#session/${encodeURIComponent(serverId)}/${encodeURIComponent(threadId)}`;
     if (replace) history.replaceState(null, '', hash); else history.pushState(null, '', hash);
     if (mobileQuery.matches) setWorkspacePane(null);
     if (selected?.serverId !== serverId || selected.threadId !== threadId) setTerminalKey(null);
     setView({ serverId, threadId }); setMobileOpen(false); setError(message);
     if (mobileQuery.matches) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('button[aria-label="Open sidebar"]')?.focus());
-  };
+  }, [selected]);
+  const openFromSidebar = useCallback((serverId: string, threadId: string) => {
+    setReturnTo(null); open(serverId, threadId);
+  }, [open]);
   const startConversation = (key: string, directory?: string) => {
     const group = groups.find((group) => group.key === key);
     const connected = group?.connections.filter((tool) => tool.state === 'connected') ?? [];
@@ -251,7 +254,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
       </div>
-      <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={(...args) => { setReturnTo(null); open(...args); }}
+      <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={(id) => void editServer(id)} />
       <div className="sidebar-footer">

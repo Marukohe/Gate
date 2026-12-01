@@ -5,22 +5,37 @@ export const isPastSession = (session: Session) => session.state === 'idle' || s
 export interface ProjectGroup<T extends Session = Session> { path: string; name: string; context?: string; sessions: T[] }
 export function groupProjects<T extends Session>(sessions: T[]): ProjectGroup<T>[] {
   const groups = new Map<string, ProjectGroup<T>>();
+  const names = new Map<string, ProjectGroup<T>[]>();
+  const latest = new Map<string, number>();
   for (const session of sessions) {
     const path = (session.projectPath || session.cwd).replace(/\/+$/, '') || (session.cwd ? '/' : '');
-    if (!groups.has(path)) groups.set(path, { path, name: path.split('/').at(-1) || path || 'No working directory', sessions: [] });
-    groups.get(path)!.sessions.push(session);
+    let group = groups.get(path);
+    if (!group) {
+      group = { path, name: path.split('/').at(-1) || path || 'No working directory', sessions: [] };
+      groups.set(path, group);
+      const peers = names.get(group.name);
+      if (peers) peers.push(group); else names.set(group.name, [group]);
+    }
+    group.sessions.push(session);
+    latest.set(path, Math.max(latest.get(path) ?? -Infinity, session.updatedAt));
   }
-  for (const group of groups.values()) {
-    const peers = [...groups.values()].filter((other) => other !== group && other.name === group.name);
-    if (!peers.length) continue;
-    const parents = group.path.split('/').filter(Boolean).slice(0, -1);
-    let depth = 1;
-    while (depth < parents.length && peers.some((other) =>
-      other.path.split('/').filter(Boolean).slice(0, -1).slice(-depth).join('/') === parents.slice(-depth).join('/'))) depth++;
-    group.context = parents.slice(-depth).join('/') || '/';
+  for (const peers of names.values()) {
+    if (peers.length < 2) continue;
+    const counts = new Map<string, number>();
+    const suffixes = peers.map(group => {
+      const parents = group.path.split('/').filter(Boolean).slice(0, -1);
+      return parents.map((_, i) => {
+        const suffix = parents.slice(-1 - i).join('/');
+        counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+        return suffix;
+      });
+    });
+    peers.forEach((group, i) => {
+      const candidates = suffixes[i];
+      group.context = candidates.find(suffix => counts.get(suffix) === 1) ?? candidates.at(-1) ?? '/';
+    });
   }
-  const priority = (group: ProjectGroup) => Math.min(...group.sessions.map((session) => rank[session.state]));
-  const updated = (group: ProjectGroup) => Math.max(...group.sessions.map((session) => session.updatedAt));
   for (const group of groups.values()) group.sessions.sort((a, b) => rank[a.state] - rank[b.state] || b.updatedAt - a.updatedAt);
-  return [...groups.values()].sort((a, b) => priority(a) - priority(b) || updated(b) - updated(a) || a.path.localeCompare(b.path));
+  return [...groups.values()].sort((a, b) =>
+    rank[a.sessions[0].state] - rank[b.sessions[0].state] || latest.get(b.path)! - latest.get(a.path)! || a.path.localeCompare(b.path));
 }

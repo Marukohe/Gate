@@ -14,8 +14,12 @@ export interface ServerGroup {
   accounts: MonitorServer[]; connections: MonitorServer[]; sessions: ServerSession[];
 }
 export const serverLabel = (group: ServerGroup) => group.gatewayName ? `${group.name} · ${group.gatewayName}` : group.name;
+// The monitor replaces snapshots atomically. Sidebar, attention and search can share one grouping per snapshot.
+const groupsBySnapshot = new WeakMap<MonitorServer[], ServerGroup[]>();
 // Group presentation by SSH endpoint. Every action still retains its owning connection and native session ID.
 export function groupServers(connections: MonitorServer[]): ServerGroup[] {
+  const cached = groupsBySnapshot.get(connections);
+  if (cached) return cached;
   const groups = new Map<string, ServerGroup>();
   for (const connection of [...connections].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))) {
     const key = serverKey(connection);
@@ -28,5 +32,7 @@ export function groupServers(connections: MonitorServer[]): ServerGroup[] {
       toolName: toolName(connection), toolNote: connection.statusNote, username: connection.username,
       state: connection.state === 'connected' ? session.state : 'unknown' as const })));
   }
-  return [...groups.values()];
+  const result = [...groups.values()];
+  groupsBySnapshot.set(connections, result);
+  return result;
 }

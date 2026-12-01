@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { memo, useCallback, useId, useState } from 'react';
 import { Archive, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { post } from '@/lib/api';
@@ -13,6 +13,10 @@ import { SessionPinButton } from './SessionPinButton';
 import { needsAttention, type SessionTarget } from '@/lib/attention';
 import { groupProjects, isPastSession, type ProjectGroup } from '@/lib/project-groups';
 export type MonitorFilter = 'running' | 'waiting' | null;
+async function archiveSession(session: ServerSession) {
+  await post(`/servers/${encodeURIComponent(session.connectionId)}/sessions/${encodeURIComponent(session.id)}/archive`, { name: session.name, cwd: session.cwd });
+  await useMonitorStore.getState().refresh();
+}
 export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFilter, onStatusFilter }: {
   onOpen: (serverId: string, sessionId: string) => void; onNew: (serverKey: string) => void; onEditServer: (id: string) => void;
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
@@ -22,6 +26,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   const toggleServerCollapsed = useUIStore((state) => state.toggleServerCollapsed);
   const [filterServer, setFilterServer] = useState<string | null>(null);
   const sessionsId = useId();
+  const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
   const groups = groupServers(servers ?? []);
   const sessions = groups.flatMap((s) => s.sessions);
   const filteringServer = groups.find((s) => s.key === filterServer);
@@ -46,7 +51,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
     </div>
     <nav aria-label="Server sessions" className="sidebar-list">
     <PinnedSessions groups={groups} visibleGroups={filtered} current={current} stale={!!error}
-      onOpen={(session) => onOpen(session.connectionId, session.id)} />
+      onOpen={openSession} />
     {error && <p role="alert" className="break-words text-sm text-destructive">Updates paused. {error} Retrying automatically.</p>}
     {gateways.filter((gateway) => gateway.error).map((gateway) => <p key={gateway.id} role="status"
       className="break-words px-2 py-2 text-xs text-destructive">{gateway.name} · {gateway.error}</p>)}
@@ -83,10 +88,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
             ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
             : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
           {groupProjects(server.sessions).map((project) => <ProjectSessions key={project.path} project={project}
-            current={current} filtering={filtering} stale={!!error} onOpen={(session) => onOpen(session.connectionId, session.id)} onArchive={async (session) => {
-              await post(`/servers/${encodeURIComponent(session.connectionId)}/sessions/${encodeURIComponent(session.id)}/archive`, { name: session.name, cwd: session.cwd });
-              await refresh();
-            }} />)}
+            current={current} filtering={filtering} stale={!!error} onOpen={openSession} onArchive={archiveSession} />)}
           {!server.connections.length && <p className="px-5 py-3 text-xs text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
           {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="px-5 py-8 text-sm text-muted-foreground">{filtering ? 'No matching sessions.' : server.connections.some((c) => c.hasFilters) ? 'No visible sessions. Check your session filters.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
           {server.connections.some((c) => c.hasMore) && <p className="px-5 py-3 text-xs text-muted-foreground">Showing the most recent sessions.</p>}
@@ -102,7 +104,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   </div>;
 }
 
-function ProjectSessions({ project, current, filtering, stale, onOpen, onArchive }: {
+const ProjectSessions = memo(function ProjectSessions({ project, current, filtering, stale, onOpen, onArchive }: {
   project: ProjectGroup<ServerSession>; current: SessionTarget | null; filtering: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
 }) {
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
@@ -137,7 +139,18 @@ function ProjectSessions({ project, current, filtering, stale, onOpen, onArchive
         selected={current?.serverId === session.connectionId && current.threadId === session.id} stale={stale} onOpen={onOpen} onArchive={onArchive} />)}
     </div>
   </div>;
-}
+}, (previous, next) => {
+  if (previous.current !== next.current || previous.filtering !== next.filtering || previous.stale !== next.stale ||
+    previous.onOpen !== next.onOpen || previous.onArchive !== next.onArchive) return false;
+  const a = previous.project, b = next.project;
+  return a.path === b.path && a.name === b.name && a.context === b.context && a.sessions.length === b.sessions.length &&
+    a.sessions.every((session, index) => {
+      // Each changed HTTP snapshot has fresh objects, including sessions in unaffected folders.
+      const other = b.sessions[index];
+      const keys = Object.keys(session) as (keyof ServerSession)[];
+      return keys.length === Object.keys(other).length && keys.every(key => Object.hasOwn(other, key) && session[key] === other[key]);
+    });
+});
 
 function SessionRow({ session, selected, stale, onOpen, onArchive }: {
   session: ServerSession; selected: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
