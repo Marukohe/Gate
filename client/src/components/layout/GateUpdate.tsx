@@ -146,7 +146,8 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
 }
 
 export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
-  const [status, setStatus] = useState<GateUpdateStatus | null>(null);
+  const [status, setStatus] = useState<GateUpdateStatus | null>();
+  const [readFailed, setReadFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [requested, setRequested] = useState<string | null>(null);
   const [installed, setInstalled] = useState<string | null>(null);
@@ -163,6 +164,8 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
         const next = await get();
         if (controller.signal.aborted) return;
         setStatus(next);
+        setReadFailed(false);
+        if (next === null && !requested) return;
         if (requested && next?.version && next.version !== requested) {
           setRequested(null);
           setInstalled(next.version);
@@ -170,7 +173,7 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
           return;
         }
         if (requested && next?.phase === 'failed') setRequested(null);
-      } catch { /* The connection can close briefly during restart. */ }
+      } catch { if (!controller.signal.aborted) setReadFailed(true); }
       if (!controller.signal.aborted && (open || requested)) timer = setTimeout(() => void read(), 1_000);
     }
     void read();
@@ -188,7 +191,6 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
     finally { setSending(false); }
   }
 
-  if (!status && !gateways.length) return null;
   const message = status && progress[status.phase];
   const available = status && availableVersion(status);
   const busy = !!message || !!requested || sending;
@@ -203,8 +205,11 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
       <DialogHeader className="pr-4">
         <DialogTitle>Update Gate</DialogTitle>
         <DialogDescription>{gateways.length ? 'Manage updates for this Gate and connected Gateways.'
-          : `Current version ${status?.version}`}</DialogDescription>
+          : status ? `Current version ${status.version}` : 'This Gate'}</DialogDescription>
       </DialogHeader>
+      {!status && <p role="status" className="text-sm text-muted-foreground">{readFailed
+        ? 'Could not read the update status. Retrying…' : status === undefined ? 'Reading update status…'
+          : <>To update this Gate from the browser, start it with the globally installed <code>gate</code> command.</>}</p>}
       {status && <section aria-label="This Gate update" className="space-y-3">
         {!!gateways.length && <h3 className="text-sm font-medium">This Gate <span className="ml-1 text-xs text-muted-foreground">v{status.version}</span></h3>}
         {(error || status.error) && <p role="alert" className="break-words text-sm text-destructive">{error || status.error}</p>}
