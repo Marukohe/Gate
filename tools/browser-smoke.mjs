@@ -1051,6 +1051,8 @@ try {
   await page.getByRole('button', { name: 'Open terminal', exact: true }).click();
   const terminalCanvas = terminalPanel.locator('canvas');
   await terminalCanvas.waitFor();
+  const terminalArrows = terminalPanel.getByRole('group', { name: 'Terminal arrow keys' });
+  assert.equal(await terminalArrows.count(), 0, 'Desktop uses its physical arrow keys');
   const canvasNode = await terminalCanvas.elementHandle();
   assert.ok(await page.evaluate(() => Array.from(document.fonts).some(
     (face) => face.family === 'Gate Terminal' && face.status === 'loaded'
@@ -1142,6 +1144,23 @@ try {
   const expectedSoftInput = 'pwd\rabc中文你好朋友朋友\x7f\r';
   for (let i = 0; i < 20 && terminalConnections[0].input.length < expectedSoftInput.length; i++) await page.waitForTimeout(50);
   assert.equal(terminalConnections[0].input, expectedSoftInput, 'The PTY gets committed soft-keyboard input once in either event order');
+  const hasTerminalFocus = () => terminalScreen.evaluate((screen) => screen.contains(document.activeElement));
+  assert.equal(await hasTerminalFocus(), true);
+  for (const name of ['Left arrow', 'Up arrow', 'Down arrow', 'Right arrow']) {
+    await terminalArrows.getByRole('button', { name, exact: true }).click();
+  }
+  assert.equal(await hasTerminalFocus(), true, 'Arrow buttons keep focus in the terminal');
+  const expectedArrows = expectedSoftInput + '\x1b[D\x1b[A\x1b[B\x1b[C';
+  for (let i = 0; i < 20 && terminalConnections[0].input.length < expectedArrows.length; i++) await page.waitForTimeout(50);
+  assert.equal(terminalConnections[0].input, expectedArrows);
+  // The device status reply confirms Ghostty has processed the cursor mode change.
+  terminalConnections[0].socket.send(Buffer.from('\x1b[?1h\x1b[5n'));
+  for (let i = 0; i < 20 && !terminalConnections[0].input.endsWith('\x1b[0n'); i++) await page.waitForTimeout(50);
+  assert.equal(terminalConnections[0].input, expectedArrows + '\x1b[0n');
+  await terminalArrows.getByRole('button', { name: 'Up arrow', exact: true }).click();
+  for (let i = 0; i < 20 && !terminalConnections[0].input.endsWith('\x1bOA'); i++) await page.waitForTimeout(50);
+  assert.equal(terminalConnections[0].input, expectedArrows + '\x1b[0n\x1bOA');
+  terminalConnections[0].socket.send(Buffer.from('\x1b[?1l'));
   await page.getByRole('button', { name: 'Back to conversation', exact: true }).click();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Draft stays while browsing files');
   await page.getByRole('button', { name: 'Open terminal', exact: true }).click();

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RotateCw, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCw, Square, X } from 'lucide-react';
 import { FitAddon, Ghostty, Terminal } from 'ghostty-web';
 import { Button } from '@/components/ui/button';
 import { useUIStore } from '@/stores/ui-store';
@@ -10,6 +10,12 @@ export type TerminalTarget = { key: string; serverId: string; threadId: string; 
 
 let emulator: Promise<Ghostty> | undefined;
 const fontFamily = '"Gate Terminal", ui-monospace, SFMono-Regular, Consolas, monospace';
+const arrowKeys = [
+  ['ArrowLeft', 'Left arrow', ArrowLeft],
+  ['ArrowUp', 'Up arrow', ArrowUp],
+  ['ArrowDown', 'Down arrow', ArrowDown],
+  ['ArrowRight', 'Right arrow', ArrowRight],
+] as const;
 function loadEmulator() {
   return emulator ??= Ghostty.load().catch((error: unknown) => {
     emulator = undefined;
@@ -136,6 +142,16 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
       <Button size="icon-sm" variant="ghost" aria-label="Close terminal" title="Hide terminal" onClick={onHide}><X /></Button>
     </div>
     {state === 'connecting' && <p role="status" className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">Connecting…</p>}
+    {state !== 'closed' && <div role="group" aria-label="Terminal arrow keys"
+      className="terminal-arrows shrink-0 select-none justify-end gap-1 border-b bg-card px-2">
+      {arrowKeys.map(([key, label, Icon]) => <Button key={key} type="button" size="icon" variant="ghost"
+        className="size-11 touch-manipulation" aria-label={label} title={label} disabled={state !== 'ready'}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() => {
+          // Use Ghostty's key encoder so the arrows also respect application cursor mode.
+          mount.current?.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
+        }}><Icon aria-hidden="true" /></Button>)}
+    </div>}
     <div key={attempt} className="terminal-screen" ref={mount} aria-label="Terminal screen" aria-readonly={state === 'closed'}
       style={{ background: (dark ? darkTheme : lightTheme).background }} />
     {state === 'closed' && <div className="flex shrink-0 items-center justify-between gap-2 border-t bg-card px-3 py-1.5">
