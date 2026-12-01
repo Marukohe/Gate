@@ -6,6 +6,8 @@ import { sessionKey } from '@/stores/session-view-store';
 import { needsAttention, otherSessions, type AttentionSession, type SessionTarget } from '@/lib/attention';
 import { ToolTag } from '@/components/monitor/ToolTag';
 
+const noticeState = ({ session }: AttentionSession) => needsAttention(session) ? session.attentionReason || session.state : '';
+
 export function SessionAttention({ current, onOpen }: {
   current: SessionTarget | null; onOpen: (serverId: string, threadId: string) => void;
 }) {
@@ -19,13 +21,13 @@ export function SessionAttention({ current, onOpen }: {
     setLastCurrent(current);
     setNotices((old) => current ? old.filter((item) => item.serverId !== current.serverId || item.threadId !== current.threadId) : []);
   }
-  const candidates = error ? [] : otherSessions(servers, current);
+  const candidates = error ? [] : otherSessions(servers, null);
   const waiting = candidates.filter(({ session }) => needsAttention(session));
-  const running = error ? [] : otherSessions(servers, null).filter(({ session }) => session.state === 'running');
+  const running = candidates.filter(({ session }) => session.state === 'running');
   useEffect(() => {
     for (const item of otherSessions(useMonitorStore.getState().servers, null)) {
       const key = sessionKey(item.serverId, item.threadId);
-      if (item.session.state !== 'unknown' && !previous.current.has(key)) previous.current.set(key, item.session.state);
+      if (item.session.state !== 'unknown' && !previous.current.has(key)) previous.current.set(key, noticeState(item));
     }
     return useMonitorStore.subscribe(({ servers, error }) => {
       if (!servers || error) { setNotices([]); return; }
@@ -35,23 +37,24 @@ export function SessionAttention({ current, onOpen }: {
         if (item.session.state === 'unknown') continue;
         const key = sessionKey(item.serverId, item.threadId);
         const before = previous.current.get(key);
-        previous.current.set(key, item.session.state);
+        const after = noticeState(item);
+        previous.current.set(key, after);
         if (!current || (current.serverId === item.serverId && current.threadId === item.threadId)) continue;
         available.set(key, item);
         // First observation and reconnection establish a baseline, rather than a new alert.
-        if (before && before !== item.session.state && needsAttention(item.session)) incoming.push(item);
+        if (before !== undefined && after && before !== after) incoming.push(item);
       }
       setNotices((old) => [...old.filter((item) => {
         const latest = available.get(sessionKey(item.serverId, item.threadId));
-        return latest && latest.session.state === item.session.state && needsAttention(latest.session);
+        return latest && noticeState(latest) === noticeState(item);
       }), ...incoming].slice(-4));
     });
   }, [current]);
   const notice = error ? undefined : notices.find((item) => item.serverId !== current?.serverId || item.threadId !== current?.threadId);
-  const noticeId = notice ? `${sessionKey(notice.serverId, notice.threadId)}:${notice.session.state}` : '';
+  const noticeId = notice ? `${sessionKey(notice.serverId, notice.threadId)}:${noticeState(notice)}` : '';
   useEffect(() => {
     if (!noticeId) return;
-    const timer = setTimeout(() => setNotices((old) => old.filter((item) => `${sessionKey(item.serverId, item.threadId)}:${item.session.state}` !== noticeId)), 8000);
+    const timer = setTimeout(() => setNotices((old) => old.filter((item) => `${sessionKey(item.serverId, item.threadId)}:${noticeState(item)}` !== noticeId)), 8000);
     return () => clearTimeout(timer);
   }, [noticeId]);
   const open = (item: SessionTarget) => {
@@ -65,7 +68,7 @@ export function SessionAttention({ current, onOpen }: {
       {(['waiting', 'running'] as const).map((kind) => {
         const items = kind === 'waiting' ? waiting : running;
         const label = kind === 'waiting' ? 'Needs you' : 'Running';
-        const listLabel = kind === 'waiting' ? 'Other sessions: Needs you' : 'Running sessions';
+        const listLabel = kind === 'waiting' ? 'Sessions needing you' : 'Running sessions';
         return <Popover.Root key={kind} open={panel === kind} onOpenChange={(value) => setPanel(value ? kind : null)}>
           <Popover.Trigger asChild><button type="button" aria-label={listLabel} title={listLabel}
             className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] font-semibold hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring sm:px-2 sm:text-xs monitor-${kind}`}>
@@ -74,7 +77,7 @@ export function SessionAttention({ current, onOpen }: {
           </button></Popover.Trigger>
           <Popover.Portal><Popover.Content align="end" sideOffset={12} collisionPadding={16}
             aria-label={listLabel} className="z-50 w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg outline-none">
-            <div className="flex items-center justify-between px-2 py-2"><h2 className="text-sm font-semibold">{kind === 'waiting' ? 'Other sessions · Needs you' : listLabel}</h2>
+            <div className="flex items-center justify-between px-2 py-2"><h2 className="text-sm font-semibold">{kind === 'waiting' ? 'Needs you' : listLabel}</h2>
               <Popover.Close aria-label="Close session list" className="rounded p-1 hover:bg-accent"><X className="size-4" /></Popover.Close></div>
             {error ? <p role="status" className="break-words p-2 text-xs text-destructive">Updates paused. {error}</p>
               : <div className="max-h-[50dvh] overflow-y-auto">{items.map((item) => <button key={sessionKey(item.serverId, item.threadId)}
@@ -85,7 +88,7 @@ export function SessionAttention({ current, onOpen }: {
                   {item.serverId === current.serverId && item.threadId === current.threadId && <span className="text-xs font-normal text-muted-foreground">Current</span>}</span>
                 <span className="mt-1 block truncate text-xs text-muted-foreground">{item.serverName} · {item.session.attentionReason || (kind === 'waiting' ? item.session.state === 'error' ? 'Session error' : 'Waiting for you' : 'Running')}</span>
               </button>)}
-              {!items.length && <p className="p-2 text-sm text-muted-foreground">{kind === 'waiting' ? 'No other sessions need you.' : 'No sessions are running.'}</p>}
+              {!items.length && <p className="p-2 text-sm text-muted-foreground">{kind === 'waiting' ? 'No sessions need you.' : 'No sessions are running.'}</p>}
             </div>}
             {servers?.some((server) => server.state !== 'connected') && <p className="border-t px-2 py-2 text-xs text-muted-foreground">Some tools are unavailable; their session status is unknown.</p>}
           </Popover.Content></Popover.Portal>

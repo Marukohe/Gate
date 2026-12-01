@@ -193,6 +193,35 @@ it('shows waiting state, caps tool output, and omits reasoning from messages', (
   expect(itemFromCodex({ type: 'commandExecution', id: 'tool', command: 'test', aggregatedOutput: 'x'.repeat(100_000) })?.text).toHaveLength(32_000);
 });
 
+it('tracks async questions independently of running status until native user input arrives', async () => {
+  await service.refresh(server.id);
+  const session = () => service.monitor().servers[0].sessions[0];
+  const complete = (item: object) => peer.emit('event', { method: 'item/completed', params: { threadId: native.id, item } });
+  complete({ id: 'message', type: 'agentMessage', delivery: 'async', text: 'Update?', questions: null });
+  expect(session().attentionReason).toBeUndefined();
+  complete({ id: 'question', type: 'agentMessage', delivery: 'async', questions: [{ title: 'Update?', options: ['Yes', 'No'] }] });
+  await service.refresh(server.id);
+  expect(session()).toMatchObject({ state: 'running', attentionReason: 'Waiting for your answer' });
+  complete({ id: 'progress', type: 'commandExecution', status: 'completed' });
+  expect((await service.detail(server.id, native.id)).session.attentionReason).toBe('Waiting for your answer');
+  complete({ id: 'reply', type: 'userMessage', content: [{ type: 'text', text: 'Yes' }] });
+  expect(session().attentionReason).toBeUndefined();
+});
+
+it('recovers a native question behind newer tool output without reviving it from older history after a reply', async () => {
+  const request = peer.request.getMockImplementation()!;
+  peer.request.mockImplementation(async (method, params) => method === 'thread/items/list' && params.cursor
+    ? { data: [{ item: { id: 'q', type: 'agentMessage', delivery: 'async', questions: [{ title: 'Deploy?' }] } }], nextCursor: null }
+    : request(method));
+  await service.refresh(server.id);
+  await service.detail(server.id, native.id);
+  const reason = () => service.monitor().servers[0].sessions[0].attentionReason;
+  await expect.poll(reason).toBe('Waiting for your answer');
+  peer.emit('event', { method: 'item/started', params: { threadId: native.id, item: { id: 'reply', type: 'userMessage' } } });
+  await service.detail(server.id, native.id, 'older');
+  expect(reason()).toBeUndefined();
+});
+
 it('shows native turn failures instead of leaving an unexplained empty response', async () => {
   const request = peer.request.getMockImplementation()!;
   peer.request.mockImplementation(async (method: string) => method === 'thread/turns/list'

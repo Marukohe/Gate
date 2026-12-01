@@ -51,8 +51,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
-- App polls one shared monitor store across navigation. Header Running includes the current thread and marks it Current;
-  Needs you lists other waiting/error sessions. Both respect visibility preferences and known connection state;
+- App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.
+  A native asynchronous Codex question also needs attention while work continues, until the next user message. Both respect visibility preferences and known connection state;
   transition notices use only known native status, exclude the current thread, and do not open additional conversations.
 - Session view state is keyed by server and native thread in browser memory: drafts, model/effort, in-flight actions,
   cached history, and scroll position. Cached approval requests are discarded and native state is refreshed before input.

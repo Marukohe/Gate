@@ -1768,10 +1768,13 @@ try {
   assert.equal(await modelPicker.textContent(), 'Current');
   assert.equal(await reasoning.textContent(), 'High');
   assert.equal(await viewport.evaluate(node => node.scrollTop), 0);
-  const attentionButton = page.getByRole('button', { name: 'Other sessions: Needs you', exact: true });
+  const attentionButton = page.getByRole('button', { name: 'Sessions needing you', exact: true });
+  sessions[2].state = 'running'; sessions[2].attentionReason = 'Waiting for your answer';
+  await attentionButton.filter({ hasText: /3$/ }).waitFor();
   await attentionButton.click();
+  assert.equal(await page.getByRole('button', { name: /修复登录 · Gate Codex Current Development · Waiting for your answer/ }).isDisabled(), true);
   await page.getByRole('button', { name: /website Codex Development · Waiting for approval/ }).waitFor();
-  assert.equal(await page.getByRole('button', { name: /修复登录 · Gate Codex Development/ }).count(), 0, 'Exclude the current session');
+  delete sessions[2].attentionReason; sessions[2].state = 'idle';
   for (const width of [1365, 390, 320]) { await page.setViewportSize({ width, height: 844 }); await bounded(); }
   await shot('attention-list-mobile');
   await page.getByRole('button', { name: /website Codex Development · Waiting for approval/ }).click();

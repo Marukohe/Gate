@@ -9,6 +9,14 @@ import type { AgentBackend, TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
 const compact = (text: unknown, length = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
+// An async question can be delivered while Codex keeps working. Only native user input clears the reminder.
+function questionState(item: any): boolean | undefined {
+  if (item?.type === 'userMessage') return false;
+  if (item?.type === 'agentMessage' && item.delivery === 'async' && Array.isArray(item.questions) && item.questions.length) return true;
+}
+function withQuestion(session: Session, pending?: boolean | 'reading'): Session {
+  return pending === true && !session.attentionReason ? { ...session, attentionReason: 'Waiting for your answer' } : session;
+}
 export function sessionFromThread(thread: any): Session {
   const flags = thread.status?.activeFlags ?? [];
   const cwd = thread.cwd ?? thread.environments?.[0]?.cwd ?? '';
@@ -45,7 +53,7 @@ export function itemFromCodex(item: any): Item | null {
 
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
-  subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>;
+  subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
   requests: Map<string, { request: Request; message: RpcMessage }> };
 type Connector = typeof connectCodex;
 
@@ -62,7 +70,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false,
-        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), usage: new Map(), requests: new Map() });
+        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), usage: new Map(), requests: new Map(), questions: new Map() });
     }
   }
   private entry(id: string) {
@@ -79,7 +87,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       rpc.on('event', (event: RpcMessage) => { if (entry.rpc === rpc) this.event(entry, event); });
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
-        entry.rpc = undefined; entry.subscriptions.clear(); entry.requests.clear(); entry.usage.clear();
+        entry.rpc = undefined; entry.subscriptions.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
         entry.error = 'Disconnected from Codex; reconnecting automatically.';
         this.publish({ serverId: entry.settings.id, type: 'disconnected' });
       });
@@ -106,6 +114,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (value.request.threadId === threadId && value.request.turnId === p.turn?.id) entry.requests.delete(id);
     }
     if (['item/started', 'item/completed'].includes(message.method!)) {
+      const pending = questionState(p.item);
+      if (pending !== undefined && threadId) entry.questions.set(threadId, pending);
       const item = itemFromCodex(p.item);
       if (item) this.publish({ serverId, threadId, type: 'item', item });
     } else if (['item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta'].includes(message.method!)) {
@@ -144,7 +154,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
         port: entry.settings.port, createdAt: entry.settings.createdAt,
         tool: 'codex', toolName: 'Codex',
         state: entry.error ? 'error' : entry.rpc ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
-        sessions: entry.sessions.map((s) => ({ ...s, state: entry.error ? 'unknown' : s.state })) };
+        sessions: entry.sessions.map(s => entry.error ? { ...s, state: 'unknown' as const } : withQuestion(s, entry.questions.get(s.id))) };
     }) };
   }
   private async subscribe(entry: Entry, threadId: string) {
@@ -158,6 +168,27 @@ export class CodexService extends EventEmitter implements AgentBackend {
     await pending;
     return rpc;
   }
+  private async restoreQuestion(entry: Entry, rpc: CodexRpc, threadId: string, page: { data: { item: unknown }[]; nextCursor?: string }) {
+    if (entry.rpc !== rpc || entry.questions.has(threadId)) return;
+    entry.questions.set(threadId, 'reading');
+    try {
+      while (entry.rpc === rpc && entry.questions.get(threadId) === 'reading') {
+        for (const { item } of page.data) {
+          const pending = questionState(item);
+          if (pending === undefined) continue;
+          entry.questions.set(threadId, pending);
+          return;
+        }
+        const cursor = page.nextCursor;
+        if (!cursor) { entry.questions.set(threadId, false); return; }
+        // A long-running turn may have emitted many tool items since the question. Keep chat pagination independent.
+        page = await rpc.request('thread/items/list', { threadId, limit: 50, sortDirection: 'desc', cursor,
+          deferOutput: { commandExecution: true, mcpToolCall: true } });
+        if (page.nextCursor === cursor) break;
+      }
+    } catch { /* A failed history read must not prevent opening the conversation. */ }
+    if (entry.rpc === rpc && entry.questions.get(threadId) === 'reading') entry.questions.delete(threadId);
+  }
   async detail(serverId: string, threadId: string, cursor?: string): Promise<SessionDetail> {
     const entry = this.entry(serverId);
     const rpc = await this.subscribe(entry, threadId);
@@ -167,10 +198,11 @@ export class CodexService extends EventEmitter implements AgentBackend {
       rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
     ]);
     const latest = turns.data[0];
+    if (!cursor) void this.restoreQuestion(entry, rpc, threadId, history);
     const items: Item[] = history.data.map((v: any) => itemFromCodex(v.item)).filter(Boolean).reverse();
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
-    return { session: sessionFromThread(thread.thread), items,
+    return { session: withQuestion(sessionFromThread(thread.thread), entry.questions.get(threadId)), items,
       toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true },
       usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: latest?.status === 'inProgress' ? latest.id : null,

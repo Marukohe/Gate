@@ -27,7 +27,7 @@ No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or 
 ### Unified Multi-Server & Multi-Tool Monitor
 - **One entry per SSH server.** Connections sharing an SSH host and port merge into a single server group. Tool tags distinguish sessions within each repository card. Linked worktrees share their repository group. Non-Git folders group by path.
 - **Pinned shortcuts & collapsible layout:** pin frequently used conversations to the top of the sidebar (via **Pinned**, session rows, or conversation details), fold individual servers or repositories, and drag either sidebar edge to resize (double-click or use arrow keys to reset; widths and collapse states persist in the browser).
-- **Attention & quick filters:** filter the sidebar in place by **Running** or **Needs you** while keeping global counts visible. In the conversation header, click **Running** or **Needs you** to jump between sessions, receive brief notices when another session waits or errors, and navigate with **Back** / **Next needs you** arrows.
+- **Attention & quick filters:** filter the sidebar in place by **Running** or **Needs you** while keeping global counts visible. Both counts include the open session. A Codex session that asks an asynchronous question can appear in both until the next user message. In the conversation header, click **Running** or **Needs you** to jump between sessions, receive brief notices when another session waits or errors, and navigate with **Back** / **Next needs you** arrows.
 - **Directory rules & Gate archives:** hide noisy directories (including future subdirectories via custom parent paths) or archive individual sessions per tool connection without touching native tool data.
 
 ### Multi-Gate Federation (Gateways)

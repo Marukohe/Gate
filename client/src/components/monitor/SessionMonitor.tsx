@@ -10,7 +10,7 @@ import { PinnedSessions } from './PinnedSessions';
 import { SessionFilters } from './SessionFilters';
 import { SessionLink } from './SessionLink';
 import { SessionPinButton } from './SessionPinButton';
-import type { SessionTarget } from '@/lib/attention';
+import { needsAttention, type SessionTarget } from '@/lib/attention';
 import { groupProjects, isPastSession, type ProjectGroup } from '@/lib/project-groups';
 export type MonitorFilter = 'running' | 'waiting' | null;
 export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFilter, onStatusFilter }: {
@@ -27,13 +27,13 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   const filteringServer = groups.find((s) => s.key === filterServer);
   const filtering = statusFilter !== null;
   const filtered = filtering ? groups.map((server) => ({ ...server,
-    sessions: server.sessions.filter((session) => !error && session.state === statusFilter),
+    sessions: server.sessions.filter((session) => !error && (statusFilter === 'waiting' ? needsAttention(session) : session.state === statusFilter)),
   })).filter((server) => server.sessions.length || server.connections.some((connection) => connection.error)) : groups;
   return <div className="session-monitor">
     <div className="sidebar-controls">
       <div role="group" aria-label="Session summary" className="grid grid-cols-3 gap-1.5">
         {([
-          { label: 'Needs you', count: sessions.filter((s) => s.state === 'waiting').length, tone: 'waiting' },
+          { label: 'Needs you', count: sessions.filter(needsAttention).length, tone: 'waiting' },
           { label: 'Running', count: sessions.filter((s) => s.state === 'running').length, tone: 'running' },
           { label: 'Servers', count: groups.length, tone: 'unknown' },
         ] as const).map(({ label, count, tone }) => {
@@ -109,9 +109,9 @@ function ProjectSessions({ project, current, filtering, stale, onOpen, onArchive
   const sessionsId = useId();
   // Expansion applies to the whole folder, including saved sessions arriving from another tool.
   const expanded = filtering || (expandedOverride ?? project.sessions.some((session) =>
-    !isPastSession(session) || (current?.serverId === session.connectionId && current.threadId === session.id)));
+    !isPastSession(session) || needsAttention(session) || (current?.serverId === session.connectionId && current.threadId === session.id)));
   const visible = expanded ? project.sessions : [];
-  const waiting = project.sessions.filter((session) => session.state === 'waiting').length;
+  const waiting = project.sessions.filter((session) => session.state !== 'error' && needsAttention(session)).length;
   const running = project.sessions.filter((session) => session.state === 'running').length;
   const errors = project.sessions.filter((session) => session.state === 'error').length;
   const summary = stale ? 'Status unavailable' : [waiting && `${waiting} need you`, errors && `${errors} error`, running && `${running} running`].filter(Boolean).join(' · ');
