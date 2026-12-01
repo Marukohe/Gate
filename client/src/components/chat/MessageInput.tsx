@@ -1,5 +1,12 @@
 import { useRef, type ComponentProps } from 'react';
 import { Textarea } from '@/components/ui/textarea';
+import { useSessionViewStore } from '@/stores/session-view-store';
+
+export function SessionMessageInput({ viewKey, ...props }: Pick<ComponentProps<typeof Textarea>, 'ref' | 'disabled'> & { viewKey: string }) {
+  const text = useSessionViewStore(state => state.views[viewKey]?.text ?? '');
+  return <MessageInput {...props} value={text}
+    onChange={event => useSessionViewStore.getState().update(viewKey, { text: event.target.value })} />;
+}
 
 export function MessageInput(props: Omit<ComponentProps<typeof Textarea>, 'onKeyDown' | 'onBlur' | 'onCompositionStart' | 'onCompositionEnd'>) {
   const composing = useRef(false);

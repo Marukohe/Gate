@@ -1384,7 +1384,15 @@ try {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await page.getByText('New output while refresh is pending.', { exact: true }).count(), 20, 'A delayed refresh must not erase live output');
   assert.equal(await historyViewport.evaluate(node => node.scrollHeight), streamHeight, 'A delayed refresh must not collapse the conversation');
-  probeStream += '\n\nReconciled from the server.';
+  // The native history reader can briefly lag behind a streamed item.
+  const liveStream = probeStream;
+  probeStream = '';
+  const unchangedPage = page.waitForResponse(response => response.url().endsWith('/sessions/gate'));
+  emit();
+  assert.equal((await unchangedPage).status(), 304);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.getByText('New output while refresh is pending.', { exact: true }).count(), 20);
+  probeStream = liveStream + '\n\nReconciled from the server.';
   emit();
   await page.getByText('Reconciled from the server.', { exact: true }).waitFor();
   assert.equal(historyRequests.length, 0, 'Opening history must not automatically drain older pages');

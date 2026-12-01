@@ -56,7 +56,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   transition notices use only known native status, exclude the current thread, and do not open additional conversations.
 - Session view state is keyed by server and native thread in browser memory: drafts, model/effort, in-flight actions,
   cached history, and scroll position. Cached approval requests are discarded and native state is refreshed before input.
-  Refresh snapshots preserve message items updated while the request was in flight.
+  Polls revalidate monitor and session snapshots with ETags when available. Keep live items and older pages on a 304.
+  Merge changed snapshots with message items updated while the request was in flight.
 - Chats use one compact header. SessionView portals its title/details into AppHeader so live metadata and rename state
   stay with the conversation; sidebar/return/next attention navigation shares the same row; mobile status buttons use icons
   and counts. Theme and session navigation are available through the sidebar.

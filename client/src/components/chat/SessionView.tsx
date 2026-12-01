@@ -1,5 +1,6 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
 import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -7,18 +8,16 @@ import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { SessionPinButton } from '@/components/monitor/SessionPinButton';
-import { api, post } from '@/lib/api';
+import { api, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '../../../../server/src/images';
 import { useEvents } from '@/hooks/use-events';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
-import { MessageBubble } from './MessageBubble';
-import { MessageInput } from './MessageInput';
-import { ShellOutput } from './ShellOutput';
+import { ConversationItems } from './ConversationItems';
+import { SessionMessageInput } from './MessageInput';
 import { TodoDialog } from './TodoDialog';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
-import { SessionFileContext } from '@/lib/message-url';
 import { ApprovalRequest } from './ApprovalRequest';
 import { labels } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
@@ -37,12 +36,16 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const saved = useSessionViewStore((state) => state.views[key] ?? emptyView);
+  const { model, effort, busy, shellRuns, images, isShell, hasInput } = useSessionViewStore(useShallow(state => {
+    const view = state.views[key] ?? emptyView;
+    const text = view.text.trim();
+    const isShell = text.startsWith('!');
+    return { model: view.model, effort: view.effort, busy: view.busy, shellRuns: view.shellRuns, images: view.images,
+      isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
+  }));
+  const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);
-  const { text, model, effort, busy, shellRuns, images } = saved;
-  const isShell = text.trimStart().startsWith('!');
-  const command = isShell ? text.trimStart().slice(1).trim() : '';
-  const setText = (text: string) => update(key, { text });
+  const draftText = () => useSessionViewStore.getState().views[key]?.text ?? '';
   const setModel = (model: string) => update(key, { model });
   const setEffort = (effort: string) => update(key, { effort });
   const setBusy = (busy: boolean) => update(key, { busy });
@@ -75,6 +78,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
   const follow = useRef(saved.follow);
   const latestDetail = useRef(detail);
+  const snapshot = useRef<Snapshot<SessionDetail> | undefined>(undefined);
   useEffect(() => { latestDetail.current = detail; }, [detail]);
   useLayoutEffect(() => {
     const node = viewport.current;
@@ -106,22 +110,30 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [serverId, threadId, modelRevision]);
   const refresh = useCallback(async () => {
     const current = ++revision.current;
-    const startingItems = new Map(latestDetail.current?.items.map((item) => [item.id, item]));
+    const startingItems = latestDetail.current?.items;
     try {
-      const data = await api<SessionDetail>(base);
+      const next = await readSnapshot(base, snapshot.current);
       if (!alive.current || current !== revision.current) return;
+      setOffline(false);
+      // An unchanged HTTP page has nothing to merge, even if newer WebSocket items are already visible.
+      if (next === snapshot.current) return;
+      snapshot.current = next;
+      const data = next.data;
       setDetail((previous) => {
         const sameHistory = previous?.historyVersion === data.historyVersion;
-        const currentItems = new Map(sameHistory ? previous?.items.map((item) => [item.id, item]) : []);
         // HTTP can arrive after newer live output. Reconcile only items unchanged since this read began.
-        const items = data.items.map((item) => {
-          const latest = currentItems.get(item.id);
-          return latest && latest !== startingItems.get(item.id) ? latest : item;
-        });
+        let items = data.items;
+        if (sameHistory && previous && previous.items !== startingItems) {
+          const before = new Map(startingItems?.map(item => [item.id, item]));
+          const current = new Map(previous.items.map(item => [item.id, item]));
+          items = items.map(item => {
+            const latest = current.get(item.id);
+            return latest && latest !== before.get(item.id) ? latest : item;
+          });
+        }
         return { ...data, items: mergeItems(sameHistory ? previous?.items ?? [] : [], items),
           nextCursor: previous && sameHistory ? previous.nextCursor : data.nextCursor };
       });
-      setOffline(false);
     } catch (e) { if (alive.current && current === revision.current) { setError((e as Error).message); setOffline(true); } }
   }, [base]);
   useEffect(() => {
@@ -192,13 +204,16 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [attach, canAttach, key, visible]);
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const text = draftText();
+    const isShell = text.trimStart().startsWith('!');
+    const command = isShell ? text.trimStart().slice(1).trim() : '';
     if ((!text.trim() && !images.length) || (isShell && (!command || images.length)) ||
       (!isShell && runningInputBlocked) || useSessionViewStore.getState().views[key]?.busy || offline || !detail?.session.canInput) return;
     setBusy(true); setError('');
     if (isShell) {
       const run = { id: `shell-${Date.now()}-${Math.random().toString(36).slice(2)}`, command, afterItemId: detail?.items.at(-1)?.id };
       const record = useSessionViewStore.getState().shellRun;
-      follow.current = true; record(key, run); setText('');
+      follow.current = true; record(key, run); update(key, { text: '' });
       try { record(key, { ...run, result: await post<ShellResult>(`${base}/shell`, { command }) }); }
       catch (e) { record(key, { ...run, error: `${(e as Error).message}. Check the command before running it again.` }); }
       finally { setBusy(false); }
@@ -295,13 +310,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle className={`size-3.5 ${loadingOlder ? 'motion-safe:animate-spin' : ''}`} />
         </span>Earlier messages</Button>
         {historyError && <p role="alert" className="mt-1 break-words text-xs text-destructive">{historyError}</p>}</div>}
-      <SessionFileContext value={`/api${base}/file`}>
-        {detail?.items.map((item) => <Fragment key={item.id}>
-          <MessageBubble item={item} />
-          {shellRuns.filter((run) => run.afterItemId === item.id).map((run) => <ShellOutput key={run.id} run={run} />)}
-        </Fragment>)}
-      </SessionFileContext>
-      {shellRuns.filter((run) => !detail?.items.some((item) => item.id === run.afterItemId)).map((run) => <ShellOutput key={run.id} run={run} />)}
+      <ConversationItems items={detail?.items} shellRuns={shellRuns} fileEndpoint={`/api${base}/file`} />
       {!detail && !error && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
       {detail && !detail.items.length && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
     </div></div>
@@ -353,15 +362,14 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         {capabilities?.images !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><ImageIcon className="size-4" /></Button>}
-        <MessageInput ref={messageInput} value={text}
-          onChange={(e) => setText(e.target.value)} disabled={busy || !detail?.session.canInput || offline} />
+        <SessionMessageInput viewKey={key} ref={messageInput} disabled={busy || !detail?.session.canInput || offline} />
         {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
           disabled={busy || offline || !detail?.session.canInput || isShell || !!images.length} onClick={() => {
-            if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: text, sessionName: detail.session.name });
+            if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });
           }}><CalendarClock /></Button>}
         {!isShell && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
         <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : detail?.turnId ? 'Send update' : 'Send message'}
-          disabled={busy || offline || !detail?.session.canInput || (isShell ? !command || !!images.length : runningInputBlocked || !text.trim() && !images.length)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>
+          disabled={busy || offline || !detail?.session.canInput || (isShell ? !hasInput || !!images.length : runningInputBlocked || !hasInput && !images.length)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>
         </div>
       </form>
     </div></div>
