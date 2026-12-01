@@ -38,8 +38,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     }
   }
   protected agentConnection(serverId: string) { return this.connection(this.entry(serverId)); }
-  hasActiveWork() {
-    return [...this.entries.values()].some((entry) => entry.requests.size || [...entry.cache.values()].some((cache) => cache.turnId));
+  hasActiveWork(id?: string) {
+    const entries = id ? [this.entry(id)] : [...this.entries.values()];
+    return entries.some((entry) => entry.requests.size || [...entry.cache.values()].some((cache) => cache.turnId));
   }
   private entry(id: string) { const entry = this.entries.get(id); if (!entry) throw new Error('Server not found'); return entry; }
   private async connection(entry: Entry): Promise<AcpRpc> {

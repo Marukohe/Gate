@@ -55,11 +55,12 @@ export function createDb(file: string) {
   if (!columns.some((c) => c.name === 'sshAccountId')) {
     db.exec('ALTER TABLE servers ADD COLUMN sshAccountId TEXT REFERENCES servers(id) ON DELETE CASCADE');
   }
+  if (!columns.some(c => c.name === 'desktopSocket')) db.exec('ALTER TABLE servers ADD COLUMN desktopSocket TEXT');
   const serverFields = [...fields, 'sshAccountId'] as const;
   const rawServer = (id: string) => db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as Server | undefined;
   const inheritSsh = (server: Server) => {
     const account = server.sshAccountId ? rawServer(server.sshAccountId) : undefined;
-    return account ? { ...server, ...sshSettings(account) } : server;
+    return account ? { ...server, ...sshSettings(account), desktopSocket: account.desktopSocket } : server;
   };
   db.exec(`CREATE TABLE IF NOT EXISTS monitor_preferences (
     serverId TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
@@ -163,6 +164,7 @@ export function createDb(file: string) {
       else db.prepare(`INSERT INTO session_display_names (serverId, sessionId, name) VALUES (?, ?, ?)
         ON CONFLICT(serverId, sessionId) DO UPDATE SET name = excluded.name`).run(serverId, sessionId, name);
     },
+    setDesktopSocket(id: string, path: string | null) { db.prepare("UPDATE servers SET desktopSocket = ? WHERE id = ? AND tool = 'ssh'").run(path, id); },
     listServers: () => (db.prepare('SELECT * FROM servers ORDER BY createdAt DESC, rowid DESC').all() as Server[]).map(inheritSsh),
     getServer(id: string) { const server = rawServer(id); return server && inheritSsh(server); },
     createServer(input: Omit<Server, 'id' | 'createdAt'>): Server {
@@ -258,6 +260,7 @@ export function createDb(file: string) {
           throw new Error('This SSH account is already in Gate. Edit it from the sidebar.');
         }
         const account = accountId ? rawServer(accountId)! : store.createServer({ ...settings, tool: 'ssh' });
+        if (sshEndpoint(account) !== sshEndpoint(settings)) store.setDesktopSocket(account.id, null);
         store.updateServer(account.id, settings);
         const updated = { ...account, ...settings };
         attachLegacyTools(updated, servers);

@@ -179,7 +179,8 @@ app.post('/api/servers/:id/sessions/:thread/interrupt', (req, res) => {
 app.post('/api/servers/:id/sessions/:thread/requests/:request', (req, res) => {
   writes.push({ type: 'answer', ...req.body }); detail.requests = []; res.json({}); emit();
 });
-app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }, { id: 'agy', name: 'Antigravity (agy)', executable: 'agy', description: '' }], sync() {}, monitor: () => structuredClone(monitor),
+let desktopDeploys = 0;
+app.use('/api', routes(db, { canMoveToDesktop: () => true, defaultToolId: 'codex', tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }, { id: 'agy', name: 'Antigravity (agy)', executable: 'agy', description: '' }], sync() {}, monitor: () => structuredClone(monitor),
   detail: sessionDetail, supportsNativeRename: (id) => db.getServer(id)?.tool !== 'agy',
   workingDirectory: async (id, thread) => (await sessionDetail(id, thread)).session.cwd,
   emit: (_event, message) => emit(message), async shell(serverId, threadId, command) {
@@ -250,7 +251,13 @@ app.use('/api', routes(db, { defaultToolId: 'codex', tools: () => [{ id: 'codex'
     if (alias === 'delayed') await new Promise(resolve => { releaseSshHost = resolve; });
     return { alias, host: 'configured.local', port: 2200, username: 'configured-user', identityFiles: ['/keys/configured', '/keys/alternate'] };
   },
-}, async ({ host }) => host === 'other.local' ? ['codex', 'agy'] : [], gateways));
+}, async ({ host }, _tools, onPlatform) => {
+  onPlatform?.(host === 'other.local' ? 'Darwin' : 'Linux');
+  return host === 'other.local' ? ['codex', 'agy'] : [];
+}, gateways, async () => {
+  if (++desktopDeploys === 1) throw new Error('Sign in to the Mac desktop, then retry.');
+  return '/fixture/desktop.sock';
+}));
 app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
 app.use(express.static(process.env.GATE_CLIENT_DIST || fileURLToPath(new URL('../client/dist/', import.meta.url))));
 await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
@@ -1981,9 +1988,16 @@ try {
   await page.getByLabel('Username', { exact: true }).fill('alex');
   await page.getByLabel("Key path on Gate's machine", { exact: true }).fill('~/.ssh/id_ed25519');
   await page.getByRole('button', { name: 'Save server', exact: true }).click();
+  await page.getByRole('dialog', { name: 'macOS detected' }).waitFor();
+  await page.getByRole('button', { name: 'Use SSH only' }).waitFor();
+  assert.equal(desktopDeploys, 0);
+  await page.getByRole('button', { name: 'Deploy Gate' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Sign in to the Mac desktop' }).waitFor();
+  await page.getByRole('button', { name: 'Deploy Gate' }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   const added = db.listServers().find(server => server.host === 'other.local' && server.tool === 'ssh');
   assert.ok(added);
+  assert.equal(added.desktopSocket, '/fixture/desktop.sock');
   assert.deepEqual(db.listServers().filter(server => server.sshAccountId === added.id).map(server => server.tool).sort(), ['agy', 'codex']);
   db.deleteServer(added.id);
   await page.getByRole('button', { name: 'Add server', exact: true }).click();

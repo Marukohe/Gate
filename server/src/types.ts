@@ -3,6 +3,7 @@ export interface Server {
   authType: 'password' | 'privateKey'; password?: string; privateKeyPath?: string;
   defaultWorkingDir?: string; tool?: string; executablePath?: string; codexPath?: string; createdAt: number;
   sshAccountId?: string;
+  desktopSocket?: string;
 }
 export type PublicServer = Omit<Server, 'password'> & { hasPassword: boolean; gatewayId?: string };
 export interface Gateway { id: string; name: string; url: string }

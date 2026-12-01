@@ -1,0 +1,111 @@
+import { EventEmitter } from 'node:events';
+import { posix } from 'node:path';
+import type { AgentBackend, TurnProgress } from '../agents/backend.js';
+import type { AcpRpc } from '../agents/acp/rpc.js';
+import { resolveTool } from '../agents/executable.js';
+import { connectSsh, connectionKey, runShell } from '../ssh.js';
+import { listRemoteDirectory, listRemoteFolders, readRemoteFile, sessionFilePath } from '../session-files.js';
+import type { ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, UsageBucket } from '../types.js';
+import { desktopTool } from './tools.js';
+import { desktopWire } from './deploy.js';
+
+type Connection = { ssh: Awaited<ReturnType<typeof connectSsh>>; wire: AcpRpc };
+type Entry = { server: Server; key: string; stop: AbortController; connection?: Promise<Connection>;
+  checked: number; refreshing?: Promise<void>; snapshot: MonitorServer };
+
+export class DesktopBackend extends EventEmitter implements AgentBackend {
+  private entries = new Map<string, Entry>();
+  sync(servers: Server[]) {
+    const ids = new Set(servers.map(s => s.id));
+    for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.stop.abort(); this.entries.delete(id); }
+    for (const server of servers) {
+      const key = JSON.stringify([server.desktopSocket, connectionKey(server, server.executablePath || '')]);
+      const old = this.entries.get(server.id);
+      if (old?.key === key) { old.server = server; continue; }
+      old?.stop.abort();
+      this.entries.set(server.id, { server, key, stop: new AbortController(), checked: 0,
+        snapshot: { id: server.id, name: server.name, host: server.host, username: server.username,
+          tool: server.tool, toolName: desktopTool(server.tool)?.name,
+          state: 'connecting', sessions: [], hasMore: false } });
+    }
+  }
+  private entry(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry) throw new Error('Desktop connection not found.');
+    return entry;
+  }
+  private connection(entry: Entry): Promise<Connection> {
+    if (entry.connection) return entry.connection;
+    const { server } = entry;
+    const pending = (async () => {
+      const ssh = await connectSsh(server, entry.stop.signal);
+      try {
+        const executable = await resolveTool(ssh, server.executablePath!, desktopTool(server.tool)?.runtime);
+        const wire = await desktopWire(ssh, server.desktopSocket!);
+        wire.once('disconnected', () => {
+          if (entry.connection === pending) {
+            entry.connection = undefined;
+            entry.checked = 0;
+            this.emit('event', { type: 'disconnected', serverId: server.id });
+          }
+          ssh.end();
+        });
+        wire.on('event', ({ method, params }) => {
+          if (method === 'event' && entry.connection === pending) this.emit('event', { ...params, serverId: server.id } satisfies ServerEvent);
+        });
+        await wire.request('attach', { tool: server.tool, file: executable.file,
+          path: posix.dirname(executable.file) + ':' + executable.path });
+        return { ssh, wire };
+      } catch (error) { ssh.destroy(); throw error; }
+    })();
+    entry.connection = pending;
+    void pending.catch(() => { if (entry.connection === pending) entry.connection = undefined; });
+    return pending;
+  }
+  private async call<T>(id: string, method: string, ...args: unknown[]): Promise<T> {
+    const { wire } = await this.connection(this.entry(id));
+    // A desktop operation can include several native requests, each with its own timeout.
+    return wire.request<T>(method, { args }, 90_000);
+  }
+  monitor() {
+    return { servers: [...this.entries.values()].map(entry => {
+      if (!entry.refreshing && Date.now() - entry.checked > 2500) {
+        entry.refreshing = this.call<MonitorServer>(entry.server.id, 'monitor').then(snapshot => {
+          entry.snapshot = snapshot;
+        }).catch((error: Error) => {
+          entry.snapshot = { ...entry.snapshot, state: 'error', error: error.message,
+            sessions: entry.snapshot.sessions.map(s => ({ ...s, state: 'unknown' })) };
+        }).finally(() => { entry.checked = Date.now(); entry.refreshing = undefined; });
+      }
+      const { id, name, host, username, port, createdAt } = entry.server;
+      return { ...entry.snapshot, id, name, host, username, port, createdAt };
+    }) };
+  }
+  detail(id: string, session: string, cursor?: string) { return this.call<SessionDetail>(id, 'detail', session, cursor); }
+  workingDirectory(id: string, session: string) { return this.call<string>(id, 'workingDirectory', session); }
+  create(id: string, cwd: string) { return this.call<Session>(id, 'create', cwd); }
+  models(id: string, session?: string) { return this.call<ModelOption[]>(id, 'models', session); }
+  accountUsage(id: string) { return this.call<UsageBucket[]>(id, 'accountUsage'); }
+  input(id: string, session: string, text: string, turn?: string, model?: string, effort?: string, images?: unknown) {
+    return this.call(id, 'input', session, text, turn, model, effort, images);
+  }
+  interrupt(id: string, session: string, turn: string) { return this.call(id, 'interrupt', session, turn); }
+  answer(id: string, session: string, request: string, value: unknown) { return this.call<void>(id, 'answer', session, request, value); }
+  startTrackedTurn(id: string, session: string, prompt: string) { return this.call<{ turnId: string }>(id, 'startTrackedTurn', session, prompt); }
+  turnProgress(id: string, session: string, turn: string) { return this.call<TurnProgress | null>(id, 'turnProgress', session, turn); }
+  async directory(id: string, session: string, directory: string) {
+    const cwd = await this.workingDirectory(id, session);
+    const path = sessionFilePath(cwd, directory);
+    return { cwd, path, ...await listRemoteDirectory((await this.connection(this.entry(id))).ssh, path) };
+  }
+  async file(id: string, session: string, file: string) {
+    const path = sessionFilePath(await this.workingDirectory(id, session), file);
+    return { path, data: await readRemoteFile((await this.connection(this.entry(id))).ssh, path) };
+  }
+  async folders(id: string, path: string) { return listRemoteFolders((await this.connection(this.entry(id))).ssh, path); }
+  async shell(id: string, session: string, command: string) {
+    const cwd = await this.workingDirectory(id, session);
+    return runShell((await this.connection(this.entry(id))).ssh, cwd, command);
+  }
+  close() { this.sync([]); }
+}

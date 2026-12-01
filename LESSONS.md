@@ -129,6 +129,7 @@
 - Non-interactive SSH can have a different PATH. Share lookup between discovery and launch, and check interactive
   startup for missing tools. Carry its PATH into the native process so it can find runtimes such as Node.
   On macOS, check login keychain access in the same SSH context when an installed tool reports missing authentication.
+  Validate desktop deployment using a fresh SSH socket connection and the native session catalog after reconnect.
   A working desktop login and a successful executable lookup do not prove that SSH can use the saved credentials.
   When a Pi executable is a wrapper, resolve Node separately if it is missing from the SSH login PATH.
   Resolve actual executables without running aliases or mixing interactive startup output into the protocol stream.

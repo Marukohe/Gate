@@ -8,6 +8,8 @@ import { previewSessionFile, sendSessionFile } from './session-files.js';
 import { searchWorkspace } from './workspace-search.js';
 import { SessionGit } from './session-git.js';
 import { sshHosts } from './ssh-config.js';
+import { desktopTool } from './mac/tools.js';
+import { deployDesktop } from './mac/deploy.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
 import { nextScheduledRun } from './schedule-timing.js';
@@ -40,7 +42,7 @@ function scheduleSettings(body: Record<string, unknown>): ScheduleSettings {
   }
   return { cwd, prompt, time, timeZone, weekday };
 }
-export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways) {
+export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways, deploy = deployDesktop) {
   const router = Router();
   const sync = () => agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
   sync();
@@ -159,18 +161,33 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
       if (value) manual.set(tool.id, executable);
       for (const child of children.filter((server) => server.tool === tool.id)) overrides.set(child.id, executable);
     }
-    const detected = await discover(ssh, tools);
+    let platform = '';
+    const detected = await discover(ssh, tools, value => { platform = value; });
     const executables = new Map(tools.filter((tool) => detected.includes(tool.id)).map((tool) => [tool.id, tool.executable]));
     for (const [tool, executable] of manual) executables.set(tool, executable);
     const account = db.saveSshAccount(ssh, executables, existing?.id, overrides, new Set(manual.keys()));
     sync();
-    return publicServer(account);
+    return { ...publicServer(account), offerDesktop: platform === 'Darwin' && !account.desktopSocket };
   }
   router.post('/ssh/accounts', async (req, res) => res.status(201).json(await saveAccount(req.body)));
   router.put('/ssh/accounts/:id', async (req, res) => {
     const account = db.getServer(req.params.id);
     if (account?.tool !== 'ssh') return res.status(404).json({ error: 'SSH account not found' });
     res.json(await saveAccount(req.body, account));
+  });
+  router.post('/ssh/accounts/:id/desktop', async (req, res) => {
+    const account = db.getServer(req.params.id);
+    if (account?.tool !== 'ssh') return res.status(404).json({ error: 'SSH account not found.' });
+    const path = await deploy(account);
+    const current = db.getServer(account.id);
+    if (!current || current.host !== account.host || current.username !== account.username || current.port !== account.port) {
+      throw new Error('SSH account changed during setup. Save the current settings and retry.');
+    }
+    const tools = db.listServers().filter(s => s.sshAccountId === account.id && desktopTool(s.tool));
+    if (!agents.canMoveToDesktop(tools.map(s => s.id))) throw new Error('A tool is busy. Retry after its current turn finishes.');
+    db.setDesktopSocket(account.id, path);
+    sync();
+    res.json({ deployed: true });
   });
   router.post('/servers', (req, res) => { const server = db.createServer(settings(req.body)); sync(); res.status(201).json(publicServer(server)); });
   router.put('/servers/:id', (req, res) => {

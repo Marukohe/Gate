@@ -1,6 +1,6 @@
 // The desktop child owns Gate's native session adapters across SSH reconnects.
 import { createServer } from 'node:net';
-import { chmodSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
@@ -20,7 +20,7 @@ const methods = ['detail', 'workingDirectory', 'create', 'models', 'accountUsage
 function openTool(tool: string, file: string, path: string) {
   const definition = desktopTool(tool);
   if (!definition || !file.startsWith('/') || file.includes('\0')) throw new Error('Invalid desktop tool');
-  const key = JSON.stringify([tool, file, path]);
+  const key = JSON.stringify([tool, file]); // Shell startup may reorder PATH on reconnect.
   const existing = instances.get(key);
   if (existing) return existing;
   const connect = async () => {
@@ -45,7 +45,12 @@ function openTool(tool: string, file: string, path: string) {
 }
 
 process.umask(0o077);
-rmSync(socketPath, { force: true }); // launchd runs one instance per installed job.
+// launchd runs one instance per job. Only remove a socket left by an earlier run.
+const stale = lstatSync(socketPath, { throwIfNoEntry: false });
+if (stale) {
+  if (!stale.isSocket()) throw new Error('Desktop Gate socket path is occupied.');
+  unlinkSync(socketPath);
+}
 const server = createServer((stream) => {
   const wire = new AcpRpc(stream);
   let backend: ReturnType<typeof openTool> | undefined;

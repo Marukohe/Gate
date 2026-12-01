@@ -14,6 +14,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   open: boolean; onOpenChange: (value: boolean) => void; editServer: Server | null; onSaved: () => void;
   connections?: MonitorServer[]; accounts?: MonitorServer[]; accountTools?: Server[]; onSelectConnection?: (id: string) => void;
 }) {
+  const [desktopAccount, setDesktopAccount] = useState<string | null>(null);
   const [auth, setAuth] = useState('privateKey');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -37,6 +38,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   const field = (name: keyof typeof fields, value: string) => setFields((current) => ({ ...current, [name]: value }));
   useEffect(() => {
     if (!open) return;
+    setDesktopAccount(null);
     setAuth(editServer?.authType ?? 'privateKey'); setError('');
     setFields({ name: editServer?.name || '', host: editServer?.host || '', port: String(editServer?.port ?? 22),
       username: editServer?.username || '', privateKeyPath: editServer?.privateKeyPath || '' });
@@ -76,8 +78,19 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     }
     const url = !editServer ? '/ssh/accounts' : account ? `/ssh/accounts/${editServer.id}` : `/servers/${editServer.id}`;
     try {
-      await api(url, { method: editServer ? 'PUT' : 'POST', body: JSON.stringify({ ...body, authType: auth, executables }) });
-      onSaved(); onOpenChange(false);
+      const saved = await api<{ id: string; offerDesktop?: boolean }>(url, { method: editServer ? 'PUT' : 'POST', body: JSON.stringify({ ...body, authType: auth, executables }) });
+      if (saved.offerDesktop) setDesktopAccount(editServer?.id ?? saved.id);
+      else { onSaved(); onOpenChange(false); }
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  function finishDesktop() {
+    onSaved(); onOpenChange(false);
+  }
+  async function installDesktop() {
+    setBusy(true); setError('');
+    try {
+      await api(`/ssh/accounts/${desktopAccount}/desktop`, { method: 'POST' });
+      finishDesktop();
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   async function remove() {
@@ -109,7 +122,15 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
       : <label className="form-field">Password<Input key={alias} name="password" type="password" autoComplete="new-password"
         required={!editServer?.hasPassword} placeholder={editServer?.hasPassword ? 'Leave empty to keep saved password' : ''} /></label>}
   </>;
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
+  if (desktopAccount) return <Dialog open={open} onOpenChange={value => { if (!value && !busy) finishDesktop(); }}>
+    <DialogContent><DialogHeader><DialogTitle>macOS detected</DialogTitle>
+      <DialogDescription>Install Gate for {fields.username} on {fields.name} so Antigravity and Claude Code can use the signed-in Mac desktop.</DialogDescription>
+    </DialogHeader>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <div className="flex justify-end gap-2"><Button variant="ghost" disabled={busy} onClick={finishDesktop}>Use SSH only</Button>
+      <Button disabled={busy} onClick={() => void installDesktop()}>{busy ? 'Deploying…' : 'Deploy Gate'}</Button></div>
+    </DialogContent></Dialog>;
+  return <Dialog open={open} onOpenChange={value => { if (!busy) onOpenChange(value); }}><DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
     <DialogHeader><DialogTitle>{editServer ? 'Edit server' : 'Add server'}</DialogTitle>
       <DialogDescription>{editServer ? 'SSH connection settings.' : 'Connect over SSH to find your sessions.'}</DialogDescription></DialogHeader>
     <form key={editServer?.id ?? 'new'} onSubmit={save} className="space-y-4">

@@ -1,12 +1,13 @@
 import type { Database } from '../db.js';
-import { connectSsh, type ConnectionSettings } from '../ssh.js';
+import { execRemote, connectSsh, type ConnectionSettings } from '../ssh.js';
 import { resolveTools } from './executable.js';
 import type { AgentService } from './service.js';
 import type { ToolDefinition } from '../types.js';
 
-export async function discoverTools(settings: ConnectionSettings, tools: ToolDefinition[]) {
+export async function discoverTools(settings: ConnectionSettings, tools: ToolDefinition[], onPlatform?: (platform: string) => void) {
   const ssh = await connectSsh(settings, AbortSignal.timeout(25_000));
   try {
+    if (onPlatform) onPlatform(await execRemote(ssh, 'uname -s').catch(() => ''));
     const found = await resolveTools(ssh, tools.map(({ executable }) => executable));
     return tools.filter(({ executable }) => found.has(executable)).map(({ id }) => id);
   } finally {
