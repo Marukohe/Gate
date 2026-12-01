@@ -1,0 +1,79 @@
+// The desktop child owns Gate's native session adapters across SSH reconnects.
+import { createServer } from 'node:net';
+import { chmodSync, rmSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { Duplex } from 'node:stream';
+import { promisify } from 'node:util';
+import { AcpRpc, initializeAcp } from '../agents/acp/rpc.js';
+import { desktopTool } from './tools.js';
+import type { AcpBackend } from '../agents/acp/backend.js';
+import type { AgentBackend } from '../agents/backend.js';
+import type { Server, ServerEvent } from '../types.js';
+import { projectPathsCommand } from '../ssh.js';
+
+const socketPath = process.argv[2];
+const exec = promisify(execFile);
+const instances = new Map<string, AcpBackend>();
+const methods = ['detail', 'workingDirectory', 'create', 'models', 'accountUsage', 'input',
+  'startTrackedTurn', 'turnProgress', 'interrupt', 'answer'] as const;
+
+function openTool(tool: string, file: string, path: string) {
+  const definition = desktopTool(tool);
+  if (!definition || !file.startsWith('/') || file.includes('\0')) throw new Error('Invalid desktop tool');
+  const key = JSON.stringify([tool, file, path]);
+  const existing = instances.get(key);
+  if (existing) return existing;
+  const connect = async () => {
+    const env = { ...process.env, PATH: path };
+    const child = spawn(file, definition.args, { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    const stream = Duplex.from({ readable: child.stdout!, writable: child.stdin! });
+    const rpc = new AcpRpc(stream, () => { stream.destroy(); child.kill(); }, async (dirs) => {
+      if (!dirs.length) return [];
+      const { stdout } = await exec('/bin/sh', ['-c', projectPathsCommand(dirs)], { env, timeout: 10000 });
+      return stdout.split('\0').slice(0, dirs.length);
+    }, undefined, undefined, undefined, undefined, async (args, timeout) =>
+      (await exec(file, args, { env, timeout: timeout ?? 20000, maxBuffer: 1024 * 1024 })).stdout);
+    child.on('error', () => rpc.close('Could not start the desktop tool.'));
+    child.once('close', () => rpc.close());
+    try { return await initializeAcp(rpc, tool); } catch (error) { rpc.close(); throw error; }
+  };
+  const backend = definition.backend(connect);
+  backend.sync([{ id: tool, tool, name: tool, executablePath: file, host: 'localhost', port: 22,
+    username: '', authType: 'privateKey', createdAt: 0 } satisfies Server]);
+  instances.set(key, backend);
+  return backend;
+}
+
+process.umask(0o077);
+rmSync(socketPath, { force: true }); // launchd runs one instance per installed job.
+const server = createServer((stream) => {
+  const wire = new AcpRpc(stream);
+  let backend: ReturnType<typeof openTool> | undefined;
+  let tool: string;
+  const event = (params: ServerEvent) => { void wire.send({ method: 'event', params }).catch(() => {}); };
+  wire.once('disconnected', () => { backend?.off('event', event); });
+  wire.on('event', async ({ id, method, params }) => {
+    try {
+      let result;
+      if (method === 'health') result = { protocol: 1 };
+      else if (method === 'attach' && !backend) {
+        tool = params.tool;
+        backend = openTool(tool, params.file, params.path);
+        backend.on('event', event);
+        result = true;
+      } else if (!backend) throw new Error('Attach a desktop tool first.');
+      else if (method === 'monitor') {
+        await backend.refresh(tool);
+        result = backend.monitor().servers[0];
+      }
+      else if (methods.includes(method)) {
+        const fn = (backend as AgentBackend)[method as typeof methods[number]] as ((id: string, ...args: unknown[]) => Promise<unknown>) | undefined;
+        if (!fn && method === 'accountUsage') result = [];
+        else if (!fn) throw new Error('Unsupported tool operation');
+        else result = await fn.call(backend, tool, ...params.args.map((arg: unknown) => arg === null ? undefined : arg));
+      } else throw new Error('Unsupported desktop request');
+      await wire.send({ id, result: result ?? null });
+    } catch (error) { await wire.send({ id, error: { code: -32603, message: (error as Error).message } }).catch(() => {}); }
+  });
+});
+server.listen(socketPath, () => chmodSync(socketPath, 0o600));

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { Client, type ClientChannel } from 'ssh2';
+import type { Client, ClientChannel } from 'ssh2';
 import type { ShellResult } from './types.js';
 
 export interface ConnectionSettings {
@@ -103,6 +103,7 @@ export function execRemote(ssh: Client, command: string, timeout = 20_000): Prom
 }
 
 export async function connectSsh(settings: ConnectionSettings, signal: AbortSignal): Promise<Client> {
+  const { Client } = await import('ssh2');
   const ssh = new Client();
   const cancel = () => ssh.destroy();
   signal.addEventListener('abort', cancel, { once: true });
