@@ -121,6 +121,8 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
    再在原地址切换版本。浏览器会重新连接，有未发送的草稿时会保留当前页面。也可运行 `gate update` 后手动重启。
    更新子 Gate 时，在 **Gateways** 区域点 **Check gateways**，勾选节点，再点 **Update selected**。
    子 Gate 需要支持网页更新，面板会分别显示每个节点的版本和进度。
+   从源码启动的主 Gate 也可以更新子节点。在 **Mac desktop Gateways** 中点对应 Mac 旁边的 **Update**，
+   即可通过 SSH 安装主 Gate 自带的桌面子程序。旧版子程序需要确认重启。
 
    ```bash
    gate --port 8080

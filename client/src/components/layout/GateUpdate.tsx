@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
 import { useSessionViewStore } from '@/stores/session-view-store';
-import type { Gateway, GateUpdateStatus } from '../../../../server/src/types';
+import type { Gateway, GateUpdateStatus, PublicServer } from '../../../../server/src/types';
 
 const unsentWork = ({ views, drafts }: ReturnType<typeof useSessionViewStore.getState>) =>
   Object.values(views).some((view) => view.text || view.images.length || view.busy) ||
@@ -145,7 +145,31 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
   </section>;
 }
 
-export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
+function DesktopUpdate({ account }: { account: PublicServer }) {
+  const [result, setResult] = useState<'current' | 'confirm' | 'updated'>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function update() {
+    setBusy(true); setError('');
+    try {
+      const response = await post<{ result: 'current' | 'confirm' | 'updated' }>(
+        `/ssh/accounts/${encodeURIComponent(account.id)}/desktop/update`, { confirmLegacyRestart: result === 'confirm' });
+      setResult(response.result);
+    } catch (e) { setResult(undefined); setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <li className="space-y-1 px-3 py-2.5">
+    <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-medium">{account.name}</span>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update()}>{busy ? 'Updating…'
+        : result === 'confirm' ? 'Restart and update' : 'Update'}</Button></div>
+    {result && <p role="status" className="text-xs text-muted-foreground">{result === 'current' ? 'Up to date with this Gate.'
+      : result === 'updated' ? 'Updated and reconnected.'
+        : 'This older desktop Gate cannot check for active turns. Restarting it can interrupt Claude Code or Antigravity.'}</p>}
+    {error && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
+  </li>;
+}
+
+export function GateUpdate({ gateways, desktops }: { gateways: Gateway[]; desktops: PublicServer[] }) {
   const [status, setStatus] = useState<GateUpdateStatus | null>();
   const [readFailed, setReadFailed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -204,7 +228,7 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
     <DialogContent className="max-h-[min(42rem,calc(100dvh-2rem))] grid-cols-1 overflow-y-auto">
       <DialogHeader className="pr-4">
         <DialogTitle>Update Gate</DialogTitle>
-        <DialogDescription>{gateways.length ? 'Manage updates for this Gate and connected Gateways.'
+        <DialogDescription>{gateways.length || desktops.length ? 'Manage updates for this Gate and connected Gateways.'
           : status ? `Current version ${status.version}` : 'This Gate'}</DialogDescription>
       </DialogHeader>
       {!status && <p role="status" className="text-sm text-muted-foreground">{readFailed
@@ -225,6 +249,11 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
         </div>
       </section>}
       {!!gateways.length && <GatewayUpdates gateways={gateways} />}
+      {!!desktops.length && <section aria-label="Mac desktop Gateways" className="space-y-2">
+        <h3 className="text-sm font-medium">Mac desktop Gateways</h3>
+        <p className="text-xs text-muted-foreground">Install the desktop build shipped with this Gate.</p>
+        <ul className="divide-y rounded-lg border">{desktops.map(account => <DesktopUpdate key={account.id} account={account} />)}</ul>
+      </section>}
     </DialogContent>
   </Dialog>;
 }

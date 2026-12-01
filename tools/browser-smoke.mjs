@@ -180,6 +180,7 @@ app.post('/api/servers/:id/sessions/:thread/requests/:request', (req, res) => {
   writes.push({ type: 'answer', ...req.body }); detail.requests = []; res.json({}); emit();
 });
 let desktopDeploys = 0;
+const desktopUpdates = [];
 app.use('/api', routes(db, { canMoveToDesktop: () => true, defaultToolId: 'codex', tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }, { id: 'agy', name: 'Antigravity (agy)', executable: 'agy', description: '' }], sync() {}, monitor: () => structuredClone(monitor),
   detail: sessionDetail, supportsNativeRename: (id) => db.getServer(id)?.tool !== 'agy',
   workingDirectory: async (id, thread) => (await sessionDetail(id, thread)).session.cwd,
@@ -257,6 +258,9 @@ app.use('/api', routes(db, { canMoveToDesktop: () => true, defaultToolId: 'codex
 }, gateways, async () => {
   if (++desktopDeploys === 1) throw new Error('Sign in to the Mac desktop, then retry.');
   return '/fixture/desktop.sock';
+}, async (account, confirm) => {
+  desktopUpdates.push([account.id, confirm]);
+  return confirm ? 'updated' : 'confirm';
 }));
 app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
 app.use(express.static(process.env.GATE_CLIENT_DIST || fileURLToPath(new URL('../client/dist/', import.meta.url))));
@@ -2023,6 +2027,14 @@ try {
   assert.ok(added);
   assert.equal(added.desktopSocket, '/fixture/desktop.sock');
   assert.deepEqual(db.listServers().filter(server => server.sshAccountId === added.id).map(server => server.tool).sort(), ['agy', 'codex']);
+  await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
+  const macUpdates = page.getByRole('region', { name: 'Mac desktop Gateways', exact: true });
+  await macUpdates.getByText(added.name, { exact: true }).waitFor();
+  await macUpdates.getByRole('button', { name: 'Update', exact: true }).click();
+  await macUpdates.getByRole('button', { name: 'Restart and update', exact: true }).click();
+  await macUpdates.getByText('Updated and reconnected.', { exact: true }).waitFor();
+  assert.deepEqual(desktopUpdates, [[added.id, false], [added.id, true]]);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Gateways', exact: true }).click();
   const desktopEntries = page.getByRole('dialog').getByRole('button', { name: /Mac desktop ·/ });
   await desktopEntries.first().waitFor();

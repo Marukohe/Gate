@@ -123,6 +123,8 @@ Each SSH account can connect to every supported tool installed on that server. P
    installed `gate` command to check for and install a release from the browser.
    Under **Gateways**, click **Check gateways**, select the peers to update, then click **Update selected**.
    Each peer needs web update support and shows its own version and progress.
+   A source checkout can update children too. Under **Mac desktop Gateways**, use **Update** beside a Mac to
+   install this Gate's bundled desktop build over SSH. Older children require restart confirmation.
    Gate switches versions on the same address after open terminals and active Gate-owned turns finish. The browser
    reconnects and keeps the page open if you have unsent drafts. You can also run `gate update` and restart manually.
 

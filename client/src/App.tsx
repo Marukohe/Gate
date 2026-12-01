@@ -89,6 +89,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const searchReturnFocus = useRef<HTMLElement | null>(null);
   const dark = useUIStore((s) => s.darkMode);
   const servers = useServerStore((s) => s.servers);
+  const desktops = servers.filter(s => !s.gatewayId && s.tool === 'ssh' && s.desktopSocket);
   const setServers = useServerStore((s) => s.setServers);
   const snapshot = useMonitorStore((state) => state.servers);
   const nativeCwd = useSessionViewStore((state) => selected ? state.views[sessionKey(selected.serverId, selected.threadId)]?.detail?.session.cwd : undefined);
@@ -249,7 +250,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><span>Gate</span></div>
         <div className="flex items-center gap-1">
           {mobile && <SearchGateButton onClick={openSearch} />}
-          <GateUpdate gateways={gateways} />
+          <GateUpdate gateways={gateways} desktops={desktops} />
           <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
@@ -326,7 +327,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
       }} />}
-    {showGateways && <GatewayDialog gateways={gateways} desktops={servers.filter(s => !s.gatewayId && s.tool === 'ssh' && s.desktopSocket)}
+    {showGateways && <GatewayDialog gateways={gateways} desktops={desktops}
       onEditDesktop={account => { setShowGateways(false); setEditing(account); setDialog(true); }}
       onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} />}
     {schedules && <SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}

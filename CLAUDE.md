@@ -187,6 +187,7 @@ prefix. Wait for Gate-owned operations before restarting. Keep the port, Node ex
 The launcher stays alive across web updates. Keep its worker readiness and update messages compatible across releases.
 Gateway updates call the saved peer's local update API. Install only on explicitly selected peers and track each
 peer's progress independently, including while it reconnects. Reload the browser only for a local Gate update.
+  Mac desktop updates install the parent's shipped bundle over SSH. Verify the running child digest after restart.
 Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing old mechanisms.
 
 ## Working rules
