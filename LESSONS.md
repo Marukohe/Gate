@@ -161,6 +161,8 @@
   Verify the packed CLI, compiled server and client assets. Attach the published tarball to public GitHub Releases so
   users can install it without GitHub Packages credentials. Scope registry settings to `@marukohe` so dependencies use npm.
   Check that Actions fetched the annotated tag before using it as release notes.
+  Before switching a standalone install, validate its version directory against the launcher’s name rules and keep
+  the previous build and service start command available for rollback.
   Self-updates must target the prefix of the CLI that was invoked. npm's default global prefix can point to another install.
   Resolve the public latest download to a versioned URL to avoid unauthenticated GitHub API limits and moving assets.
   Stage web updates before stopping the worker. Drain terminals and in-flight operations, and wait for the new
