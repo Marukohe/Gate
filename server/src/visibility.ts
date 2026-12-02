@@ -17,9 +17,13 @@ export function visibleSessions(sessions: Session[], settings: VisibilitySetting
   return sessions.filter((session) => {
     if (archived.has(session.id)) return false;
     if (!settings.excludedDirectories.length) return true;
-    if (!session.cwd.startsWith('/')) return true;
-    const cwd = posix.normalize(session.cwd).replace(/\/+$/, '') || '/';
-    return !settings.excludedDirectories.some(directory => cwd === directory || cwd.startsWith(directory === '/' ? '/' : `${directory}/`));
+    // The picker offers both working directories and repository roots, including roots of linked worktrees.
+    return ![session.cwd, session.projectPath].some(path => {
+      if (!path?.startsWith('/')) return false;
+      const normalized = posix.normalize(path).replace(/\/+$/, '') || '/';
+      return settings.excludedDirectories.some(directory => normalized === directory ||
+        normalized.startsWith(directory === '/' ? '/' : `${directory}/`));
+    });
   });
 }
 

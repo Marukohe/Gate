@@ -164,9 +164,8 @@ clear on native confirmation.
 Unsupported Codex requests remain visible for handling in its terminal.
 
 SQLite stores directory exclusions per SSH account and archives per tool connection. Existing per-tool directory
-rules are combined when those tools share an account. Directory exclusions match the session working
-path and its descendants using path boundaries (`/repo` does not match `/repo-old`), not its repository group.
-Paths are literal absolute paths, not glob patterns. Worktrees outside an excluded path remain visible.
+rules are combined when those tools share an account. Directory exclusions match the session working path or repository root using path boundaries
+(`/repo` does not match `/repo-old`). Paths are literal absolute paths. Excluding a repository root also hides its linked worktrees.
 Gate archives persist the native session ID with its name and directory for restoration; they never invoke native
 archive/delete/interrupt APIs. Both settings survive Gate restarts and are shared by all browsers using this Gate.
 The filter dialog lists discovered working directories and repository roots, plus saved exclusions and archived-session

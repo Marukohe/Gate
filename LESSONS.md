@@ -185,4 +185,5 @@
 - Persist directory exclusions per SSH account, match at path boundaries, and retain the last known cwd when a native session
   summary omits it. Scope archives by tool connection and native session ID. Hiding a session must not stop it or invoke native archive/delete operations.
 - Build filter choices from the unfiltered session snapshot plus saved rules, so hidden or missing directories can still
-  be unblocked. Keep blocked paths in a collapsed list; retain custom parent paths to cover future subdirectories.
+  be unblocked. Match both directory types the picker offers, including repository roots of linked worktrees.
+  Keep blocked paths in a collapsed list; retain custom parent paths to cover future subdirectories.
