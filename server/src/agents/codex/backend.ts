@@ -53,11 +53,13 @@ export function itemFromCodex(item: any): Item | null {
 
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
+  settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
   subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
   requests: Map<string, { request: Request; message: RpcMessage }> };
 type Connector = typeof connectCodex;
 
 export class CodexService extends EventEmitter implements AgentBackend {
+  readonly supportsServiceTier = true;
   private entries = new Map<string, Entry>();
   constructor(private connector: Connector = connectCodex) { super(); }
   private publish(event: ServerEvent) { this.emit('event', event); }
@@ -70,7 +72,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false,
-        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), usage: new Map(), requests: new Map(), questions: new Map() });
+        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map() });
     }
   }
   private entry(id: string) {
@@ -87,7 +89,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       rpc.on('event', (event: RpcMessage) => { if (entry.rpc === rpc) this.event(entry, event); });
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
-        entry.rpc = undefined; entry.subscriptions.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
+        entry.rpc = undefined; entry.subscriptions.clear(); entry.settingsByThread.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
         entry.error = 'Disconnected from Codex; reconnecting automatically.';
         this.publish({ serverId: entry.settings.id, type: 'disconnected' });
       });
@@ -95,10 +97,19 @@ export class CodexService extends EventEmitter implements AgentBackend {
     }).finally(() => { entry.connecting = undefined; });
     return entry.connecting;
   }
+  private rememberSettings(entry: Entry, threadId: string, settings: { model?: unknown; serviceTier?: unknown }) {
+    const previous = entry.settingsByThread.get(threadId);
+    entry.settingsByThread.set(threadId, { ...previous,
+      ...(typeof settings.model === 'string' ? { model: settings.model } : {}),
+      ...(settings.serviceTier === null || typeof settings.serviceTier === 'string' ? { serviceTier: settings.serviceTier } : {}) });
+  }
   private event(entry: Entry, message: RpcMessage) {
     const p = message.params ?? {};
     const serverId = entry.settings.id;
     const threadId = p.threadId ?? p.thread?.id;
+    if (message.method === 'thread/settings/updated' && typeof threadId === 'string' && p.threadSettings) {
+      this.rememberSettings(entry, threadId, p.threadSettings);
+    }
     if (message.method === 'thread/tokenUsage/updated' && typeof threadId === 'string') {
       const usage = sessionUsage(p.tokenUsage);
       if (usage) entry.usage.set(threadId, usage);
@@ -161,7 +172,9 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const rpc = await this.connection(entry);
     let pending = entry.subscriptions.get(threadId);
     if (!pending) {
-      pending = rpc.request('thread/resume', { threadId, excludeTurns: true }).then(() => {});
+      pending = rpc.request('thread/resume', { threadId, excludeTurns: true }).then((result) => {
+        if (entry.rpc === rpc && !entry.settingsByThread.has(threadId)) this.rememberSettings(entry, threadId, result);
+      });
       entry.subscriptions.set(threadId, pending);
       pending.catch(() => { entry.subscriptions.delete(threadId); });
     }
@@ -202,7 +215,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const items: Item[] = history.data.map((v: any) => itemFromCodex(v.item)).filter(Boolean).reverse();
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
-    return { session: withQuestion(sessionFromThread(thread.thread), entry.questions.get(threadId)), items,
+    return { session: withQuestion({ ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) }, entry.questions.get(threadId)), items,
       toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true },
       usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: latest?.status === 'inProgress' ? latest.id : null,
@@ -240,6 +253,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const rpc = await this.connection(entry);
     const result = await rpc.request('thread/start', { cwd });
     const session = sessionFromThread(result.thread);
+    if (!entry.settingsByThread.has(session.id)) this.rememberSettings(entry, session.id, result);
     entry.subscriptions.set(session.id, Promise.resolve());
     entry.sessions.unshift(session);
     return session;
@@ -254,6 +268,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
       });
       for (const model of response.data) if (!model.hidden) models.push({ id: model.model, name: model.displayName || model.model,
         efforts: (model.supportedReasoningEfforts ?? []).map((option: any) => ({ id: option.reasoningEffort, description: option.description ?? '' })),
+        ...(Array.isArray(model.serviceTiers) ? { serviceTiers: model.serviceTiers } : {}),
+        ...(model.defaultServiceTier ? { defaultServiceTier: model.defaultServiceTier } : {}),
         ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}) });
       cursor = response.nextCursor ?? null;
     } while (cursor);
@@ -263,16 +279,16 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const rpc = await this.connection(this.entry(serverId));
     return accountUsage(await rpc.request<NativeRateLimits>('account/rateLimits/read', { excludeResetCreditDetails: true }));
   }
-  async input(serverId: string, threadId: string, text: string, turnId?: string, model?: string, effort?: string, attachments?: unknown) {
+  async input(serverId: string, threadId: string, text: string, turnId?: string, model?: string, effort?: string, attachments?: unknown, serviceTier?: string) {
     const images = imageInputs(attachments);
     if (!text.trim() && !images.length) throw new Error('Enter a message or attach an image.');
-    if (turnId && (model || effort)) throw new Error('Models and reasoning effort can only be changed between turns');
+    if (turnId && (model || effort || serviceTier)) throw new Error('Model settings can only be changed between turns');
     const entry = this.entry(serverId);
     const rpc = await this.subscribe(entry, threadId);
     // Writes are never replayed on reconnect; the native backend arbitrates concurrent clients.
     const input = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => ({ type: 'image', url }))];
     return rpc.request(turnId ? 'turn/steer' : 'turn/start', { threadId, input,
-      ...(turnId ? { expectedTurnId: turnId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+      ...(turnId ? { expectedTurnId: turnId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) });
   }
   async startTrackedTurn(serverId: string, threadId: string, prompt: string) {
     const turnId: unknown = (await this.input(serverId, threadId, prompt))?.turn?.id;

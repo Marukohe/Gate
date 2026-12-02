@@ -73,8 +73,8 @@ export class AgentService extends EventEmitter implements AgentBackend {
   create(id: string, cwd: string) { return this.backend(id).create(id, cwd); }
   models(id: string, session?: string) { return this.backend(id).models(id, session); }
   async accountUsage(id: string) { return await this.backend(id).accountUsage?.(id) ?? []; }
-  async input(id: string, session: string, text: string, turn?: string, model?: string, effort?: string, images?: unknown) {
-    this.backend(id);
+  async input(id: string, session: string, text: string, turn?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string) {
+    const backend = this.backend(id);
     if (text.trimStart().startsWith('!')) {
       if (imageInputs(images).length) throw new Error('Remove image attachments before running a shell command.');
       const command = text.trimStart().slice(1).trim();
@@ -97,12 +97,13 @@ export class AgentService extends EventEmitter implements AgentBackend {
         publish(); throw error;
       }
     }
+    if (serviceTier && !backend.supportsServiceTier) throw new Error('This tool does not support inference speed selection.');
     const key = JSON.stringify([id, session]);
     const automatic = this.automaticSubmissions.get(key);
     if (automatic) throw new Error(`Gate is submitting a ${automatic}. Try again when the turn appears.`);
     this.pendingInput.set(key, (this.pendingInput.get(key) ?? 0) + 1);
     try {
-      return await this.backend(id).input(id, session, text, turn, model, effort, images);
+      return await backend.input(id, session, text, turn, model, effort, images, serviceTier);
     } finally {
       const remaining = (this.pendingInput.get(key) ?? 1) - 1;
       if (remaining > 0) this.pendingInput.set(key, remaining); else this.pendingInput.delete(key);

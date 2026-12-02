@@ -315,7 +315,8 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     res.json(await agents.input(req.params.id, req.params.thread, message,
       req.body.turnId ? text(req.body.turnId, 'turn ID', 200) : undefined,
       req.body.model === undefined ? undefined : text(req.body.model, 'model', 200),
-      req.body.effort === undefined ? undefined : text(req.body.effort, 'reasoning effort', 50), req.body.images));
+      req.body.effort === undefined ? undefined : text(req.body.effort, 'reasoning effort', 50), req.body.images,
+      req.body.serviceTier === undefined ? undefined : text(req.body.serviceTier, 'inference speed', 80)));
   });
   router.post('/servers/:id/sessions/:thread/shell', async (req, res) => {
     const command = text(req.body.command, 'shell command', 32_000);

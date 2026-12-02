@@ -20,7 +20,7 @@ export interface GateUpdateStatus {
 export interface Session {
   id: string; name: string; cwd: string; projectPath?: string; preview: string; updatedAt: number;
   state: SessionState; canInput: boolean;
-  model?: string; effort?: string; attentionReason?: string;
+  model?: string; effort?: string; serviceTier?: string | null; attentionReason?: string;
 }
 export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; interrupt: boolean; usage?: boolean; todos?: boolean }
 export interface SessionTodo {
@@ -34,6 +34,7 @@ export interface SessionTodo {
 }
 export interface ModelOption {
   id: string; name: string; efforts: { id: string; description: string }[]; defaultEffort?: string;
+  serviceTiers?: { id: string; name: string; description?: string }[]; defaultServiceTier?: string;
 }
 export interface SessionUsage { contextTokens?: number; contextWindow?: number; totalTokens?: number }
 export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number }

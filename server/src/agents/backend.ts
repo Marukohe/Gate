@@ -4,6 +4,7 @@ export type TurnProgress = { status: 'running' | 'done' | 'failed'; error?: stri
 
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
+  readonly supportsServiceTier?: boolean;
   hasActiveWork?(id?: string): boolean;
   // Sync receives the complete set of connections owned by this adapter, including an empty set on removal.
   sync(servers: Server[]): void;
@@ -13,7 +14,7 @@ export interface AgentBackend {
   create(serverId: string, cwd: string): Promise<Session>;
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   accountUsage?(serverId: string): Promise<UsageBucket[]>;
-  input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown): Promise<unknown>;
+  input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string): Promise<unknown>;
   startTrackedTurn?(serverId: string, sessionId: string, prompt: string): Promise<{ turnId: string }>;
   turnProgress?(serverId: string, sessionId: string, turnId: string): Promise<TurnProgress | null>;
   rename?(serverId: string, sessionId: string, name: string): Promise<void>;

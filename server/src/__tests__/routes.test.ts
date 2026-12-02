@@ -125,7 +125,7 @@ it('saves and clears a Gate display name on the owning connection without changi
   expect((await (await fetch(origin + '/monitor')).json()).servers.map((s: any) => s.sessions[0].name)).toEqual(['Gate title', 'Original title']);
   expect(session.name).toBe('Original title');
   expect((await send(path + '/input', { text: 'Continue' })).status).toBe(200);
-  expect(codex.input).toHaveBeenCalledWith(agy.id, session.id, 'Continue', undefined, undefined, undefined, undefined);
+  expect(codex.input).toHaveBeenCalledWith(agy.id, session.id, 'Continue', undefined, undefined, undefined, undefined, undefined);
   expect((await send(path + '/rename', { name: null })).status).toBe(200);
   expect(db.sessionDisplayName(agy.id, session.id)).toBeUndefined();
   expect(await (await fetch(origin + path)).json()).toMatchObject({ renameScope: 'display', session });
@@ -220,21 +220,22 @@ it('lists server models and validates optional model overrides before input', as
   }
   expect(codex.input).not.toHaveBeenCalled();
   expect((await send(path, { text: 'Work', model: 'model-two' })).status).toBe(200);
-  expect(codex.input).toHaveBeenCalledWith('server', 'native', 'Work', undefined, 'model-two', undefined, undefined);
+  expect(codex.input).toHaveBeenCalledWith('server', 'native', 'Work', undefined, 'model-two', undefined, undefined, undefined);
   codex.input.mockClear();
   for (const effort of ['', ' ', 42, 'bad\0effort', 'x'.repeat(51)]) {
     expect((await send(path, { text: 'Work', effort })).status).toBe(400);
   }
   expect(codex.input).not.toHaveBeenCalled();
-  expect((await send(path, { text: 'Work', effort: 'high' })).status).toBe(200);
-  expect(codex.input).toHaveBeenCalledWith('server', 'native', 'Work', undefined, undefined, 'high', undefined);
+  expect((await send(path, { text: 'Work', serviceTier: 42 })).status).toBe(400);
+  expect((await send(path, { text: 'Work', effort: 'high', serviceTier: 'priority' })).status).toBe(200);
+  expect(codex.input).toHaveBeenCalledWith('server', 'native', 'Work', undefined, undefined, 'high', undefined, 'priority');
 });
 
 it('accepts image-only input above the old JSON body limit and retains text validation', async () => {
   const path = '/servers/server/sessions/native/input';
   const images = ['data:image/png;base64,' + Buffer.alloc(1024 * 1024).toString('base64')];
   expect((await send(path, { images })).status).toBe(200);
-  expect(codex.input).toHaveBeenCalledWith('server', 'native', '', undefined, undefined, undefined, images);
+  expect(codex.input).toHaveBeenCalledWith('server', 'native', '', undefined, undefined, undefined, images, undefined);
   for (const text of [42, null, 'bad\0text', 'x'.repeat(200001)]) expect((await send(path, { text, images: [] })).status).toBe(400);
   codex.input.mockRejectedValueOnce(new Error('Invalid image data.'));
   expect(await (await send(path, { text: '', images: ['bad'] })).json()).toEqual({ error: 'Invalid image data.' });
