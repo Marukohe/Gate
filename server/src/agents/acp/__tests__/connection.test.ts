@@ -28,3 +28,11 @@ it('fails timed-out operations and closes a malformed stream without replay', as
   stream.push('not-json\n'); await rejected;
   expect(count).toBe(2); await expect(rpc.request('session/list')).rejects.toThrow('disconnected');
 });
+
+it('keeps the native reason from generic JSON-RPC errors', async () => {
+  const stream = new Duplex({ read() {}, write(_chunk, _encoding, done) { done(); } });
+  const rpc = new AcpRpc(stream);
+  const refused = rpc.request('session/set_config_option');
+  stream.push('{"jsonrpc":"2.0","id":"gate-1","error":{"code":-32603,"message":"Internal error","data":{"details":"model not changed"}}}\n');
+  await expect(refused).rejects.toThrow('Internal error: model not changed');
+});

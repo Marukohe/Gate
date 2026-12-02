@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Duplex } from 'node:stream';
 import type { DirectoryListing, FolderListing, ShellResult } from '../../types.js';
 
-export interface AcpMessage { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: { code: number; message: string } }
+export interface AcpMessage { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: { code: number; message: string; data?: any } }
 
 // One long-lived ACP stream per connection. A prompt can run indefinitely; writes are never retried.
 export class AcpRpc extends EventEmitter {
@@ -35,7 +35,7 @@ export class AcpRpc extends EventEmitter {
         if (!pending) continue;
         clearTimeout(pending.timer); this.pending.delete(String(message.id));
         if (message.error) pending.reject(new Error(message.error.code === -32000
-          ? 'Sign in to the tool on this SSH server, then reconnect.' : message.error.message));
+          ? 'Sign in to the tool on this SSH server, then reconnect.' : nativeError(message.error)));
         else pending.resolve(message.result);
       }
       if (this.buffer.length > 32 * 1024 * 1024) this.close('ACP message exceeds 32 MB');
@@ -76,4 +76,10 @@ export async function initializeAcp(rpc: AcpRpc, name: string) {
     throw new Error(`Update ${name} on this server to a version that supports ACP session list and load.`);
   }
   return rpc;
+}
+
+// Generic JSON-RPC messages such as "Internal error" hide the native reason, which ACP agents put in data.details.
+function nativeError(error: { message: string; data?: any }) {
+  const details = typeof error.data?.details === 'string' ? error.data.details.trim().slice(0, 1000) : '';
+  return details ? `${error.message}: ${details}` : error.message;
 }
