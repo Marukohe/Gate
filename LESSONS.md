@@ -162,7 +162,8 @@
 - Keep generated output out of Git, and clean the server build directory so removed modules are not shipped in npm packages.
   Verify the packed CLI, compiled server and client assets. Attach the published tarball to public GitHub Releases so
   users can install it without GitHub Packages credentials. Scope registry settings to `@marukohe` so dependencies use npm.
-  Check that Actions fetched the annotated tag before using it as release notes.
+  Check that Actions fetched the annotated tag before using it as release notes. Pin browser CI to an OS image supported
+  by the locked Playwright version.
   Before switching a standalone install, validate its version directory against the launcher’s name rules and keep
   the previous build and service start command available for rollback.
   Self-updates must target the prefix of the CLI that was invoked. npm's default global prefix can point to another install.
