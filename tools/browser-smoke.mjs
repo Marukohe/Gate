@@ -2175,6 +2175,10 @@ try {
   await page.route('**/api/update', route => route.fulfill({ json: {
     version: '1.7.0', latestVersion: '1.8.0', phase: 'idle',
   } }));
+  await page.route('**/desktop/update', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: desktopUpdates.some(([, confirmed]) => confirmed)
+      ? { version: '1.7.0' } : { build: 'a'.repeat(64) } })
+    : route.fallback());
   const beforeUpdateSize = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
@@ -2185,6 +2189,7 @@ try {
     .evaluate(node => node.scrollWidth <= node.clientWidth), 'Update card fits a 320px screen');
   const macUpdates = page.getByRole('region', { name: 'Mac desktop Gateways', exact: true });
   await macUpdates.getByText(added.name, { exact: true }).waitFor();
+  await macUpdates.getByText('Build aaaaaaaa', { exact: true }).waitFor();
   await page.route('**/desktop/update', route => route.fulfill({ status: 404, json: { error: 'Not found' } }), { times: 1 });
   await macUpdates.getByRole('button', { name: 'Update', exact: true }).click();
   await macUpdates.getByRole('alert').filter({ hasText: 'Restart the main Gate' }).waitFor();
@@ -2192,9 +2197,11 @@ try {
   await macUpdates.getByRole('button', { name: 'Update', exact: true }).click();
   await macUpdates.getByRole('button', { name: 'Restart and update', exact: true }).click();
   await macUpdates.getByText('Updated and reconnected.', { exact: true }).waitFor();
+  await macUpdates.getByText('v1.7.0', { exact: true }).waitFor();
   assert.deepEqual(desktopUpdates, [[added.id, false], [added.id, true]]);
   await page.keyboard.press('Escape');
   await page.unroute('**/api/update');
+  await page.unroute('**/desktop/update');
   await page.setViewportSize(beforeUpdateSize);
   await page.getByRole('button', { name: 'Gateways', exact: true }).click();
   const desktopEntries = page.getByRole('dialog').getByRole('button', { name: /Mac desktop ·/ });

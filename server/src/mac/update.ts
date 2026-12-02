@@ -6,13 +6,32 @@ import { connectSsh, execRemote, quote } from '../ssh.js';
 import type { Server } from '../types.js';
 import { desktopWire, label, upload } from './deploy.js';
 
-interface Health { protocol: number; build?: string }
+interface Health { protocol: number; build?: string; version?: string }
 const updating = new Set<string>();
+
+function deploymentSocket(account: Server) {
+  const socket = account.desktopSocket;
+  if (!socket || !posix.isAbsolute(socket) || !socket.endsWith('/.gate/desktop-v1/gate.sock')) throw new Error('Invalid desktop deployment.');
+  return socket;
+}
+
+export async function desktopVersion(account: Server) {
+  const socket = deploymentSocket(account);
+  const ssh = await connectSsh(account, AbortSignal.timeout(8_000));
+  try {
+    const wire = await desktopWire(ssh, socket);
+    const health = await wire.request<Health>('health', {}, 2_000);
+    if (health.protocol !== 1) throw new Error('Unsupported desktop Gate protocol.');
+    return {
+      version: typeof health.version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(health.version) ? health.version : undefined,
+      build: typeof health.build === 'string' && /^[a-f0-9]{64}$/.test(health.build) ? health.build : undefined,
+    };
+  } finally { ssh.end(); }
+}
 
 // Desktop children run the bundle shipped with the parent, independent of its npm updater.
 export async function updateDesktop(account: Server, confirmLegacyRestart: boolean) {
-  const socket = account.desktopSocket;
-  if (!socket || !posix.isAbsolute(socket) || !socket.endsWith('/.gate/desktop-v1/gate.sock')) throw new Error('Invalid desktop deployment.');
+  const socket = deploymentSocket(account);
   if (updating.has(account.id)) throw new Error('An update is already running for this Mac.');
   updating.add(account.id);
   try {

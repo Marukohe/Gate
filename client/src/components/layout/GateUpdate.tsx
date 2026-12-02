@@ -154,11 +154,21 @@ function DesktopUpdate({ account }: { account: PublicServer }) {
   const [result, setResult] = useState<'current' | 'confirm' | 'updated'>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [release, setRelease] = useState<{ version?: string; build?: string } | null>();
+  const path = `/ssh/accounts/${encodeURIComponent(account.id)}/desktop/update`;
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<{ version?: string; build?: string }>(path, { signal: controller.signal }).then(
+      value => { if (!controller.signal.aborted) setRelease(value); },
+      () => { if (!controller.signal.aborted) setRelease(null); },
+    );
+    return () => controller.abort();
+  }, [path, result]);
   async function update() {
     setBusy(true); setError('');
     try {
       const response = await post<{ result: 'current' | 'confirm' | 'updated' }>(
-        `/ssh/accounts/${encodeURIComponent(account.id)}/desktop/update`, { confirmLegacyRestart: result === 'confirm' });
+        path, { confirmLegacyRestart: result === 'confirm' });
       setResult(response.result);
     } catch (e) {
       setResult(undefined);
@@ -171,9 +181,16 @@ function DesktopUpdate({ account }: { account: PublicServer }) {
   return <li className="space-y-2 px-3 py-2.5">
     <div className="flex items-center justify-between gap-3">
       <div className="min-w-0">
-        <p className="break-words text-sm font-medium">{account.name}</p>
+        <h4 className="flex flex-wrap items-center gap-x-2 gap-y-1 break-words text-sm font-medium">
+          <span className="min-w-0">{account.name}</span>
+          {release?.version ? <Version version={release.version} /> : release?.build &&
+            <span title={release.build} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal text-muted-foreground">
+              Build {release.build.slice(0, 8)}
+            </span>}
+        </h4>
         <p role="status" className="text-xs text-muted-foreground">{busy ? 'Updating over SSH…' : result === 'current' ? 'Up to date with this Gate.'
-          : result === 'updated' ? 'Updated and reconnected.' : 'Bundled desktop build'}</p>
+          : result === 'updated' ? 'Updated and reconnected.'
+            : release === undefined ? 'Reading version…' : !release?.version && !release?.build ? 'Version unavailable' : 'Desktop Gate'}</p>
       </div>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void update()}>
         {result === 'confirm' ? 'Restart and update' : 'Update'}

@@ -191,6 +191,7 @@ The launcher stays alive across web updates. Keep its worker readiness and updat
 Gateway updates call the saved peer's local update API. Install only on explicitly selected peers and track each
 peer's progress independently, including while it reconnects. Reload the browser only for a local Gate update.
   Mac desktop updates install the parent's shipped bundle over SSH. Verify the running child digest after restart.
+  Display the release version from the running child, with the build digest as a fallback for older bundles.
 Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing old mechanisms.
 
 ## Working rules

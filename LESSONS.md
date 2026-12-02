@@ -173,6 +173,7 @@
   connection separately. On uncertain submission, read the peer status before another install request.
   Keep child update controls reachable on an unmanaged parent. Mac desktop children use its bundled artifact;
   check the running build after launchd restarts, and require confirmation for children that cannot report busy turns.
+  Read desktop versions from the running child; use its build ID when older children omit release metadata.
 - Group repositories by their full Git root, sharing the common directory for linked worktrees; names and remote URLs
   alone can merge unrelated clones. Directory lookup failure must not hide sessions or change their native status.
   Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal

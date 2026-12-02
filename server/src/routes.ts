@@ -10,7 +10,7 @@ import { SessionGit } from './session-git.js';
 import { sshHosts } from './ssh-config.js';
 import { desktopTool } from './mac/tools.js';
 import { deployDesktop } from './mac/deploy.js';
-import { updateDesktop } from './mac/update.js';
+import { desktopVersion, updateDesktop } from './mac/update.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
 import { nextScheduledRun } from './schedule-timing.js';
@@ -189,6 +189,11 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     db.setDesktopSocket(account.id, path);
     sync();
     res.json({ deployed: true });
+  });
+  router.get('/ssh/accounts/:id/desktop/update', async (req, res) => {
+    const account = db.getServer(req.params.id);
+    if (account?.tool !== 'ssh' || !account.desktopSocket) return res.status(404).json({ error: 'Mac desktop Gate not found.' });
+    res.json(await desktopVersion(account));
   });
   router.post('/ssh/accounts/:id/desktop/update', async (req, res) => {
     const account = db.getServer(req.params.id);

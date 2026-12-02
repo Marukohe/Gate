@@ -11,6 +11,7 @@ import type { AcpBackend } from '../agents/acp/backend.js';
 import type { AgentBackend } from '../agents/backend.js';
 import type { Server, ServerEvent } from '../types.js';
 import { projectPathsCommand } from '../ssh.js';
+import { version } from '../../../package.json';
 
 const socketPath = process.argv[2];
 const build = createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
@@ -71,7 +72,7 @@ const server = createServer((stream) => {
     activeCalls++;
     try {
       let result;
-      if (method === 'health') result = { protocol: 1, build };
+      if (method === 'health') result = { protocol: 1, build, version };
       else if (updateOwner) throw new Error('Desktop Gate is restarting for an update.');
       else if (method === 'prepareUpdate') {
         if (activeCalls > 1 || [...instances.values()].some(instance => instance.hasActiveWork())) {
