@@ -27,6 +27,7 @@ export const useUIStore = create<{
   sidebarOpen: boolean; setSidebarOpen: (open: boolean) => void;
   collapsedServers: string[]; toggleServerCollapsed: (serverKey: string) => void;
   pinnedSessions: string[]; toggleSessionPin: (sessionKey: string) => void;
+  simpleMode: boolean; setSimpleMode: (enabled: boolean) => void;
   fileWrap: boolean; toggleFileWrap: () => void;
   sidebarWidths: SidebarWidths; setSidebarWidths: (widths: SidebarWidths) => void;
   saveSidebarWidths: () => void;
@@ -34,6 +35,11 @@ export const useUIStore = create<{
   sidebarWidths: readSidebarWidths(),
   setSidebarWidths: (widths) => set({ sidebarWidths: widths }),
   saveSidebarWidths: () => localStorage.setItem('gate-sidebar-widths', JSON.stringify(get().sidebarWidths)),
+  simpleMode: localStorage.getItem('gate-simple-mode') === 'true',
+  setSimpleMode: (simpleMode) => {
+    localStorage.setItem('gate-simple-mode', String(simpleMode));
+    set({ simpleMode });
+  },
   fileWrap: localStorage.getItem('gate-file-wrap') === 'true',
   toggleFileWrap: () => set((state) => {
     const fileWrap = !state.fileWrap;

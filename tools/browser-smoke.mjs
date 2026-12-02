@@ -1691,6 +1691,7 @@ try {
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await page.reload();
   await page.getByRole('button', { name: 'Attach images', exact: true }).waitFor();
+  await page.getByRole('img', { name: 'Attached image 1', exact: true }).nth(1).waitFor();
   assert.equal(await page.getByRole('img', { name: 'Attached image 1', exact: true }).count(), 2, 'Native history restores sent attachments');
   await page.getByRole('button', { name: 'Earlier messages' }).click();
   await page.getByText('Earlier context.', { exact: true }).waitFor();
@@ -1802,6 +1803,30 @@ try {
   assert.equal(writes.at(-1).effort, 'medium');
   assert.equal(await page.getByLabel('Model', { exact: true }).isDisabled(), true);
   assert.equal(await reasoning.isDisabled(), true);
+  const titleMenu = page.getByRole('button', { name: 'Session details', exact: true });
+  const simpleSwitch = page.getByRole('switch', { name: 'Simple mode' });
+  const working = page.getByRole('status', { name: 'AI is working' });
+  const toolItem = { id: 'simple-tool', kind: 'tool', title: 'Example shell command', text: 'shell transcript' };
+  detail.items.push(toolItem);
+  emit({ type: 'item', item: toolItem });
+  const toolRow = page.locator('[data-message-id="simple-tool"]');
+  await toolRow.waitFor();
+  await titleMenu.click();
+  await simpleSwitch.check();
+  await page.keyboard.press('Escape');
+  await working.waitFor();
+  assert.equal(await toolRow.count(), 0);
+  assert.equal(await page.getByText('shell-ok', { exact: true }).count(), 0);
+  await page.getByText('Continue from the browser.', { exact: true }).waitFor();
+
+  detail.requests = [{ id: 'simple-approval', threadId: 'gate', title: 'Approve this change?', kind: 'approval',
+    detail: 'Example shell command', choices: ['accept', 'decline'], questions: [], answering: false }];
+  emit();
+  await page.getByRole('button', { name: 'Allow once', exact: true }).waitFor();
+  assert.equal(await working.count(), 0);
+  detail.requests = [];
+  emit();
+  await working.waitFor();
   const beforeRunningShell = writes.length;
   await composer.fill('!pwd');
   assert.equal(await page.getByRole('button', { name: 'Stop current turn', exact: true }).count(), 0);
@@ -1819,6 +1844,12 @@ try {
   await page.getByRole('button', { name: 'Stop current turn' }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   assert.equal(writes.at(-1).type, 'interrupt');
+  await working.waitFor({ state: 'hidden' });
+  await titleMenu.click();
+  await simpleSwitch.uncheck();
+  await page.keyboard.press('Escape');
+  await toolRow.waitFor();
+  await page.getByText('shell-ok', { exact: true }).waitFor();
   // The monitor and all conversations share snapshots; switching preserves local work.
   await page.getByLabel('Message', { exact: true }).fill('Unsaved original draft');
   await chooseOption(modelPicker, 'Current');

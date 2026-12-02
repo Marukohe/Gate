@@ -45,6 +45,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 ### Native Conversations, Controls & Quotas
 - **Rich native chat:** stream responses and tool output, auto-load earlier history upward while staying anchored, attach images via button, drag-and-drop, or `Ctrl+V` / `⌘V` anywhere in the conversation (PNG/JPEG/WebP/GIF, up to 4 images, 5 MB each / 10 MB total; text optional), and click local Markdown file links such as `src/main.ts:42` to inspect remote files.
+- **Simple mode.** Open the conversation title and enable **Simple mode** to hide tool output and inline shell commands. A spinner shows when the AI is working. The browser remembers this setting across conversations.
 - **Model, reasoning & renaming.** Switch models and supported reasoning efforts from each tool's native catalog before a new turn. Rename conversations from the title menu. Codex and Pi save native titles. Antigravity, OpenCode, and Claude Code save a display name in Gate with **Use original name** to restore it.
 - **Inline `!shell` commands:** send `!pwd`, `!git status`, or any `!command` to run directly over SSH in the session's working directory without triggering a model turn (fresh non-interactive shell, 60-second limit, up to 128,000 output chars, kept in tab memory only; remove image attachments first).
 - **New conversation drafts:** click **+** beside any server to choose a connected tool and browse remote folders over SSH before sending your first message.

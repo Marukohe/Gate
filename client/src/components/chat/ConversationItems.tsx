@@ -5,11 +5,12 @@ import type { Item } from '../../../../server/src/types';
 import { MessageBubble } from './MessageBubble';
 import { ShellOutput } from './ShellOutput';
 
-export const ConversationItems = memo(function ConversationItems({ items, shellRuns, fileEndpoint }: {
-  items?: Item[]; shellRuns: ShellRun[]; fileEndpoint: string;
+export const ConversationItems = memo(function ConversationItems({ items, shellRuns, fileEndpoint, simpleMode }: {
+  items?: Item[]; shellRuns: ShellRun[]; fileEndpoint: string; simpleMode: boolean;
 }) {
+  const visibleRuns = simpleMode ? [] : shellRuns;
   const byItem = new Map<string, ShellRun[]>();
-  for (const run of shellRuns) {
+  for (const run of visibleRuns) {
     if (run.afterItemId === undefined) continue;
     const runs = byItem.get(run.afterItemId);
     if (runs) runs.push(run); else byItem.set(run.afterItemId, [run]);
@@ -17,6 +18,7 @@ export const ConversationItems = memo(function ConversationItems({ items, shellR
   return <>
     <SessionFileContext value={fileEndpoint}>
       {items?.map(item => {
+        if (simpleMode && item.kind === 'tool') return null;
         const runs = byItem.get(item.id);
         byItem.delete(item.id);
         return <Fragment key={item.id}>
@@ -25,6 +27,6 @@ export const ConversationItems = memo(function ConversationItems({ items, shellR
         </Fragment>;
       })}
     </SessionFileContext>
-    {shellRuns.filter(run => run.afterItemId === undefined || byItem.has(run.afterItemId)).map(run => <ShellOutput key={run.id} run={run} />)}
+    {visibleRuns.filter(run => run.afterItemId === undefined || byItem.has(run.afterItemId)).map(run => <ShellOutput key={run.id} run={run} />)}
   </>;
 });
