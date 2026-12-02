@@ -100,6 +100,8 @@ export class DesktopBackend extends EventEmitter implements AgentBackend {
   workingDirectory(id: string, session: string) { return this.call<string>(id, 'workingDirectory', session); }
   create(id: string, cwd: string) { return this.call<Session>(id, 'create', cwd); }
   models(id: string, session?: string) { return this.call<ModelOption[]>(id, 'models', session); }
+  // Older children omit the selectModel capability, so the browser keeps the model as a draft for them.
+  selectModel(id: string, session: string, model: string) { return this.call<ModelOption[]>(id, 'selectModel', session, model); }
   async accountUsage(id: string) {
     const buckets = await this.call<UsageBucket[]>(id, 'accountUsage');
     // Older desktop children answered every unimplemented quota request with an empty list.

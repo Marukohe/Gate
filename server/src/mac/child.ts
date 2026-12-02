@@ -19,7 +19,7 @@ let updateOwner: AcpRpc | undefined;
 let activeCalls = 0;
 const exec = promisify(execFile);
 const instances = new Map<string, AcpBackend>();
-const methods = ['detail', 'workingDirectory', 'create', 'models', 'accountUsage', 'input',
+const methods = ['detail', 'workingDirectory', 'create', 'models', 'selectModel', 'accountUsage', 'input',
   'startTrackedTurn', 'turnProgress', 'interrupt', 'answer'] as const;
 
 function openTool(tool: string, file: string, path: string) {

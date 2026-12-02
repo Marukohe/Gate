@@ -53,7 +53,6 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);
   const draftText = () => useSessionViewStore.getState().views[key]?.text ?? '';
-  const setModel = (model: string) => update(key, { model, effort: '', serviceTier: '' });
   const setEffort = (effort: string) => update(key, { effort });
   const setBusy = (busy: boolean) => update(key, { busy });
   const [detail, setDetail] = useState<SessionDetail | null>(() => saved.detail ? { ...saved.detail, requests: [] } : null);
@@ -135,6 +134,19 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       .finally(() => { if (!controller.signal.aborted) setLoadingModels(false); });
     return () => controller.abort();
   }, [serverId, threadId, modelRevision]);
+  // ACP effort choices belong to the active native model, so those tools switch immediately instead of on send.
+  const switchesModel = !!capabilities?.selectModel;
+  const setModel = (next: string) => {
+    if (!switchesModel || !next) { update(key, { model: next, effort: '', serviceTier: '' }); return; }
+    setLoadingModels(true); setError('');
+    void post<{ models: ModelOption[] }>(`${base}/model`, { model: next })
+      .then(async (result) => {
+        if (!alive.current) return;
+        setModels(result.models); update(key, { model: '', effort: '', serviceTier: '' }); await refresh();
+      })
+      .catch((e: Error) => { if (alive.current) setError(`Model not changed. ${e.message}`); })
+      .finally(() => { if (alive.current) setLoadingModels(false); });
+  };
   const refresh = useCallback(async () => {
     const current = ++revision.current;
     refreshing.current = true;
@@ -426,7 +438,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
             className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setModel}
             disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
-            title={detail?.turnId ? 'Change model after this turn finishes' : 'Model for your next message'}
+            title={detail?.turnId ? 'Change model after this turn finishes' : switchesModel ? 'Switch the session model' : 'Model for your next message'}
             options={[{ value: '', label: detail?.session.model || 'Current model' }, ...models
               .filter((option) => option.id !== detail?.session.model)
               .map((option) => ({ value: option.id, label: option.name }))]} />}

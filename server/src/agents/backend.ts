@@ -13,6 +13,8 @@ export interface AgentBackend {
   workingDirectory(serverId: string, sessionId: string): Promise<string>;
   create(serverId: string, cwd: string): Promise<Session>;
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
+  // Switch the native model now when its other settings depend on the active model.
+  selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;
   accountUsage?(serverId: string): Promise<UsageBucket[]>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string): Promise<unknown>;
   startTrackedTurn?(serverId: string, sessionId: string, prompt: string): Promise<{ turnId: string }>;

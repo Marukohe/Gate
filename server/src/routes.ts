@@ -326,6 +326,9 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
       req.body.effort === undefined ? undefined : text(req.body.effort, 'reasoning effort', 50), req.body.images,
       req.body.serviceTier === undefined ? undefined : text(req.body.serviceTier, 'inference speed', 80)));
   });
+  router.post('/servers/:id/sessions/:thread/model', async (req, res) => {
+    res.json({ models: await agents.selectModel(req.params.id, req.params.thread, text(req.body.model, 'model', 200)) });
+  });
   router.post('/servers/:id/sessions/:thread/shell', async (req, res) => {
     const command = text(req.body.command, 'shell command', 32_000);
     res.json(await agents.shell(req.params.id, req.params.thread, command));

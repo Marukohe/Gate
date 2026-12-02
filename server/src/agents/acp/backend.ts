@@ -218,7 +218,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       historyVersion: cache.version, toolName: this.tool.name,
       statusNote: this.behavior.historyNote ? `${statusNote} ${this.behavior.historyNote}` : statusNote,
       capabilities: { rename: false, images: !!entry.rpc?.capabilities.promptCapabilities?.image, steer: false,
-        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), interrupt: true, usage: true, todos: true },
+        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), selectModel: true, interrupt: true, usage: true, todos: true },
       usage: cache.usage };
   }
   async create(serverId: string, cwd: string) {
@@ -237,6 +237,24 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       .filter((e) => m.value === model.currentValue || cache.legacyModels?.availableModels?.some((native: any) => native.modelId === `${m.value}-${e.value}`))
       .map((e) => ({ id: e.value, description: e.name })), ...(m.value === model.currentValue ? { defaultEffort: effort?.currentValue } : {}) }));
   }
+  // Native effort choices belong to the active model, so switch it immediately and report the new choices.
+  async selectModel(serverId: string, id: string, model: string) {
+    const entry = this.entry(serverId); const cache = await this.load(entry, id); const rpc = await this.connection(entry);
+    if (entry.cache.get(id) !== cache) throw new Error('Connection changed. Check the session before changing the model.');
+    if (cache.turnId) throw new Error('Change the model after this turn finishes.');
+    try { await this.applyModel(entry, rpc, cache, id, model); } finally { this.publish(entry, id); }
+    return this.models(serverId, id);
+  }
+  private async applyModel(entry: Entry, rpc: AcpRpc, cache: Cache, id: string, model: string) {
+    const option = cache.config.find((c) => c.category === 'model');
+    if (option) {
+      if (!choices(option).some((choice) => choice.value === model)) throw new Error('Model is not offered by this agent');
+      this.configure(entry, id, await rpc.request('session/set_config_option', { sessionId: id, configId: option.id, value: model }));
+    } else {
+      if (!cache.legacyModels?.availableModels?.some((m: any) => m.modelId === model)) throw new Error('Model is not offered by this agent');
+      await rpc.request('session/set_model', { sessionId: id, modelId: model }); this.session(entry, id).model = model;
+    }
+  }
   async input(serverId: string, id: string, text: string, turnId?: string, model?: string, effort?: string, attachments?: unknown) {
     const images = imageInputs(attachments); if (!text.trim() && !images.length) throw new Error('Enter a message or attach an image.');
     const entry = this.entry(serverId); const cache = await this.load(entry, id); const rpc = await this.connection(entry);
@@ -245,16 +263,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     if (images.length && !rpc.capabilities.promptCapabilities?.image) throw new Error('This agent does not support image input.');
     const session = this.session(entry, id); cache.turnId = randomUUID(); session.state = 'running';
     try {
-      if (model) {
-        const option = cache.config.find((c) => c.category === 'model');
-        if (option) {
-          if (!choices(option).some((choice) => choice.value === model)) throw new Error('Model is not offered by this agent');
-          this.configure(entry, id, await rpc.request('session/set_config_option', { sessionId: id, configId: option.id, value: model }));
-        } else {
-          if (!cache.legacyModels?.availableModels?.some((m: any) => m.modelId === model)) throw new Error('Model is not offered by this agent');
-          await rpc.request('session/set_model', { sessionId: id, modelId: model }); session.model = model;
-        }
-      }
+      if (model) await this.applyModel(entry, rpc, cache, id, model);
       if (effort) {
         const option = cache.config.find((c) => c.category === 'thought_level');
         if (!choices(option).some((choice) => choice.value === effort)) throw new Error('Reasoning effort is not offered for this model');

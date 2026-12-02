@@ -77,7 +77,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Track Pi completion with `agent_settled`. Check the native file stamp before writing through an idle RPC process.
 - UI controls follow per-session capabilities. Gate saves a display name keyed by connection and native session ID when
   the tool lacks native rename. agy does not expose steering through Gate. ACP config options provide its
-  model/effort choices. A changed history version replaces cached items after replay when native message IDs are unavailable.
+  model/effort choices. ACP efforts belong to the active model, so choosing an ACP model switches it natively at once. A changed history version replaces cached items after replay when native message IDs are unavailable.
   agy currently omits images from history replay; disclose this limitation without adding a second persistent message store.
 - Image attachments use native Codex `image` data URLs or ACP image content blocks; text is optional. Validate formats,
   count and decoded byte limits before any RPC. Draft images stay in per-session browser memory; tools own sent history.

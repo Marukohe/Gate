@@ -22,7 +22,7 @@ export interface Session {
   state: SessionState; canInput: boolean;
   model?: string; effort?: string; serviceTier?: string | null; attentionReason?: string;
 }
-export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; interrupt: boolean; usage?: boolean; todos?: boolean }
+export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; selectModel?: boolean; interrupt: boolean; usage?: boolean; todos?: boolean }
 export interface SessionTodo {
   id: number;
   serverId: string;

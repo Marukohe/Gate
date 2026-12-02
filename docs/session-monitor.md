@@ -142,8 +142,10 @@ Upward scrolling pauses bottom-follow, including small movements near the bottom
 to resume following output. Programmatic history positioning and periodic refreshes do not re-enable following.
 
 Model and reasoning effort pickers above the message input read the connected server's native catalog. Effort options
-follow the selected model; changing models resets the draft effort to that model's default. Both settings take effect
-when the next new turn's message is sent and become native session defaults. Current values are read back from the tool.
+follow the selected model; changing models resets the draft effort to that model's default. Codex settings take effect
+when the next new turn's message is sent and become native session defaults. ACP tools report effort choices only for
+the active model, so choosing an ACP model switches the native session immediately and then offers that model's efforts;
+a refused switch keeps the current model and shows the tool's reason. Current values are read back from the tool.
 During a running turn both pickers are disabled, since steering cannot change these settings.
 A failed catalog request can be retried without disabling chat.
 The Usage button beside reasoning effort displays the remaining seven-day quota when reported. Antigravity's button

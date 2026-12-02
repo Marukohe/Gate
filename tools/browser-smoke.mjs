@@ -189,6 +189,15 @@ app.post('/api/servers/:id/sessions/:thread/input', async (req, res) => {
   detail.items.push({ id: `message-${writes.length}`, kind: 'user', text: req.body.text, images: req.body.images });
   detail.turnId = 'turn-two'; detail.session.state = 'running'; res.json({}); emit();
 });
+app.post('/api/servers/:id/sessions/:thread/model', (req, res) => {
+  writes.push({ type: 'model', ...req.body });
+  // ACP reports effort choices only for the active native model.
+  detail.session.model = req.body.model; detail.session.effort = 'xhigh';
+  res.json({ models: [
+    { id: 'fixture-current', name: 'Current', efforts: [] },
+    { id: req.body.model, name: 'Switched model', defaultEffort: 'xhigh', efforts: [{ id: 'low', description: '' }, { id: 'xhigh', description: '' }] },
+  ] }); emit();
+});
 app.post('/api/servers/:id/sessions/:thread/interrupt', (req, res) => {
   writes.push({ type: 'interrupt', ...req.body }); detail.turnId = null; detail.session.state = 'idle'; res.json({}); emit();
 });
@@ -2146,6 +2155,27 @@ try {
   await page.getByText('Restored native ACP history', { exact: true }).waitFor();
   assert.equal(await page.getByText('Add a focused regression test.', { exact: true }).count(), 0, 'A fresh ACP replay replaces unstable cached message IDs');
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Keep this draft while agy runs');
+  const switchable = page.waitForResponse(response => /\/sessions\/created$/.test(new URL(response.url()).pathname));
+  detail = { ...detail, session: { ...detail.session, model: 'fixture-current' }, capabilities: { ...detail.capabilities, selectModel: true } }; emit();
+  await switchable;
+  const acpModel = page.getByLabel('Model', { exact: true });
+  await acpModel.click();
+  await page.getByRole('option', { name: 'fixture-current', exact: true }).click();
+  assert.notEqual(writes.at(-1)?.type, 'model', 'Returning to the current model clears the draft without a native write');
+  await acpModel.click();
+  await page.getByRole('option', { name: 'Other model', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Model"]')?.textContent === 'fixture-other');
+  assert.deepEqual(writes.at(-1), { type: 'model', model: 'fixture-other' }, 'ACP switches the native model when it is chosen');
+  const acpEffort = page.getByLabel('Reasoning effort', { exact: true });
+  assert.equal(await acpEffort.textContent(), 'Current: xhigh', 'The switched model reports its own current effort');
+  await acpEffort.click();
+  await page.getByRole('option', { name: 'Low', exact: true }).click();
+  assert.equal(await page.getByText('Applies to your next message', { exact: true }).count(), 1);
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  assert.equal(writes.at(-1).model, undefined, 'A switched ACP model is not resent with input');
+  assert.equal(writes.at(-1).effort, 'low');
+  await page.getByRole('button', { name: 'Stop current turn', exact: true }).click();
+  await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await showSidebar();
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('SSH host', { exact: true }), 'Enter manually…');
