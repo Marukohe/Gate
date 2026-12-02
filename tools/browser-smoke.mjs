@@ -66,6 +66,8 @@ let releaseInput;
 let holdShell = false;
 let releaseShell;
 let historyProbe = false;
+let simpleHistoryProbe = '';
+const simpleHistoryRequests = [];
 let slowFirstPage = false;
 let sparseHistory = false;
 let probeStream = '';
@@ -142,6 +144,15 @@ app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
 
 async function sessionDetail(serverId, threadId, cursor) {
   const separate = separateDetails.get(`${serverId}/${threadId}`); if (separate) return separate;
+  if (simpleHistoryProbe && threadId === 'gate') {
+    const result = { ...detail, historyVersion: simpleHistoryProbe };
+    if (!cursor) return { ...result, items: [{ id: 'simple-recent', kind: 'user', text: 'Recent conversation message.' }], nextCursor: '1' };
+    simpleHistoryRequests.push(cursor);
+    const lastPage = simpleHistoryProbe === 'short' ? 3 : 5;
+    if (Number(cursor) === lastPage) return { ...result, items: [{ id: 'simple-old', kind: 'assistant', text: 'Earlier conversation message.' }], nextCursor: null };
+    return { ...result, items: [{ id: 'simple-hidden-' + cursor, kind: 'tool', title: 'Hidden orchestration' }],
+      nextCursor: String(Number(cursor) + 1) };
+  }
   if (historyProbe && threadId === 'gate') {
     if (!cursor) {
       if (slowFirstPage) await new Promise(resolve => setTimeout(resolve, 400));
@@ -1569,6 +1580,30 @@ try {
   assert.deepEqual(historyRequests, ['probe-1', 'probe-2'], 'Leaving and re-entering the top zone must load the next page');
   sparseHistory = false;
   historyProbe = false;
+  // Sparse simple-mode history should fill the viewport's conversation without manual paging.
+  const earlierButton = page.getByRole('button', { name: 'Earlier messages', exact: true });
+  const earlierDialogue = page.getByText('Earlier conversation message.', { exact: true });
+  await page.evaluate(() => localStorage.setItem('gate-simple-mode', 'true'));
+  simpleHistoryProbe = 'short';
+  await page.reload();
+  await earlierDialogue.waitFor();
+  await earlierButton.waitFor({ state: 'hidden' });
+  assert.deepEqual(simpleHistoryRequests, ['1', '2', '3']);
+  assert.equal(await page.locator('[data-message-id]').count(), 2, 'Simple mode omits all fetched commands');
+  simpleHistoryProbe = 'long';
+  simpleHistoryRequests.length = 0;
+  await page.reload();
+  await earlierButton.waitFor();
+  assert.deepEqual(simpleHistoryRequests, ['1', '2', '3', '4'], 'Auto-fill must stop after a bounded number of pages');
+  await earlierButton.click();
+  await earlierDialogue.waitFor();
+  await earlierButton.waitFor({ state: 'hidden' });
+  assert.deepEqual(simpleHistoryRequests, ['1', '2', '3', '4', '5'], 'Manual load resumes at the next unread page');
+  await page.getByRole('button', { name: 'Session details', exact: true }).click();
+  await page.getByRole('switch', { name: 'Simple mode' }).uncheck();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('[data-message-id^="simple-hidden-"]').count(), 4, 'Turning off simple mode restores commands from the fetched pages');
+  simpleHistoryProbe = '';
   await page.reload();
   await page.getByRole('button', { name: 'Earlier messages' }).click();
   await page.getByText('Earlier context.', { exact: true }).waitFor();

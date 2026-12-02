@@ -69,6 +69,7 @@
   when prepending so simultaneous output below does not move the reading position; preserve the cursor on failure.
   Trigger once on entering the top zone, not on every scroll tick inside it. Failed pages require manual retry;
   test residual top-edge scrolling after both failure and empty pages, not just while a request is pending.
+  In simple mode, count visible conversation items for bounded history prefill and retain hidden commands for the full view.
   Ignore events from programmatic positioning; upward user scroll disables bottom-follow even within the bottom threshold.
   Verify the anchor again after the next periodic refresh, not only immediately after inserting a page.
   Keep the history control's label, dimensions, and opacity stable while loading; delay its reserved progress indicator

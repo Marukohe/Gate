@@ -26,6 +26,9 @@ import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-vie
 import { useMonitorStore } from '@/stores/monitor-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '../../../../server/src/types';
 
+const simpleHistoryTarget = 12;
+const simpleHistoryPageLimit = 4;
+
 function mergeItems(old: Item[], incoming: Item[]) {
   const result = new Map(old.map((item) => [item.id, item]));
   for (const item of incoming) result.set(item.id, item);
@@ -63,7 +66,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const showWorking = simpleMode && !offline && detail?.session.state === 'running' &&
     !needsAttention(detail.session) && detail.requests.length === 0;
   const supportsSchedules = useScheduleSupport(base, !!detail && !offline);
-  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [historyLoad, setHistoryLoad] = useState<'prefill' | 'older' | null>(null);
+  const [prefilledHistory, setPrefilledHistory] = useState<{ version?: string } | null>(null);
+  const loadingOlder = historyLoad !== null;
+  const shouldPrefill = simpleMode && !!detail?.nextCursor &&
+    (!prefilledHistory || prefilledHistory.version !== detail.historyVersion) &&
+    detail.items.filter(item => item.kind !== 'tool').length < simpleHistoryTarget;
   const [historyError, setHistoryError] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState('');
@@ -282,25 +290,61 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } catch (e) { setRenameError((e as Error).message); }
     finally { setSavingName(false); }
   }
-  async function older() {
-    if (!detail?.nextCursor || olderPending.current || offline) return;
+  const older = useCallback(async (prefill = false) => {
+    const history = latestDetail.current;
+    if (!history?.nextCursor || olderPending.current || offline) return;
     olderPending.current = true;
-    setLoadingOlder(true); setHistoryError('');
-    const node = viewport.current;
-    follow.current = false;
+    if (prefill) setPrefilledHistory({ version: history.historyVersion });
+    else follow.current = false;
+    setHistoryLoad(prefill ? 'prefill' : 'older'); setHistoryError('');
+
+    const seen = new Set<string>();
+    const visibleIds = new Set(simpleMode ? history.items.filter(item => item.kind !== 'tool').map(item => item.id) : []);
+    const target = prefill ? simpleHistoryTarget : visibleIds.size + 1;
+    const limit = simpleMode ? simpleHistoryPageLimit : 1;
+    let cursor: string | null = history.nextCursor;
+    let items: Item[] = [];
+    const sameHistory = () => alive.current && latestDetail.current?.historyVersion === history.historyVersion;
     try {
-      const page = await api<SessionDetail>(`${base}?cursor=${encodeURIComponent(detail.nextCursor)}`);
-      if (!alive.current) return;
-      if (page.historyVersion !== latestDetail.current?.historyVersion) { await refresh(); return; }
-      if (node) {
-        const edge = node.getBoundingClientRect().top;
-        const anchor = [...node.querySelectorAll<HTMLElement>('[data-message-id]')].find((item) => item.getBoundingClientRect().bottom > edge);
-        prepend.current = { anchor, offset: anchor?.getBoundingClientRect().top ?? 0, top: node.scrollTop, height: node.scrollHeight };
+      for (let count = 0; cursor && count < limit; count++) {
+        seen.add(cursor);
+        const page: SessionDetail = await api<SessionDetail>(`${base}?cursor=${encodeURIComponent(cursor)}`);
+        if (!sameHistory()) return;
+        if (page.historyVersion !== history.historyVersion) {
+          items = [];
+          cursor = history.nextCursor;
+          await refresh();
+          return;
+        }
+        items = mergeItems(page.items, items);
+        cursor = page.nextCursor ?? null;
+        if (cursor && seen.has(cursor)) throw new Error('History did not advance. Try loading earlier messages again.');
+        if (!simpleMode) break;
+        for (const item of page.items) if (item.kind !== 'tool') visibleIds.add(item.id);
+        if (visibleIds.size >= target) break;
       }
-      setDetail((previous) => previous ? { ...previous, items: mergeItems(page.items, previous.items), nextCursor: page.nextCursor } : page);
-    } catch (e) { if (alive.current) setHistoryError((e as Error).message); }
-    finally { if (!prepend.current) olderPending.current = false; if (alive.current) setLoadingOlder(false); }
-  }
+    } catch (e) {
+      if (sameHistory()) setHistoryError((e as Error).message);
+    } finally {
+      if (sameHistory() && (items.length || cursor !== history.nextCursor)) {
+        const node = viewport.current;
+        if (node?.clientHeight && !follow.current) {
+          const edge = node.getBoundingClientRect().top;
+          const anchor = [...node.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.getBoundingClientRect().bottom > edge);
+          prepend.current = { anchor, offset: anchor?.getBoundingClientRect().top ?? 0, top: node.scrollTop, height: node.scrollHeight };
+        }
+        setDetail(previous => previous && previous.historyVersion === history.historyVersion
+          ? { ...previous, items: mergeItems(items, previous.items), nextCursor: cursor } : previous);
+      }
+      if (!prepend.current) olderPending.current = false;
+      if (alive.current) setHistoryLoad(null);
+    }
+  }, [base, offline, refresh, simpleMode]);
+  useEffect(() => {
+    if (!shouldPrefill || !visible || offline || loadingOlder || historyError) return;
+    const frame = requestAnimationFrame(() => void older(true));
+    return () => cancelAnimationFrame(frame);
+  }, [shouldPrefill, visible, offline, loadingOlder, historyError, older]);
   const effortPicker = capabilities?.effort !== false && <SelectMenu aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} side="top"
     className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setEffort}
     disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
@@ -350,9 +394,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       lastScrollTop.current = node.scrollTop;
       follow.current = !scrollingUp && node.scrollHeight - node.scrollTop - node.clientHeight < 100;
       // One request per entry, not per scroll tick. Failed pages require explicit retry.
-      if (scrollingUp && enteredTop && !historyError) void older();
+      if (scrollingUp && enteredTop && !historyError && !shouldPrefill) void older();
     }}><div data-simple-mode={simpleMode} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
-      {detail?.nextCursor && <div className="text-center"><Button variant="ghost" size="sm" className="transition-none disabled:opacity-100"
+      {detail?.nextCursor && (!simpleMode || historyError || ((!shouldPrefill || offline) && historyLoad !== 'prefill')) &&
+        <div className="text-center"><Button variant="ghost" size="sm" className="transition-none disabled:opacity-100"
         aria-busy={loadingOlder} disabled={loadingOlder || offline} onClick={() => void older()}>
         <span className="history-loading-indicator" data-loading={loadingOlder} aria-hidden="true">
           <LoaderCircle className={`size-3.5 ${loadingOlder ? 'motion-safe:animate-spin' : ''}`} />
