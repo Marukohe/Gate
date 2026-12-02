@@ -1,5 +1,6 @@
+import { Popover } from 'radix-ui';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { AlignLeft, ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Sun } from 'lucide-react';
+import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Settings, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ServerDialog } from '@/components/server/ServerDialog';
 import { GatewayDialog } from '@/components/server/GatewayDialog';
@@ -261,22 +262,39 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={(id) => void editServer(id)} />
-      {modeError && <p role="alert" className="px-3 py-2 text-xs text-destructive">{modeError}</p>}
       <div className="sidebar-footer">
         <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
-        <Button variant="ghost" size="sm" className="group h-8 gap-1 px-1 has-[>svg]:px-1"
-          role="switch" aria-checked={simpleMode} aria-label="Simple mode" title="Simple mode for all conversations"
-          disabled={savingSimpleMode || !snapshot} onClick={() => {
-            setModeError('');
-            void useMonitorStore.getState().saveSimpleMode(!simpleMode).catch(error => setModeError(error.message));
-          }}>
-          <AlignLeft aria-hidden="true" />
-          <span aria-hidden="true" className="relative h-5 w-8 rounded-full border border-muted-foreground/40 bg-muted group-aria-checked:border-emerald-600 group-aria-checked:bg-emerald-600">
-            <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-muted-foreground motion-safe:transition-transform group-aria-checked:translate-x-3 group-aria-checked:bg-white" />
-          </span>
-        </Button>
+        <Popover.Root>
+          <Popover.Trigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Settings" title="Settings"
+              className="data-[state=open]:bg-accent"><Settings /></Button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Settings"
+              className="z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg">
+              <h2 className="px-2 text-sm font-semibold">Settings</h2>
+              <Button variant="ghost" className="group h-auto w-full justify-between gap-3 px-2 py-2 text-left whitespace-normal"
+                role="switch" aria-checked={simpleMode} aria-label="Simple mode" aria-describedby="simple-mode-description"
+                disabled={savingSimpleMode || !snapshot} onClick={() => {
+                  setModeError('');
+                  void useMonitorStore.getState().saveSimpleMode(!simpleMode).catch(error => setModeError(error.message));
+                }}>
+                <span className="min-w-0">
+                  <span className="block">Simple mode</span>
+                  <span id="simple-mode-description" className="block text-xs font-normal text-muted-foreground">
+                    Hide tool output in all conversations.
+                  </span>
+                </span>
+                <span aria-hidden="true" className="relative h-5 w-8 shrink-0 rounded-full border border-muted-foreground/40 bg-muted group-aria-checked:border-emerald-600 group-aria-checked:bg-emerald-600">
+                  <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-muted-foreground motion-safe:transition-transform group-aria-checked:translate-x-3 group-aria-checked:bg-white" />
+                </span>
+              </Button>
+              {modeError && <p role="alert" className="px-2 text-xs text-destructive">{modeError}</p>}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
         <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}</Button>
         <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
       </div>

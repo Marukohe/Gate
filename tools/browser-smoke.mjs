@@ -1619,9 +1619,12 @@ try {
   await earlierButton.waitFor({ state: 'hidden' });
   assert.deepEqual(simpleHistoryRequests, ['1', '2', '3', '4', '5'], 'Manual load resumes at the next unread page');
   await showSidebar();
+  const settingsButton = page.getByRole('button', { name: 'Settings', exact: true });
   const simpleSwitch = page.getByRole('switch', { name: 'Simple mode' });
+  await settingsButton.click();
   await simpleSwitch.and(page.locator('[aria-checked="true"]')).click();
   await simpleSwitch.and(page.locator('[aria-checked="false"]')).waitFor();
+  await page.keyboard.press('Escape');
   if (page.viewportSize().width < 768) await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   assert.equal(await page.locator('[data-message-id^="simple-hidden-"]').count(), 4, 'Turning off simple mode restores commands from the fetched pages');
   simpleHistoryProbe = '';
@@ -1896,7 +1899,10 @@ try {
   const toolRow = page.locator('[data-message-id="simple-tool"]');
   await toolRow.waitFor();
   await showSidebar();
+  await settingsButton.click();
   await simpleSwitch.and(page.locator('[aria-checked="false"]')).click();
+  await simpleSwitch.and(page.locator('[aria-checked="true"]')).waitFor();
+  await page.keyboard.press('Escape');
   if (page.viewportSize().width < 768) await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   await working.waitFor();
   const otherBrowser = await browser.newContext();
@@ -1940,7 +1946,10 @@ try {
   assert.equal(writes.at(-1).type, 'interrupt');
   await working.waitFor({ state: 'hidden' });
   await showSidebar();
+  await settingsButton.click();
   await simpleSwitch.and(page.locator('[aria-checked="true"]')).click();
+  await simpleSwitch.and(page.locator('[aria-checked="false"]')).waitFor();
+  await page.keyboard.press('Escape');
   if (page.viewportSize().width < 768) await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   await toolRow.waitFor();
   await page.getByText('shell-ok', { exact: true }).waitFor();
