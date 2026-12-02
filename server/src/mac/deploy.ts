@@ -4,6 +4,7 @@ import { posix } from 'node:path';
 import type { Client } from 'ssh2';
 import { connectSsh, execRemote, quote, type ConnectionSettings } from '../ssh.js';
 import { resolveTools } from '../agents/executable.js';
+import { desktopNode } from './runtime.js';
 import { AcpRpc } from '../agents/acp/rpc.js';
 
 export async function desktopWire(ssh: Client, path: string) {
@@ -31,7 +32,7 @@ export function upload(ssh: Client, path: string, data: Buffer | string) {
 const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export const label = 'com.marukohe.gate.desktop.v1';
 export async function deployDesktop(account: ConnectionSettings) {
-  const ssh = await connectSsh(account, AbortSignal.timeout(60000));
+  const ssh = await connectSsh(account, AbortSignal.timeout(240_000));
   let temps: string[] = [];
   try {
     if (await execRemote(ssh, 'uname -s') !== 'Darwin') throw new Error('Desktop deployment requires macOS.');
@@ -47,9 +48,8 @@ export async function deployDesktop(account: ConnectionSettings) {
       try { return (await wire.request('health', {}, 3000)).protocol === 1; } finally { wire.close(); }
     };
     if (await healthy().catch(() => false)) return socket;
-    const node = (await resolveTools(ssh, ['node'])).get('node');
-    if (!node) throw new Error('Install Node.js 20 or later for this Mac user, then retry.');
-    await execRemote(ssh, `${quote(node.file)} -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' || { echo 'Install Node.js 20 or later on the Mac, then retry.' >&2; exit 1; }`);
+    const installed = (await resolveTools(ssh, ['node'])).get('node');
+    const node = await desktopNode(ssh, root, installed?.file);
     const entry = posix.join(root, 'gate.cjs');
     const agents = posix.join(home, 'Library/LaunchAgents');
     const plist = posix.join(agents, label + '.plist');
@@ -61,7 +61,7 @@ export async function deployDesktop(account: ConnectionSettings) {
     await upload(ssh, temps[0], bundle);
     await upload(ssh, temps[1], `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>Label</key><string>${label}</string>
-<key>ProgramArguments</key><array>${[node.file, entry, socket].map((s) => '<string>' + xml(s) + '</string>').join('')}</array>
+<key>ProgramArguments</key><array>${[node, entry, socket].map((s) => '<string>' + xml(s) + '</string>').join('')}</array>
 <key>WorkingDirectory</key><string>${xml(home)}</string>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>`);
     await execRemote(ssh, `plutil -lint ${quote(temps[1])} >/dev/null && mv ${quote(temps[0])} ${quote(entry)} && mv ${quote(temps[1])} ${quote(plist)} &&
