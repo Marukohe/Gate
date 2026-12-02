@@ -11,7 +11,7 @@ export const MessageBubble = memo(function MessageBubble({ item }: { item: Item 
     <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-all">{item.text || 'No output'}</pre>
   </details>;
   if (item.kind === 'notice') return <p data-message-id={item.id} className="my-3 text-sm text-muted-foreground">{item.text}</p>;
-  return <div data-message-id={item.id} className={`my-5 flex ${item.kind === 'user' ? 'justify-end' : 'justify-start'}`}>
+  return <div data-message-id={item.id} data-speaker={item.kind} className={`my-5 flex ${item.kind === 'user' ? 'justify-end' : 'justify-start'}`}>
     <div className={`min-w-0 max-w-full rounded-xl px-4 py-3 text-sm ${item.kind === 'user' ? 'bg-muted sm:max-w-[85%]' : 'w-full'}`}>
       {item.kind === 'user' ? <>
         {item.text && <p className="whitespace-pre-wrap break-words">{item.text}</p>}

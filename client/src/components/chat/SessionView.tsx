@@ -332,7 +332,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       follow.current = !scrollingUp && node.scrollHeight - node.scrollTop - node.clientHeight < 100;
       // One request per entry, not per scroll tick. Failed pages require explicit retry.
       if (scrollingUp && enteredTop && !historyError) void older();
-    }}><div className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
+    }}><div data-simple-mode={simpleMode} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
       {detail?.nextCursor && <div className="text-center"><Button variant="ghost" size="sm" className="transition-none disabled:opacity-100"
         aria-busy={loadingOlder} disabled={loadingOlder || offline} onClick={() => void older()}>
         <span className="history-loading-indicator" data-loading={loadingOlder} aria-hidden="true">

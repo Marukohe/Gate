@@ -105,6 +105,18 @@
 .history-loading-indicator[data-loading="true"] { animation: history-loading-reveal 0s 250ms forwards; }
 @keyframes history-loading-reveal { to { opacity: 1; } }
 
+/* Consecutive assistant updates read as paragraphs when tool rows are hidden. */
+[data-simple-mode="true"] {
+  > [data-speaker="assistant"] {
+    margin-block: 0.5rem;
+    > div { padding-block: 0; }
+  }
+  > [data-speaker="user"] {
+    margin-block: 0.75rem;
+    > div { padding-block: 0.5rem; }
+  }
+}
+
 /* Markdown prose styles for session messages */
 .markdown-prose {
   line-height: 1.625;
