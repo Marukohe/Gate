@@ -102,7 +102,10 @@ function FilterSettings({ serverId, busy, setBusy, onClose, onChanged }: {
                 }} />
               <Button type="button" variant="outline" disabled={busy || !customDirectory.trim()} onClick={addDirectory}>Add</Button>
             </div>
-            <p className="text-xs text-muted-foreground">A parent path also hides future subdirectories.</p>
+            <p className="text-xs text-muted-foreground">
+              {settings.directoryScope === 'account' && 'Applies to all tools on this SSH account. '}
+              A parent path also hides future subdirectories.
+            </p>
           </div>
           <details className="border-t pt-3">
             <summary className="cursor-pointer text-sm">Blocked directories ({directories.length})</summary>

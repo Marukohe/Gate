@@ -310,6 +310,31 @@ it('applies persistent filters and archives to monitor responses without invokin
   expect(codex.create).not.toHaveBeenCalled(); expect(codex.input).not.toHaveBeenCalled();
 });
 
+it('shares blocked directories across an SSH account even when a tool is unavailable', async () => {
+  const fields = { name: 'Development', host: 'localhost', port: 22, username: 'test', authType: 'password' as const };
+  const legacy = db.createServer({ ...fields, tool: 'codex' });
+  db.setExcludedDirectories(legacy.id, ['/private']);
+  const opencode = db.createServer({ ...fields, tool: 'opencode' });
+  db.setExcludedDirectories(opencode.id, ['/scratch']);
+  const account = db.saveSshAccount(fields, new Map([['codex', 'codex'], ['opencode', 'opencode']]));
+  const other = db.createServer({ ...fields, username: 'another', tool: 'opencode' });
+  const sessions = [{ id: 'hidden', cwd: '/private/sub', name: 'Hidden' }, { id: 'public', cwd: '/public', name: 'Public' }];
+  const companions = [legacy, opencode, other].map(({ id }) => ({ id, state: 'connected', sessions }));
+  codex.monitor.mockReturnValue({ servers: companions });
+  const read = async () => (await (await fetch(origin + '/monitor')).json()).servers;
+  for (const state of ['connected', 'error', 'connected']) {
+    companions[1].state = state;
+    const snapshot = await read();
+    expect(snapshot.find((server: any) => server.id === opencode.id)).toMatchObject({ state, sessions: [sessions[1]], hasFilters: true });
+    expect(snapshot.find((server: any) => server.id === other.id).sessions).toHaveLength(2);
+  }
+  const path = `/servers/${opencode.id}/visibility`;
+  expect(await (await fetch(origin + path)).json()).toMatchObject({ directoryScope: 'account', excludedDirectories: ['/private', '/scratch'] });
+  expect((await send(path, { excludedDirectories: [] }, 'PUT')).status).toBe(200);
+  expect(db.getVisibility(account.id).excludedDirectories).toEqual([]);
+  expect(db.getVisibility(legacy.id).excludedDirectories).toEqual([]);
+});
+
 it('serves inert text with line anchors, images, downloads, and readable file errors', async () => {
   const path = '/servers/remote/sessions/native/file?path=src%2Ffile.ts';
   codex.file.mockResolvedValue({ path: '/remote/src/file.ts', data: Buffer.from('/*\n<script>window.bad = true</script>\n*/\nexport const x = 1;\n') });

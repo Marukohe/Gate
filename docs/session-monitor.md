@@ -161,7 +161,8 @@ if an ACP permission request still arrives. OpenCode presents its native allow o
 clear on native confirmation.
 Unsupported Codex requests remain visible for handling in its terminal.
 
-SQLite contains connection settings and per-server display preferences. Directory exclusions match the session working
+SQLite stores directory exclusions per SSH account and archives per tool connection. Existing per-tool directory
+rules are combined when those tools share an account. Directory exclusions match the session working
 path and its descendants using path boundaries (`/repo` does not match `/repo-old`), not its repository group.
 Paths are literal absolute paths, not glob patterns. Worktrees outside an excluded path remain visible.
 Gate archives persist the native session ID with its name and directory for restoration; they never invoke native

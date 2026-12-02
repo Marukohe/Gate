@@ -201,7 +201,7 @@ Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing ol
 - Run relevant tests, clear compiler warnings, and build broad frontend/server changes before committing.
 - Validate real tool behavior, including existing native sessions; mocked UI alone does not prove attachment.
 - Keep one tool per internal connection while displaying one entry per SSH endpoint. Changing provider on an existing
-  connection would mix session IDs, drafts and persistent visibility preferences; tool selection edits the correct connection.
+  connection would mix session IDs, drafts and archives. Directory exclusions apply across tools on the same SSH account.
   When adopting a matching legacy connection into an SSH account, preserve its ID, custom executable and preferences.
   Changes to display names or account linkage do not reconnect the native tool.
 - Gate archives are display preferences, not native archives. Filtering/archiving must not mutate native tool sessions.

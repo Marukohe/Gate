@@ -232,8 +232,11 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   });
   router.get('/servers/:id/visibility', (req, res) => {
     const settings = db.getVisibility(req.params.id);
-    const sessions = agents.monitor().servers.find((server) => server.id === req.params.id)?.sessions ?? [];
-    res.json({ ...settings, directories: availableDirectories(sessions, settings) });
+    const owner = db.visibilityOwner(req.params.id);
+    const sessions = agents.monitor().servers
+      .filter(server => db.visibilityOwner(server.id) === owner)
+      .flatMap(server => server.sessions);
+    res.json({ ...settings, directoryScope: owner !== req.params.id ? 'account' : 'tool', directories: availableDirectories(sessions, settings) });
   });
   router.put('/servers/:id/visibility', (req, res) => {
     db.setExcludedDirectories(req.params.id, excludedDirectories(req.body.excludedDirectories));

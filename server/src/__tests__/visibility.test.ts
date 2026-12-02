@@ -5,7 +5,7 @@ import type { Session } from '../types.js';
 it('normalizes directory rules and respects path component boundaries', () => {
   const directories = excludedDirectories(['/repo/', '/repo/./', '/other/../scratch']);
   expect(directories).toEqual(['/repo', '/scratch']);
-  const sessions = ['/repo', '/repo/src', '/repo-old', '/scratch/file', '/elsewhere', ''].map((cwd, i) =>
+  const sessions = ['/repo/', '/repo/src', '/repo-old', '/scratch/file', '/elsewhere', ''].map((cwd, i) =>
     ({ id: String(i), cwd, projectPath: '/repo' }) as Session);
   expect(visibleSessions(sessions, { excludedDirectories: directories, archivedSessions: [] }).map((s) => s.cwd))
     .toEqual(['/repo-old', '/elsewhere', '']);

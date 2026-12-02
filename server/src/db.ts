@@ -92,7 +92,14 @@ export function createDb(file: string) {
   if (!scheduleColumns.some(({ name }) => name === 'sessionId')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN sessionId TEXT');
   if (!scheduleColumns.some(({ name }) => name === 'intervalSeconds')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN intervalSeconds INTEGER');
   const monitorAccounts = db.prepare("SELECT id, name, host, port, username, createdAt FROM servers WHERE tool = 'ssh' ORDER BY createdAt DESC, rowid DESC");
-  const directoryRules = db.prepare('SELECT excludedDirectories FROM monitor_preferences WHERE serverId = ?');
+  const visibilityAccount = db.prepare('SELECT sshAccountId FROM servers WHERE id = ?');
+  const visibilityOwner = (id: string) =>
+    (visibilityAccount.get(id) as { sshAccountId: string | null } | undefined)?.sshAccountId ?? id;
+  const directoryRules = db.prepare(`SELECT excludedDirectories FROM monitor_preferences
+    WHERE serverId = ? OR serverId IN (SELECT id FROM servers WHERE sshAccountId = ?)`);
+  const saveDirectoryRules = db.prepare(`INSERT INTO monitor_preferences (serverId, excludedDirectories) VALUES (?, ?)
+    ON CONFLICT(serverId) DO UPDATE SET excludedDirectories = excluded.excludedDirectories`);
+  const clearToolRules = db.prepare('DELETE FROM monitor_preferences WHERE serverId IN (SELECT id FROM servers WHERE sshAccountId = ?)');
   const archives = db.prepare('SELECT sessionId AS id, name, cwd, archivedAt FROM session_archives WHERE serverId = ? ORDER BY archivedAt DESC');
   const displayNames = db.prepare('SELECT sessionId, name FROM session_display_names WHERE serverId = ?');
   const store = {
@@ -136,15 +143,20 @@ export function createDb(file: string) {
     },
     deleteGateway(id: string) { db.prepare('DELETE FROM gateways WHERE id = ?').run(id); },
     monitorAccounts: () => monitorAccounts.all() as Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[],
+    visibilityOwner,
     getVisibility(serverId: string): VisibilitySettings {
-      const row = directoryRules.get(serverId) as
-        { excludedDirectories: string } | undefined;
-      return { excludedDirectories: row ? JSON.parse(row.excludedDirectories) : [],
-        archivedSessions: archives.all(serverId) as ArchivedSession[] };
+      const owner = visibilityOwner(serverId);
+      // Older databases saved paths per tool. Read their union until a save replaces those rules.
+      const rows = directoryRules.all(owner, owner) as { excludedDirectories: string }[];
+      const directories = new Set(rows.flatMap(row => JSON.parse(row.excludedDirectories) as string[]));
+      return { excludedDirectories: [...directories].sort(), archivedSessions: archives.all(serverId) as ArchivedSession[] };
     },
     setExcludedDirectories(serverId: string, directories: string[]) {
-      db.prepare(`INSERT INTO monitor_preferences (serverId, excludedDirectories) VALUES (?, ?)
-        ON CONFLICT(serverId) DO UPDATE SET excludedDirectories = excluded.excludedDirectories`).run(serverId, JSON.stringify(directories));
+      db.transaction(() => {
+        const owner = visibilityOwner(serverId);
+        saveDirectoryRules.run(owner, JSON.stringify(directories));
+        clearToolRules.run(owner);
+      }).immediate();
     },
     archiveSession(serverId: string, session: Pick<ArchivedSession, 'id' | 'name' | 'cwd'>) {
       db.prepare(`INSERT INTO session_archives (serverId, sessionId, name, cwd, archivedAt) VALUES (?, ?, ?, ?, ?)

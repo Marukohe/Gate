@@ -17,8 +17,9 @@ export function visibleSessions(sessions: Session[], settings: VisibilitySetting
   return sessions.filter((session) => {
     if (archived.has(session.id)) return false;
     if (!settings.excludedDirectories.length) return true;
-    const cwd = posix.normalize(session.cwd);
-    return !settings.excludedDirectories.some((directory) => cwd === directory || cwd.startsWith(directory === '/' ? '/' : `${directory}/`));
+    if (!session.cwd.startsWith('/')) return true;
+    const cwd = posix.normalize(session.cwd).replace(/\/+$/, '') || '/';
+    return !settings.excludedDirectories.some(directory => cwd === directory || cwd.startsWith(directory === '/' ? '/' : `${directory}/`));
   });
 }
 
