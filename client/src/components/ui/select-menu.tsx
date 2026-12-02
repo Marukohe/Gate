@@ -7,6 +7,7 @@ interface SelectOption {
   value: string;
   label: string;
   title?: string;
+  description?: string;
   disabled?: boolean;
 }
 
@@ -36,7 +37,9 @@ export function SelectMenu({ value, onValueChange, options, placeholder, side = 
         <Select.Viewport className="max-h-[inherit] p-1">
           {options.map((option) => <Select.Item key={option.value} value={`:${option.value}`} disabled={option.disabled} title={option.title}
             className="relative flex min-w-0 cursor-pointer items-center rounded-md py-2 pr-8 pl-2.5 text-sm outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground">
-            <Select.ItemText className="min-w-0 truncate">{option.label}</Select.ItemText>
+            <div className="min-w-0"><Select.ItemText>{option.label}</Select.ItemText>
+              {option.description && <p className="text-xs text-muted-foreground">{option.description}</p>}
+            </div>
             <Select.ItemIndicator className="absolute right-2.5"><Check className="size-3.5" /></Select.ItemIndicator>
           </Select.Item>)}
         </Select.Viewport>

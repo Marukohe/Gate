@@ -1,3 +1,4 @@
+import { cn } from '@/lib/utils';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
@@ -38,11 +39,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const { model, effort, busy, shellRuns, images, isShell, hasInput } = useSessionViewStore(useShallow(state => {
+  const { model, effort, serviceTier, busy, shellRuns, images, isShell, hasInput } = useSessionViewStore(useShallow(state => {
     const view = state.views[key] ?? emptyView;
     const text = view.text.trim();
     const isShell = text.startsWith('!');
-    return { model: view.model, effort: view.effort, busy: view.busy, shellRuns: view.shellRuns, images: view.images,
+    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, images: view.images,
       isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const simpleMode = useUIStore(state => state.simpleMode);
@@ -50,7 +51,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);
   const draftText = () => useSessionViewStore.getState().views[key]?.text ?? '';
-  const setModel = (model: string) => update(key, { model });
+  const setModel = (model: string) => update(key, { model, effort: '', serviceTier: '' });
   const setEffort = (effort: string) => update(key, { effort });
   const setBusy = (busy: boolean) => update(key, { busy });
   const [detail, setDetail] = useState<SessionDetail | null>(() => saved.detail ? { ...saved.detail, requests: [] } : null);
@@ -103,6 +104,17 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const eventTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const draftModel = detail?.turnId ? '' : model;
   const selectedModel = models.find((option) => option.id === (draftModel || detail?.session.model));
+  const tiers = selectedModel?.serviceTiers ?? [];
+  const speedOptions = tiers.length ? [
+    ...(!tiers.some(tier => tier.id === 'default') ? [{ value: 'default', label: 'Standard' }] : []),
+    ...tiers.map(tier => ({ value: tier.id, label: tier.name, description: tier.description })),
+  ] : [];
+  const currentTier = detail?.session.serviceTier ?? selectedModel?.defaultServiceTier ?? 'default';
+  const modelDefault = selectedModel?.defaultServiceTier ?? 'default';
+  const compatibleTier = speedOptions.some(option => option.value === currentTier);
+  const speedOverride = speedOptions.some(option => option.value === serviceTier) ? serviceTier
+    : draftModel && selectedModel?.serviceTiers && currentTier !== 'default' && !compatibleTier ? modelDefault : undefined;
+  const displayedTier = (!detail?.turnId && speedOverride) || currentTier;
   const efforts = selectedModel?.efforts ?? [];
   const selectedEffort = efforts.some((option) => option.id === effort) ? effort : '';
   const defaultEffort = draftModel ? selectedModel?.defaultEffort : detail?.session.effort;
@@ -247,8 +259,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     try {
       await post(`${base}/input`, { text, ...(images.length ? { images: images.map((image) => image.url) } : {}),
         turnId: detail?.turnId, ...(!detail?.turnId && model ? { model } : {}),
-        ...(!detail?.turnId && effortOverride ? { effort: effortOverride } : {}) });
-      update(key, { text: '', images: [], model: '', effort: '' }); follow.current = true; await refresh();
+        ...(!detail?.turnId && effortOverride ? { effort: effortOverride } : {}),
+        ...(!detail?.turnId && speedOverride ? { serviceTier: speedOverride } : {}) });
+      update(key, { text: '', images: [], model: '', effort: '', serviceTier: '' }); follow.current = true; await refresh();
     }
     catch (e) { setError((e as Error).message); await refresh(); } finally { setBusy(false); }
   }
@@ -358,9 +371,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       {isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <div className="flex min-w-0 max-w-full items-center gap-2">
+        <div className={cn('flex min-w-0 max-w-full items-center gap-2', speedOptions.length > 0 && 'flex-wrap')}>
           {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
-            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={(model) => { setModel(model); setEffort(''); }}
+            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setModel}
             disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
             title={detail?.turnId ? 'Change model after this turn finishes' : 'Model for your next message'}
             options={[{ value: '', label: detail?.session.model || 'Current model' }, ...models
@@ -373,11 +386,16 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
             options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },
               ...efforts.map(({ id, description }) => ({ value: id, title: description,
                 label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />}
+          {speedOptions.length > 0 && <SelectMenu aria-label="Inference speed" value={displayedTier} side="top"
+            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={(serviceTier) => update(key, { serviceTier })}
+            disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError}
+            title={detail?.turnId ? 'Change inference speed after this turn finishes' : 'Inference speed for your next message'}
+            placeholder={displayedTier} options={speedOptions} />}
           {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
         </div>
         {modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
           : runningInputBlocked ? <span>Wait for this turn to finish, or stop it to send another message.</span>
-            : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort ? <span>Applies to your next message</span> : null}
+            : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort || speedOverride ? <span>Applies to your next message</span> : null}
       </div>}
       <form onSubmit={send} className="space-y-2"
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}

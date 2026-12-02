@@ -137,7 +137,7 @@ app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
   ? res.status(503).json({ error: 'Catalog unavailable' })
   : res.json({ models: [
     { id: 'fixture-current', name: 'Current', defaultEffort: 'medium', efforts: [{ id: 'medium', description: '' }, { id: 'high', description: 'Deeper thinking' }] },
-    { id: 'fixture-other', name: 'Other model', defaultEffort: 'low', efforts: [{ id: 'low', description: '' }, { id: 'medium', description: '' }] },
+    { id: 'fixture-other', name: 'Other model', serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Increased usage' }], defaultEffort: 'low', efforts: [{ id: 'low', description: '' }, { id: 'medium', description: '' }] },
   ] }));
 
 async function sessionDetail(serverId, threadId, cursor) {
@@ -173,6 +173,7 @@ app.post('/api/servers/:id/sessions/:thread/input', async (req, res) => {
   writes.push({ type: 'input', ...req.body });
   if (holdInput) await new Promise(resolve => { releaseInput = resolve; });
   if (req.body.model) detail.session.model = req.body.model;
+  if (req.body.serviceTier) detail.session.serviceTier = req.body.serviceTier;
   if (req.body.effort) detail.session.effort = req.body.effort;
   detail.items.push({ id: `message-${writes.length}`, kind: 'user', text: req.body.text, images: req.body.images });
   detail.turnId = 'turn-two'; detail.session.state = 'running'; res.json({}); emit();
@@ -1717,7 +1718,7 @@ try {
   await usagePanel.getByText(/42.000 tokens/).waitFor();
   await page.keyboard.press('Escape');
   await usagePanel.waitFor({ state: 'hidden' });
-  await page.setViewportSize(previousSize);
+  await page.setViewportSize({ width: 1365, height: previousSize.height });
   await page.evaluate(() => document.fonts.ready);
   const modelPicker = page.getByLabel('Model', { exact: true });
   const controlWidth = (control) => control.evaluate((button) => button.offsetWidth);
@@ -1733,8 +1734,20 @@ try {
   await selectList.waitFor({ state: 'hidden' });
   assert.equal(await reasoning.textContent(), 'High');
   assert.ok(await controlWidth(reasoning) < effortWidth, 'A short selected effort shrinks its control');
+  const speedPicker = page.getByLabel('Inference speed', { exact: true });
+  assert.equal(await speedPicker.count(), 0);
   await chooseOption(modelPicker, 'Other model');
   assert.ok(await controlWidth(modelPicker) < modelWidth, 'A short selected model shrinks its control');
+  assert.equal(await speedPicker.textContent(), 'Standard');
+  await page.setViewportSize({ width: 320, height: previousSize.height });
+  for (const control of [modelPicker, reasoning, speedPicker, usageButton]) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 320);
+  }
+  await speedPicker.click();
+  await page.getByRole('option', { name: /Fast/ }).getByText('Increased usage').click();
+  assert.equal(await speedPicker.textContent(), 'Fast');
+  await page.setViewportSize(previousSize);
   assert.equal(await reasoning.textContent(), 'Default: low', 'Changing models resets the effort draft');
   await reasoning.click();
   await selectList.getByRole('option', { name: 'Medium', exact: true }).waitFor();
@@ -1801,6 +1814,8 @@ try {
   assert.equal(writes.at(-1).turnId, null);
   assert.equal(writes.at(-1).model, 'fixture-other');
   assert.equal(writes.at(-1).effort, 'medium');
+  assert.equal(writes.at(-1).serviceTier, 'priority');
+  assert.equal(await speedPicker.isDisabled(), true);
   assert.equal(await page.getByLabel('Model', { exact: true }).isDisabled(), true);
   assert.equal(await reasoning.isDisabled(), true);
   const titleMenu = page.getByRole('button', { name: 'Session details', exact: true });
@@ -1840,6 +1855,7 @@ try {
   await page.getByText('Use the existing theme.', { exact: true }).waitFor();
   assert.equal(writes.at(-1).turnId, 'turn-two');
   assert.equal(writes.at(-1).model, undefined, 'Steering must not include a model override');
+  assert.equal(writes.at(-1).serviceTier, undefined);
   assert.equal(writes.at(-1).effort, undefined, 'Steering must not include an effort override');
   await page.getByRole('button', { name: 'Stop current turn' }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();

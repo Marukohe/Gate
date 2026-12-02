@@ -123,7 +123,7 @@
   project the saved Gate display name onto monitor and detail responses keyed by connection and native session ID.
 - Model choices come from paginated `model/list`; send the model slug, not the catalog entry ID, on `turn/start` only.
   Include supported/default reasoning efforts, reset the effort draft when changing models, and pass effort on new turns only.
-  `turn/steer` cannot override a model or effort. A catalog failure must not disable ordinary chat.
+  `turn/steer` cannot override model, effort, or service tier. Read current speed from native thread settings and available tiers from the selected model. A catalog failure must not disable ordinary chat.
 - Use the latest native context count and cumulative token count separately. Read quota windows only from the
   selected session's owning account and display the durations and reset times the backend actually reports.
   For Claude plan limits, send only the native `get_usage` control request and skip transcript scans. Check the

@@ -12,13 +12,13 @@ export interface ShellRun {
   id: string; command: string; afterItemId?: string; result?: ShellResult; error?: string;
 }
 interface ViewState {
-  text: string; model: string; effort: string; busy: boolean;
+  text: string; model: string; effort: string; serviceTier: string; busy: boolean;
   detail: SessionDetail | null; scrollTop: number; follow: boolean;
   shellRuns: ShellRun[];
   images: ImageAttachment[];
   files?: { directory: string; file: string | null; line?: number };
 }
-export const emptyView: ViewState = { text: '', model: '', effort: '', busy: false, detail: null, scrollTop: 0, follow: true, shellRuns: [], images: [] };
+export const emptyView: ViewState = { text: '', model: '', effort: '', serviceTier: '', busy: false, detail: null, scrollTop: 0, follow: true, shellRuns: [], images: [] };
 // In-memory only: preserve a visit without writing conversations or drafts into browser storage.
 export const useSessionViewStore = create<{
   views: Record<string, ViewState>; update: (key: string, patch: Partial<ViewState>) => void;
