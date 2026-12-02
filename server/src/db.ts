@@ -1,8 +1,5 @@
-import type BetterSqlite3 from 'better-sqlite3';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
 import { randomUUID } from 'node:crypto';
+import { openSqlite } from './sqlite.js';
 import { createTodoStore } from './todo-store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
 export type { Server } from './types.js';
@@ -17,10 +14,7 @@ export type Database = ReturnType<typeof createDb>;
 export type GatewayConnection = Gateway & { instanceId: string; token: string };
 
 export function createDb(file: string) {
-  // strict accepts bare names for Gate's existing @parameter bindings.
-  const db: BetterSqlite3.Database = process.versions.bun
-    ? new (require('bun:sqlite').Database)(file, { create: true, strict: true })
-    : new (require('better-sqlite3'))(file);
+  const db = openSqlite(file);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec('CREATE TABLE IF NOT EXISTS gate_identity (singleton INTEGER PRIMARY KEY, id TEXT NOT NULL)');

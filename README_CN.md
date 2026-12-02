@@ -150,7 +150,9 @@ Windows PowerShell 运行 `install.ps1` 即可安装并启动。以后使用 `ga
 
 ```bash
 npm install
-npm run dev                         # 前端 :5173，后端 :3030
+# 源码开发使用 Bun 1.4.5 运行 Gate 后端。
+npm run dev                         # 前端 :5173，Bun 后端 :3030
+npm run test:bun --workspace=server
 npm run build
 npm test --workspace=server -- --run
 npm run lint --workspace=client

@@ -172,6 +172,7 @@ npm install
 npm run dev
 npm run build
 npm test --workspace=server -- --run
+npm run test:bun --workspace=server  # run the same suite under Bun 1.4.5
 npx playwright install chromium
 npm run test:ui       # build first
 npm run lint --workspace=client

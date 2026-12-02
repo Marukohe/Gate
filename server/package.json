@@ -3,12 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "bun --watch src/index.ts",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && npm run build:mac",
-    "start": "node dist/index.js",
+    "start": "bun dist/index.js",
     "test": "vitest",
     "build:mac": "esbuild src/mac/child.ts --bundle --platform=node --target=node20 --format=cjs --external:ssh2 --external:refractor/* --outfile=dist/mac/child.cjs",
-    "predev": "npm run build:mac"
+    "predev": "npm run build:mac",
+    "test:bun": "bun run --bun vitest run"
   },
   "dependencies": {
     "better-sqlite3": "^12.6.2",

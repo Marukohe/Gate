@@ -2,13 +2,11 @@ import { EventEmitter } from 'node:events';
 import type { Client } from 'ssh2';
 import { WebSocket } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
-import { connectSsh } from '../ssh.js';
+import * as transport from '../ssh.js';
 import { Terminals } from '../terminal/session.js';
 import type { Database } from '../db.js';
 import type { AgentService } from '../agents/service.js';
 import type { Gateways } from '../gateways.js';
-
-vi.mock('../ssh.js', async (original) => ({ ...await original<typeof import('../ssh.js')>(), connectSsh: vi.fn() }));
 
 function browser() {
   const socket = Object.assign(new EventEmitter(), {
@@ -21,8 +19,7 @@ function browser() {
 function fixture() {
   const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), writableLength: 0, write: vi.fn(), setWindow: vi.fn() });
   const ssh = Object.assign(new EventEmitter(), { exec: vi.fn((_command, _options, callback) => callback(null, channel)) });
-  const connect = vi.mocked(connectSsh);
-  connect.mockClear().mockResolvedValue(ssh as unknown as Client);
+  const connect = vi.spyOn(transport, 'connectSsh').mockResolvedValue(ssh as unknown as Client);
   const terminals = new Terminals(
     { getServer: () => ({ tool: 'codex' }) } as unknown as Database,
     { workingDirectory: async () => '/repo' } as AgentService,
@@ -34,7 +31,7 @@ function fixture() {
   return { terminals, channel, connect, query };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it('resumes the same PTY, replays only missing output, and never replays input', async () => {
   const { terminals, channel, connect, query } = fixture();

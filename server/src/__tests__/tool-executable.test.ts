@@ -4,10 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Client } from 'ssh2';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { execRemote } from '../ssh.js';
+import * as transport from '../ssh.js';
 import { resolveTool, resolveTools, toolCommand } from '../agents/executable.js';
-
-vi.mock('../ssh.js', async (original) => ({ ...await original<typeof import('../ssh.js')>(), execRemote: vi.fn() }));
 
 const ssh = {} as Client;
 let fixture: string;
@@ -43,11 +41,11 @@ beforeEach(() => {
   executable(path.join(interactive, 'codex'), 'exec gate-test-runtime "$@"');
   executable(path.join(runtime, 'gate-test-runtime'), 'printf "%s\\n" "$@"');
   env = { PATH: system, SHELL: remoteShell, LOGIN_BIN: login, INTERACTIVE_BIN: interactive, RUNTIME_BIN: runtime, REQUIRE_TTY: '0' };
-  vi.mocked(execRemote).mockImplementation(async (_ssh, command) => run(command));
+  vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => run(command));
 });
 
 afterEach(() => {
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
   rmSync(fixture, { recursive: true, force: true });
 });
 
@@ -55,14 +53,14 @@ it('finds terminal-only tools and carries their runtime PATH into clean native l
   const tools = await resolveTools(ssh, ['agy', 'codex']);
   expect(tools.get('agy')?.file).toBe(path.join(login, 'agy'));
   expect(tools.get('codex')?.file).toBe(path.join(interactive, 'codex'));
-  expect(execRemote).toHaveBeenCalledTimes(2);
+  expect(transport.execRemote).toHaveBeenCalledTimes(2);
   expect(run(toolCommand(tools.get('codex')!, ['app-server', 'daemon', 'version']))).toBe('app-server\ndaemon\nversion');
 });
 
 it('uses a configured absolute executable without opening an interactive shell', async () => {
   const tool = await resolveTool(ssh, path.join(login, 'agy'));
   expect(tool.file).toBe(path.join(login, 'agy'));
-  expect(execRemote).toHaveBeenCalledTimes(1);
+  expect(transport.execRemote).toHaveBeenCalledTimes(1);
 });
 
 it('finds a terminal-only runtime for an executable already on the login PATH', async () => {

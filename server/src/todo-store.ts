@@ -1,7 +1,7 @@
-import type BetterSqlite3 from 'better-sqlite3';
+import type { GateSqlite } from './sqlite.js';
 import type { SessionTodo } from './types.js';
 
-export function createTodoStore(db: BetterSqlite3.Database) {
+export function createTodoStore(db: GateSqlite) {
   db.exec(`CREATE TABLE IF NOT EXISTS session_todos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,

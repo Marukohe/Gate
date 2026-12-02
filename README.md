@@ -157,7 +157,9 @@ The following Node/npm instructions apply to the existing npm distribution.
 
 ```bash
 npm install
-npm run dev                         # client :5173, server :3030
+# Source development uses Bun 1.4.5 for the Gate server.
+npm run dev                         # client :5173, Bun server :3030
+npm run test:bun --workspace=server
 npm run build
 npm test --workspace=server -- --run
 npm run lint --workspace=client

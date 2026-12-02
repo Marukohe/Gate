@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import BetterSqlite3 from 'better-sqlite3';
+import { openSqlite } from '../sqlite.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ it('migrates server settings once and preserves legacy history when a connection
   const dir = mkdtempSync(join(tmpdir(), 'gate-db-'));
   const file = join(dir, 'gate.db');
   try {
-    const old = new BetterSqlite3(file);
+    const old = openSqlite(file);
     old.exec(`CREATE TABLE servers (id TEXT PRIMARY KEY, name TEXT, host TEXT, port INTEGER, username TEXT,
       authType TEXT, password TEXT, privateKeyPath TEXT, createdAt INTEGER);
       INSERT INTO servers VALUES ('existing', 'Original', 'localhost', 22, 'user', 'password', 'secret', NULL, 1);
@@ -34,7 +34,7 @@ it('migrates server settings once and preserves legacy history when a connection
     db.deleteServer('existing'); db.close();
     const reopened = createDb(file);
     expect(reopened.listServers()).toEqual([]); reopened.close();
-    const archive = new BetterSqlite3(file, { readonly: true });
+    const archive = openSqlite(file, { readonly: true });
     expect(archive.prepare('SELECT * FROM sessions').all()).toEqual([{ id: 'history', serverId: 'existing' }]);
     expect(archive.prepare('PRAGMA foreign_key_check').all()).toEqual([]); archive.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }

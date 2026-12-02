@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import BetterSqlite3 from 'better-sqlite3';
+import { openSqlite } from '../sqlite.js';
 import { createDb } from '../db.js';
 import { createScheduleRunner } from '../schedules.js';
 import { nextScheduledRun, previousScheduledRun } from '../schedule-timing.js';
@@ -139,7 +139,7 @@ it('upgrades saved schedules while keeping each existing schedule in new-session
     const server = original.createServer(connection);
     const entry = original.schedules.create(server.id, settings, due);
     original.close();
-    const old = new BetterSqlite3(file);
+    const old = openSqlite(file);
     old.exec('ALTER TABLE scheduled_prompts DROP COLUMN sessionId');
     old.exec('ALTER TABLE scheduled_prompts DROP COLUMN intervalSeconds');
     old.close();
