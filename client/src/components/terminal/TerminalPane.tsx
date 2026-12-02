@@ -85,8 +85,12 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
         if (state.darkMode !== previous.darkMode) applyTheme?.(state.darkMode, !closed);
       });
       const resize = () => {
-        // A folded pane reports zero dimensions. Keep the last PTY size until it is visible again.
-        if (element.clientWidth && element.clientHeight) fit.fit();
+        // fit() drops changes during its cooldown, including the final frame of a keyboard animation.
+        // proposeDimensions() skips hidden panes and measures using the renderer's current font metrics.
+        const size = fit.proposeDimensions();
+        if (terminal && size && (size.cols !== terminal.cols || size.rows !== terminal.rows)) {
+          terminal.resize(size.cols, size.rows);
+        }
       };
       resize();
       observer = new ResizeObserver(resize);

@@ -87,6 +87,14 @@
   #root {
     height: 100dvh;
     }
+  @media (max-width: 767px), (pointer: coarse) {
+    #root {
+      position: fixed;
+      inset-inline: 0;
+      top: var(--viewport-top, 0px);
+      height: var(--viewport-height, 100dvh);
+    }
+  }
   body {
     @apply bg-background text-foreground;
     }

@@ -1146,6 +1146,39 @@ try {
   assert.equal(await chat.isVisible(), false);
   assert.equal(terminalConnections.length, 1, 'Opening a hidden terminal reuses its socket');
   assert.ok(terminalConnections[0].sizes.length > 0, 'Fit changes are sent to the PTY');
+  assert.equal(gitCommands.length, 0, 'Closed Git pane performs no Git requests');
+  await page.getByRole('button', { name: 'Open Git', exact: true }).click();
+  await terminalCanvas.click();
+  const fullScreen = await terminalScreen.boundingBox();
+  const fullRows = terminalConnections[0].sizes.at(-1).rows;
+  // Mobile Safari can shrink and pan only the visual viewport while the layout stays 900px tall.
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'height', { configurable: true, value: 510 });
+    visualViewport.dispatchEvent(new Event('resize'));
+    Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, value: 38 });
+    visualViewport.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForFunction(() => {
+    const screen = document.querySelector('.terminal-sidebar:not([hidden]) .terminal-screen');
+    return Math.abs(screen.getBoundingClientRect().bottom - (visualViewport.offsetTop + visualViewport.height)) <= 1;
+  }, null, { timeout: 3000 });
+  assert.equal(await page.evaluate(() => innerHeight), 900);
+  assert.ok(await terminalScreen.evaluate(screen => screen.contains(document.activeElement)));
+  for (let i = 0; i < 20 && terminalConnections[0].sizes.at(-1).rows >= fullRows; i++) await page.waitForTimeout(50);
+  assert.ok(terminalConnections[0].sizes.at(-1).rows < fullRows, 'Keyboard opening refits the existing PTY');
+  const keyboardCanvas = await terminalCanvas.boundingBox();
+  assert.ok(keyboardCanvas.y + keyboardCanvas.height <= 548, 'Terminal cursor rows fit above the keyboard');
+  await page.evaluate(() => {
+    delete visualViewport.height;
+    delete visualViewport.offsetTop;
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await page.waitForFunction(height => Math.abs(document.querySelector('.terminal-sidebar:not([hidden]) .terminal-screen')
+    .getBoundingClientRect().height - height) <= 1, fullScreen.height);
+  for (let i = 0; i < 20 && terminalConnections[0].sizes.at(-1).rows !== fullRows; i++) await page.waitForTimeout(50);
+  assert.equal(terminalConnections[0].sizes.at(-1).rows, fullRows, 'Closing the keyboard restores the PTY size');
+  assert.equal(terminalConnections.length, 1);
+  await page.getByRole('button', { name: 'Open files', exact: true }).click();
   await terminalCanvas.click();
   await terminalScreen.evaluate(() => {
     document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', keyCode: 229, bubbles: true, cancelable: true }));
@@ -1315,7 +1348,6 @@ try {
   await filePanel.getByRole('searchbox', { name: 'Find in file' }).fill('HTML document');
   await filePanel.getByRole('status').filter({ hasText: /^1 \/ 1$/ }).waitFor();
   await filePanel.getByLabel('File content', { exact: true }).waitFor();
-  assert.equal(gitCommands.length, 0, 'Closed Git pane performs no Git requests');
   await page.getByRole('button', { name: 'Open Git', exact: true }).click();
   assert.equal(await filePanel.isVisible(), false);
   const gitPane = page.getByRole('complementary', { name: 'Session Git', exact: true });

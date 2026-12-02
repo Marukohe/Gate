@@ -57,6 +57,7 @@
   the browser caret enabled so screenshot defaults do not mask duplicate cursors.
   Ghostty Web 0.4 cancels DOM edits without forwarding Android's beforeinput events. Test soft-keyboard commits and
   composition in both event orders, and assert that the PTY receives each committed string once.
+  Test keyboard opening and closing with a changing visual viewport and fixed layout height. Check both canvas and PTY rows.
   Use Ghostty's key encoder for touch arrow buttons. Verify both cursor modes and keep focus on the terminal input.
   Treat a lost browser socket separately from PTY exit. Resume with byte offsets, and never resend uncertain terminal input.
   Join soft wraps from continuation rows. Parse OSC 8 across output frames before rendering in Ghostty Web 0.4.

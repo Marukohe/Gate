@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -13,6 +13,26 @@ export function GateAccess() {
   const [error, setError] = useState('');
   const dark = useUIStore((s) => s.darkMode);
 
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const root = document.getElementById('root')!;
+    const fit = () => {
+      // During pinch zoom the browser owns panning. Keep the app at its unzoomed size.
+      if (viewport.scale !== 1 || viewport.height <= 0) return;
+      root.style.setProperty('--viewport-height', `${viewport.height}px`);
+      root.style.setProperty('--viewport-top', `${viewport.offsetTop}px`);
+    };
+    fit();
+    viewport.addEventListener('resize', fit);
+    viewport.addEventListener('scroll', fit);
+    return () => {
+      viewport.removeEventListener('resize', fit);
+      viewport.removeEventListener('scroll', fit);
+      root.style.removeProperty('--viewport-height');
+      root.style.removeProperty('--viewport-top');
+    };
+  }, []);
   useEffect(() => { document.documentElement.classList.toggle('dark', dark); }, [dark]);
   useEffect(() => {
     const controller = new AbortController();
