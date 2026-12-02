@@ -168,8 +168,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         const sessions = records.slice(0, 100).map((record): Session => {
           const old = entry.sessions.find((session) => session.id === record.sessionId); const cache = entry.cache.get(record.sessionId);
           const updatedAt = time(record.updatedAt);
+          const cwd = typeof record.cwd === 'string' && record.cwd.startsWith('/') ? record.cwd : old?.cwd ?? '';
           if (cache && old && updatedAt > old.updatedAt && !cache.turnId && old.state !== 'error') cache.dirty = true;
-          return { ...old, id: record.sessionId, cwd: record.cwd ?? '', name: record.title || record.cwd?.split('/').at(-1) || 'Session',
+          return { ...old, id: record.sessionId, cwd, name: record.title || old?.name || cwd.split('/').filter(Boolean).at(-1) || 'Session',
             preview: '', updatedAt: updatedAt || old?.updatedAt || Date.now(), state: cache?.turnId ? old?.state ?? 'running'
               : cache && !cache.dirty ? old?.state ?? 'saved' : 'saved', canInput: true };
         });

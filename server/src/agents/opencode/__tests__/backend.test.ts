@@ -43,6 +43,12 @@ it('opens OpenCode history and keeps native permission choices pending until the
   try {
     await service.refresh(server.id);
     expect(service.monitor().servers[0]).toMatchObject({ tool: 'opencode', sessions: [{ id: sessionId, state: 'saved' }] });
+    peer.request.mockRejectedValueOnce(new Error('OpenCode service unavailable'));
+    await service.refresh(server.id);
+    expect(service.monitor().servers[0]).toMatchObject({ state: 'error', sessions: [{ cwd: '/repo', state: 'unknown' }] });
+    peer.request.mockResolvedValueOnce({ sessions: [{ sessionId, title: 'Native OpenCode' }] });
+    await service.refresh(server.id);
+    expect(service.monitor().servers[0]).toMatchObject({ state: 'connected', sessions: [{ cwd: '/repo', state: 'saved' }] });
     const detail = await service.detail(server.id, sessionId);
     expect(detail.items).toEqual([{ id: 'message-msg_old', kind: 'assistant', text: 'Saved history' }]);
     expect(await service.models(server.id, sessionId)).toMatchObject([{ id: 'fixture/coder', efforts: [{ id: 'high' }] }]);
