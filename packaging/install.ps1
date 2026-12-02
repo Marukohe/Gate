@@ -3,7 +3,7 @@ $root = if ($env:GATE_INSTALL_ROOT) { $env:GATE_INSTALL_ROOT } else { "$env:LOCA
 $base = if ($env:GATE_RELEASE_BASE) { $env:GATE_RELEASE_BASE } else { 'https://github.com/Marukohe/Gate/releases/latest/download' }
 $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($arch -notin 'x64','arm64') { throw "Unsupported CPU $arch" }
-$target = "gate-@RUNTIME@-win32-$arch"
+$target = "gate-bun-win32-$arch"
 New-Item -Force -ItemType Directory "$root\versions" | Out-Null
 if (!(Test-Path "$root\current")) {
     $name = [guid]::NewGuid().ToString()

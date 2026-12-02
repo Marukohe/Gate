@@ -51,9 +51,6 @@ if (values.version) {
 } else {
   process.env.PORT = values.port;
   process.env.HOST = values.host;
-  if (values['data-dir']) {
-    process.env.GATE_DATA_DIR = values['data-dir'];
-  }
 
   let prefix;
   try { prefix = installPrefix(); } catch { /* Source and local installations can still run Gate. */ }

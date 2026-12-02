@@ -6,7 +6,7 @@ bindir=${GATE_BIN_DIR:-"$HOME/.local/bin"}
 base=${GATE_RELEASE_BASE:-https://github.com/Marukohe/Gate/releases/latest/download}
 case $(uname -s) in Linux) os=linux;; Darwin) os=darwin;; *) echo "Unsupported OS" >&2; exit 1;; esac
 case $(uname -m) in x86_64) arch=x64;; aarch64|arm64) arch=arm64;; *) echo "Unsupported CPU" >&2; exit 1;; esac
-target=gate-@RUNTIME@-$os-$arch
+target=gate-bun-$os-$arch
 mkdir -p "$root/versions" "$bindir"
 if [ ! -f "$root/current" ]; then
     dir=$(mktemp -d "$root/versions/build.XXXXXXXX")

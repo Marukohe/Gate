@@ -95,50 +95,60 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 
 ## 快速开始
 
-**独立 Bun 实验版** 在目标平台运行 `npm ci`、`npm run build` 和 `python3 packaging/build.py dist/standalone`。
-将生成的目录作为发布源，本地测试通过 `GATE_RELEASE_BASE` 指定地址。Linux/macOS 运行生成的 `install.sh`，
-Windows PowerShell 运行 `install.ps1` 即可安装并启动。以后使用 `gate`、`gate -p 7777`、`gate update` 或网页 **Update Gate**。
-下方步骤适用于现有 npm 安装方式。
+### 1. 安装并启动 Gate
 
-1. 在运行 Gate 的机器上安装 **Node.js 20+**。
-2. 在目标 SSH 服务器安装并登录工具：
-   - 支持 `codex app-server daemon` 的 **Codex CLI**（已验证 `0.171.0`）。SSH 服务器需允许 Unix socket 转发，无需公开 Codex 端口。
-   - **[支持 ACP 的 Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)**（已验证 `agy 1.5.16`）。用同一 SSH 账号运行 `agy acp --login`。如果 macOS 本地登录后 ACP 仍提示登录，[检查 SSH 会话能否访问登录钥匙串](https://antigravity.google/docs/cli/troubleshooting/)。
-   - **[支持 ACP 会话列表和加载的 OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（已验证 `1.1.51` 和 `1.19.6`）。在该服务器配置模型提供商或运行 `opencode auth login` 登录。如果 SSH 账号已在 Gate 中保存，安装后编辑并保存该账号即可发现 OpenCode。
-   - **[Claude Code ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)**（已验证 `0.113.0`）。在目标 SSH 账号下运行 `claude auth login` 登录，并用 Node.js 22+ 执行 `npm install -g @agentclientprotocol/claude-agent-acp`。如果 Gate 已经扫描过该账号，安装后重新保存 SSH 账号即可探测。
-   - **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（已验证 `1.7.0`）。在 SSH 服务器上配置模型提供商，安装后重新保存已有的 SSH 账号即可发现 Pi。请等原终端的工作结束后再从 Gate 继续同一会话。
-3. 从最新的 [GitHub Release](https://github.com/Marukohe/Gate/releases/latest) 安装并启动 Gate：
+无需提前安装 Node.js、Bun 或 npm，也不用区分 Intel 还是 ARM——安装脚本会自动识别系统与架构（`x64`／`arm64`）、校验 SHA-256、安装自带私有 Bun 运行时的独立版 Gate，并立即启动。
 
-   ```bash
-   npm install -g https://github.com/Marukohe/Gate/releases/latest/download/gate.tgz
-   gate
-   ```
+| 场景 | 用户操作 |
+| --- | --- |
+| **macOS / Linux 首次使用** | `curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh \| sh` |
+| **Windows PowerShell 首次使用** | `irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 \| iex` |
+| **安装后再次启动** | `gate` |
+| **指定端口 / 监听地址 / 数据目录** | `gate -p 7777`（也支持 `-h 127.0.0.1`、`-d /custom/path`） |
+| **更新** | `gate update`，或在网页点 **Update Gate** |
+| **给 Mac（如 Mac mini）部署子 Gate** | 在主 Gate 网页保存该 Mac 的 SSH 账号并点 **Deploy Gate**，Mac 上无需手动执行命令 |
 
-   也可通过 [GitHub Packages](https://github.com/Marukohe/Gate/packages) 按包名安装（需带 `read:packages` 权限的 classic token）：
+第一条命令即可完成安装并启动，终端会显示访问地址（默认 `http://localhost:3030`）与 token 文件路径（`~/.gate/token`）。重复执行 `gate` 时，如果 Gate 已在运行，会直接显示现有地址，不再启动第二个实例。
 
-   ```bash
-   npm login --scope=@marukohe --registry=https://npm.pkg.github.com --auth-type=legacy
-   npm install -g @marukohe/gate
-   gate
-   ```
+- **网页更新与节点升级**：在侧栏点击 **Update Gate**（手机端打开左侧栏点顶部下载箭头）即可检查并安装新版。更新对端 Gate 时，在 **Gateways** 中点 **Check gateways**，勾选节点后点 **Update selected**，面板会分别展示各节点版本与进度。在 **Mac desktop Gateways** 中点对应 Mac 旁的 **Update**，即可通过 SSH 推送主 Gate 自带的桌面子程序（旧版子程序需确认重启）。Gate 会等已打开的终端关闭、Gate 托管的轮次结束再在原地址无缝切换，浏览器重连时保留未发送草稿。运行中执行 `gate update` 同样会触发平滑升级。
 
-   手机上先打开左侧栏，点顶部的下载箭头 **Update Gate**。用全局安装的 `gate` 命令启动服务后，可在这里检查并安装新版本。Gate 会等已打开的终端关闭、Gate 托管的轮次结束，
-   再在原地址切换版本。浏览器会重新连接，有未发送的草稿时会保留当前页面。也可运行 `gate update` 后手动重启。
-   更新子 Gate 时，在 **Gateways** 区域点 **Check gateways**，勾选节点，再点 **Update selected**。
-   子 Gate 需要支持网页更新，面板会分别显示每个节点的版本和进度。
-   从源码启动的主 Gate 也可以更新子节点。在 **Mac desktop Gateways** 中点对应 Mac 旁边的 **Update**，
-   即可通过 SSH 安装主 Gate 自带的桌面子程序。旧版子程序需要确认重启。
+<details>
+<summary>备选方式：通过 npm / GitHub Packages 安装（需要 Node.js 20+）</summary>
 
-   ```bash
-   gate --port 8080
-   gate --host 127.0.0.1
-   gate --data-dir /custom/path
-   ```
+从最新的 [GitHub Release](https://github.com/Marukohe/Gate/releases/latest) 安装：
 
-4. **登录并添加服务器**：打开 `http://localhost:3030`，输入 `~/.gate/token` 中的访问 token（或环境变量 `GATE_TOKEN`）。点击左下角的 **+**，可直接从本机 `~/.ssh/config` 导入主机（通过 OpenSSH `ssh -G` 解析，包含 `Include` 文件），或选择 **Enter manually…** 手动填写。
-   - 启动时，Gate 会自动迁移旧版按工具保存的连接，并为这些 SSH 账号扫描可用工具。
-   - 导入保存的是可编辑副本，不会修改 `~/.ssh/config`。依赖 `ProxyJump`、`ProxyCommand` 或证书的配置无法直接导入，请手动配置可直连主机；密码需单独输入。
-   - 工具发现会检查远端登录 PATH（并回退到交互 shell 初始化）。若工具位于非标准路径或仅定义了别名，可在服务器设置中指定可执行文件的绝对路径。
+```bash
+npm install -g https://github.com/Marukohe/Gate/releases/latest/download/gate.tgz
+gate
+```
+
+或通过 [GitHub Packages](https://github.com/Marukohe/Gate/packages) 按包名安装（需带 `read:packages` 权限的 classic token）：
+
+```bash
+npm login --scope=@marukohe --registry=https://npm.pkg.github.com --auth-type=legacy
+npm install -g @marukohe/gate
+gate
+```
+
+</details>
+
+### 2. 登录并添加服务器
+
+打开 `http://localhost:3030`，输入 `~/.gate/token` 中的访问 token（或环境变量 `GATE_TOKEN`）。点击左下角的 **+**，可直接从本机 `~/.ssh/config` 导入主机（通过 OpenSSH `ssh -G` 解析，包含 `Include` 文件），或选择 **Enter manually…** 手动填写。
+
+- 启动时，Gate 会自动迁移旧版按工具保存的连接，并为这些 SSH 账号扫描可用工具。
+- 导入保存的是可编辑副本，不会修改 `~/.ssh/config`。依赖 `ProxyJump`、`ProxyCommand` 或证书的配置无法直接导入，请手动配置可直连主机；密码需单独输入。
+- 工具发现会检查远端登录 PATH（并回退到交互 shell 初始化）。若工具位于非标准路径或仅定义了别名，可在服务器设置中指定可执行文件的绝对路径。
+
+### 3. 在目标 SSH 服务器准备编程工具
+
+按需在目标 SSH 服务器上安装并登录所用工具：
+
+- 支持 `codex app-server daemon` 的 **Codex CLI**（已验证 `0.171.0`）。SSH 服务器需允许 Unix socket 转发，无需公开 Codex 端口。
+- **[支持 ACP 的 Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)**（已验证 `agy 1.5.16`）。用同一 SSH 账号运行 `agy acp --login`。如果 macOS 本地登录后 ACP 仍提示登录，[检查 SSH 会话能否访问登录钥匙串](https://antigravity.google/docs/cli/troubleshooting/)。
+- **[支持 ACP 会话列表和加载的 OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（已验证 `1.1.51` 和 `1.19.6`）。在该服务器配置模型提供商或运行 `opencode auth login` 登录。如果 SSH 账号已在 Gate 中保存，安装后编辑并保存该账号即可发现 OpenCode。
+- **[Claude Code ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)**（已验证 `0.113.0`）。在目标 SSH 账号下运行 `claude auth login` 登录，并用 Node.js 22+ 执行 `npm install -g @agentclientprotocol/claude-agent-acp`。如果 Gate 已经扫描过该账号，安装后重新保存 SSH 账号即可探测。
+- **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（已验证 `1.7.0`）。在 SSH 服务器上配置模型提供商，安装后重新保存已有的 SSH 账号即可发现 Pi。请等原终端的工作结束后再从 Gate 继续同一会话。
 
 ## 安全与数据存储
 
@@ -148,17 +158,28 @@ Windows PowerShell 运行 `install.ps1` 即可安装并启动。以后使用 `ga
 
 ## 开发
 
+源码开发使用 **Bun 1.4.5** 运行 Gate 后端（CI 同时验证 Node.js 20+ 兼容性）。
+
 ```bash
 npm install
-# 源码开发使用 Bun 1.4.5 运行 Gate 后端。
-npm run dev                         # 前端 :5173，Bun 后端 :3030
-npm run test:bun --workspace=server
+npm run dev                             # 前端 :5173，Bun 后端 :3030
 npm run build
-npm test --workspace=server -- --run
+npm run test:bun --workspace=server     # 使用 Bun 1.4.5 运行后端测试
+npm test --workspace=server -- --run    # 使用 Node 运行后端测试
 npm run lint --workspace=client
 npx playwright install chromium
-npm run test:ui                     # 需先 build
+bun tools/browser-smoke.mjs             # 需先 build（或 npm run test:ui）
 ```
 
-技术栈：React、TypeScript、Vite、Tailwind、Ghostty Web（前端）· Express、`ssh2`、`ws`、SQLite（后端）。
+在本地打包并校验当前系统／架构的独立 Bun 分发包：
+
+```bash
+npm ci && npm run build
+python3 packaging/build.py dist/standalone
+python3 packaging/check.py dist/standalone/*.tar.gz
+```
+
+本地测试未发布的安装脚本或更新流程时，可用本地 HTTP 服务托管 `dist/standalone` 目录并通过 `GATE_RELEASE_BASE` 指定地址。
+
+技术栈：React、TypeScript、Vite、Tailwind、Ghostty Web（前端）· Bun / Node.js、Express、`ssh2`、`ws`、SQLite（后端）。
 修改代码前请阅读 [AGENTS.md](AGENTS.md) 和 [LESSONS.md](LESSONS.md)。

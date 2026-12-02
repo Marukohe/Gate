@@ -210,4 +210,4 @@ Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing ol
 - Keep `LESSONS.md` short and actionable. Update existing lessons instead of appending a diary.
 - `AGENTS.md` is a symlink to this file. Preserve the link.
 
-The standalone packaging experiment builds on the target OS/CPU using `python3 packaging/build.py dist/standalone`. Run an installed archive for compatibility and timing checks.
+Standalone Bun archives build on the target OS/CPU using `python3 packaging/build.py dist/standalone` and are verified with `python3 packaging/check.py dist/standalone/*.tar.gz`.

@@ -97,55 +97,60 @@ Each SSH account can connect to every supported tool installed on that server. P
 
 ## Get Started
 
-**Standalone Bun experiment.** Build on the target OS and CPU with `npm ci`, `npm run build`,
-and `python3 packaging/build.py dist/standalone`. The builder uses Bun from PATH or the BUN environment variable.
-Serve the contents of `dist/standalone` as one release directory. Set `GATE_RELEASE_BASE` to its URL when testing unpublished packages.
-Run its `install.sh` on Linux/macOS or `install.ps1` in PowerShell to install and start Gate.
-Use `gate`, `gate -p 7777`, `gate update`, or **Update Gate** in the browser.
-The following Node/npm instructions apply to the existing npm distribution.
+### 1. Install and start Gate
 
+No Node.js, Bun, or npm required — the installer automatically detects your OS and CPU (`x64` / `arm64`), verifies the SHA-256 checksum, installs a self-contained Gate with a private Bun runtime, and starts it right away.
 
-1. **Install Node.js 20+** on the machine that will run Gate.
-2. **Install and sign in** to your tool(s) on the target SSH server:
-   - **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
-   - **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` under the same SSH account. On macOS, if ACP asks you to sign in after a successful local login, [check whether SSH can access the login keychain](https://antigravity.google/docs/cli/troubleshooting/).
-   - **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server. Save an existing SSH account again to discover OpenCode after installing it.
-   - **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`. Save an existing SSH account again if the bridge was installed after Gate last scanned it.
-   - **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Save an existing SSH account again after installing Pi. Finish work in the original Pi terminal before continuing its session in Gate.
-3. **Install and start Gate** from the latest [GitHub Release](https://github.com/Marukohe/Gate/releases/latest):
+| Task | Command / Action |
+| --- | --- |
+| **macOS / Linux (first run)** | `curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh \| sh` |
+| **Windows PowerShell (first run)** | `irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 \| iex` |
+| **Start again** | `gate` |
+| **Custom port / host / data dir** | `gate -p 7777` (also `-h 127.0.0.1`, `-d /custom/path`) |
+| **Update Gate** | `gate update`, or click **Update Gate** in the browser |
+| **Deploy on a Mac (e.g. Mac mini)** | Save the Mac SSH account and click **Deploy Gate** in the web UI — no manual commands needed on the Mac |
 
-   ```bash
-   npm install -g https://github.com/Marukohe/Gate/releases/latest/download/gate.tgz
-   gate
-   ```
+The first command installs and starts Gate, then prints the local URL (`http://localhost:3030`) and token path (`~/.gate/token`). Re-running `gate` while an instance is already running prints the existing address instead of launching a second instance.
 
-   Or install from [GitHub Packages](https://github.com/Marukohe/Gate/packages) (requires a classic PAT with `read:packages`):
+- **Web & peer updates:** open the sidebar and click **Update Gate** (on mobile, tap the download arrow in the left sidebar) to check for and install a new release from the browser. Under **Gateways**, click **Check gateways**, select peers, and click **Update selected** to roll out updates with per-peer progress. Under **Mac desktop Gateways**, click **Update** beside a Mac to push this Gate's bundled desktop build over SSH (older children require restart confirmation). Gate switches versions on the same address after open terminals and active Gate-owned turns finish, keeping unsent browser drafts across reconnects. Running `gate update` while Gate is active triggers the same graceful update automatically.
 
-   ```bash
-   npm login --scope=@marukohe --registry=https://npm.pkg.github.com --auth-type=legacy
-   npm install -g @marukohe/gate
-   gate
-   ```
+<details>
+<summary>Alternative: install via npm / GitHub Packages (requires Node.js 20+)</summary>
 
-   On mobile, open the left sidebar and tap the download arrow (**Update Gate**). Start Gate with the globally
-   installed `gate` command to check for and install a release from the browser.
-   Under **Gateways**, click **Check gateways**, select the peers to update, then click **Update selected**.
-   Each peer needs web update support and shows its own version and progress.
-   A source checkout can update children too. Under **Mac desktop Gateways**, use **Update** beside a Mac to
-   install this Gate's bundled desktop build over SSH. Older children require restart confirmation.
-   Gate switches versions on the same address after open terminals and active Gate-owned turns finish. The browser
-   reconnects and keeps the page open if you have unsent drafts. You can also run `gate update` and restart manually.
+Install from the latest [GitHub Release](https://github.com/Marukohe/Gate/releases/latest):
 
-   ```bash
-   gate --port 8080
-   gate --host 127.0.0.1
-   gate --data-dir /custom/path
-   ```
+```bash
+npm install -g https://github.com/Marukohe/Gate/releases/latest/download/gate.tgz
+gate
+```
 
-4. **Sign in & add a server:** open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `GATE_TOKEN`). Click the **+** at the bottom left to import a host from local `~/.ssh/config` (resolved via OpenSSH `ssh -G`, including `Include` files) or choose **Enter manually…**.
-   - On startup, Gate automatically adopts existing per-tool SSH settings and discovers available tools for those accounts.
-   - Gate saves an editable copy without modifying `~/.ssh/config`. `ProxyJump`, `ProxyCommand`, and certificate-based hosts cannot be imported directly; enter a directly reachable server manually. Passwords are always entered separately.
-   - Tool discovery checks the remote login PATH (and interactive startup as fallback). Set an absolute executable path in server settings if a tool lives outside PATH or behind an alias.
+Or install from [GitHub Packages](https://github.com/Marukohe/Gate/packages) (requires a classic PAT with `read:packages`):
+
+```bash
+npm login --scope=@marukohe --registry=https://npm.pkg.github.com --auth-type=legacy
+npm install -g @marukohe/gate
+gate
+```
+
+</details>
+
+### 2. Sign in and add a server
+
+Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `GATE_TOKEN`). Click the **+** at the bottom left to import a host from local `~/.ssh/config` (resolved via OpenSSH `ssh -G`, including `Include` files) or choose **Enter manually…**.
+
+- On startup, Gate automatically adopts existing per-tool SSH settings and discovers available tools for those accounts.
+- Gate saves an editable copy without modifying `~/.ssh/config`. `ProxyJump`, `ProxyCommand`, and certificate-based hosts cannot be imported directly; enter a directly reachable server manually. Passwords are always entered separately.
+- Tool discovery checks the remote login PATH (and interactive startup as fallback). Set an absolute executable path in server settings if a tool lives outside PATH or behind an alias.
+
+### 3. Prepare coding tools on your SSH server(s)
+
+Install and sign in to whichever tool(s) you use on the target SSH server:
+
+- **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
+- **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` under the same SSH account. On macOS, if ACP asks you to sign in after a successful local login, [check whether SSH can access the login keychain](https://antigravity.google/docs/cli/troubleshooting/).
+- **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server. Save an existing SSH account again to discover OpenCode after installing it.
+- **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`. Save an existing SSH account again if the bridge was installed after Gate last scanned it.
+- **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Save an existing SSH account again after installing Pi. Finish work in the original Pi terminal before continuing its session in Gate.
 
 ## Security & Data Storage
 
@@ -155,17 +160,28 @@ The following Node/npm instructions apply to the existing npm distribution.
 
 ## Development
 
+Source development uses **Bun 1.4.5** for the Gate server (with Node.js 20+ compatibility verified in CI).
+
 ```bash
 npm install
-# Source development uses Bun 1.4.5 for the Gate server.
-npm run dev                         # client :5173, Bun server :3030
-npm run test:bun --workspace=server
+npm run dev                             # client :5173, Bun server :3030
 npm run build
-npm test --workspace=server -- --run
+npm run test:bun --workspace=server     # server suite on Bun 1.4.5
+npm test --workspace=server -- --run    # server suite on Node
 npm run lint --workspace=client
 npx playwright install chromium
-npm run test:ui                     # build first
+bun tools/browser-smoke.mjs             # build first (or npm run test:ui)
 ```
 
-Stack: React, TypeScript, Vite, Tailwind, Ghostty Web (client) · Express, `ssh2`, `ws`, SQLite (server).
+To build and verify a standalone Bun archive for the current OS/CPU locally:
+
+```bash
+npm ci && npm run build
+python3 packaging/build.py dist/standalone
+python3 packaging/check.py dist/standalone/*.tar.gz
+```
+
+Set `GATE_RELEASE_BASE` to a local HTTP server serving `dist/standalone` when testing unpublished installers or updates.
+
+Stack: React, TypeScript, Vite, Tailwind, Ghostty Web (client) · Bun / Node.js, Express, `ssh2`, `ws`, SQLite (server).
 Read [AGENTS.md](AGENTS.md) and [LESSONS.md](LESSONS.md) before making changes.

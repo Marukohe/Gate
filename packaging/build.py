@@ -13,11 +13,10 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
-kind = (root / "packaging/runtime").read_text().strip()
 system = {"Linux": "linux", "Darwin": "darwin", "Windows": "win32"}[platform.system()]
 arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine().lower()]
 exe = ".exe" if system == "win32" else ""
-target = f"gate-{kind}-{system}-{arch}"
+target = f"gate-bun-{system}-{arch}"
 npm = shutil.which("npm")
 manifest = json.loads((root / "package.json").read_text())
 with tempfile.TemporaryDirectory() as tmp:
@@ -53,6 +52,5 @@ with tempfile.TemporaryDirectory() as tmp:
     (out / (target + ".json")).write_text(json.dumps({"version": manifest["version"], "sha256": digest}) + "\n")
     (out / (archive.name + ".sha256")).write_text(digest + "  " + archive.name + "\n")
     for name in ["install.sh", "install.ps1"]:
-        script = (root / "packaging" / name).read_text().replace("@RUNTIME@", kind)
-        (out / name).write_bytes(script.encode("utf-8"))
+        shutil.copy2(root / "packaging" / name, out / name)
     print(archive)
