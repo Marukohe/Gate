@@ -238,7 +238,7 @@ export function GateUpdate({ gateways, desktops }: { gateways: Gateway[]; deskto
       </DialogHeader>
       {!status && <p role="status" className="text-sm text-muted-foreground">{readFailed
         ? 'Could not read the update status. Retrying…' : status === undefined ? 'Reading update status…'
-          : <>To update this Gate from the browser, start it with the globally installed <code>gate</code> command.</>}</p>}
+          : <>To update this Gate from the browser, start it with the installed <code>gate</code> command.</>}</p>}
       {status && <section aria-label="This Gate update" className="space-y-3">
         {!!gateways.length && <h3 className="text-sm font-medium">This Gate <span className="ml-1 text-xs text-muted-foreground">v{status.version}</span></h3>}
         {(error || status.error) && <p role="alert" className="break-words text-sm text-destructive">{error || status.error}</p>}

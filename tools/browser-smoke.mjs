@@ -589,7 +589,7 @@ async function checkGlobalSearch() {
     // The update entry is reachable on a phone even for a standalone Gate with no peers.
     await search.getByRole('button', { name: 'Update Gate', exact: true }).click();
     const updates = search.getByRole('dialog', { name: 'Update Gate', exact: true });
-    await updates.getByText(/start it with the globally installed/).waitFor();
+    await updates.getByText(/start it with the installed/).waitFor();
     assert.equal(await updates.getByRole('button', { name: 'Install update' }).count(), 0);
     await search.keyboard.press('Escape');
     await search.getByRole('button', { name: 'Search Gate', exact: true }).click();

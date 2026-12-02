@@ -21,7 +21,7 @@ export function createUpdateControl(isBusy: () => boolean) {
 
   router.get('/update', (_req, res) => res.json(status));
   router.post('/update', (req, res) => {
-    if (!managed || !process.connected) return res.status(409).json({ error: 'Web updates require a global npm installation of Gate.' });
+    if (!managed || !process.connected) return res.status(409).json({ error: 'Web updates require starting Gate with an installed gate launcher.' });
     const action = req.body?.action;
     if (action !== 'check' && action !== 'install') return res.status(400).json({ error: 'Invalid update action.' });
     if (!status || (status.phase !== 'idle' && status.phase !== 'failed')) {

@@ -54,5 +54,5 @@ with tempfile.TemporaryDirectory() as tmp:
     (out / (archive.name + ".sha256")).write_text(digest + "  " + archive.name + "\n")
     for name in ["install.sh", "install.ps1"]:
         script = (root / "packaging" / name).read_text().replace("@RUNTIME@", kind)
-        (out / name).write_text(script)
+        (out / name).write_bytes(script.encode("utf-8"))
     print(archive)

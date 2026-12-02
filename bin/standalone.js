@@ -26,6 +26,7 @@ export async function selectDirectory(directory) {
 export async function releaseInfo() {
   const base = process.env.GATE_RELEASE_BASE || 'https://github.com/Marukohe/Gate/releases/latest/download';
   const res = await fetch(base + '/' + standalone.asset + '.json', { signal: AbortSignal.timeout(15000) });
+  if (res.status === 404) throw new Error('The latest release has no standalone build for ' + standalone.asset + ' yet.');
   if (!res.ok) throw new Error('Release lookup returned HTTP ' + res.status);
   const { version, sha256 } = await res.json();
   if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid release metadata.');
