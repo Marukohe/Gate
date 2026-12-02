@@ -480,7 +480,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           </div>)}
         </div>}
         {isShell && !!images.length && <p role="status" className="text-xs text-muted-foreground">Remove image attachments before running a shell command.</p>}
-        <div className="flex items-end gap-2">
+        <div className="flex items-end gap-2 max-[359px]:gap-1.5">
         <input ref={fileInput} type="file" aria-label="Image files" accept={IMAGE_TYPES.join(',')} multiple hidden
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         {capabilities?.images !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"

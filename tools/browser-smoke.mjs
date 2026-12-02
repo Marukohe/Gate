@@ -1725,13 +1725,16 @@ try {
   assert.equal(writes.at(-1).text, '', 'Images can be sent without text');
   assert.equal(writes.at(-1).turnId, 'turn-two');
   assert.equal(await imageComposer.inputValue(), '');
-  assert.ok(await imageComposer.evaluate((input) => {
+  const placeholder = await imageComposer.evaluate((input) => {
     const style = getComputedStyle(input, '::placeholder');
     const box = getComputedStyle(input);
     const canvas = document.createElement('canvas').getContext('2d');
     canvas.font = `${style.fontSize} ${style.fontFamily}`;
-    return canvas.measureText(input.placeholder).width <= input.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
-  }), 'The placeholder fits beside all four composer actions');
+    return { width: canvas.measureText(input.placeholder).width,
+      available: input.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight) };
+  });
+  assert.ok(placeholder.width <= placeholder.available,
+    `The placeholder needs ${placeholder.width}px beside all four composer actions and has ${placeholder.available}px`);
   await page.getByRole('button', { name: 'Stop current turn' }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await page.reload();
