@@ -114,6 +114,7 @@
   > [data-speaker="user"] {
     margin-block: 0.75rem;
     > div { padding-block: 0.5rem; }
+    @media (width < 640px) { > div { max-width: 92%; } }
   }
 }
 

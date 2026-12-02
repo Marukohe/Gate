@@ -20,7 +20,6 @@ import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
 import { needsAttention } from '@/lib/attention';
-import { useUIStore } from '@/stores/ui-store';
 import { labels } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
@@ -48,8 +47,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, images: view.images,
       isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
-  const simpleMode = useUIStore(state => state.simpleMode);
-  const setSimpleMode = useUIStore(state => state.setSimpleMode);
+  const simpleMode = useMonitorStore(state => state.simpleMode);
   const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);
   const draftText = () => useSessionViewStore.getState().views[key]?.text ?? '';
@@ -62,6 +60,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
   const [error, setError] = useState(initialError);
   const [offline, setOffline] = useState(!!saved.detail);
+  const hasVisibleHistory = detail?.items.some(item => !simpleMode || item.kind !== 'tool');
   const showWorking = simpleMode && !offline && detail?.session.state === 'running' &&
     !needsAttention(detail.session) && detail.requests.length === 0;
   const supportsSchedules = useScheduleSupport(base, !!detail && !offline);
@@ -384,10 +383,6 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <div><dt className="text-muted-foreground">Status</dt><dd className="mt-1">{offline ? 'Reconnecting…' : detail ? labels[detail.session.state] : 'Loading…'}</dd></div></dl>
         {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
         {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
-        <label className="flex cursor-pointer items-center justify-between gap-2 border-t pt-3 text-sm">
-          Simple mode<input type="checkbox" role="switch" className="size-4 accent-primary" checked={simpleMode}
-            onChange={event => setSimpleMode(event.target.checked)} />
-        </label>
         {(capabilities?.todos || canRename) && <div className="flex flex-wrap gap-2 border-t pt-3">
           {capabilities?.todos && <Button variant="ghost" size="sm" onClick={() => { setShowDetails(false); setShowTodos(true); }}>
             <ListTodo />Todo list</Button>}
@@ -417,12 +412,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         {historyError && <p role="alert" className="mt-1 break-words text-xs text-destructive">{historyError}</p>}</div>}
       <ConversationItems items={detail?.items} shellRuns={shellRuns} simpleMode={simpleMode} fileEndpoint={`/api${base}/file`} />
       {showWorking &&
-        <div role="status" aria-label="AI is working" className="my-3 px-4 text-muted-foreground">
+        <div role="status" aria-label="AI is working" className="my-3 flex items-center gap-2 px-4 text-xs text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-          <span className="sr-only">AI is working</span>
+          <span>Working…</span>
         </div>}
       {!detail && !error && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
-      {detail && !detail.items.length && !showWorking && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
+      {detail && !hasVisibleHistory && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
     </div></div>
     <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"><div className="mx-auto max-w-3xl space-y-3">
       {detail?.requests.map((request) => <ApprovalRequest key={request.id} request={request} onAnswer={async (value) => {

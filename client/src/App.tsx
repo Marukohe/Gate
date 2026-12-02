@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Sun } from 'lucide-react';
+import { AlignLeft, ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ServerDialog } from '@/components/server/ServerDialog';
 import { GatewayDialog } from '@/components/server/GatewayDialog';
@@ -96,6 +96,9 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const cwd = nativeCwd || snapshot?.find((server) => server.id === selected?.serverId)
     ?.sessions.find((session) => session.id === selected?.threadId)?.cwd;
   const gateways = useMonitorStore((state) => state.gateways);
+  const simpleMode = useMonitorStore(state => state.simpleMode);
+  const savingSimpleMode = useMonitorStore(state => state.savingSimpleMode);
+  const [modeError, setModeError] = useState('');
   const monitorError = useMonitorStore((state) => state.error);
   const groups = groupServers(snapshot ?? []);
   const draftGroup = groups.find((group) => group.key === draftKey);
@@ -258,10 +261,17 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={(id) => void editServer(id)} />
+      {modeError && <p role="alert" className="px-3 py-2 text-xs text-destructive">{modeError}</p>}
       <div className="sidebar-footer">
         <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
+        <Button variant={simpleMode ? 'secondary' : 'ghost'} size="icon-sm" role="switch" aria-checked={simpleMode}
+          aria-label="Simple mode" title="Simple mode for all conversations" disabled={savingSimpleMode || !snapshot}
+          onClick={() => {
+            setModeError('');
+            void useMonitorStore.getState().saveSimpleMode(!simpleMode).catch(error => setModeError(error.message));
+          }}><AlignLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}</Button>
         <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
       </div>

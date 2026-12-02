@@ -1592,7 +1592,7 @@ try {
   // Sparse simple-mode history should fill the viewport's conversation without manual paging.
   const earlierButton = page.getByRole('button', { name: 'Earlier messages', exact: true });
   const earlierDialogue = page.getByText('Earlier conversation message.', { exact: true });
-  await page.evaluate(() => localStorage.setItem('gate-simple-mode', 'true'));
+  db.setSimpleMode(true);
   simpleHistoryProbe = 'short';
   await page.reload();
   await earlierDialogue.waitFor();
@@ -1608,9 +1608,11 @@ try {
   await earlierDialogue.waitFor();
   await earlierButton.waitFor({ state: 'hidden' });
   assert.deepEqual(simpleHistoryRequests, ['1', '2', '3', '4', '5'], 'Manual load resumes at the next unread page');
-  await page.getByRole('button', { name: 'Session details', exact: true }).click();
-  await page.getByRole('switch', { name: 'Simple mode' }).uncheck();
-  await page.keyboard.press('Escape');
+  await showSidebar();
+  const simpleSwitch = page.getByRole('switch', { name: 'Simple mode' });
+  await simpleSwitch.and(page.locator('[aria-checked="true"]')).click();
+  await simpleSwitch.and(page.locator('[aria-checked="false"]')).waitFor();
+  if (page.viewportSize().width < 768) await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   assert.equal(await page.locator('[data-message-id^="simple-hidden-"]').count(), 4, 'Turning off simple mode restores commands from the fetched pages');
   simpleHistoryProbe = '';
   await page.reload();
@@ -1877,18 +1879,25 @@ try {
   assert.equal(await reasoning.isDisabled(), true);
   await page.keyboard.press('Escape');
   await tuningPanel.waitFor({ state: 'hidden' });
-  const titleMenu = page.getByRole('button', { name: 'Session details', exact: true });
-  const simpleSwitch = page.getByRole('switch', { name: 'Simple mode' });
   const working = page.getByRole('status', { name: 'AI is working' });
   const toolItem = { id: 'simple-tool', kind: 'tool', title: 'Example shell command', text: 'shell transcript' };
   detail.items.push(toolItem);
   emit({ type: 'item', item: toolItem });
   const toolRow = page.locator('[data-message-id="simple-tool"]');
   await toolRow.waitFor();
-  await titleMenu.click();
-  await simpleSwitch.check();
-  await page.keyboard.press('Escape');
+  await showSidebar();
+  await simpleSwitch.and(page.locator('[aria-checked="false"]')).click();
+  if (page.viewportSize().width < 768) await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   await working.waitFor();
+  const otherBrowser = await browser.newContext();
+  try {
+    const url = new URL(page.url());
+    assert.equal((await otherBrowser.request.post(new URL('/api/auth', url).href, { data: { token: accessToken } })).status(), 204);
+    const otherPage = await otherBrowser.newPage();
+    await otherPage.goto(url.href);
+    await otherPage.locator('[data-simple-mode="true"]').waitFor();
+    assert.equal(await otherPage.locator('[data-message-id="simple-tool"]').count(), 0, 'A separate browser inherits the Gate preference');
+  } finally { await otherBrowser.close(); }
   assert.equal(await toolRow.count(), 0);
   assert.equal(await page.getByText('shell-ok', { exact: true }).count(), 0);
   await page.getByText('Continue from the browser.', { exact: true }).waitFor();
@@ -1920,9 +1929,9 @@ try {
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   assert.equal(writes.at(-1).type, 'interrupt');
   await working.waitFor({ state: 'hidden' });
-  await titleMenu.click();
-  await simpleSwitch.uncheck();
-  await page.keyboard.press('Escape');
+  await showSidebar();
+  await simpleSwitch.and(page.locator('[aria-checked="true"]')).click();
+  if (page.viewportSize().width < 768) await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   await toolRow.waitFor();
   await page.getByText('shell-ok', { exact: true }).waitFor();
   // The monitor and all conversations share snapshots; switching preserves local work.

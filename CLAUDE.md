@@ -115,6 +115,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   output while preserving the Ghostty buffer and SSH connection.
 - Scrolling upward near the chat top loads one native history page at a time. Prepending anchors the visible message
   before paint; manual loading/retry remains available. Initial bottom positioning must not drain history pages.
+  The sidebar simple-mode switch is persisted per Gate instance and applies to every conversation shown there.
   Simple mode may prefill a bounded number of pages when tools leave little visible dialogue.
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.
   Keep the history control stable during loading, with a delayed progress indicator in reserved space.

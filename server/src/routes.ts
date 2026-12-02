@@ -51,6 +51,12 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
   router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));
   router.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  router.put('/preferences/simple-mode', (req, res) => {
+    const enabled: unknown = req.body?.enabled;
+    if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'Provide a boolean for simple mode.' });
+    db.setSimpleMode(enabled);
+    res.json({ simpleMode: enabled });
+  });
   router.get('/servers/:id/sessions/:thread/todos', (req, res) => {
     const { id, thread } = req.params;
     const server = db.getServer(id);
@@ -224,7 +230,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
         hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0 };
     })];
     const remote = req.query.local === '1' ? undefined : await gateways?.monitor();
-    res.json({ servers: [...local, ...remote?.servers ?? []], gateways: remote?.gateways ?? [] });
+    res.json({ servers: [...local, ...remote?.servers ?? []], gateways: remote?.gateways ?? [], simpleMode: db.simpleMode() });
   });
   router.use('/servers/:id/visibility', (req, res, next) => {
     if (!db.getServer(req.params.id)) return res.status(404).json({ error: 'Server not found' });

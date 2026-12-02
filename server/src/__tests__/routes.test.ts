@@ -335,6 +335,16 @@ it('shares blocked directories across an SSH account even when a tool is unavail
   expect(db.getVisibility(legacy.id).excludedDirectories).toEqual([]);
 });
 
+it('exposes the same simple mode preference on monitor snapshots for all browsers', async () => {
+  codex.monitor.mockReturnValue({ servers: [] });
+  const preference = '/preferences/simple-mode';
+  expect(await (await fetch(origin + '/monitor')).json()).toMatchObject({ simpleMode: false });
+  expect((await send(preference, { enabled: 'true' }, 'PUT')).status).toBe(400);
+  expect(await (await send(preference, { enabled: true }, 'PUT')).json()).toEqual({ simpleMode: true });
+  expect(await (await fetch(origin + '/monitor')).json()).toMatchObject({ simpleMode: true });
+  expect(await (await send(preference, { enabled: false }, 'PUT')).json()).toEqual({ simpleMode: false });
+});
+
 it('serves inert text with line anchors, images, downloads, and readable file errors', async () => {
   const path = '/servers/remote/sessions/native/file?path=src%2Ffile.ts';
   codex.file.mockResolvedValue({ path: '/remote/src/file.ts', data: Buffer.from('/*\n<script>window.bad = true</script>\n*/\nexport const x = 1;\n') });

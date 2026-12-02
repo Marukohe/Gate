@@ -24,6 +24,13 @@ export function createDb(file: string) {
   )`);
   db.prepare('INSERT OR IGNORE INTO gate_identity (singleton, id) VALUES (1, ?)').run(randomUUID());
   const instanceId = (db.prepare('SELECT id FROM gate_identity WHERE singleton = 1').get() as { id: string }).id;
+  db.exec(`CREATE TABLE IF NOT EXISTS gate_preferences (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    simpleMode INTEGER NOT NULL CHECK (simpleMode IN (0, 1))
+  )`);
+  const readSimpleMode = db.prepare('SELECT simpleMode FROM gate_preferences WHERE singleton = 1');
+  const saveSimpleMode = db.prepare(`INSERT INTO gate_preferences (singleton, simpleMode) VALUES (1, ?)
+    ON CONFLICT(singleton) DO UPDATE SET simpleMode = excluded.simpleMode`);
   const schema = `CREATE TABLE IF NOT EXISTS servers (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER DEFAULT 22,
     username TEXT NOT NULL, authType TEXT NOT NULL, password TEXT, privateKeyPath TEXT,
@@ -104,6 +111,8 @@ export function createDb(file: string) {
   const displayNames = db.prepare('SELECT sessionId, name FROM session_display_names WHERE serverId = ?');
   const store = {
     instanceId,
+    simpleMode: () => (readSimpleMode.get() as { simpleMode: number } | undefined)?.simpleMode === 1,
+    setSimpleMode: (enabled: boolean) => { saveSimpleMode.run(Number(enabled)); },
     todos: createTodoStore(db),
     schedules: {
       list: () => db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC').all() as ScheduledPrompt[],
