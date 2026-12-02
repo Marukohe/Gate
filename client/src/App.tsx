@@ -266,12 +266,17 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
-        <Button variant={simpleMode ? 'secondary' : 'ghost'} size="icon-sm" role="switch" aria-checked={simpleMode}
-          aria-label="Simple mode" title="Simple mode for all conversations" disabled={savingSimpleMode || !snapshot}
-          onClick={() => {
+        <Button variant="ghost" size="sm" className="group h-8 gap-1 px-1 has-[>svg]:px-1"
+          role="switch" aria-checked={simpleMode} aria-label="Simple mode" title="Simple mode for all conversations"
+          disabled={savingSimpleMode || !snapshot} onClick={() => {
             setModeError('');
             void useMonitorStore.getState().saveSimpleMode(!simpleMode).catch(error => setModeError(error.message));
-          }}><AlignLeft /></Button>
+          }}>
+          <AlignLeft aria-hidden="true" />
+          <span aria-hidden="true" className="relative h-5 w-8 rounded-full border border-muted-foreground/40 bg-muted group-aria-checked:border-emerald-600 group-aria-checked:bg-emerald-600">
+            <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-muted-foreground motion-safe:transition-transform group-aria-checked:translate-x-3 group-aria-checked:bg-white" />
+          </span>
+        </Button>
         <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}</Button>
         <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
       </div>
