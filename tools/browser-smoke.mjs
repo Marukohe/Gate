@@ -605,8 +605,8 @@ async function checkGlobalSearch() {
     // The update entry is reachable on a phone even for a standalone Gate with no peers.
     await search.getByRole('button', { name: 'Update Gate', exact: true }).click();
     const updates = search.getByRole('dialog', { name: 'Update Gate', exact: true });
-    await updates.getByText(/start it with the installed/).waitFor();
-    assert.equal(await updates.getByRole('button', { name: 'Install update' }).count(), 0);
+    await updates.getByText(/start this instance with the installed/i).waitFor();
+    assert.equal(await updates.getByRole('button', { name: 'Update', exact: true }).count(), 0);
     await search.keyboard.press('Escape');
     await search.getByRole('button', { name: 'Search Gate', exact: true }).click();
     const dialog = search.getByRole('dialog', { name: 'Search Gate', exact: true });
@@ -2172,7 +2172,17 @@ try {
   assert.ok(added);
   assert.equal(added.desktopSocket, '/fixture/desktop.sock');
   assert.deepEqual(db.listServers().filter(server => server.sshAccountId === added.id).map(server => server.tool).sort(), ['agy', 'codex']);
+  await page.route('**/api/update', route => route.fulfill({ json: {
+    version: '1.7.0', latestVersion: '1.8.0', phase: 'idle',
+  } }));
+  const beforeUpdateSize = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
+  const localUpdate = page.getByRole('region', { name: 'This Gate update', exact: true });
+  await localUpdate.getByText('v1.7.0', { exact: true }).waitFor();
+  await localUpdate.getByText('Version 1.8.0 available', { exact: true }).waitFor();
+  assert.ok(await page.getByRole('dialog', { name: 'Update Gate', exact: true })
+    .evaluate(node => node.scrollWidth <= node.clientWidth), 'Update card fits a 320px screen');
   const macUpdates = page.getByRole('region', { name: 'Mac desktop Gateways', exact: true });
   await macUpdates.getByText(added.name, { exact: true }).waitFor();
   await page.route('**/desktop/update', route => route.fulfill({ status: 404, json: { error: 'Not found' } }), { times: 1 });
@@ -2184,6 +2194,8 @@ try {
   await macUpdates.getByText('Updated and reconnected.', { exact: true }).waitFor();
   assert.deepEqual(desktopUpdates, [[added.id, false], [added.id, true]]);
   await page.keyboard.press('Escape');
+  await page.unroute('**/api/update');
+  await page.setViewportSize(beforeUpdateSize);
   await page.getByRole('button', { name: 'Gateways', exact: true }).click();
   const desktopEntries = page.getByRole('dialog').getByRole('button', { name: /Mac desktop ·/ });
   await desktopEntries.first().waitFor();
