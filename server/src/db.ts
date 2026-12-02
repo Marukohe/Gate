@@ -1,4 +1,7 @@
-import BetterSqlite3 from 'better-sqlite3';
+import type BetterSqlite3 from 'better-sqlite3';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 import { randomUUID } from 'node:crypto';
 import { createTodoStore } from './todo-store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
@@ -14,9 +17,12 @@ export type Database = ReturnType<typeof createDb>;
 export type GatewayConnection = Gateway & { instanceId: string; token: string };
 
 export function createDb(file: string) {
-  const db = new BetterSqlite3(file);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
+  // strict accepts bare names for Gate's existing @parameter bindings.
+  const db: BetterSqlite3.Database = process.versions.bun
+    ? new (require('bun:sqlite').Database)(file, { create: true, strict: true })
+    : new (require('better-sqlite3'))(file);
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA foreign_keys = ON');
   db.exec('CREATE TABLE IF NOT EXISTS gate_identity (singleton INTEGER PRIMARY KEY, id TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS gateways (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE,
@@ -57,7 +63,7 @@ export function createDb(file: string) {
   }
   if (!columns.some(c => c.name === 'desktopSocket')) db.exec('ALTER TABLE servers ADD COLUMN desktopSocket TEXT');
   const serverFields = [...fields, 'sshAccountId'] as const;
-  const rawServer = (id: string) => db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as Server | undefined;
+  const rawServer = (id: string) => (db.prepare('SELECT * FROM servers WHERE id = ?').get(id) ?? undefined) as Server | undefined;
   const inheritSsh = (server: Server) => {
     const account = server.sshAccountId ? rawServer(server.sshAccountId) : undefined;
     return account ? { ...server, ...sshSettings(account), desktopSocket: account.desktopSocket } : server;
@@ -101,7 +107,7 @@ export function createDb(file: string) {
     schedules: {
       list: () => db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC').all() as ScheduledPrompt[],
       get: (serverId: string, id: string) => db.prepare('SELECT * FROM scheduled_prompts WHERE serverId = ? AND id = ?')
-        .get(serverId, id) as ScheduledPrompt | undefined,
+        .get(serverId, id) as ScheduledPrompt | null ?? undefined,
       create(serverId: string, settings: ScheduleSettings, nextRunAt: number, sessionId: string | null = null) {
         return db.prepare(`INSERT INTO scheduled_prompts (id, serverId, cwd, prompt, time, timeZone, weekday, nextRunAt, sessionId, intervalSeconds)
           VALUES (@id, @serverId, @cwd, @prompt, @time, @timeZone, @weekday, @nextRunAt, @sessionId, @intervalSeconds) RETURNING *`)
@@ -111,7 +117,7 @@ export function createDb(file: string) {
         return db.prepare(`UPDATE scheduled_prompts SET cwd = @cwd, prompt = @prompt, time = @time, timeZone = @timeZone,
           weekday = @weekday, intervalSeconds = @intervalSeconds, nextRunAt = @nextRunAt
           WHERE id = @id AND serverId = @serverId RETURNING *`)
-          .get({ ...settings, intervalSeconds: settings.intervalSeconds ?? null, serverId, id, nextRunAt }) as ScheduledPrompt | undefined;
+          .get({ ...settings, intervalSeconds: settings.intervalSeconds ?? null, serverId, id, nextRunAt }) as ScheduledPrompt | null ?? undefined;
       },
       remove: (serverId: string, id: string) => db.prepare('DELETE FROM scheduled_prompts WHERE serverId = ? AND id = ?').run(serverId, id),
       due: (now: number) => db.prepare('SELECT * FROM scheduled_prompts WHERE nextRunAt <= ? ORDER BY nextRunAt LIMIT 32')
