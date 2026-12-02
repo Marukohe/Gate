@@ -111,7 +111,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 
 第一条命令即可完成安装并启动，终端会显示访问地址（默认 `http://localhost:3030`）与 token 文件路径（`~/.gate/token`）。重复执行 `gate` 时，如果 Gate 已在运行，会直接显示现有地址，不再启动第二个实例。
 
-- **网页更新与节点升级**：在侧栏点击 **Update Gate**（手机端打开左侧栏点顶部下载箭头）即可查看当前版本、检查并安装新版。更新对端 Gate 时，在 **Gateways** 中点 **Check gateways**，勾选节点后点 **Update selected**，面板会分别展示各节点版本与进度。**Mac desktop Gateways** 会显示每个节点正在运行的版本或构建标识。点对应 Mac 旁的 **Update**，即可通过 SSH 推送主 Gate 自带的桌面子程序（旧版子程序需确认重启）。Gate 会等已打开的终端关闭、Gate 托管的轮次结束再在原地址无缝切换，浏览器重连时保留未发送草稿。运行中执行 `gate update` 同样会触发平滑升级。
+- **网页更新与节点升级**：在侧栏点击 **Update Gate**（手机端打开左侧栏点顶部下载箭头）即可查看当前版本、检查并安装新版。更新对端 Gate 时，在 **Gateways** 中勾选节点后点 **Check selected**，或者点 **Check gateways** 检查全部。发现可更新版本后点 **Update selected**，面板会分别展示各节点版本与进度。**Mac desktop Gateways** 会显示每个节点正在运行的版本或构建标识。点对应 Mac 旁的 **Update**，即可通过 SSH 推送主 Gate 自带的桌面子程序（旧版子程序需确认重启）。Gate 会等已打开的终端关闭、Gate 托管的轮次结束再在原地址无缝切换，浏览器重连时保留未发送草稿。运行中执行 `gate update` 同样会触发平滑升级。
 
 <details>
 <summary>备选方式：通过 npm / GitHub Packages 安装（需要 Node.js 20+）</summary>

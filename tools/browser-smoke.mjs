@@ -540,20 +540,30 @@ async function checkGatewayUpdates() {
     await panel.getByText('Web updates unavailable.', { exact: true }).waitFor();
     assert.equal(await panel.getByRole('checkbox', { name: 'Legacy Gate', exact: true }).isDisabled(), true);
     await panel.getByText('Check for a release', { exact: true }).nth(1).waitFor();
-    await panel.getByRole('button', { name: 'Check gateways', exact: true }).click();
-    await west.check();
-    await east.check();
-    await east.uncheck();
-    assert.equal(await east.isChecked(), false);
+    const westText = panel.getByText('West Gate', { exact: true });
+    await westText.click();
+    assert.equal(await west.isChecked(), true);
+    const update = panel.getByRole('button', { name: /^Update selected/ });
+    assert.equal(await update.isDisabled(), true, 'Check the selected Gateway before offering installation');
+    const [checkboxBox, titleBox] = await Promise.all([west.boundingBox(), westText.boundingBox()]);
+    assert.ok(Math.abs(checkboxBox.y + checkboxBox.height / 2 - titleBox.y - titleBox.height / 2) < 1);
+    await panel.getByRole('button', { name: 'Check selected', exact: true }).click();
     await panel.getByRole('button', { name: 'Update selected (1)', exact: true }).click();
     await panel.getByText('Waiting for active tasks and terminals to finish.', { exact: true }).waitFor();
-    assert.deepEqual(fixtures.map(({ requests }) => requests), [['check', 'install'], ['check'], []]);
+    assert.deepEqual(fixtures.map(({ requests }) => requests), [['check', 'install'], [], []]);
     fixtures[0].restarting = true;
     await panel.getByText('Waiting for Gate to reconnect…', { exact: true }).waitFor();
     Object.assign(fixtures[0], { restarting: false, version: '1.6.0', phase: 'idle' });
     await panel.getByText('Up to date', { exact: true }).waitFor();
-    assert.equal(await west.isDisabled(), true);
+    assert.equal(await west.isEnabled(), true);
     assert.equal(await east.isEnabled(), true);
+    assert.equal(await west.isChecked(), false);
+    const requests = page.waitForResponse(response =>
+      response.url().endsWith('/api/gateways/' + fixtures[1].gatewayId + '/update') && response.request().method() === 'POST');
+    await panel.getByRole('button', { name: 'Check gateways', exact: true }).click();
+    await requests;
+    await panel.getByText('Version 1.6.0 available', { exact: true }).waitFor();
+    assert.deepEqual(fixtures.map(({ requests }) => requests), [['check', 'install', 'check'], ['check'], []]);
     await page.keyboard.press('Escape');
   } finally {
     for (const { listener, gatewayId } of fixtures) {

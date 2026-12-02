@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Pin, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import type { SessionTarget } from '@/lib/attention';
@@ -71,7 +72,7 @@ function PinChoices({ groups, pinned, onToggle }: {
     <ul className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto rounded-lg border">
       {choices.map(({ key, session, source }) => <li key={key}>
         <label className="flex min-h-11 cursor-pointer items-center gap-2.5 px-2.5 py-1.5 hover:bg-accent">
-          <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={pinned.includes(key)} onChange={() => onToggle(key)} />
+          <Checkbox className="mt-0.5 self-start" checked={pinned.includes(key)} onChange={() => onToggle(key)} />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm">{session.name}</span>
             <span className="block truncate text-xs text-muted-foreground" title={session.cwd}>{source} · {session.cwd}</span>

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { api, ApiError, post } from '@/lib/api';
 import { useSessionViewStore } from '@/stores/session-view-store';
@@ -100,7 +101,10 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
     const status = idlePeer(rows[id]);
     return status ? [{ id, status }] : [];
   });
-  const chosen = ready.filter(({ id, status }) => selected.includes(id) && availableVersion(status));
+  const selectedReady = ready.filter(({ id }) => selected.includes(id));
+  const hasSelection = gateways.some(({ id }) => selected.includes(id));
+  const checkTargets = hasSelection ? selectedReady : ready;
+  const chosen = selectedReady.filter(({ status }) => availableVersion(status));
   async function perform(action: UpdateAction, targets: typeof ready) {
     await Promise.all(targets.map(async ({ id, status }) => {
       const patch = (change: Partial<PeerUpdate>) =>
@@ -123,17 +127,18 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
         const row = rows[id];
         const status = row?.status;
         const idle = idlePeer(row);
-        const available = status && availableVersion(status);
+        const checked = selected.includes(id);
         const error = row?.actionError || status?.error;
-        return <li key={id} className="px-3 py-2.5">
-          <label className="flex items-start gap-2.5">
-            <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" aria-label={name}
-              disabled={!idle || !available} checked={!!idle && !!available && selected.includes(id)} onChange={(event) => {
-                const checked = event.target.checked;
-                setSelected((current) => checked ? [...current, id] : current.filter((key) => key !== id));
+        return <li key={id}>
+          <label className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 px-3 py-2.5 has-[:enabled]:cursor-pointer has-[:enabled]:hover:bg-accent/50">
+            <Checkbox className="mt-0.5" aria-label={name} disabled={!idle && !checked} checked={checked}
+              onChange={(event) => {
+                setSelected((current) => event.target.checked ? [...current, id] : current.filter((key) => key !== id));
               }} />
             <span className="min-w-0 break-words text-sm">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">{name}{status && <Version version={status.version} />}</span>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium leading-5">
+                <span>{name}</span>{status && <Version version={status.version} />}
+              </span>
               <span className="mt-0.5 block text-xs text-muted-foreground" role="status">{peerStatus(row)}</span>
               {error && <span className="mt-0.5 block text-xs text-destructive" role="alert">{error}</span>}
             </span>
@@ -142,7 +147,9 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
       })}
     </ul>
     <div className="flex flex-wrap justify-end gap-2">
-      <Button size="sm" variant="outline" disabled={!ready.length} onClick={() => void perform('check', ready)}>Check gateways</Button>
+      <Button size="sm" variant="outline" disabled={!checkTargets.length} onClick={() => void perform('check', checkTargets)}>
+        {hasSelection ? 'Check selected' : 'Check gateways'}
+      </Button>
       <Button size="sm" disabled={!chosen.length} onClick={() => void perform('install', chosen)}>
         Update selected{chosen.length ? ` (${chosen.length})` : ''}
       </Button>
