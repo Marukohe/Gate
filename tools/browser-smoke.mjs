@@ -1738,12 +1738,16 @@ try {
   assert.equal(await speedPicker.count(), 0);
   await chooseOption(modelPicker, 'Other model');
   assert.ok(await controlWidth(modelPicker) < modelWidth, 'A short selected model shrinks its control');
-  assert.equal(await speedPicker.textContent(), 'Standard');
+  const tuning = page.getByRole('button', { name: 'Reasoning settings', exact: true });
+  const tuningPanel = page.getByRole('dialog', { name: 'Reasoning settings', exact: true });
   await page.setViewportSize({ width: 320, height: previousSize.height });
-  for (const control of [modelPicker, reasoning, speedPicker, usageButton]) {
+  const row = await tuning.boundingBox();
+  for (const control of [modelPicker, tuning, usageButton]) {
     const box = await control.boundingBox();
-    assert.ok(box && box.x >= 0 && box.x + box.width <= 320);
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 320 && box.y === row.y);
   }
+  await tuning.click();
+  assert.equal(await speedPicker.textContent(), 'Standard');
   await speedPicker.click();
   await page.getByRole('option', { name: /Fast/ }).getByText('Increased usage').click();
   assert.equal(await speedPicker.textContent(), 'Fast');
@@ -1756,6 +1760,8 @@ try {
   await page.waitForResponse(response => response.url().includes('/sessions/gate') && !response.url().includes('cursor'));
   assert.equal(await modelPicker.textContent(), 'Other model', 'Polling must retain an unsent model selection');
   assert.equal(await reasoning.textContent(), 'Medium', 'Polling must retain an unsent effort selection');
+  await page.keyboard.press('Escape');
+  await tuningPanel.waitFor({ state: 'hidden' });
   const composer = page.getByLabel('Message', { exact: true });
   await composer.fill('!');
   assert.equal(await page.getByRole('button', { name: 'Run shell command', exact: true }).isDisabled(), true);
@@ -1769,7 +1775,10 @@ try {
   await page.getByText('Exit 7', { exact: true }).waitFor();
   assert.deepEqual(writes.slice(beforeShell), [{ type: 'shell', serverId: server.id, threadId: 'gate', command: shellCommand }]);
   assert.equal(await modelPicker.textContent(), 'Other model');
+  await tuning.click();
   assert.equal(await reasoning.textContent(), 'Medium', 'Shell execution preserves the next model turn settings');
+  await page.keyboard.press('Escape');
+  await tuningPanel.waitFor({ state: 'hidden' });
   // A pending command belongs to its original session and is never submitted again after navigation.
   holdShell = true;
   const originalHash = await page.evaluate(() => location.hash);
@@ -1815,9 +1824,12 @@ try {
   assert.equal(writes.at(-1).model, 'fixture-other');
   assert.equal(writes.at(-1).effort, 'medium');
   assert.equal(writes.at(-1).serviceTier, 'priority');
+  await tuning.click();
   assert.equal(await speedPicker.isDisabled(), true);
   assert.equal(await page.getByLabel('Model', { exact: true }).isDisabled(), true);
   assert.equal(await reasoning.isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await tuningPanel.waitFor({ state: 'hidden' });
   const titleMenu = page.getByRole('button', { name: 'Session details', exact: true });
   const simpleSwitch = page.getByRole('switch', { name: 'Simple mode' });
   const working = page.getByRole('status', { name: 'AI is working' });
@@ -1921,7 +1933,10 @@ try {
   await page.getByLabel('Message', { exact: true }).fill('');
   await chooseOption(reasoning, 'Default: medium');
   await chooseOption(modelPicker, 'fixture-other');
+  await tuning.click();
   assert.equal(await reasoning.textContent(), 'Current: medium');
+  await page.keyboard.press('Escape');
+  await tuningPanel.waitFor({ state: 'hidden' });
   const writesBeforeSwitch = writes.length;
   holdInput = true;
   await imageInput.setInputFiles(imageFile);

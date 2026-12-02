@@ -1,9 +1,8 @@
-import { cn } from '@/lib/utils';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
@@ -302,6 +301,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } catch (e) { if (alive.current) setHistoryError((e as Error).message); }
     finally { if (!prepend.current) olderPending.current = false; if (alive.current) setLoadingOlder(false); }
   }
+  const effortPicker = capabilities?.effort !== false && <SelectMenu aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} side="top"
+    className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setEffort}
+    disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
+    title={detail?.turnId ? 'Change reasoning effort after this turn finishes' : 'Reasoning effort for your next message'}
+    options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },
+      ...efforts.map(({ id, description }) => ({ value: id, title: description,
+        label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />;
   return <main className="flex h-full min-h-0 flex-col">
     {headerTarget && createPortal(<Popover.Root open={showDetails} onOpenChange={setShowDetails}>
       <div className="relative flex min-w-0 items-center gap-1.5 rounded-md px-1 py-1.5">
@@ -371,7 +377,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       {isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <div className={cn('flex min-w-0 max-w-full items-center gap-2', speedOptions.length > 0 && 'flex-wrap')}>
+        <div className="flex min-w-0 max-w-full items-center gap-2">
           {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
             className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setModel}
             disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
@@ -379,18 +385,26 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
             options={[{ value: '', label: detail?.session.model || 'Current model' }, ...models
               .filter((option) => option.id !== detail?.session.model)
               .map((option) => ({ value: option.id, label: option.name }))]} />}
-          {capabilities?.effort !== false && <SelectMenu aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} side="top"
-            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setEffort}
-            disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
-            title={detail?.turnId ? 'Change reasoning effort after this turn finishes' : 'Reasoning effort for your next message'}
-            options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },
-              ...efforts.map(({ id, description }) => ({ value: id, title: description,
-                label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />}
-          {speedOptions.length > 0 && <SelectMenu aria-label="Inference speed" value={displayedTier} side="top"
-            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={(serviceTier) => update(key, { serviceTier })}
-            disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError}
-            title={detail?.turnId ? 'Change inference speed after this turn finishes' : 'Inference speed for your next message'}
-            placeholder={displayedTier} options={speedOptions} />}
+          {speedOptions.length ? <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button variant="outline" size="xs" aria-label="Reasoning settings" className="h-7 shrink-0 font-normal">
+                <SlidersHorizontal aria-hidden="true" /><span className="hidden sm:inline">Reasoning</span>
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content aria-label="Reasoning settings" side="top" align="center" sideOffset={8} collisionPadding={12}
+                className="z-50 w-52 space-y-3 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg">
+                <label className="block space-y-1 text-xs"><span>Reasoning effort</span>{effortPicker}</label>
+                <label className="block space-y-1 text-xs"><span>Inference speed</span>
+                  <SelectMenu aria-label="Inference speed" value={displayedTier} side="top"
+                    className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={(serviceTier) => update(key, { serviceTier })}
+                    disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError}
+                    title={detail?.turnId ? 'Change inference speed after this turn finishes' : 'Inference speed for your next message'}
+                    placeholder={displayedTier} options={speedOptions} />
+                </label>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root> : effortPicker}
           {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
         </div>
         {modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>

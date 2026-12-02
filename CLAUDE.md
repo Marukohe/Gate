@@ -120,7 +120,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - Codex session renaming uses native `thread/name/set`; names belong to Codex and are shared with terminal clients.
 - Codex model and reasoning pickers read native `model/list`, including supported/default efforts, and pass optional `model`/`effort`
   to `turn/start`. `turn/steer` cannot change either setting. Current values come from native thread metadata.
-- Model-specific Codex inference speeds sit between reasoning effort and usage. Read the available tiers from the native model catalog and send an override only on a new turn.
+- Model-specific Codex inference speeds share one composer menu with reasoning effort. Read the available tiers from the native model catalog and send an override only on a new turn.
 - Usage sits beside the model settings and shows the remaining seven-day quota when the owning account reports it.
   Share recent quota reads by connection. The popover shows the native thread's context and cumulative token counts.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
