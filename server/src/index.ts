@@ -63,6 +63,9 @@ http.on('upgrade', (req, socket, head) => {
     if (hub === terminalWss) void terminals.open(client, query);
   });
 });
+// Monitor snapshots and history pages can carry hundreds of KiB of repeated text.
+// Match both local and relayed reads before either router writes the response.
+app.get(['/api/monitor', '/api/servers/:id/sessions/:thread'], compression({ level: 1, threshold: '4kb' }));
 app.use('/api', gateways.router());
 app.use('/api', routes(db, agents, undefined, undefined, gateways));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
