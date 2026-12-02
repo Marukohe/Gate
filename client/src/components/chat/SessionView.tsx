@@ -92,6 +92,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [visible]);
   const alive = useRef(true);
   const revision = useRef(0);
+  const refreshing = useRef(false);
+  const initialRead = useRef<Promise<void> | undefined>(undefined);
   const eventTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const draftModel = detail?.turnId ? '' : model;
   const selectedModel = models.find((option) => option.id === (draftModel || detail?.session.model));
@@ -110,6 +112,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [serverId, threadId, modelRevision]);
   const refresh = useCallback(async () => {
     const current = ++revision.current;
+    refreshing.current = true;
     const startingItems = latestDetail.current?.items;
     try {
       const next = await readSnapshot(base, snapshot.current);
@@ -135,17 +138,33 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           nextCursor: previous && sameHistory ? previous.nextCursor : data.nextCursor };
       });
     } catch (e) { if (alive.current && current === revision.current) { setError((e as Error).message); setOffline(true); } }
+    finally { if (current === revision.current) refreshing.current = false; }
   }, [base]);
   useEffect(() => {
     alive.current = true;
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
-    return () => { alive.current = false; clearInterval(timer); clearTimeout(eventTimer.current); };
+    initialRead.current = refresh();
+    const timer = setInterval(() => { if (!refreshing.current) void refresh(); }, 5000);
+    return () => {
+      alive.current = false;
+      refreshing.current = false;
+      initialRead.current = undefined;
+      clearInterval(timer); clearTimeout(eventTimer.current);
+    };
   }, [refresh]);
   useEvents((event) => {
+    if (event.type === 'connected') {
+      const first = initialRead.current;
+      initialRead.current = undefined;
+      if (!first) { void refresh(); return; }
+      // Revalidate the gap before subscription using the first response’s ETag.
+      // Waiting for that response avoids downloading two full copies on slow links.
+      const revisionAtOpen = revision.current;
+      void first.then(() => { if (alive.current && revision.current === revisionAtOpen) void refresh(); });
+      return;
+    }
     if (event.serverId && event.serverId !== serverId) return;
     if (event.threadId && event.threadId !== threadId) return;
-    if (event.type === 'disconnected') { setOffline(true); return; }
+    if (event.type === 'disconnected') { initialRead.current = undefined; setOffline(true); return; }
     if (event.type === 'item' && event.item) setDetail((previous) => previous ? { ...previous, items: mergeItems(previous.items, [event.item!]) } : previous);
     else if (event.type === 'delta') setDetail((previous) => previous ? { ...previous, items: previous.items.map((item) =>
       item.id === event.itemId ? { ...item, text: (item.text + (event.delta ?? '')).slice(-200_000) } : item) } : previous);

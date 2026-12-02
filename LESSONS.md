@@ -21,7 +21,8 @@
   Summary counts use the visible server snapshot before quick status filtering; filtered results expand automatically.
 - Keep monitoring alive while viewing a session, with one shared poller. Notify on observed waiting/error transitions,
   excluding the current thread; initial snapshots, unchanged polls, and reconnects must not repeat old notices.
-  Revalidate snapshots on each poll. Fixtures that change a response body must also change its ETag.
+  Revalidate snapshots on each poll. On initial WebSocket connection, wait for the first history response's ETag
+  before revalidating. Slow-download tests catch duplicate reads; fixtures must change ETags when content changes.
   Include the current session in both header counts. A native async question can need attention during a running turn.
 - Preserve drafts and reading positions by server plus thread ID. Carry in-flight action state across navigation,
   never replay a send, and refresh native state before acting on cached history. Do not restore cached approval IDs.

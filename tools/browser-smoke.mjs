@@ -66,6 +66,7 @@ let releaseInput;
 let holdShell = false;
 let releaseShell;
 let historyProbe = false;
+let slowFirstPage = false;
 let sparseHistory = false;
 let probeStream = '';
 let releaseHistory;
@@ -142,7 +143,10 @@ app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
 async function sessionDetail(serverId, threadId, cursor) {
   const separate = separateDetails.get(`${serverId}/${threadId}`); if (separate) return separate;
   if (historyProbe && threadId === 'gate') {
-    if (!cursor) return { ...detail, items: probeMessages('current', 40), nextCursor: 'probe-1' };
+    if (!cursor) {
+      if (slowFirstPage) await new Promise(resolve => setTimeout(resolve, 400));
+      return { ...detail, items: probeMessages('current', 40), nextCursor: 'probe-1' };
+    }
     historyRequests.push(cursor);
     if (cursor === 'probe-1') {
       if (sparseHistory) return { ...detail, items: [], nextCursor: 'probe-2' };
@@ -1367,8 +1371,19 @@ try {
   await page.getByLabel('Message', { exact: true }).fill('');
   detail.items = originalItems;
   historyProbe = true;
+  // Opening the event stream must not start a second copy of a slow history download.
+  let initialReads = 0;
+  const countFullReads = req => {
+    const url = new URL(req.url());
+    if (url.pathname.endsWith('/sessions/gate') && !url.search && !req.headers()['if-none-match']) initialReads++;
+  };
+  slowFirstPage = true;
+  page.on('request', countFullReads);
   await page.reload();
   await page.getByText('current message 39', { exact: false }).waitFor();
+  page.off('request', countFullReads);
+  slowFirstPage = false;
+  assert.equal(initialReads, 1, 'A slow initial conversation load should download one full history page');
   const historyViewport = page.getByRole('region', { name: 'Conversation', exact: true });
   const richMessage = page.locator('[data-message-id="current-39"]');
   await richMessage.getByRole('button', { name: 'Wrap', exact: true }).click();
