@@ -851,6 +851,7 @@ try {
   await page.getByText('Blocked directories (1)', { exact: true }).click();
   await page.getByRole('button', { name: 'Show /home/alex/not-yet-created', exact: true }).click();
   await page.getByRole('button', { name: 'Save filters', exact: true }).click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
   sessions.splice(sessions.findIndex(s => s.id === 'dated-old'), 3);
   await (await searchGate('gate')).getByRole('option', { name: /^gate Development/ }).click();
   await page.getByText('The panel now groups sessions by server.').waitFor();
