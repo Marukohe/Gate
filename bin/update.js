@@ -3,6 +3,9 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { standalone, installRoot, releaseInfo, runningInstance, updateRunning, unpackRelease, selectDirectory } from './standalone.js';
+import { homedir } from 'node:os';
+
 const releases = 'https://github.com/Marukohe/Gate/releases';
 export const packageDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const windows = process.platform === 'win32';
@@ -12,6 +15,7 @@ export function installedVersion() {
 }
 
 export function installPrefix() {
+  if (standalone) return installRoot;
   const modulesDir = path.resolve(packageDir, '../..');
   const prefix = path.resolve(modulesDir, windows ? '..' : '../..');
   const globalModules = windows ? 'node_modules' : path.join('lib', 'node_modules');
@@ -27,6 +31,7 @@ export function installPrefix() {
 }
 
 export async function latestRelease() {
+  if (standalone) return releaseInfo();
   const latestAsset = `${releases}/latest/download/gate.tgz`;
   // GitHub points the public download at a versioned URL without a REST API request.
   const response = await fetch(latestAsset, {
@@ -71,6 +76,11 @@ export function compareVersions(a, b) {
 
 export async function update() {
   const prefix = installPrefix();
+  if (standalone) {
+    const data = process.env.GATE_DATA_DIR || path.join(homedir(), '.gate');
+    const url = await runningInstance(data);
+    if (url) return updateRunning(url, process.env.GATE_TOKEN || readFileSync(path.join(data, 'token'), 'utf8').trim());
+  }
   const current = installedVersion();
   const release = await latestRelease();
   const latest = release.version;
@@ -81,6 +91,12 @@ export async function update() {
     return;
   }
   console.log(`Updating Gate ${current} to ${latest}…`);
+  if (standalone) {
+    const candidate = await unpackRelease(release, AbortSignal.timeout(300_000));
+    await selectDirectory(candidate.installed);
+    console.log('Updated to Gate ' + latest);
+    return;
+  }
   await installRelease(prefix, release);
   if (installedVersion() !== latest) throw new Error(`npm finished but Gate ${latest} was not found at ${prefix}.`);
 

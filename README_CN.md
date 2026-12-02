@@ -37,7 +37,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 
 在 **Gateways** 中也能看到由这台 Gate 部署的 Mac 桌面子 Gate。点击名称即可打开对应的 SSH 连接设置。
 
-- **Mac 服务器**。保存 SSH 账号后，Gate 会检测 macOS 并提示 **Deploy Gate**。子 Gate 随该用户登录桌面启动，在桌面会话中运行 Antigravity 和 Claude Code。Mac 需要 Node.js 20+、已安装的工具以及可转发 Unix socket 的 SSH 服务。已有账号可编辑并保存来启用；选择 **Use SSH only** 可跳过安装。
+- **Mac 服务器**。保存 SSH 账号后，Gate 会检测 macOS 并提示 **Deploy Gate**。子 Gate 随该用户登录桌面启动，在桌面会话中运行 Antigravity 和 Claude Code。Gate 可以自动安装校验过的私有 Node 运行时。Mac 需要已安装的工具以及可转发 Unix socket 的 SSH 服务。已有账号可编辑并保存来启用；选择 **Use SSH only** 可跳过安装。
 - **快速接入对端 Gate**：点击侧栏底部的 **Gateways** → **Add Gate**，填写名称、远端 Gate 的 HTTP(S) 地址及其访问 token 即可完成互联。随时可回到 **Gateways** 更新 token 或断开连接。
 - **全功能透传路由**：远端服务器在侧栏直接显示并附带来源标签（即使不同内网使用相同私有地址也不会冲突）。对话消息、实时事件、审批、SFTP 文件预览、Ghostty SSH 终端与定时任务都会自动路由至所属 Gate 执行。
 - **直连聚合、防止环路**：每个对端只向互联方提供自身本地服务器，即使两台 Gate 双向互连也只保留一份数据，不会产生中继环路。需要汇总多台 Gate 时分别直连即可；**Add server** 始终向当前登录的 Gate 添加 SSH 账号。
@@ -94,6 +94,11 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 > **ACP 会话**：`Saved` 表示已保存的历史，实时状态覆盖 Gate 发起的轮次。请在当前轮次结束或停止后发送下一条消息，并等原终端的工作结束后再从 Gate 继续同一会话。`agy 1.5.16` 支持发送图片，重连时加载的历史没有原附件。
 
 ## 快速开始
+
+**独立 Bun 实验版** 在目标平台运行 `npm ci`、`npm run build` 和 `python3 packaging/build.py dist/standalone`。
+将生成的目录作为发布源，本地测试通过 `GATE_RELEASE_BASE` 指定地址。Linux/macOS 运行生成的 `install.sh`，
+Windows PowerShell 运行 `install.ps1` 即可安装并启动。以后使用 `gate`、`gate -p 7777`、`gate update` 或网页 **Update Gate**。
+下方步骤适用于现有 npm 安装方式。
 
 1. 在运行 Gate 的机器上安装 **Node.js 20+**。
 2. 在目标 SSH 服务器安装并登录工具：

@@ -142,6 +142,7 @@
   Migrate SSH settings independently of network availability. Keep legacy connection IDs and separate credentials,
   persist pending discovery, and deduplicate auto-added tools even when different profiles reach the same SSH user.
   Register new tool IDs and queue saved SSH accounts in the same transaction so discovery survives a restart.
+- Exercise an installed runtime with a clean PATH, its IPC worker, and a real SSH session. A working version flag alone misses loader and transport differences.
 - Native addons follow the active Node.js ABI. For `ERR_DLOPEN_FAILED`, rebuild `better-sqlite3` with that Node installation.
 - Inspect port ownership before stopping development services. Never stop an unrelated project or a shared Codex daemon.
 - Preserve old database history when removing workflows; connection removal must not erase archived conversations.

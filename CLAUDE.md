@@ -208,3 +208,5 @@ Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing ol
 - Put optional scratch notes in `.agent-notes/` (ignored); report progress in conversation and commit bodies.
 - Keep `LESSONS.md` short and actionable. Update existing lessons instead of appending a diary.
 - `AGENTS.md` is a symlink to this file. Preserve the link.
+
+The standalone packaging experiment builds on the target OS/CPU using `python3 packaging/build.py dist/standalone`. Run an installed archive for compatibility and timing checks.

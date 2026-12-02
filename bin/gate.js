@@ -4,6 +4,10 @@ import { parseArgs } from 'node:util';
 import { installedVersion, installPrefix, update } from './update.js';
 import { serve } from './serve.js';
 
+import { runningInstance, standalone } from './standalone.js';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
 const { values, positionals } = parseArgs({
   options: {
     port: { type: 'string', short: 'p', default: '3030' },
@@ -16,6 +20,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
 });
 
+if (values['data-dir']) process.env.GATE_DATA_DIR = values['data-dir'];
 if (values.help) {
   console.log(`
 Usage: gate [options]
@@ -52,6 +57,8 @@ if (values.version) {
 
   let prefix;
   try { prefix = installPrefix(); } catch { /* Source and local installations can still run Gate. */ }
-  if (prefix) serve(prefix);
+  const existing = standalone && await runningInstance(process.env.GATE_DATA_DIR || path.join(homedir(), '.gate'));
+  if (existing) console.log('Gate is already running on ' + existing);
+  else if (prefix) serve(prefix);
   else await import(new URL('../server/dist/index.js', import.meta.url).href);
 }

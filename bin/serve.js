@@ -5,10 +5,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, installRelease, installedVersion, latestRelease, packageDir } from './update.js';
 
+import { randomBytes } from 'node:crypto';
+import { standalone, unpackRelease, selectDirectory, activeDirectory, binary } from './standalone.js';
+import { writeFileSync, readFileSync, unlinkSync } from 'node:fs';
+
 const entry = fileURLToPath(new URL('../server/dist/index.js', import.meta.url));
 const clean = (candidate) => rm(candidate.root, { recursive: true, force: true }).catch(console.error);
 
 async function stageRelease(prefix, release, signal) {
+  if (standalone) return unpackRelease(release, signal);
   const dataDir = await realpath(process.env.GATE_DATA_DIR || path.join(homedir(), '.gate'));
   const relativeData = path.relative(await realpath(packageDir), dataDir);
   if (relativeData !== '..' && !relativeData.startsWith('..' + path.sep) && !path.isAbsolute(relativeData)) {
@@ -39,6 +44,8 @@ export function serve(prefix) {
   let worker;
   let installation;
   let stopping = false;
+  let recorded = false;
+  const proofKey = standalone && randomBytes(32).toString('hex');
   function send(message) {
     if (worker?.connected) worker.send(message, () => {});
   }
@@ -80,6 +87,12 @@ export function serve(prefix) {
     child.once('close', () => clearTimeout(timeout));
   }
   async function activate(candidate) {
+    if (standalone) {
+      if (activeDirectory() !== candidate.previous) throw new Error('Another update changed the active version.');
+      await selectDirectory(candidate.installed);
+      activated = candidate;
+      return;
+    }
     if (installedVersion() !== status.version) throw new Error('Gate was updated by another process. Restart it to load that version.');
     await rename(packageDir, candidate.previous);
     try { await rename(candidate.installed, packageDir); }
@@ -89,14 +102,17 @@ export function serve(prefix) {
   async function exited(code, signal) {
     if (stopping) {
       const remaining = staged ?? activated;
-      if (remaining) await clean(remaining);
+      if (remaining && !(standalone && activated)) await clean(remaining);
       return;
     }
     try {
       if (activated) {
         // The new worker exited before it could listen. Restore the previous package at the same prefix.
-        await rename(packageDir, path.join(activated.root, 'failed'));
-        await rename(activated.previous, packageDir);
+        if (standalone) await selectDirectory(activated.previous);
+        else {
+          await rename(packageDir, path.join(activated.root, 'failed'));
+          await rename(activated.previous, packageDir);
+        }
         await clean(activated); activated = undefined;
         fail(new Error('The new Gate could not start. The previous version was restored.'));
         if (!stopping) launch();
@@ -110,7 +126,7 @@ export function serve(prefix) {
           fail(error);
         }
         if (!stopping) launch();
-        else if (activated) await clean(activated);
+        else if (activated && !standalone) await clean(activated);
       } else {
         stopping = true;
         installation?.abort();
@@ -123,9 +139,11 @@ export function serve(prefix) {
     }
   }
   function launch() {
-    const child = fork(entry, [], {
+    const directory = standalone && activeDirectory();
+    const child = fork(directory ? path.join(directory, 'server/dist/index.js') : entry, [], {
+      ...(directory ? { execPath: path.join(directory, binary), execArgv: [] } : {}),
       cwd,
-      env: { ...process.env, GATE_UPDATE_WORKER: '1' },
+      env: { ...process.env, GATE_UPDATE_WORKER: '1', ...(proofKey ? { GATE_INSTANCE_KEY: proofKey } : {}) },
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     });
     worker = child;
@@ -135,11 +153,23 @@ export function serve(prefix) {
       switch (message?.type) {
         case 'gate:ready':
           if (startup) clearTimeout(startup);
+          if (standalone) {
+            const record = path.join(process.env.GATE_DATA_DIR || path.join(homedir(), '.gate'), 'standalone-running.json');
+            const host = process.env.HOST === '0.0.0.0' ? '127.0.0.1' : process.env.HOST === '::' ? '::1' : process.env.HOST;
+            const url = 'http://' + (host.includes(':') ? '[' + host + ']' : host) + ':' + process.env.PORT;
+            writeFileSync(record, JSON.stringify({ pid: process.pid, url, key: proofKey }), { mode: 0o600 });
+            if (!recorded) {
+              recorded = true;
+              process.once('exit', () => {
+                try { if (JSON.parse(readFileSync(record)).pid === process.pid) unlinkSync(record); } catch { /* gone */ }
+              });
+            }
+          }
           if (activated) {
             const candidate = activated;
             activated = undefined;
             publish({ version: candidate.version, phase: 'idle', error: undefined });
-            void clean(candidate);
+            if (!standalone) void clean(candidate);
           } else publish({});
           break;
         case 'gate:check-update': void check(); break;

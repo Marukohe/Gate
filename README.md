@@ -37,7 +37,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 **Gateways** also lists each Mac desktop Gate deployed by this instance. Select its name to open its SSH settings.
 
-- **Mac servers.** Save the SSH account and choose **Deploy Gate** when Gate detects macOS. The desktop child starts at user login and runs Antigravity and Claude Code with that user’s keychain. It needs Node.js 20+, a signed-in Mac desktop, the installed tool executables, and SSH Unix socket forwarding. Existing accounts can enable it by editing and saving. Choose **Use SSH only** to skip installation.
+- **Mac servers.** Save the SSH account and choose **Deploy Gate** when Gate detects macOS. The desktop child starts at user login and runs Antigravity and Claude Code with that user’s keychain. Gate can install a verified private Node runtime on the Mac. It needs a signed-in Mac desktop, the installed tool executables, and SSH Unix socket forwarding. Existing accounts can enable it by editing and saving. Choose **Use SSH only** to skip installation.
 - **One-step peer connection:** click **Gateways** in the sidebar footer, choose **Add Gate**, and enter a name, the peer Gate's HTTP(S) URL, and its access token. Reopen **Gateways** anytime to rotate a token or disconnect a peer.
 - **Full remote routing:** remote servers appear directly in your sidebar with a source label (keeping private addresses from different Gates distinct). Conversations, live streaming events, approvals, SFTP file previews, Ghostty SSH terminals, and scheduled prompts all proxy seamlessly through the owning Gate.
 - **Direct peering, zero loops:** each peer only publishes its own local servers, so connecting two Gates bidirectionally still produces one copy of each server without relay loops. Connect each remote Gate directly to aggregate its servers (**Add server** always adds SSH accounts to the Gate you signed in to).
@@ -96,6 +96,14 @@ Each SSH account can connect to every supported tool installed on that server. P
 > **ACP sessions:** `Saved` represents stored history. Live status tracks Gate-started turns, and each turn must finish or be stopped before sending another message. Continue a saved session after work in the original terminal finishes. `agy 1.5.16` accepts image input but omits images when replaying history after reconnecting.
 
 ## Get Started
+
+**Standalone Bun experiment.** Build on the target OS and CPU with `npm ci`, `npm run build`,
+and `python3 packaging/build.py dist/standalone`. The builder uses Bun from PATH or the BUN environment variable.
+Serve the contents of `dist/standalone` as one release directory. Set `GATE_RELEASE_BASE` to its URL when testing unpublished packages.
+Run its `install.sh` on Linux/macOS or `install.ps1` in PowerShell to install and start Gate.
+Use `gate`, `gate -p 7777`, `gate update`, or **Update Gate** in the browser.
+The following Node/npm instructions apply to the existing npm distribution.
+
 
 1. **Install Node.js 20+** on the machine that will run Gate.
 2. **Install and sign in** to your tool(s) on the target SSH server:

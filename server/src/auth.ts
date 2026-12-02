@@ -54,7 +54,14 @@ export function gateAuth(token: string, instanceId: string) {
     if (!sameOrigin(req)) return res.status(403).json({ error: 'Sign in from this Gate address.' });
     next();
   });
-  router.get('/auth', (req, res) => res.json({ authenticated: auth(req) }));
+  router.get('/auth', (req, res) => {
+    const challenge = req.get('X-Gate-Challenge');
+    const key = process.env.GATE_INSTANCE_KEY;
+    if (key && challenge && /^[a-f0-9-]{36}$/.test(challenge)) {
+      res.set('X-Gate-Proof', createHmac('sha256', key).update(challenge).digest('hex'));
+    }
+    res.json({ authenticated: auth(req) });
+  });
   router.post('/auth', express.json({ limit: '2kb' }), (req, res) => {
     if (!matches(req.body?.token)) return res.status(401).json({ error: 'Invalid access token.' });
     const expiry = String(Math.floor(Date.now() / 1000) + lifetime);
