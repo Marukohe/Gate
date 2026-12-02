@@ -2030,6 +2030,10 @@ try {
   await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
   const macUpdates = page.getByRole('region', { name: 'Mac desktop Gateways', exact: true });
   await macUpdates.getByText(added.name, { exact: true }).waitFor();
+  await page.route('**/desktop/update', route => route.fulfill({ status: 404, json: { error: 'Not found' } }), { times: 1 });
+  await macUpdates.getByRole('button', { name: 'Update', exact: true }).click();
+  await macUpdates.getByRole('alert').filter({ hasText: 'Restart the main Gate' }).waitFor();
+  assert.deepEqual(desktopUpdates, []);
   await macUpdates.getByRole('button', { name: 'Update', exact: true }).click();
   await macUpdates.getByRole('button', { name: 'Restart and update', exact: true }).click();
   await macUpdates.getByText('Updated and reconnected.', { exact: true }).waitFor();

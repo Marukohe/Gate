@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { api, post } from '@/lib/api';
+import { api, ApiError, post } from '@/lib/api';
 import { useSessionViewStore } from '@/stores/session-view-store';
 import type { Gateway, GateUpdateStatus, PublicServer } from '../../../../server/src/types';
 
@@ -155,7 +155,12 @@ function DesktopUpdate({ account }: { account: PublicServer }) {
       const response = await post<{ result: 'current' | 'confirm' | 'updated' }>(
         `/ssh/accounts/${encodeURIComponent(account.id)}/desktop/update`, { confirmLegacyRestart: result === 'confirm' });
       setResult(response.result);
-    } catch (e) { setResult(undefined); setError((e as Error).message); }
+    } catch (e) {
+      setResult(undefined);
+      setError(e instanceof ApiError && e.status === 404 && e.message === 'Not found'
+        ? 'Restart the main Gate with the updated server code to enable Mac desktop updates.'
+        : (e as Error).message);
+    }
     finally { setBusy(false); }
   }
   return <li className="space-y-1 px-3 py-2.5">
