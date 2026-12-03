@@ -140,6 +140,8 @@
   Validate desktop deployment using a fresh SSH socket connection and the native session catalog after reconnect.
   A working desktop login and a successful executable lookup do not prove that SSH can use the saved credentials.
   When a Pi executable is a wrapper, resolve Node separately if it is missing from the SSH login PATH.
+  Check vendor install paths after both shell lookups. OpenCode v2 uses /v2/install and @opencode/cli.
+  The opencode-ai npm package tracks v1, so compare updates within the installed release line.
   Resolve actual executables without running aliases or mixing interactive startup output into the protocol stream.
   SSH config import reads Gate's machine, not the browser's. Use OpenSSH for effective values, preserve manual entry,
   abort stale selections, and reject proxy/certificate settings instead of silently discarding their connection requirements.

@@ -145,7 +145,9 @@ gate
 
 打开 **Edit server → AI tools**，可以查看版本、连接已有工具、安装、更新或登录。空服务器也会显示 **Install AI tool**。新建对话时，选择带 **Install** 的工具即可开始配置。Gate 会保留草稿和工作目录，连接成功后选中该工具。点击 **Sign in** 在内置终端完成工具自己的登录流程。Pi 用户输入 `/login` 选择提供商，完成后输入 `/quit`。
 
-支持 Linux 和 macOS 的 x64、arm64 机器。负责该账号的 Gate 检查发布版本，通过 npm 或 Google 的 Antigravity 安装包，将工具装到所选 SSH 用户的 `~/.gate/tools`。目标机器需要能联网，并提供 curl 和 tar。需要 Node.js 时，Gate 可以自动下载并校验私有运行时。Claude Code 通过 `claude-agent-acp` 接入，已有 Claude CLI 时会复用。若 Mac 桌面子 Gate 版本较旧，请先更新子 Gate。
+支持 Linux 和 macOS 的 x64、arm64 机器。Gate 以所选 SSH 用户的身份运行各工具的官方安装脚本。脚本使用默认目录，可能会修改 Shell 配置。Gate 会复用已有工具，安装后重新检查可执行文件。更新共用的安装也会更新终端里的 CLI。目标机器需要能联网，并提供 curl、tar 和安装脚本所需的 Shell。
+
+Claude Code 还需要 npm 包 `claude-agent-acp`，Gate 只补装缺少的组件。Pi 和 ACP 桥接工具需要 Node.js 时，Gate 可以自动下载并校验运行时。旧版 Mac 桌面子 Gate 也能通过 SSH 安装和更新工具。在网页中登录 Claude Code 或 Antigravity 需要先更新旧版桌面子 Gate。
 
 安装期间可以关闭弹窗，重新打开 **AI tools** 查看进度或重试。Gate 会验证新程序并检查工具是否空闲，再切换执行路径，旧版本保留在磁盘上。也可以按以下方式手动配置。
 

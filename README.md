@@ -147,7 +147,9 @@ Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `
 
 Open **Edit server → AI tools** to check versions, connect an existing CLI, install a missing tool, update it or sign in. Empty servers also show **Install AI tool**. In a new conversation, choose a tool marked **Install**. Gate keeps the draft and folder while setup runs, then selects the connected tool. Use **Sign in** to complete the tool’s own login in the embedded terminal. In Pi, enter `/login` and then `/quit`.
 
-Gate supports Linux and macOS on x64 and arm64. The owning Gate checks releases and installs under the selected SSH user’s `~/.gate/tools` using npm or Google’s Antigravity archive. It can download a checksum-verified private Node.js runtime when needed. The host needs network access, curl and tar. Claude Code uses `claude-agent-acp` and reuses an existing Claude CLI. For a deployed Mac desktop Gate, update the desktop child first if it predates tool management.
+On Linux and macOS (x64 or arm64), Gate runs the tool’s official installer as the selected SSH user. The installer chooses its default location and may update your shell profile. Gate reuses existing tools and checks the executable after installation. Updating a shared installation also updates the CLI you use in the terminal. The host needs network access, curl, tar and the installer’s shell.
+
+Claude Code also needs the npm package `claude-agent-acp`. Gate installs only the missing component. For Pi and the ACP bridge, Gate can fetch a checksum-verified Node.js runtime if needed. On Macs with an older desktop Gate, you can still install and update tools over SSH. Update the desktop Gate to sign in to Claude Code or Antigravity from the browser.
 
 You can close the dialog during installation. Open **AI tools** again to check progress or retry. Gate switches paths after verifying the new executable and checking for active work. The previous installation stays on disk. For manual setup, use the following commands and requirements.
 
