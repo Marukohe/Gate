@@ -2,10 +2,11 @@
 import { createServer } from 'node:net';
 import { chmodSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { AcpRpc, initializeAcp } from '../agents/acp/rpc.js';
+import { installPackage, latestRelease, platformKey } from '../agents/install-package.js';
 import { desktopTool } from './tools.js';
 import type { AcpBackend } from '../agents/acp/backend.js';
 import type { AgentBackend } from '../agents/backend.js';
@@ -17,6 +18,7 @@ const socketPath = process.argv[2];
 const build = createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
 let updateOwner: AcpRpc | undefined;
 let activeCalls = 0;
+let activeLogins = 0;
 const exec = promisify(execFile);
 const instances = new Map<string, AcpBackend>();
 const methods = ['detail', 'workingDirectory', 'create', 'models', 'selectModel', 'accountUsage', 'input',
@@ -61,10 +63,12 @@ if (stale) {
 }
 const server = createServer((stream) => {
   const wire = new AcpRpc(stream);
+  let login: ChildProcessWithoutNullStreams | undefined;
   let backend: ReturnType<typeof openTool> | undefined;
   let tool: string;
   const event = (params: ServerEvent) => { void wire.send({ method: 'event', params }).catch(() => {}); };
   wire.once('disconnected', () => {
+    login?.kill();
     backend?.off('event', event);
     if (updateOwner === wire) updateOwner = undefined;
   });
@@ -72,10 +76,54 @@ const server = createServer((stream) => {
     activeCalls++;
     try {
       let result;
-      if (method === 'health') result = { protocol: 1, build, version };
+      if (method === 'health') result = { protocol: 1, build, version, toolManagement: true };
       else if (updateOwner) throw new Error('Desktop Gate is restarting for an update.');
+      else if (method === 'loginInput' && login) {
+        login.stdin.write(Buffer.from(params.data, 'base64'));
+        return;
+      }
+      else if (method === 'login' && !login) {
+        const recipe = desktopTool(params.tool)?.adapter.installer;
+        if (!recipe || !params.file.startsWith('/')) throw new Error('Unknown desktop login.');
+        const env = { ...process.env, PATH: params.path, TERM: 'xterm-256color',
+          LINES: String(params.rows), COLUMNS: String(params.cols) };
+        login = spawn('/usr/bin/script', ['-q', '/dev/null', params.file, ...recipe.login], { env });
+        activeLogins++;
+        const output = (data: Buffer) => {
+          void wire.send({ method: 'loginOutput', params: { data: data.toString('base64') } }).catch(() => {});
+        };
+        login.stdout.on('data', output);
+        login.stderr.on('data', output);
+        login.stdin.on('error', () => {});
+        login.on('error', () => login?.kill());
+        login.once('close', code => {
+          activeLogins--;
+          void wire.send({ method: 'loginExit', params: { code } }).catch(() => {});
+        });
+        result = true;
+      }
+      else if (method === 'installTool' || method === 'signedIn') {
+        const adapter = desktopTool(params.tool)?.adapter;
+        if (!adapter?.installer) throw new Error('Unknown desktop tool.');
+        const recipe = adapter.installer;
+        if (method === 'installTool') {
+          const system = platformKey(process.platform, process.arch);
+          const release = await latestRelease(recipe, system);
+          result = await installPackage(async (script, timeout) => {
+            const { stdout } = await exec('/bin/sh', ['-c', script], { timeout });
+            return stdout.trim();
+          }, system, adapter.tool, recipe, release, params.companion).catch(() => {
+            throw new Error('Could not install the desktop tool.');
+          });
+        } else {
+          if (!recipe.checkLogin) throw new Error('Login check unavailable.');
+          result = await exec(params.file, recipe.checkLogin, {
+            timeout: 10000, env: { ...process.env, PATH: params.path }
+          }).then(() => true, () => false);
+        }
+      }
       else if (method === 'prepareUpdate') {
-        if (activeCalls > 1 || [...instances.values()].some(instance => instance.hasActiveWork())) {
+        if (activeLogins || activeCalls > 1 || [...instances.values()].some(instance => instance.hasActiveWork())) {
           throw new Error('Desktop Gate is busy. Retry after active turns and requests finish.');
         }
         updateOwner = wire;

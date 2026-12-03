@@ -262,6 +262,24 @@ export function createDb(file: string) {
         if (added) db.prepare("INSERT OR IGNORE INTO ssh_discovery_pending SELECT id FROM servers WHERE tool = 'ssh'").run();
       }).immediate();
     },
+    attachInstalledTool(scanned: Server, tool: string, path: string, previous?: Server) {
+      return db.transaction(() => {
+        const account = rawServer(scanned.id);
+        if (account?.tool !== 'ssh' || sshProfile(account) !== sshProfile(scanned) || account.desktopSocket !== scanned.desktopSocket) {
+          throw new Error('SSH account changed. Check tools again.');
+        }
+        const current = store.listServers().find(s => s.tool === tool && s.sshAccountId === account.id);
+        if (current?.id !== previous?.id || current?.executablePath !== previous?.executablePath) {
+          throw new Error('Tool settings changed. Check tools again.');
+        }
+        if (current) {
+          store.updateServer(current.id, { executablePath: path });
+          return current.id;
+        }
+        return store.createServer({ ...sshSettings(account), password: '', privateKeyPath: '',
+          tool, executablePath: path, sshAccountId: account.id }).id;
+      }).immediate();
+    },
     completeSshDiscovery(scanned: Server, executables: Map<string, string>) {
       return db.transaction(() => {
         const account = rawServer(scanned.id);

@@ -12,4 +12,7 @@ export function createOpenCodeBackend(connector: AcpConnector = connectOpenCode)
   return new AcpBackend(tool, connector);
 }
 
-export const openCodeAdapter: AgentAdapter = { tool, createBackend: createOpenCodeBackend };
+export const openCodeAdapter: AgentAdapter = {
+  installer: { source: 'OpenCode', npm: 'opencode-ai', login: ['auth', 'login'] },
+  tool, createBackend: createOpenCodeBackend,
+};

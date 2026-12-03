@@ -3,6 +3,7 @@ import { AgyService } from './backend.js';
 import { agy } from './connection.js';
 
 export const antigravityAdapter: AgentAdapter = {
+  installer: { source: 'Google', login: ['acp', '--login'] },
   tool: {
     ...agy,
     name: 'Antigravity (agy)',

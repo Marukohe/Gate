@@ -11,6 +11,7 @@ import { sshHosts } from './ssh-config.js';
 import { desktopTool } from './mac/tools.js';
 import { deployDesktop } from './mac/deploy.js';
 import { desktopVersion, updateDesktop } from './mac/update.js';
+import { ToolManager } from './agents/installer.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
 import { nextScheduledRun } from './schedule-timing.js';
@@ -43,10 +44,14 @@ function scheduleSettings(body: Record<string, unknown>): ScheduleSettings {
   }
   return { cwd, prompt, time, timeZone, weekday };
 }
-export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways, deploy = deployDesktop, updateMac = updateDesktop) {
+export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways, deploy = deployDesktop, updateMac = updateDesktop, manager = new ToolManager(db, agents)) {
   const router = Router();
   const sync = () => agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
   sync();
+  router.get('/servers/:id/ai-tools', async (req, res) => res.json(await manager.inventory(req.params.id)));
+  router.post('/servers/:id/ai-tools/:tool', (req, res) => {
+    res.status(202).json(manager.start(req.params.id, req.params.tool, req.body?.action));
+  });
   router.get('/tools', (_req, res) => res.json({ tools: agents.tools() }));
   router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
   router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));
@@ -191,7 +196,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
       throw new Error('SSH account changed during setup. Save the current settings and retry.');
     }
     const tools = db.listServers().filter(s => s.sshAccountId === account.id && desktopTool(s.tool));
-    if (!agents.canMoveToDesktop(tools.map(s => s.id))) throw new Error('A tool is busy. Retry after its current turn finishes.');
+    if (!agents.canReconnect(tools.map(s => s.id))) throw new Error('A tool is busy. Retry after its current turn finishes.');
     db.setDesktopSocket(account.id, path);
     sync();
     res.json({ deployed: true });
@@ -205,7 +210,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const account = db.getServer(req.params.id);
     if (account?.tool !== 'ssh' || !account.desktopSocket) return res.status(404).json({ error: 'Mac desktop Gate not found.' });
     const ids = db.listServers().filter(s => s.sshAccountId === account.id && desktopTool(s.tool)).map(s => s.id);
-    if (!agents.canMoveToDesktop(ids)) return res.status(409).json({ error: 'A desktop tool is busy. Retry after its current turn finishes.' });
+    if (!agents.canReconnect(ids)) return res.status(409).json({ error: 'A desktop tool is busy. Retry after its current turn finishes.' });
     res.json({ result: await updateMac(account, req.body?.confirmLegacyRestart === true) });
   });
   router.post('/servers', (req, res) => { const server = db.createServer(settings(req.body)); sync(); res.status(201).json(publicServer(server)); });
@@ -217,7 +222,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   router.delete('/servers/:id', (req, res) => { db.deleteServer(req.params.id); sync(); res.sendStatus(204); });
   router.get('/monitor', async (req, res) => {
     const snapshot = agents.monitor();
-    const accounts = db.monitorAccounts().map(account => ({ ...account, tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
+    const accounts = db.monitorAccounts().map(account => ({ ...account, installableTools: manager.catalog(account.id), tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
     const local = [...accounts, ...snapshot.servers.map((server) => {
       const visibility = db.getVisibility(server.id);
       const names = agents.supportsNativeRename(server.id) ? undefined : db.sessionDisplayNames(server.id);

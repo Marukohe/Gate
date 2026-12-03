@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { connectSsh, execRemote, projectPathsCommand, quote, runShell, type ConnectionSettings } from '../../ssh.js';
 import { listRemoteDirectory, listRemoteFolders, readRemoteFile } from '../../session-files.js';
 import { resolveTool, toolCommand } from '../executable.js';
@@ -22,7 +23,8 @@ export async function connectAcp(settings: ConnectionSettings, signal: AbortSign
     }, (path) => readRemoteFile(ssh, path), (cwd, command) => runShell(ssh, cwd, command),
     (path) => listRemoteDirectory(ssh, path), (path) => listRemoteFolders(ssh, path),
     async (args, timeout, options) => {
-      const cli = options ? await resolveTool(ssh, options.executable) : executable;
+      const cli = options ? await resolveTool(ssh, executable.file.includes('/.gate/tools/')
+        ? posix.join(posix.dirname(executable.file), options.executable) : options.executable) : executable;
       return execRemote(ssh, toolCommand(cli, args), timeout, options?.stdin);
     });
     ssh.once('close', () => rpc.close());

@@ -12,6 +12,7 @@ import { routes } from './routes.js';
 import { INPUT_BODY_LIMIT } from './images.js';
 import { gateAuth, loadAccessToken } from './auth.js';
 import { Gateways } from './gateways.js';
+import { ToolManager } from './agents/installer.js';
 import { Terminals } from './terminal/session.js';
 import { createScheduleRunner } from './schedules.js';
 import { createTodoRunner } from './todos.js';
@@ -47,8 +48,9 @@ const broadcast = (event: object, relayed = false) => {
 };
 agents.on('event', broadcast);
 const gateways = new Gateways(db, (event) => broadcast(event, true));
-const terminals = new Terminals(db, agents, gateways);
-const updates = createUpdateControl(() => terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy);
+const manager = new ToolManager(db, agents);
+const terminals = new Terminals(db, agents, gateways, manager);
+const updates = createUpdateControl(() => manager.busy || terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy);
 app.use('/api', updates.router);
 http.on('upgrade', (req, socket, head) => {
   const [pathname, search] = (req.url ?? '').split('?', 2);
@@ -67,7 +69,7 @@ http.on('upgrade', (req, socket, head) => {
 // Match both local and relayed reads before either router writes the response.
 app.get(['/api/monitor', '/api/servers/:id/sessions/:thread'], compression({ level: 1, threshold: '4kb' }));
 app.use('/api', gateways.router());
-app.use('/api', routes(db, agents, undefined, undefined, gateways));
+app.use('/api', routes(db, agents, undefined, undefined, gateways, undefined, undefined, manager));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   res.status(400).json({ error: error.message });

@@ -30,8 +30,17 @@ export interface AgentBackend {
   close(): void;
 }
 
-// Registration supplies discovery metadata and a fresh backend for each Gate instance.
+export interface InstallRecipe {
+  source: string;
+  npm?: string;
+  companion?: { executable: string; npm: string };
+  login: string[];
+  checkLogin?: string[];
+  hint?: string;
+}
+
 export interface AgentAdapter {
+  readonly installer?: InstallRecipe;
   readonly tool: ToolDefinition;
   createBackend(): AgentBackend;
 }
