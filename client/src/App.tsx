@@ -276,17 +276,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
               className="z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg">
               <h2 className="px-2 text-sm font-semibold">Settings</h2>
               <Button variant="ghost" className="group h-auto w-full justify-between gap-3 px-2 py-2 text-left whitespace-normal"
-                role="switch" aria-checked={simpleMode} aria-label="Simple mode" aria-describedby="simple-mode-description"
+                role="switch" aria-checked={simpleMode} aria-label="Simple mode"
                 disabled={savingSimpleMode || !snapshot} onClick={() => {
                   setModeError('');
                   void useMonitorStore.getState().saveSimpleMode(!simpleMode).catch(error => setModeError(error.message));
                 }}>
-                <span className="min-w-0">
-                  <span className="block">Simple mode</span>
-                  <span id="simple-mode-description" className="block text-xs font-normal text-muted-foreground">
-                    Hide tool output in all conversations.
-                  </span>
-                </span>
+                <span>Simple mode</span>
                 <span aria-hidden="true" className="relative h-5 w-8 shrink-0 rounded-full border border-muted-foreground/40 bg-muted group-aria-checked:border-emerald-600 group-aria-checked:bg-emerald-600">
                   <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-muted-foreground motion-safe:transition-transform group-aria-checked:translate-x-3 group-aria-checked:bg-white" />
                 </span>
