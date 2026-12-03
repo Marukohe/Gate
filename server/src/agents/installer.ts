@@ -80,18 +80,17 @@ async function inspect(ssh: Client, account: Server, target: Target, system: str
     if (installer.checkLogin && !status.loginUnavailable) {
       const cli = companion ?? binary;
       const args = installer.checkLogin;
-      let signedIn;
       if (account.desktopSocket && desktopTool(tool.id)) {
         const wire = await desktopWire(ssh, account.desktopSocket);
         try {
-          signedIn = await wire.request<boolean>('signedIn', { tool: tool.id, file: cli.file, path: posix.dirname(cli.file) + ':' + cli.path });
+          status.signedIn = await wire.request<boolean>('signedIn', { tool: tool.id, file: cli.file, path: posix.dirname(cli.file) + ':' + cli.path });
         } finally { wire.close(); }
       } else {
         const command = [cli.file, ...args].map(quote).join(' ');
         const result = await execRemote(ssh, toolShell(cli, `${command} </dev/null >/dev/null 2>&1 && echo yes || echo no`));
-        signedIn = result.split('\n').at(-1) === 'yes';
+        status.signedIn = result.split('\n').at(-1) === 'yes';
       }
-      if (!signedIn) status.state = 'signin';
+      if (!status.signedIn) status.state = 'signin';
     }
   } catch {
     return { ...status, state: 'error', error: 'Could not verify the tool. Check its path and runtime.' };

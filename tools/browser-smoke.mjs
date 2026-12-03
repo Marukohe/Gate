@@ -215,7 +215,8 @@ const installer = {
   inventory(id) {
     return { platform: 'linux-x64', tools: this.catalog(id).map(tool => {
       const connectionId = db.listServers().find(server => server.sshAccountId === id && server.tool === tool.id)?.id;
-      return { ...tool, connectionId, source: 'Fixture', state: connectionId ? 'installed' : 'missing', version: connectionId ? '1.2.3' : undefined };
+      return { ...tool, connectionId, source: 'Fixture', state: connectionId ? 'installed' : 'missing',
+        signedIn: connectionId && tool.id === 'codex' ? true : undefined, version: connectionId ? '1.2.3' : undefined };
     }) };
   },
   start(id, tool, action) {
@@ -2320,6 +2321,7 @@ try {
   await bounded();
   await toolDialog.getByRole('button', { name: 'Install', exact: true }).first().click();
   await toolDialog.getByText('v1.2.3', { exact: true }).waitFor();
+  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'New session on Imported host' }).click();
   const newMessage = page.getByLabel('Message', { exact: true });
@@ -2336,6 +2338,7 @@ try {
   await page.getByRole('button', { name: 'Edit Imported host', exact: true }).click();
   await page.getByRole('button', { name: 'AI tools', exact: true }).click();
   await toolDialog.getByText('v1.2.3', { exact: true }).first().waitFor();
+  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 1);
   await page.keyboard.press('Escape');
   const agyPath = page.getByLabel('Antigravity (agy) executable', { exact: true });
   assert.equal(await agyPath.isVisible(), false);

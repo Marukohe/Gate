@@ -107,6 +107,7 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
             const phase = pending === tool.id ? 'Checking…' : job && progress[job.phase];
             const installed = tool.state === 'installed' || tool.state === 'signin';
             const needsLogin = tool.state === 'signin' || /sign in|authenticate/i.test(current?.error ?? '');
+            const showLogin = installed && !tool.loginUnavailable && (needsLogin || !tool.signedIn);
             return <div key={tool.id} className="py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 space-y-1">
@@ -118,7 +119,7 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
                   <LoaderCircle className="size-3.5 animate-spin" />{phase}</span>
                   : <div className="flex flex-wrap items-center gap-2">
                     {tool.state === 'missing' && <Button size="sm" disabled={busy} onClick={() => void run(tool.id, 'install')}>Install</Button>}
-                    {installed && !tool.loginUnavailable && <Button size="sm" variant={needsLogin ? 'default' : 'ghost'} disabled={busy}
+                    {showLogin && <Button size="sm" variant={needsLogin ? 'default' : 'ghost'} disabled={busy}
                       onClick={() => setLogin(tool)}>Sign in</Button>}
                     {installed && !tool.connectionId && !needsLogin && <Button size="sm" disabled={busy}
                       onClick={() => void run(tool.id, 'connect')}>Connect</Button>}

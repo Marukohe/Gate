@@ -15,7 +15,8 @@ export interface ToolInventory {
   tools: ToolStatus[];
 }
 export interface ToolStatus {
-  id: string; name: string; source: string; hint?: string; loginUnavailable?: boolean;
+  id: string; name: string; source: string; hint?: string;
+  loginUnavailable?: boolean; signedIn?: boolean;
   version?: string; latest?: string; companionVersion?: string; companionLatest?: string;
   state: 'missing' | 'installed' | 'signin' | 'error';
   error?: string;
