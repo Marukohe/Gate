@@ -178,7 +178,8 @@
 - Group repositories by their full Git root, sharing the common directory for linked worktrees; names and remote URLs
   alone can merge unrelated clones. Directory lookup failure must not hide sessions or change their native status.
   Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal
-  pathspecs so spaces, renames and unusual filenames retain their meaning. Start a new draft to use another worktree.
+  pathspecs so spaces, renames and unusual filenames retain their meaning. Fall back to plain porcelain for
+  worktree listing when the remote Git rejects `-z`. Start a new draft to use another worktree.
   Draw Git history from topologically ordered parent IDs. Invalidate pagination when refs or HEAD change, and keep
   loaded graph rows when opening and closing a commit diff.
   Verify the displayed branch and upstream before Git sync. Use fast-forward-only pull and an explicit push refspec.

@@ -163,13 +163,18 @@ git_root log --topo-order --branches --remotes --tags "$@" --no-patch --no-notes
   }
 
   async worktrees(): Promise<GitWorktrees | null> {
-    const result = await this.run('git_root worktree list --porcelain -z');
+    let legacy = false;
+    const result = await this.run('git_root worktree list --porcelain -z').catch(error => {
+      if (!(error instanceof Error) || !/unknown switch [`'"]z['"]/.test(error.message)) throw error;
+      legacy = true;
+      return this.run('git_root worktree list --porcelain');
+    });
     if (!result) return null;
-    const records = result.text.split('\0\0');
-    records.pop();
+    const records = result.text.split(legacy ? '\n\n' : '\0\0');
+    records.pop(); // Drop an empty tail or a record cut off by the shell output limit.
     const worktrees: GitWorktree[] = [];
     for (const record of records) {
-      const fields = new Map(record.split('\0').map((field) => {
+      const fields = new Map(record.split(legacy ? '\n' : '\0').map((field) => {
         const space = field.indexOf(' ');
         return space < 0 ? [field, ''] : [field.slice(0, space), field.slice(space + 1)];
       }));

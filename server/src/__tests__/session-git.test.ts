@@ -10,8 +10,11 @@ let root: string;
 let session: SessionGit;
 const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' }).toString();
 
-function inDirectory(cwd: string) {
+function inDirectory(cwd: string, legacyWorktree = false) {
   return new SessionGit(async (command) => {
+    if (legacyWorktree && command.endsWith('worktree list --porcelain -z')) {
+      return { stdout: '', stderr: "error: unknown switch `z'", exitCode: 129, timedOut: false, truncated: false };
+    }
     const output = spawnSync('/bin/sh', ['-c', command], { cwd, encoding: 'utf8' });
     return { stdout: output.stdout, stderr: output.stderr, exitCode: output.status, timedOut: false, truncated: false };
   });
@@ -67,6 +70,16 @@ it('lists linked worktrees and creates a new branch from HEAD without changing t
   await expect(session.addWorktree('main', worktree)).rejects.toThrow();
   await expect(session.addWorktree('bad..branch', join(directory, 'invalid'))).rejects.toThrow('Invalid branch name');
   expect(git('branch', '--show-current').trim()).toBe('main');
+});
+
+it('falls back to line-based porcelain when the remote Git lacks worktree -z', async () => {
+  const worktree = join(directory, "feature 目录 'quoted'");
+  await session.addWorktree('feature/legacy', worktree);
+  git('worktree', 'lock', '--reason', 'Keep this worktree', worktree);
+  expect(await inDirectory(root, true).worktrees()).toMatchObject({ root, truncated: false, worktrees: [
+    { path: root, branch: 'main', locked: false },
+    { path: worktree, branch: 'feature/legacy', locked: true },
+  ] });
 });
 
 it('identifies directories without a working tree', async () => {
