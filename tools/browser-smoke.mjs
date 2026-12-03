@@ -1780,10 +1780,12 @@ try {
   await usagePanel.getByText(/42.000 tokens/).waitFor();
   await page.keyboard.press('Escape');
   await usagePanel.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Usage');
   await page.setViewportSize({ width: 1365, height: previousSize.height });
   await page.evaluate(() => document.fonts.ready);
   const modelPicker = page.getByLabel('Model', { exact: true });
   const controlWidth = (control) => control.evaluate((button) => button.offsetWidth);
+  await reasoning.and(page.locator(':enabled')).waitFor();
   const effortWidth = await controlWidth(reasoning);
   const modelWidth = await controlWidth(modelPicker);
   await reasoning.press('ArrowDown');
