@@ -13,6 +13,8 @@ export function createOpenCodeBackend(connector: AcpConnector = connectOpenCode)
 }
 
 export const openCodeAdapter: AgentAdapter = {
-  installer: { source: 'OpenCode', npm: 'opencode-ai', login: ['auth', 'login'] },
+  installer: { source: 'OpenCode', npm: current => current.startsWith('1.') ? 'opencode-ai' : '@opencode/cli',
+    script: { url: 'https://opencode.ai/v2/install', shell: 'bash', update: ['upgrade'], brew: 'opencode' },
+    login: ['auth', 'login'] },
   tool, createBackend: createOpenCodeBackend,
 };

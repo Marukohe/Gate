@@ -5,9 +5,7 @@ import { createHash } from 'node:crypto';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
-import { platformKey } from '../node-release.js';
 import { AcpRpc, initializeAcp } from '../agents/acp/rpc.js';
-import { installPackage, latestRelease } from '../agents/install-package.js';
 import { desktopTool } from './tools.js';
 import type { AcpBackend } from '../agents/acp/backend.js';
 import type { AgentBackend } from '../agents/backend.js';
@@ -106,25 +104,12 @@ const server = createServer((stream) => {
         });
         result = true;
       }
-      else if (method === 'installTool' || method === 'signedIn') {
-        const adapter = desktopTool(params.tool)?.adapter;
-        if (!adapter?.installer) throw new Error('Unknown desktop tool.');
-        const recipe = adapter.installer;
-        if (method === 'installTool') {
-          const system = platformKey(process.platform, process.arch);
-          const release = await latestRelease(recipe, system);
-          result = await installPackage(async (script, timeout) => {
-            const { stdout } = await exec('/bin/sh', ['-c', script], { timeout });
-            return stdout.trim();
-          }, system, adapter.tool, recipe, release, params.companion).catch(() => {
-            throw new Error('Could not install the desktop tool.');
-          });
-        } else {
-          if (!recipe.checkLogin) throw new Error('Login check unavailable.');
-          result = await exec(params.file, recipe.checkLogin, {
-            timeout: 10000, env: { ...process.env, PATH: params.path }
-          }).then(() => true, () => false);
-        }
+      else if (method === 'signedIn') {
+        const check = desktopTool(params.tool)?.adapter.installer?.checkLogin;
+        if (!check) throw new Error('Login check unavailable.');
+        result = await exec(params.file, check, {
+          timeout: 10000, env: { ...process.env, PATH: params.path }
+        }).then(() => true, () => false);
       }
       else if (method === 'prepareUpdate') {
         if (activeLogins || activeCalls > 1 || [...instances.values()].some(instance => instance.hasActiveWork())) {

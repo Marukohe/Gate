@@ -31,15 +31,23 @@ export interface AgentBackend {
   close(): void;
 }
 
+export type CliInstaller = {
+  url: string;
+  shell: 'sh' | 'bash';
+  update: string[];
+  needsNode?: boolean;
+  brew?: string;
+};
+
 export type InstallRecipe = {
   source: string;
-  companion?: { executable: string; npm: string };
   login: string[];
   checkLogin?: string[];
   hint?: string;
 } & (
-  | { npm: string; archive?: never }
-  | { npm?: never; archive: { manifest: (platform: string) => string; prefix: string; member: string } }
+  | { script: CliInstaller; npm: string | ((current: string) => string); manifest?: never; companion?: never }
+  | { script: CliInstaller; manifest: (platform: string) => string; npm?: never; companion?: never }
+  | { script?: never; npm: string; companion: { executable: string; npm: string; script: CliInstaller }; manifest?: never }
 );
 
 export interface AgentAdapter {

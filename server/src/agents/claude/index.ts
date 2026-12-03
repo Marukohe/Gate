@@ -22,6 +22,8 @@ export function createClaudeBackend(connector: AcpConnector = connectClaude) {
 
 export const claudeAdapter: AgentAdapter = {
   installer: { source: 'Anthropic + claude-agent-acp', npm: '@agentclientprotocol/claude-agent-acp',
-    companion: { executable: 'claude', npm: '@anthropic-ai/claude-code' }, login: ['auth', 'login'], checkLogin: ['auth', 'status'] },
+    companion: { executable: 'claude', npm: '@anthropic-ai/claude-code',
+      script: { url: 'https://claude.ai/install.sh', shell: 'bash', update: ['update'], brew: 'claude-code' } },
+    login: ['auth', 'login'], checkLogin: ['auth', 'status'] },
   tool, createBackend: createClaudeBackend,
 };

@@ -5,13 +5,10 @@ import { agy } from './connection.js';
 export const antigravityAdapter: AgentAdapter = {
   installer: {
     source: 'Google', login: ['acp', '--login'],
-    archive: {
-      manifest(platform) {
-        const target = platform.replace('-x64', '_amd64').replace('-arm64', '_arm64');
-        return `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${target}.json`;
-      },
-      prefix: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
-      member: 'antigravity',
+    script: { url: 'https://antigravity.google/cli/install.sh', shell: 'bash', update: ['update'] },
+    manifest(platform) {
+      const target = platform.replace('-x64', '_amd64').replace('-arm64', '_arm64');
+      return `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${target}.json`;
     },
   },
   tool: {

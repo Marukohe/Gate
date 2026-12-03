@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import type { Client } from 'ssh2';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { platformKey } from '../node-release.js';
 import { createDb } from '../db.js';
 import { createAgentService } from '../agents/registry.js';
+import { installationScript } from '../agents/install-package.js';
 import { ToolManager } from '../agents/installer.js';
 import * as transport from '../ssh.js';
 import * as executables from '../agents/executable.js';
@@ -18,18 +20,65 @@ afterEach(() => {
 const settings = { name: 'Dev', host: 'dev', username: 'me', port: 22, authType: 'privateKey' as const };
 const binary = (file: string) => ({ file, path: '/bin' });
 
+it('runs each vendor script in its recommended shell without changing the destination', () => {
+  const agents = createAgentService();
+  try {
+    const expected = new Map([
+      ['codex', 'sh https://chatgpt.com/codex/install.sh'],
+      ['agy', 'bash https://antigravity.google/cli/install.sh'],
+      ['opencode', 'bash https://opencode.ai/v2/install'],
+      ['pi', 'sh https://pi.dev/install.sh'],
+      ['claude', 'bash https://claude.ai/install.sh'],
+    ]);
+    for (const { tool, installer } of agents.adapters) {
+      if (!installer) continue;
+      const script = installationScript('linux-x64', installer, { main: !installer.companion, companion: !!installer.companion });
+      const fixture = `
+        node() { return 0; }
+        npm() { return 0; }
+        curl() { printf '%s' "$4" > "$6"; }
+        sh() { printf 'sh '; cat "$1"; }
+        bash() { printf 'bash '; cat "$1"; }
+      `;
+      expect(execFileSync('/bin/sh', ['-c', fixture + script], { encoding: 'utf8' })).toBe(expected.get(tool.id));
+      expect(script).not.toContain('.gate/tools');
+      expected.delete(tool.id);
+    }
+    expect(expected.size).toBe(0);
+  } finally { agents.close(); }
+});
+
+it('rechecks the default location after installing and attaches the verified CLI', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const account = db.saveSshAccount(settings, new Map());
+    const manager = new ToolManager(db, agents);
+    const file = '/home/me/.opencode/bin/opencode';
+    vi.spyOn(executables, 'resolveTools').mockResolvedValueOnce(new Map())
+      .mockResolvedValueOnce(new Map([['opencode', binary(file)]]));
+    const remote = vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Linux x86_64')
+      .mockResolvedValueOnce('').mockResolvedValueOnce('v2.4.4');
+    const job = manager.start(account.id, 'opencode', 'install');
+    await vi.waitFor(() => expect(job.phase).toBe('done'));
+    expect(remote.mock.calls[1][1]).toContain('https://opencode.ai/v2/install');
+    expect(remote.mock.calls[2][1]).toContain(file);
+    expect(db.listServers().find(s => s.tool === 'opencode')?.executablePath).toBe(file);
+  } finally { agents.close(); db.close(); }
+});
+
 it('attaches a verified Claude bridge alongside the existing CLI and serializes installs per account', async () => {
   const db = createDb(':memory:');
   const agents = createAgentService();
   try {
     const account = db.saveSshAccount(settings, new Map());
     const manager = new ToolManager(db, agents);
-    const bridge = '/home/me/.gate/tools/claude.test/bin/claude-agent-acp';
+    const bridge = '/home/me/.local/bin/claude-agent-acp';
     vi.spyOn(executables, 'resolveTools').mockResolvedValueOnce(new Map([['claude', binary('/bin/claude')]]))
-      .mockResolvedValueOnce(new Map([[bridge, binary(bridge)]]));
+      .mockResolvedValueOnce(new Map([[bridge, binary(bridge)], ['claude', binary('/bin/claude')]]));
     vi.stubGlobal('fetch', async () => Response.json({ version: '0.114.0' }));
     vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Linux x86_64')
-      .mockResolvedValueOnce('gate-file:' + bridge).mockResolvedValueOnce('v0.114.0');
+      .mockResolvedValueOnce('gate-bridge:' + bridge).mockResolvedValueOnce('v0.114.0').mockResolvedValueOnce('2.1.0');
     expect(() => manager.start(account.id, 'custom', 'install')).toThrow('Unsupported tool');
     expect(() => manager.start(account.id, 'claude', 'run')).toThrow('Invalid tool action');
     const job = manager.start(account.id, 'claude', 'install');
@@ -37,9 +86,30 @@ it('attaches a verified Claude bridge alongside the existing CLI and serializes 
     await vi.waitFor(() => expect(job.phase).toBe('done'));
     expect(manager.catalog(account.id).find(tool => tool.id === 'claude')?.job).toEqual(job);
     const command = vi.mocked(transport.execRemote).mock.calls[1][1];
-    expect(command).toContain('@agentclientprotocol/claude-agent-acp@0.114.0');
-    expect(command).not.toContain('@anthropic-ai/claude-code');
+    expect(command).toContain('@agentclientprotocol/claude-agent-acp@latest');
+    expect(command).not.toContain('claude.ai/install.sh');
     expect(db.listServers().find(s => s.tool === 'claude')).toMatchObject({ sshAccountId: account.id, executablePath: bridge });
+  } finally { agents.close(); db.close(); }
+});
+
+it.each(['0.173.0', '0.172.0'])('checks the actual Codex version after an in-place update to %s', async after => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const account = db.saveSshAccount(settings, new Map([['codex', 'codex']]));
+    const manager = new ToolManager(db, agents);
+    const file = '/home/me/.local/bin/codex';
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['codex', binary(file)]]));
+    vi.stubGlobal('fetch', async () => Response.json({ version: '0.173.0' }));
+    const remote = vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Darwin arm64')
+      .mockResolvedValueOnce('0.172.0').mockResolvedValueOnce('').mockResolvedValueOnce(after);
+    const job = manager.start(account.id, 'codex', 'update');
+    await vi.waitFor(() => expect(job.phase).toBe(after === '0.173.0' ? 'done' : 'failed'));
+    const command = remote.mock.calls[2][1];
+    expect(command).toContain(file);
+    expect(command).not.toContain('install.sh');
+    expect(command).not.toContain('.gate/tools');
+    execFileSync('/bin/sh', ['-n', '-c', command]);
   } finally { agents.close(); db.close(); }
 });
 

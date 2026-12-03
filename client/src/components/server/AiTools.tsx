@@ -16,7 +16,8 @@ function versionLabel(tool: ToolStatus) {
     return tool.version ? 'Install the missing CLI' : 'Not installed';
   }
   const cli = tool.companionLatest ? `CLI v${tool.companionVersion} → v${tool.companionLatest}` : `CLI v${tool.companionVersion}`;
-  return tool.companionVersion ? `${cli} · ACP v${tool.version}` : `v${tool.version}`;
+  const version = tool.latest ? `v${tool.version} → v${tool.latest}` : `v${tool.version}`;
+  return tool.companionVersion ? `${cli} · ACP ${version}` : version;
 }
 
 export function AiTools({ accountId, toolId, onSelect, onClose }: {
@@ -111,14 +112,13 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
                 <div className="min-w-0 space-y-1">
                   <div className="text-sm font-medium">{tool.name}</div>
                   <div className="text-xs text-muted-foreground">{versionLabel(tool)}
-                    {needsLogin ? ' · Sign in required' : current?.state === 'connecting' ? ' · Connecting…' : ''}
-                    {tool.latest && ` → v${tool.latest}`}</div>
+                    {needsLogin ? ' · Sign in required' : current?.state === 'connecting' ? ' · Connecting…' : ''}</div>
                 </div>
                 {phase ? <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <LoaderCircle className="size-3.5 animate-spin" />{phase}</span>
                   : <div className="flex flex-wrap items-center gap-2">
                     {tool.state === 'missing' && <Button size="sm" disabled={busy} onClick={() => void run(tool.id, 'install')}>Install</Button>}
-                    {installed && <Button size="sm" variant={needsLogin ? 'default' : 'ghost'} disabled={busy}
+                    {installed && !tool.loginUnavailable && <Button size="sm" variant={needsLogin ? 'default' : 'ghost'} disabled={busy}
                       onClick={() => setLogin(tool)}>Sign in</Button>}
                     {installed && !tool.connectionId && !needsLogin && <Button size="sm" disabled={busy}
                       onClick={() => void run(tool.id, 'connect')}>Connect</Button>}
@@ -126,7 +126,10 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
                       onClick={() => void run(tool.id, 'update')}>Update</Button>}
                   </div>}
               </div>
-              {(tool.state === 'missing' || tool.latest || tool.companionLatest) && <p className="mt-1 text-xs text-muted-foreground">{tool.source} · ~/.gate/tools</p>}
+              {tool.state === 'missing' && !tool.companionVersion && <p className="mt-1 text-xs text-muted-foreground">
+                {tool.source} · Official installer</p>}
+              {installed && tool.loginUnavailable && needsLogin && <p className="mt-1 text-xs text-muted-foreground">
+                Update the Mac desktop Gate to sign in here.</p>}
               {(job?.error || current?.error && !needsLogin) && !phase &&
                 <p role="alert" className="mt-2 break-words text-xs text-destructive">{job?.error || current?.error}</p>}
             </div>;
