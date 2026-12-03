@@ -2,6 +2,7 @@ import { Popover } from 'radix-ui';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Settings, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SelectMenu } from '@/components/ui/select-menu';
 import { ServerDialog } from '@/components/server/ServerDialog';
 import { GatewayDialog } from '@/components/server/GatewayDialog';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -61,7 +62,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const sidebarRef = useRef<HTMLElement>(null);
   const desktopOpen = useUIStore((s) => s.sidebarOpen);
   const setDesktopOpen = useUIStore((s) => s.setSidebarOpen);
-  const toggleDark = useUIStore((s) => s.toggleDarkMode);
+  const theme = useUIStore((s) => s.theme);
+  const setTheme = useUIStore((s) => s.setTheme);
   const sidebarOpen = mobile ? mobileOpen : desktopOpen && !(toolsOpen && compact);
   const preferredWidths = useUIStore((s) => s.sidebarWidths);
   const setSidebarWidths = useUIStore((s) => s.setSidebarWidths);
@@ -145,10 +147,6 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     window.addEventListener('hashchange', change);
     return () => window.removeEventListener('hashchange', change);
   }, []);
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#171717' : '#ffffff');
-  }, [dark]);
   const open = useCallback((serverId: string, threadId: string, message = '', replace = false) => {
     const hash = `#session/${encodeURIComponent(serverId)}/${encodeURIComponent(threadId)}`;
     if (replace) history.replaceState(null, '', hash); else history.pushState(null, '', hash);
@@ -284,6 +282,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Settings"
               className="z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg">
               <h2 className="px-2 text-sm font-semibold">Settings</h2>
+              <div className="flex items-center justify-between gap-3 px-2 text-sm font-medium">
+                <label htmlFor="gate-theme">Theme</label>
+                <SelectMenu id="gate-theme" aria-label="Theme" className="h-8 w-28 px-2" side="top" value={theme}
+                  options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]}
+                  onValueChange={value => setTheme(value === 'dark' || value === 'light' ? value : 'system')} />
+              </div>
               <Button variant="ghost" className="group h-auto w-full justify-between gap-3 px-2 py-2 text-left whitespace-normal"
                 role="switch" aria-checked={simpleMode} aria-label="Simple mode"
                 disabled={savingSimpleMode || !snapshot} onClick={() => {
@@ -299,7 +303,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
-        <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={toggleDark}>{dark ? <Sun /> : <Moon />}</Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={() => setTheme(dark ? 'light' : 'dark')}>{dark ? <Sun /> : <Moon />}</Button>
         <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
       </div>
     </aside>

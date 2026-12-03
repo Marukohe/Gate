@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@/components/ui/input';
 import { api, signIn, signInEvent } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { useUIStore } from '@/stores/ui-store';
+import { useUIStore, watchSystemTheme } from '@/stores/ui-store';
 import App from '@/App';
 
 export function GateAccess() {
@@ -33,7 +33,11 @@ export function GateAccess() {
       root.style.removeProperty('--viewport-top');
     };
   }, []);
-  useEffect(() => { document.documentElement.classList.toggle('dark', dark); }, [dark]);
+  useLayoutEffect(watchSystemTheme, []);
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#171717' : '#ffffff');
+  }, [dark]);
   useEffect(() => {
     const controller = new AbortController();
     const lock = () => setState((current) => current === 'open' ? 'expired' : current);

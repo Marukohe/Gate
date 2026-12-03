@@ -51,6 +51,8 @@
   capture the pointer across preview iframes and clear drag state on cancellation, focus loss and unmount.
   Keep folded terminal dimensions and its SSH connection intact. Route terminal bytes and resize events to the owning
   Gate; verify a real PTY through the authenticated browser, including folding and text entry.
+  With a fixed touch viewport, body can have zero height. Paint both html and #root with the active theme and
+  verify the conversation background after switching without a reload.
   Load Nerd Font glyphs before measuring the terminal. Test canvas pixels and socket identity when switching themes
   because Ghostty Web 0.4 does not apply theme changes through its options after opening.
   Hide the browser caret on Ghostty's editable host and keep the canvas cursor. Capture focused screenshots with

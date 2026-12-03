@@ -1033,6 +1033,24 @@ try {
       assert.notEqual(await color(), initialColor, 'Source tokens should follow the Gate theme');
       await theme.click();
       assert.equal(await color(), initialColor);
+      // Touch layouts fix #root to the viewport, leaving the body with zero height.
+      const expectTheme = async (scheme) => {
+        await page.waitForFunction(expected => getComputedStyle(document.documentElement).colorScheme === expected, scheme);
+        assert.ok(await page.evaluate(() => {
+          const bg = node => getComputedStyle(node).backgroundColor;
+          return bg(document.documentElement) === bg(document.body) && bg(document.querySelector('#root')) === bg(document.body);
+        }), 'The viewport and app must both paint the active theme');
+      };
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await expectTheme('light');
+      await sidebar.getByRole('button', { name: 'Settings', exact: true }).click();
+      await chooseOption(page.getByRole('combobox', { name: 'Theme', exact: true }), 'System');
+      await page.keyboard.press('Escape');
+      await expectTheme('dark');
+      assert.notEqual(await color(), initialColor);
+      await page.emulateMedia({ colorScheme: 'light' });
+      await expectTheme('light');
+      assert.equal(await color(), initialColor);
       const opened = page.waitForEvent('popup');
       await filePanel.getByRole('link', { name: 'Open file in new tab', exact: true }).click();
       const fileTab = await opened;

@@ -1,6 +1,21 @@
 import { create } from 'zustand';
 import { clampSidebarWidth, sidebarLimits, type SidebarWidths } from '@/lib/sidebar-widths';
+
+type Theme = 'system' | 'light' | 'dark';
 const stored = localStorage.getItem('gate-dark-mode');
+const initialTheme: Theme = stored === 'true' ? 'dark' : stored === 'false' ? 'light' : 'system';
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+const isDark = (theme: Theme) => theme === 'system' ? systemTheme.matches : theme === 'dark';
+
+export function watchSystemTheme() {
+  const sync = () => {
+    if (useUIStore.getState().theme === 'system') useUIStore.setState({ darkMode: systemTheme.matches });
+  };
+  systemTheme.addEventListener('change', sync);
+  sync();
+  return () => systemTheme.removeEventListener('change', sync);
+}
+
 function readSidebarWidths(): SidebarWidths {
   try {
     const widths = JSON.parse(localStorage.getItem('gate-sidebar-widths') ?? '{}');
@@ -23,7 +38,7 @@ function toggleStoredKey(storageKey: string, keys: string[], key: string) {
   return next;
 }
 export const useUIStore = create<{
-  darkMode: boolean; toggleDarkMode: () => void;
+  theme: Theme; darkMode: boolean; setTheme: (theme: Theme) => void;
   sidebarOpen: boolean; setSidebarOpen: (open: boolean) => void;
   collapsedServers: string[]; toggleServerCollapsed: (serverKey: string) => void;
   pinnedSessions: string[]; toggleSessionPin: (sessionKey: string) => void;
@@ -53,10 +68,11 @@ export const useUIStore = create<{
   toggleSessionPin: (key) => set(({ pinnedSessions }) => ({
     pinnedSessions: toggleStoredKey('gate-pinned-sessions', pinnedSessions, key),
   })),
-  darkMode: stored === null ? matchMedia('(prefers-color-scheme: dark)').matches : stored === 'true',
-  toggleDarkMode: () => set((state) => {
-    const darkMode = !state.darkMode;
-    localStorage.setItem('gate-dark-mode', String(darkMode));
-    return { darkMode };
-  }),
+  theme: initialTheme,
+  darkMode: isDark(initialTheme),
+  setTheme: (theme) => {
+    if (theme === 'system') localStorage.removeItem('gate-dark-mode');
+    else localStorage.setItem('gate-dark-mode', String(theme === 'dark'));
+    set({ theme, darkMode: isDark(theme) });
+  },
 }));
