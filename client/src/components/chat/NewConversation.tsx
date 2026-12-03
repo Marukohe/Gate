@@ -38,19 +38,24 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     return () => controller.abort();
   }, [serverId, connected, known, home]);
 
-  const [setup, setSetup] = useState<{ accountId: string; toolId: string }>();
+  const [setup, setSetup] = useState<{ accountId: string; toolId?: string }>();
   const settings = useServerStore(state => state.servers);
-  const tools = group.connections.map(tool => ({
-    value: tool.id, label: connectionLabel(tool, group.connections), disabled: tool.state !== 'connected',
-  }));
-  const setupOptions = group.accounts.flatMap(account => (account.installableTools ?? []).flatMap(tool => {
-    const saved = settings.find(server => server.sshAccountId === account.id && server.tool === tool.id);
-    const current = group.connections.find(server => server.id === saved?.id);
-    if (current && current.state !== 'error') return [];
-    const action = current ? (/sign in|authenticate/i.test(current.error ?? '') ? 'Sign in' : 'Manage') : 'Install';
-    const name = group.accounts.length > 1 ? tool.name + ' · ' + account.username : tool.name;
-    return [{ value: 'setup:' + account.id + ':' + tool.id, label: name + ' · ' + action, accountId: account.id, toolId: tool.id }];
-  }));
+  const accounts = group.accounts.filter(account => account.installableTools?.length && account.state === 'connected');
+  const setupOptions = accounts.flatMap(account => {
+    const suffix = group.accounts.length > 1 ? ' · ' + account.username : '';
+    const missing = (account.installableTools ?? []).flatMap(tool => {
+      const saved = settings.find(server => server.sshAccountId === account.id && server.tool === tool.id);
+      const current = group.connections.find(server => server.id === saved?.id);
+      if (current && current.state !== 'error') return [];
+      const action = current ? (/sign in|authenticate/i.test(current.error ?? '') ? 'Sign in' : 'Manage') : 'Install';
+      return [{ value: 'setup:' + account.id + ':' + tool.id, label: tool.name + suffix + ' · ' + action,
+        accountId: account.id, toolId: tool.id, connectionId: current?.id }];
+    });
+    return [...missing, { value: 'manage:' + account.id, label: 'AI tools…' + suffix, accountId: account.id,
+      toolId: undefined, connectionId: undefined }];
+  });
+  const tools = group.connections.filter(tool => !setupOptions.some(option => option.connectionId === tool.id))
+    .map(tool => ({ value: tool.id, label: connectionLabel(tool, group.connections), disabled: tool.state !== 'connected' }));
   const canSend = connected && absoluteDirectory(directory) && !!draft.text.trim() && !busy;
   return <main className="flex h-full min-h-0 flex-col" aria-label="New conversation">
     <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-center">

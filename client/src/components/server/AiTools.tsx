@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { useServerStore, type Server } from '@/stores/server-store';
 import type { ToolInventory, ToolJob, ToolStatus } from '../../../../server/src/types';
 
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
@@ -16,7 +15,8 @@ function versionLabel(tool: ToolStatus) {
     if (tool.companionVersion) return `CLI v${tool.companionVersion} · Install ACP bridge`;
     return tool.version ? 'Install the missing CLI' : 'Not installed';
   }
-  return tool.companionVersion ? `CLI v${tool.companionVersion} · ACP v${tool.version}` : `v${tool.version}`;
+  const cli = tool.companionLatest ? `CLI v${tool.companionVersion} → v${tool.companionLatest}` : `CLI v${tool.companionVersion}`;
+  return tool.companionVersion ? `${cli} · ACP v${tool.version}` : `v${tool.version}`;
 }
 
 export function AiTools({ accountId, toolId, onSelect, onClose }: {
@@ -47,11 +47,6 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
       setInventory(result);
       setError('');
     }).catch((e: Error) => { if (!signal.aborted) setError(e.message); });
-    if (completed) {
-      void api<Server[]>('/servers', { signal }).then(result => {
-        if (!signal.aborted) useServerStore.getState().setServers(result);
-      }).catch(() => {});
-    }
     return () => controller.abort();
   }, [base, revision, completed, unavailable]);
 
@@ -67,11 +62,12 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
     setPending(id);
     setError('');
     try {
-      await post<ToolJob>(base + '/' + encodeURIComponent(id), { action });
+      const job = await post<ToolJob>(base + '/' + encodeURIComponent(id), { action });
       const { refresh } = useMonitorStore.getState();
       await refresh();
-      // A monitor request already in flight may have started before the POST.
-      await refresh();
+      // A monitor read that predated the POST may still have been in flight.
+      const snapshot = useMonitorStore.getState().servers?.find(server => server.id === accountId);
+      if (!snapshot?.installableTools?.some(tool => tool.job?.id === job.id)) await refresh();
     } catch (e) { setError((e as Error).message); }
     finally { setPending(''); }
   }
@@ -82,10 +78,14 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
     setRevision(value => value + 1);
     void useMonitorStore.getState().refresh();
   }
+  function signedIn() {
+    if (login && !login.connectionId) void run(login.id, 'connect');
+    refresh();
+  }
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className={`max-h-[90dvh] overflow-y-auto rounded-2xl ${login ? 'sm:max-w-3xl' : ''}`}>
       <DialogHeader className="min-w-0 pr-6 text-left">
-        <DialogTitle>{login ? `Sign in · ${login.name}` : selected?.name ?? 'AI tools'}</DialogTitle>
+        <DialogTitle>{login ? `Sign in · ${login.name}` : 'AI tools'}</DialogTitle>
         <DialogDescription className="break-all">{account && `${account.username}@${account.host}:${account.port ?? 22}`}
           {account?.gatewayName && ` · ${account.gatewayName}`}{inventory && ` · ${inventory.platform}`}</DialogDescription>
       </DialogHeader>
@@ -93,7 +93,7 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
         {login.hint && <p className="text-sm text-muted-foreground">{login.hint}</p>}
         <div className="flex h-[min(55dvh,28rem)] min-w-0 overflow-hidden rounded-lg border">
           <Suspense fallback={<p role="status">Opening terminal…</p>}>
-            <TerminalPane open target={terminal} onEnd={refresh} onHide={refresh} onExit={refresh} />
+            <TerminalPane open target={terminal} onEnd={refresh} onHide={refresh} onExit={signedIn} />
           </Suspense>
         </div>
       </> : <>
@@ -122,11 +122,11 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
                       onClick={() => setLogin(tool)}>Sign in</Button>}
                     {installed && !tool.connectionId && !needsLogin && <Button size="sm" disabled={busy}
                       onClick={() => void run(tool.id, 'connect')}>Connect</Button>}
-                    {tool.latest && <Button size="sm" variant="outline" disabled={busy}
+                    {(tool.latest || tool.companionLatest) && <Button size="sm" variant="outline" disabled={busy}
                       onClick={() => void run(tool.id, 'update')}>Update</Button>}
                   </div>}
               </div>
-              {(tool.state === 'missing' || tool.latest) && <p className="mt-1 text-xs text-muted-foreground">{tool.source} · ~/.gate/tools</p>}
+              {(tool.state === 'missing' || tool.latest || tool.companionLatest) && <p className="mt-1 text-xs text-muted-foreground">{tool.source} · ~/.gate/tools</p>}
               {(job?.error || current?.error && !needsLogin) && !phase &&
                 <p role="alert" className="mt-2 break-words text-xs text-destructive">{job?.error || current?.error}</p>}
             </div>;

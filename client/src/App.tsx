@@ -113,7 +113,16 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     return () => clearInterval(timer);
   }, []);
   const refresh = () => api<Server[]>('/servers').then(setServers).catch((e) => setError(e.message));
-  useEffect(() => { void api<Server[]>('/servers').then(setServers).catch((e) => setError(e.message)); }, [setServers]);
+  // Installs can finish after the originating dialog has closed or on another browser.
+  const installs = snapshot?.flatMap(server => server.installableTools?.flatMap(({ job }) =>
+    job?.phase === 'done' ? [job.id] : []) ?? []).sort().join(',') ?? '';
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Server[]>('/servers', { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setServers(result);
+    }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    return () => controller.abort();
+  }, [setServers, installs]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
