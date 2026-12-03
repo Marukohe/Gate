@@ -108,6 +108,8 @@
   ACP session list/load provides history, not other clients' live status or takeover. Keep protocols inside adapters,
   derive controls from capabilities, preserve native approval options, and replace replayed history when IDs are unstable.
   Share ACP transport and session handling across tools. Keep approval policy, launch flags and quota queries tool-specific.
+  Probe CLI versions with the same runtime PATH as launch. Accept a leading v and keep newer local versions
+  when the package registry lags, since older releases may fail to read a newer session database.
   Claude Code uses the upstream ACP bridge on the SSH account. Verify its native catalog and history independently of authentication for new turns.
   For Pi, use the SDK catalog and the native session file identity. Check for external edits before resuming writes.
   Prompt acknowledgement and `agent_end` can precede retries or queued work. Use `agent_settled` to advance a todo.
