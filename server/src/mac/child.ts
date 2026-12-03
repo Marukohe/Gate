@@ -5,8 +5,9 @@ import { createHash } from 'node:crypto';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
+import { platformKey } from '../node-release.js';
 import { AcpRpc, initializeAcp } from '../agents/acp/rpc.js';
-import { installPackage, latestRelease, platformKey } from '../agents/install-package.js';
+import { installPackage, latestRelease } from '../agents/install-package.js';
 import { desktopTool } from './tools.js';
 import type { AcpBackend } from '../agents/acp/backend.js';
 import type { AgentBackend } from '../agents/backend.js';
@@ -98,6 +99,9 @@ const server = createServer((stream) => {
         login.on('error', () => login?.kill());
         login.once('close', code => {
           activeLogins--;
+          if (code === 0) {
+            for (const instance of instances.values()) instance.signedIn(params.tool);
+          }
           void wire.send({ method: 'loginExit', params: { code } }).catch(() => {});
         });
         result = true;

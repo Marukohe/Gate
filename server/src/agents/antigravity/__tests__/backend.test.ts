@@ -35,6 +35,17 @@ beforeEach(() => {
 });
 afterEach(() => service.close());
 
+it('picks up a new login only when the ACP process is idle', async () => {
+  await service.refresh(server.id);
+  await service.input(server.id, 'native', 'Work');
+  service.signedIn(server.id);
+  expect(peer.close).not.toHaveBeenCalled();
+  resolvePrompt({ stopReason: 'end_turn' });
+  await vi.waitFor(() => expect(service.hasActiveWork()).toBe(false));
+  service.signedIn(server.id);
+  expect(peer.close).toHaveBeenCalledOnce();
+});
+
 it('reads grouped account quotas without loading a session or prompting ACP', async () => {
   const reset = '2026-12-05T09:55:58Z';
   peer.runTool.mockResolvedValueOnce(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: {

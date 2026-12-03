@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Client } from 'ssh2';
 import { posix } from 'node:path';
+import { platformKey } from '../node-release.js';
 import type { Database } from '../db.js';
 import { connectSsh, execRemote, quote } from '../ssh.js';
 import type { Server, ToolInventory, ToolJob, ToolStatus } from '../types.js';
@@ -9,7 +10,7 @@ import { desktopLogin } from '../mac/login.js';
 import { desktopTool } from '../mac/tools.js';
 import type { AgentAdapter, InstallRecipe } from './backend.js';
 import { resolveTools, toolCommand, toolShell } from './executable.js';
-import { installPackage, latestRelease, platformKey } from './install-package.js';
+import { installPackage, latestRelease } from './install-package.js';
 import type { AgentService } from './service.js';
 
 type Supported = AgentAdapter & { installer: InstallRecipe };
@@ -27,10 +28,15 @@ async function locate(ssh: Client, adapters: Supported[], connections: Server[])
     return other ? [executable, other, posix.join(posix.dirname(executable), other)] : [executable];
   });
   const found = await resolveTools(ssh, [...new Set([...names, 'node'])]);
-  return targets.map(({ adapter, previous, executable }) => {
+  return Promise.all(targets.map(async ({ adapter, previous, executable }) => {
     const other = adapter.installer.companion?.executable;
     const binary = found.get(executable);
     const companion = other ? found.get(posix.join(posix.dirname(executable), other)) ?? found.get(other) : undefined;
+    if (companion?.file.includes('/.gate/tools/')) {
+      // Gate links a pre-existing CLI by absolute path. npm links bundled CLIs within their prefix.
+      const link = await execRemote(ssh, 'readlink ' + quote(companion.file)).catch(() => '');
+      if (link.startsWith('/')) companion.file = link;
+    }
     const node = found.get('node');
     if (node && adapter.installer.npm) {
       for (const cli of [binary, companion]) {
@@ -38,7 +44,7 @@ async function locate(ssh: Client, adapters: Supported[], connections: Server[])
       }
     }
     return { adapter, previous, binary, companion };
-  });
+  }));
 }
 
 async function platform(ssh: Client) {
@@ -53,6 +59,9 @@ async function version(ssh: Client, binary: Binary) {
   if (!match) throw new Error('Version unavailable.');
   return match[1];
 }
+
+const newer = (candidate: string | undefined, current: string | undefined) =>
+  !!candidate && !!current && candidate.localeCompare(current, 'en', { numeric: true }) > 0;
 
 async function inspect(ssh: Client, account: Server, target: Target, system: string): Promise<ToolStatus> {
   const { adapter: { tool, installer }, previous, binary, companion } = target;
@@ -87,7 +96,10 @@ async function inspect(ssh: Client, account: Server, target: Target, system: str
     return { ...status, state: 'error', error: 'Could not verify the tool. Check its path and runtime.' };
   }
   const release = await latestRelease(installer, system).catch(() => undefined);
-  if (release && release.version.localeCompare(status.version, 'en', { numeric: true }) > 0) status.latest = release.version;
+  if (newer(release?.version, status.version)) status.latest = release?.version;
+  if (companion?.file.includes('/.gate/tools/') && newer(release?.companionVersion, status.companionVersion)) {
+    status.companionLatest = release?.companionVersion;
+  }
   return status;
 }
 
@@ -146,16 +158,20 @@ export class ToolManager {
   async login(ssh: Client, account: Server, tool: string, dimensions: { rows: number; cols: number }) {
     const adapter = this.agents.adapters.find(a => a.tool.id === tool);
     if (!adapter || !supported(adapter)) throw new Error('Unsupported login.');
-    const [{ binary, companion }] = await locate(ssh, [adapter], this.connections(account));
+    const [{ binary, companion, previous }] = await locate(ssh, [adapter], this.connections(account));
     const cli = adapter.installer.companion ? companion : binary;
     if (!cli) throw new Error('Install the tool first.');
     if (account.desktopSocket && desktopTool(tool)) {
       return desktopLogin(ssh, account.desktopSocket, tool, cli.file, posix.dirname(cli.file) + ':' + cli.path, dimensions);
     }
-    return new Promise<import('ssh2').ClientChannel>((resolve, reject) => {
+    const channel = await new Promise<import('ssh2').ClientChannel>((resolve, reject) => {
       ssh.exec(toolCommand(cli, adapter.installer.login), { pty: { term: 'xterm-256color', ...dimensions } },
         (error, stream) => error ? reject(error) : resolve(stream));
     });
+    if (previous) channel.once('exit', code => {
+      if (code === 0) this.agents.signedIn(previous.id);
+    });
+    return channel;
   }
 
   start(id: string, tool: string, action: unknown) {
@@ -197,11 +213,15 @@ export class ToolManager {
       let file = binary?.file;
       if (!complete || action === 'update') {
         const release = await latestRelease(installer, system);
-        if (action === 'update' && (!binary || release.version.localeCompare(await version(ssh, binary), 'en', { numeric: true }) <= 0)) {
-          throw new Error();
+        let reuse = companion?.file;
+        if (action === 'update') {
+          if (!binary) throw new Error();
+          const current = await version(ssh, binary);
+          const updateCli = companion?.file.includes('/.gate/tools/') && newer(release.companionVersion, await version(ssh, companion));
+          if (newer(current, release.version) || (!newer(release.version, current) && !updateCli)) throw new Error();
+          if (updateCli) reuse = undefined;
         }
         job.phase = 'installing';
-        const reuse = companion?.file.includes('/.gate/tools/') && action === 'update' ? undefined : companion?.file;
         if (account.desktopSocket && desktopTool(tool.id)) {
           const wire = await desktopWire(ssh, account.desktopSocket);
           try { file = await wire.request<string>('installTool', { tool: tool.id, companion: reuse }, 500_000); }

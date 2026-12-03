@@ -1,24 +1,18 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import type { Client } from 'ssh2';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { platformKey } from '../node-release.js';
 import { createDb } from '../db.js';
 import { createAgentService } from '../agents/registry.js';
 import { ToolManager } from '../agents/installer.js';
-import { platformKey } from '../agents/install-package.js';
-import { execRemote } from '../ssh.js';
-import { resolveTools } from '../agents/executable.js';
+import * as transport from '../ssh.js';
+import * as executables from '../agents/executable.js';
 
-vi.mock('../ssh.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../ssh.js')>(),
-  connectSsh: async () => ({ end: vi.fn() }),
-  execRemote: vi.fn(),
-}));
-vi.mock('../agents/executable.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../agents/executable.js')>(),
-  resolveTools: vi.fn(),
-}));
-
+beforeEach(() => {
+  vi.spyOn(transport, 'connectSsh').mockResolvedValue({ end: vi.fn() } as unknown as Client);
+});
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 const settings = { name: 'Dev', host: 'dev', username: 'me', port: 22, authType: 'privateKey' as const };
@@ -31,10 +25,10 @@ it('attaches a verified Claude bridge alongside the existing CLI and serializes 
     const account = db.saveSshAccount(settings, new Map());
     const manager = new ToolManager(db, agents);
     const bridge = '/home/me/.gate/tools/claude.test/bin/claude-agent-acp';
-    vi.mocked(resolveTools).mockResolvedValueOnce(new Map([['claude', binary('/bin/claude')]]))
+    vi.spyOn(executables, 'resolveTools').mockResolvedValueOnce(new Map([['claude', binary('/bin/claude')]]))
       .mockResolvedValueOnce(new Map([[bridge, binary(bridge)]]));
     vi.stubGlobal('fetch', async () => Response.json({ version: '0.114.0' }));
-    vi.mocked(execRemote).mockResolvedValueOnce('Linux x86_64')
+    vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Linux x86_64')
       .mockResolvedValueOnce('gate-file:' + bridge).mockResolvedValueOnce('v0.114.0');
     expect(() => manager.start(account.id, 'custom', 'install')).toThrow('Unsupported tool');
     expect(() => manager.start(account.id, 'claude', 'run')).toThrow('Invalid tool action');
@@ -42,7 +36,7 @@ it('attaches a verified Claude bridge alongside the existing CLI and serializes 
     expect(() => manager.start(account.id, 'pi', 'install')).toThrow('in progress');
     await vi.waitFor(() => expect(job.phase).toBe('done'));
     expect(manager.catalog(account.id).find(tool => tool.id === 'claude')?.job).toEqual(job);
-    const command = vi.mocked(execRemote).mock.calls[1][1];
+    const command = vi.mocked(transport.execRemote).mock.calls[1][1];
     expect(command).toContain('@agentclientprotocol/claude-agent-acp@0.114.0');
     expect(command).not.toContain('@anthropic-ai/claude-code');
     expect(db.listServers().find(s => s.tool === 'claude')).toMatchObject({ sshAccountId: account.id, executablePath: bridge });
@@ -55,15 +49,36 @@ it('keeps the previous connection and redacts installer failures on update', asy
   try {
     const account = db.saveSshAccount(settings, new Map([['pi', 'pi']]));
     const manager = new ToolManager(db, agents);
-    vi.mocked(resolveTools).mockResolvedValue(new Map([['pi', binary('/bin/pi')]]));
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['pi', binary('/bin/pi')]]));
     vi.stubGlobal('fetch', async () => Response.json({ version: '1.7.0' }));
-    vi.mocked(execRemote).mockResolvedValueOnce('Linux aarch64').mockResolvedValueOnce('1.6.0')
+    vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Linux aarch64').mockResolvedValueOnce('1.6.0')
       .mockRejectedValueOnce(new Error('private installer output'));
     const job = manager.start(account.id, 'pi', 'update');
     await vi.waitFor(() => expect(job.phase).toBe('failed'));
     expect(job.error).not.toContain('private');
     expect(db.listServers().find(s => s.tool === 'pi')?.executablePath).toBe('pi');
     expect(manager.busy).toBe(false);
+  } finally { agents.close(); db.close(); }
+});
+
+it('keeps a newer local OpenCode even when an outdated client requests an update', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const account = db.saveSshAccount(settings, new Map([['opencode', 'opencode']]));
+    const manager = new ToolManager(db, agents);
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['opencode', binary('/bin/opencode')]]));
+    vi.stubGlobal('fetch', async () => Response.json({ version: '1.19.6' }));
+    const remote = vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) =>
+      command === 'uname -sm' ? 'Linux x86_64' : 'opencode v2.4.3');
+    const { tools } = await manager.inventory(account.id);
+    const tool = tools.find(tool => tool.id === 'opencode');
+    expect(tool?.version).toBe('2.4.3');
+    expect(tool?.latest).toBeUndefined();
+    const job = manager.start(account.id, 'opencode', 'update');
+    await vi.waitFor(() => expect(job.phase).toBe('failed'));
+    expect(remote.mock.calls.some(([, command]) => command.includes('npm install'))).toBe(false);
+    expect(db.getServer(tool!.connectionId!)?.executablePath).toBe('opencode');
   } finally { agents.close(); db.close(); }
 });
 

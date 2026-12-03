@@ -54,6 +54,9 @@ export class AgentService extends EventEmitter implements AgentBackend {
     this.desktop.sync(desktopServers);
     for (const [toolId, { backend }] of this.registrations) backend.sync(byTool.get(toolId) ?? []);
   }
+  signedIn(id: string) {
+    if (this.canReconnect([id])) this.owners.get(id)?.signedIn?.(id);
+  }
   canReconnect(ids: string[]) {
     return ids.every(id => !this.owners.get(id)?.hasActiveWork?.(id) &&
       ![...this.pendingInput.keys(), ...this.automaticSubmissions.keys()].some(key => JSON.parse(key)[0] === id));
