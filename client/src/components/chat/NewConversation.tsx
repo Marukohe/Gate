@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowUp, CalendarClock, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { AiTools } from '@/components/server/AiTools';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { connectionLabel, type ServerGroup } from '@/lib/server-groups';
@@ -37,6 +38,19 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     return () => controller.abort();
   }, [serverId, connected, known, home]);
 
+  const [setup, setSetup] = useState<{ accountId: string; toolId: string }>();
+  const settings = useServerStore(state => state.servers);
+  const tools = group.connections.map(tool => ({
+    value: tool.id, label: connectionLabel(tool, group.connections), disabled: tool.state !== 'connected',
+  }));
+  const setupOptions = group.accounts.flatMap(account => (account.installableTools ?? []).flatMap(tool => {
+    const saved = settings.find(server => server.sshAccountId === account.id && server.tool === tool.id);
+    const current = group.connections.find(server => server.id === saved?.id);
+    if (current && current.state !== 'error') return [];
+    const action = current ? (/sign in|authenticate/i.test(current.error ?? '') ? 'Sign in' : 'Manage') : 'Install';
+    const name = group.accounts.length > 1 ? tool.name + ' · ' + account.username : tool.name;
+    return [{ value: 'setup:' + account.id + ':' + tool.id, label: name + ' · ' + action, accountId: account.id, toolId: tool.id }];
+  }));
   const canSend = connected && absoluteDirectory(directory) && !!draft.text.trim() && !busy;
   return <main className="flex h-full min-h-0 flex-col" aria-label="New conversation">
     <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-center">
@@ -49,9 +63,17 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
             disabled={!connected || busy} onSelect={(directory) => onChange({ directory, error: undefined })} />
           <SelectMenu aria-label="Tool" value={serverId} placeholder="Choose tool" disabled={busy} side="top"
             className="h-8 w-auto max-w-[55%] shrink-0 px-2.5"
-            onValueChange={(serverId) => onChange({ serverId, error: undefined })}
-            options={group.connections.map((tool) => ({ value: tool.id, label: connectionLabel(tool, group.connections),
-              disabled: tool.state !== 'connected' }))} />
+            onValueChange={value => {
+              const option = setupOptions.find(item => item.value === value);
+              if (option) setSetup(option);
+              else onChange({ serverId: value, error: undefined });
+            }}
+            options={[...tools, ...setupOptions]} />
+          {setup && <AiTools accountId={setup.accountId} toolId={setup.toolId} onClose={() => setSetup(undefined)}
+            onSelect={id => {
+              onChange({ serverId: id, directory: directory || undefined, error: undefined });
+              setSetup(undefined);
+            }} />}
         </div>
         {draft.error && <p role="alert" className="break-words text-sm text-destructive">{draft.error}</p>}
         {!connected && <p role="status" className="text-xs text-muted-foreground">Choose a connected tool.</p>}

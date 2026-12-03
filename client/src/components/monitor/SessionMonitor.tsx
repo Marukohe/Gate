@@ -7,6 +7,7 @@ import { sessionKey } from '@/stores/session-view-store';
 import { useUIStore } from '@/stores/ui-store';
 import { groupServers, serverLabel, toolName, type ServerSession } from '@/lib/server-groups';
 import { PinnedSessions } from './PinnedSessions';
+import { AiTools } from '@/components/server/AiTools';
 import { SessionFilters } from './SessionFilters';
 import { SessionLink } from './SessionLink';
 import { SessionPinButton } from './SessionPinButton';
@@ -24,6 +25,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   const { servers, gateways, error, refresh } = useMonitorStore();
   const collapsedServers = useUIStore((state) => state.collapsedServers);
   const toggleServerCollapsed = useUIStore((state) => state.toggleServerCollapsed);
+  const [installAccount, setInstallAccount] = useState<string>();
   const [filterServer, setFilterServer] = useState<string | null>(null);
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
@@ -60,6 +62,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
       <h2 className="font-medium">Your servers. Your sessions.</h2><p className="mt-2 text-sm text-muted-foreground">Add a server below to see its sessions.</p></div>}
     {filtered.map((server, index) => {
       const name = serverLabel(server);
+      const installable = server.accounts.filter(account => account.installableTools?.length);
       const expanded = filtering || !collapsedServers.includes(server.key);
       const contentId = `${sessionsId}-${index}`;
       return <section key={server.key} aria-label={`${name} sessions`} className="server-group">
@@ -89,7 +92,11 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
             : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
           {groupProjects(server.sessions).map((project) => <ProjectSessions key={project.path} project={project}
             current={current} filtering={filtering} stale={!!error} onOpen={openSession} onArchive={archiveSession} />)}
-          {!server.connections.length && <p className="px-5 py-3 text-xs text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
+          {!server.connections.length && installable.map(account =>
+            <Button key={account.id} variant="outline" size="sm" className="mx-4 my-2" onClick={() => setInstallAccount(account.id)}>
+              <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
+            </Button>)}
+          {!server.connections.length && !installable.length && <p className="px-5 py-3 text-xs text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
           {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="px-5 py-8 text-sm text-muted-foreground">{filtering ? 'No matching sessions.' : server.connections.some((c) => c.hasFilters) ? 'No visible sessions. Check your session filters.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
           {server.connections.some((c) => c.hasMore) && <p className="px-5 py-3 text-xs text-muted-foreground">Showing the most recent sessions.</p>}
         </div>
@@ -99,6 +106,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
       {statusFilter === 'running' ? 'No sessions are running.' : 'No sessions need your attention.'}
     </p>}
     </nav>
+  {installAccount && <AiTools accountId={installAccount} onClose={() => setInstallAccount(undefined)} />}
   {filteringServer && <SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
     onClose={() => setFilterServer(null)} onChanged={refresh} />}
   </div>;
