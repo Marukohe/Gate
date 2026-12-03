@@ -15,7 +15,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
   private readonly automaticSubmissions = new Map<string, 'scheduled prompt' | 'todo task'>();
   private runningShells = 0;
 
-  constructor(adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
+  constructor(readonly adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
     super();
     this.desktop.on('event', (event: ServerEvent) => {
       if (this.owners.get(event.serverId) === this.desktop) this.emit('event', event);
@@ -54,7 +54,10 @@ export class AgentService extends EventEmitter implements AgentBackend {
     this.desktop.sync(desktopServers);
     for (const [toolId, { backend }] of this.registrations) backend.sync(byTool.get(toolId) ?? []);
   }
-  canMoveToDesktop(ids: string[]) {
+  signedIn(id: string) {
+    if (this.canReconnect([id])) this.owners.get(id)?.signedIn?.(id);
+  }
+  canReconnect(ids: string[]) {
     return ids.every(id => !this.owners.get(id)?.hasActiveWork?.(id) &&
       ![...this.pendingInput.keys(), ...this.automaticSubmissions.keys()].some(key => JSON.parse(key)[0] === id));
   }

@@ -5,6 +5,7 @@ export type TurnProgress = { status: 'running' | 'done' | 'failed'; error?: stri
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
   readonly supportsServiceTier?: boolean;
+  signedIn?(id: string): void;
   hasActiveWork?(id?: string): boolean;
   // Sync receives the complete set of connections owned by this adapter, including an empty set on removal.
   sync(servers: Server[]): void;
@@ -30,8 +31,27 @@ export interface AgentBackend {
   close(): void;
 }
 
-// Registration supplies discovery metadata and a fresh backend for each Gate instance.
+export type CliInstaller = {
+  url: string;
+  shell: 'sh' | 'bash';
+  update: string[];
+  needsNode?: boolean;
+  brew?: string;
+};
+
+export type InstallRecipe = {
+  source: string;
+  login: string[];
+  checkLogin?: string[];
+  hint?: string;
+} & (
+  | { script: CliInstaller; npm: string | ((current: string) => string); manifest?: never; companion?: never }
+  | { script: CliInstaller; manifest: (platform: string) => string; npm?: never; companion?: never }
+  | { script?: never; npm: string; companion: { executable: string; npm: string; script: CliInstaller }; manifest?: never }
+);
+
 export interface AgentAdapter {
+  readonly installer?: InstallRecipe;
   readonly tool: ToolDefinition;
   createBackend(): AgentBackend;
 }

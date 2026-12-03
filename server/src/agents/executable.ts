@@ -10,11 +10,15 @@ interface Executable {
 const shell = (script: string, interactive = false) =>
   `"$SHELL" ${interactive ? '-ilc' : '-lc'} ${quote(`sh -c ${quote(script)}`)}`;
 
-async function lookup(ssh: Client, names: string[], interactive: boolean) {
-  const checks = names.map((name, index) =>
-    `file=$(command -v ${quote(name)}) && [ -f "$file" ] && [ -x "$file" ] && printf 'gate-tool-${index}:%s\\0' "$file"`);
-  // A fresh sh ignores aliases and functions. NUL framing separates lookup results from shell startup banners.
-  const script = `printf '\\0gate-path:%s\\0' "$PATH"\n${checks.join(' || :\n')} || :`;
+async function lookup(ssh: Client, names: string[], interactive: boolean, defaults?: Map<string, Executable>) {
+  const checks = (kind: string) => names.map((name, index) =>
+    `file=$(command -v ${quote(name)}) && [ -f "$file" ] && [ -x "$file" ] && printf 'gate-${kind}-${index}:%s\\0' "$file"`);
+  // A vendor installer may have just added a directory to a profile that SSH never sources.
+  // Record these candidates separately so both shell PATHs take precedence.
+  const fallback = defaults ? `
+    export PATH="$HOME/.local/bin:$HOME/.opencode/bin:\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/bin"
+    ${checks('default').join(' || :\n')} || :` : '';
+  const script = `printf '\\0gate-path:%s\\0' "$PATH"\n${checks('tool').join(' || :\n')} || :${fallback}`;
   const output = await execRemote(ssh, shell(script, interactive), interactive ? 5_000 : 10_000);
   const records = new Map(output.split('\0').filter((record) => record.startsWith('gate-')).map((record) => {
     const separator = record.indexOf(':');
@@ -26,6 +30,8 @@ async function lookup(ssh: Client, names: string[], interactive: boolean) {
     names.forEach((name, index) => {
       const file = records.get(`gate-tool-${index}`);
       if (file) result.set(name, { file, path });
+      const alternate = records.get(`gate-default-${index}`);
+      if (alternate && !name.includes('/')) defaults?.set(name, { file: alternate, path });
     });
   }
   return result;
@@ -33,13 +39,15 @@ async function lookup(ssh: Client, names: string[], interactive: boolean) {
 
 export async function resolveTools(ssh: Client, names: string[]) {
   if (!names.length) return new Map<string, Executable>();
-  const found = await lookup(ssh, names, false);
+  const defaults = new Map<string, Executable>();
+  const found = await lookup(ssh, names, false, defaults);
   const missing = names.filter((name) => !found.has(name) && !name.startsWith('/'));
   if (missing.length) {
     // Keep the login results when an interactive shell requires a terminal or fails to initialize.
     const fallback = await lookup(ssh, missing, true).catch(() => new Map<string, Executable>());
     for (const [name, executable] of fallback) found.set(name, executable);
   }
+  for (const [name, cli] of defaults) if (!found.has(name)) found.set(name, cli);
   return found;
 }
 

@@ -37,7 +37,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 **Gateways** also lists each Mac desktop Gate deployed by this instance. Select its name to open its SSH settings.
 
-- **Mac servers.** Save the SSH account and choose **Deploy Gate** when Gate detects macOS. The desktop child starts at user login and runs Antigravity and Claude Code with that user’s keychain. Gate can install a verified private Node runtime on the Mac. It needs a signed-in Mac desktop, the installed tool executables, and SSH Unix socket forwarding. Existing accounts can enable it by editing and saving. Choose **Use SSH only** to skip installation.
+- **Mac servers.** Save the SSH account and choose **Deploy Gate** when Gate detects macOS. The desktop child starts at user login and runs Antigravity and Claude Code with that user’s keychain. Gate can install a verified private Node runtime on the Mac. It needs a signed-in Mac desktop and SSH Unix socket forwarding. Existing accounts can enable it by editing and saving. Choose **Use SSH only** to skip installation.
 - **One-step peer connection:** click **Gateways** in the sidebar footer, choose **Add Gate**, and enter a name, the peer Gate's HTTP(S) URL, and its access token. Reopen **Gateways** anytime to rotate a token or disconnect a peer.
 - **Full remote routing:** remote servers appear directly in your sidebar with a source label (keeping private addresses from different Gates distinct). Conversations, live streaming events, approvals, SFTP file previews, Ghostty SSH terminals, and scheduled prompts all proxy seamlessly through the owning Gate.
 - **Direct peering, zero loops:** each peer only publishes its own local servers, so connecting two Gates bidirectionally still produces one copy of each server without relay loops. Connect each remote Gate directly to aggregate its servers (**Add server** always adds SSH accounts to the Gate you signed in to).
@@ -45,6 +45,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 ### Native Conversations, Controls & Quotas
 - **Rich native chat:** stream responses and tool output, auto-load earlier history upward while staying anchored, attach images via button, drag-and-drop, or `Ctrl+V` / `⌘V` anywhere in the conversation (PNG/JPEG/WebP/GIF, up to 4 images, 5 MB each / 10 MB total; text optional), and click local Markdown file links such as `src/main.ts:42` to inspect remote files.
+- **Theme.** Choose **Settings → Theme → System** to follow device appearance automatically. Use **Light** or **Dark** for a fixed theme. The sidebar sun or moon button sets a fixed theme in this browser.
 - **Simple mode.** Open **Settings** in the sidebar and enable **Simple mode** to hide tool output and inline shell commands. Gate looks back a few pages when the recent history has little visible dialogue. A spinner shows when the AI is working. Gate saves this setting for all conversations and browsers on the instance.
 - **Model, reasoning & renaming.** Switch models and supported reasoning efforts from each tool's native catalog before a new turn. ACP tools switch the model as soon as it is chosen, then offer that model's native efforts. When the Codex model offers faster inference, choose a speed in the Reasoning menu. The menu shows the model’s usage trade-offs. Rename conversations from the title menu. Codex and Pi save native titles. Antigravity, OpenCode, and Claude Code save a display name in Gate with **Use original name** to restore it.
 - **Inline `!shell` commands:** send `!pwd`, `!git status`, or any `!command` to run directly over SSH in the session's working directory without triggering a model turn (fresh non-interactive shell, 60-second limit, up to 128,000 output chars, kept in tab memory only; remove image attachments first).
@@ -145,13 +146,19 @@ Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `
 
 ### 3. Prepare coding tools on your SSH server(s)
 
-Install and sign in to whichever tool(s) you use on the target SSH server:
+Open **Edit server → AI tools** to check versions, connect an existing CLI, install a missing tool, update it or sign in. Empty servers also show **Install AI tool**. In a new conversation, choose a tool marked **Install**. Gate keeps the draft and folder while setup runs, then selects the connected tool. Use **Sign in** to complete the tool’s own login in the embedded terminal. In Pi, enter `/login` and then `/quit`.
+
+On Linux and macOS (x64 or arm64), Gate runs the tool’s official installer as the selected SSH user. The installer chooses its default location and may update your shell profile. Gate reuses existing tools and checks the executable after installation. Updating a shared installation also updates the CLI you use in the terminal. The host needs network access, curl, tar and the installer’s shell.
+
+Claude Code also needs the npm package `claude-agent-acp`. Gate installs only the missing component. For Pi and the ACP bridge, Gate can fetch a checksum-verified Node.js runtime if needed. On Macs with an older desktop Gate, you can still install and update tools over SSH. Update the desktop Gate to sign in to Claude Code or Antigravity from the browser.
+
+You can close the dialog during installation. Open **AI tools** again to check progress or retry. Gate switches paths after verifying the new executable and checking for active work. The previous installation stays on disk. For manual setup, use the following commands and requirements.
 
 - **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
 - **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` under the same SSH account. On macOS, if ACP asks you to sign in after a successful local login, [check whether SSH can access the login keychain](https://antigravity.google/docs/cli/troubleshooting/).
-- **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server. Save an existing SSH account again to discover OpenCode after installing it.
-- **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`. Save an existing SSH account again if the bridge was installed after Gate last scanned it.
-- **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Save an existing SSH account again after installing Pi. Finish work in the original Pi terminal before continuing its session in Gate.
+- **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server.
+- **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`.
+- **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Finish work in the original Pi terminal before continuing its session in Gate.
 
 ## Security & Data Storage
 

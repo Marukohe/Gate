@@ -206,7 +206,30 @@ app.post('/api/servers/:id/sessions/:thread/requests/:request', (req, res) => {
 });
 let desktopDeploys = 0;
 const desktopUpdates = [];
-app.use('/api', routes(db, { canMoveToDesktop: () => true, defaultToolId: 'codex', tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }, { id: 'agy', name: 'Antigravity (agy)', executable: 'agy', description: '' }], sync() {}, monitor: () => structuredClone(monitor),
+const installer = {
+  catalog(id) {
+    if (db.getServer(id)?.host !== 'overridden.local') return [];
+    return [{ id: 'codex', name: 'Codex' }, { id: 'agy', name: 'Antigravity' }]
+      .map(tool => ({ ...tool, job: this.last?.tool === tool.id ? this.last.job : undefined }));
+  },
+  inventory(id) {
+    return { platform: 'linux-x64', tools: this.catalog(id).map(tool => {
+      const connectionId = db.listServers().find(server => server.sshAccountId === id && server.tool === tool.id)?.id;
+      return { ...tool, connectionId, source: 'Fixture', state: connectionId ? 'installed' : 'missing',
+        signedIn: connectionId && tool.id === 'codex' ? true : undefined, version: connectionId ? '1.2.3' : undefined };
+    }) };
+  },
+  start(id, tool, action) {
+    assert.equal(action, 'install');
+    const account = db.getServer(id);
+    const connectionId = db.attachInstalledTool(account, tool, '/fixture/' + tool);
+    const toolName = this.catalog(id).find(item => item.id === tool).name;
+    monitor.servers.push({ ...publicServer(db.getServer(connectionId)), toolName, state: 'connected', sessions: [], hasMore: false });
+    this.last = { tool, job: { phase: 'done', id: connectionId } };
+    return this.last.job;
+  },
+};
+app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }, { id: 'agy', name: 'Antigravity (agy)', executable: 'agy', description: '' }], sync() {}, monitor: () => structuredClone(monitor),
   detail: sessionDetail, supportsNativeRename: (id) => db.getServer(id)?.tool !== 'agy',
   workingDirectory: async (id, thread) => (await sessionDetail(id, thread)).session.cwd,
   emit: (_event, message) => emit(message), async shell(serverId, threadId, command) {
@@ -286,7 +309,7 @@ app.use('/api', routes(db, { canMoveToDesktop: () => true, defaultToolId: 'codex
 }, async (account, confirm) => {
   desktopUpdates.push([account.id, confirm]);
   return confirm ? 'updated' : 'confirm';
-}));
+}, installer));
 app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
 app.use(express.static(process.env.GATE_CLIENT_DIST || fileURLToPath(new URL('../client/dist/', import.meta.url))));
 await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
@@ -1009,6 +1032,24 @@ try {
       await theme.click();
       assert.notEqual(await color(), initialColor, 'Source tokens should follow the Gate theme');
       await theme.click();
+      assert.equal(await color(), initialColor);
+      // Touch layouts fix #root to the viewport, leaving the body with zero height.
+      const expectTheme = async (scheme) => {
+        await page.waitForFunction(expected => getComputedStyle(document.documentElement).colorScheme === expected, scheme);
+        assert.ok(await page.evaluate(() => {
+          const bg = node => getComputedStyle(node).backgroundColor;
+          return bg(document.documentElement) === bg(document.body) && bg(document.querySelector('#root')) === bg(document.body);
+        }), 'The viewport and app must both paint the active theme');
+      };
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await expectTheme('light');
+      await sidebar.getByRole('button', { name: 'Settings', exact: true }).click();
+      await chooseOption(page.getByRole('combobox', { name: 'Theme', exact: true }), 'System');
+      await page.keyboard.press('Escape');
+      await expectTheme('dark');
+      assert.notEqual(await color(), initialColor);
+      await page.emulateMedia({ colorScheme: 'light' });
+      await expectTheme('light');
       assert.equal(await color(), initialColor);
       const opened = page.waitForEvent('popup');
       await filePanel.getByRole('link', { name: 'Open file in new tab', exact: true }).click();
@@ -2292,8 +2333,31 @@ try {
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   const imported = db.listServers().find(s => s.name === 'Imported host' && s.tool === 'ssh');
   assert.ok(imported && imported.host === 'overridden.local' && imported.port === 2200 && imported.privateKeyPath === '/keys/alternate');
-  await page.getByText('No tools found. Open server settings to set a tool path.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Install AI tool', exact: true }).click();
+  const toolDialog = page.getByRole('dialog', { name: 'AI tools', exact: true });
+  await toolDialog.getByText('configured-user@overridden.local:2200', { exact: false }).waitFor();
+  await bounded();
+  await toolDialog.getByRole('button', { name: 'Install', exact: true }).first().click();
+  await toolDialog.getByText('v1.2.3', { exact: true }).waitFor();
+  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'New session on Imported host' }).click();
+  const newMessage = page.getByLabel('Message', { exact: true });
+  await newMessage.fill('Keep my draft.');
+  const draftTool = page.getByLabel('Tool', { exact: true });
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Working directory"]')?.title === '/home/alex');
+  await chooseOption(draftTool, 'Antigravity · Install');
+  await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await draftTool.textContent(), 'Antigravity');
+  assert.equal(await newMessage.inputValue(), 'Keep my draft.');
+  assert.equal(await workingFolder.getAttribute('title'), '/home/alex');
+  await showSidebar();
   await page.getByRole('button', { name: 'Edit Imported host', exact: true }).click();
+  await page.getByRole('button', { name: 'AI tools', exact: true }).click();
+  await toolDialog.getByText('v1.2.3', { exact: true }).first().waitFor();
+  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 1);
+  await page.keyboard.press('Escape');
   const agyPath = page.getByLabel('Antigravity (agy) executable', { exact: true });
   assert.equal(await agyPath.isVisible(), false);
   await page.getByText('Tool paths', { exact: true }).click();
@@ -2301,6 +2365,7 @@ try {
   await page.getByRole('button', { name: 'Save server', exact: true }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.ok(db.listServers().some(s => s.sshAccountId === imported.id && s.tool === 'agy' && s.executablePath === '/opt/agy'));
+  monitor.servers = monitor.servers.filter(server => server.sshAccountId !== imported.id);
   db.deleteServer(imported.id);
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('SSH host', { exact: true }), 'delayed');

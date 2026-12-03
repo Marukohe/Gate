@@ -10,6 +10,23 @@ export interface Gateway { id: string; name: string; url: string }
 export interface GatewayStatus extends Gateway { error?: string }
 export interface SshHost { alias: string; host: string; port: number; username: string; identityFiles: string[] }
 export interface ToolDefinition { id: string; name: string; executable: string; description: string }
+export interface ToolInventory {
+  platform: string;
+  tools: ToolStatus[];
+}
+export interface ToolStatus {
+  id: string; name: string; source: string; hint?: string;
+  loginUnavailable?: boolean; signedIn?: boolean;
+  version?: string; latest?: string; companionVersion?: string; companionLatest?: string;
+  state: 'missing' | 'installed' | 'signin' | 'error';
+  error?: string;
+  connectionId?: string;
+}
+export interface ToolJob {
+  id: string;
+  phase: 'checking' | 'installing' | 'verifying' | 'done' | 'failed';
+  error?: string;
+}
 export type SessionState = 'running' | 'waiting' | 'idle' | 'saved' | 'error' | 'unknown';
 export interface GateUpdateStatus {
   version: string;
@@ -40,6 +57,7 @@ export interface SessionUsage { contextTokens?: number; contextWindow?: number; 
 export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number }
 export interface UsageBucket { id: string; name?: string; windows: UsageWindow[] }
 export interface MonitorServer {
+  installableTools?: { id: string; name: string; job?: ToolJob }[];
   id: string; name: string; host: string; username: string;
   port?: number; createdAt?: number;
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;

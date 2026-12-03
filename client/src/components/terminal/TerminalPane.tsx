@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Link2, RotateCw, Square, X } from 'lucide-react';
 import { FitAddon, Ghostty, Terminal } from 'ghostty-web';
 import { Button } from '@/components/ui/button';
@@ -25,9 +25,10 @@ function loadEmulator() {
   });
 }
 
-export default function TerminalPane({ target, open, onHide, onEnd }: {
-  target: TerminalTarget; open: boolean; onHide: () => void; onEnd: () => void;
+export default function TerminalPane({ target, open, onHide, onEnd, onExit }: {
+  target: TerminalTarget; open: boolean; onHide: () => void; onEnd: () => void; onExit?: () => void;
 }) {
+  const exited = useEffectEvent(() => onExit?.());
   const mount = useRef<HTMLDivElement>(null);
   const emulatorRef = useRef<Terminal>(null);
   const terminalOutput = useRef<ReturnType<typeof createTerminalOutput>>(null);
@@ -169,6 +170,7 @@ export default function TerminalPane({ target, open, onHide, onEnd }: {
         connection.onclose = ({ code, reason }) => {
           if (socket !== connection || stopped || closed) return;
           clearTimeout(handshakeTimer);
+          if (code === 1000 && reason === 'Shell exited') exited();
           if (terminalId && code !== 1000 && code !== 1008) retry();
           else close(reason && reason !== 'Shell exited' ? reason : code === 1000 ? 'Shell exited.' : 'Terminal disconnected.');
         };

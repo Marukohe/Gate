@@ -6,6 +6,7 @@ import { SelectMenu } from '@/components/ui/select-menu';
 import type { Server } from '@/stores/server-store';
 import { api } from '@/lib/api';
 import type { MonitorServer, SshHost, ToolDefinition } from '../../../../server/src/types';
+import { AiTools } from './AiTools';
 import { ToolConnectionSelect } from './ToolConnectionSelect';
 
 const authenticationOptions = [{ value: 'privateKey', label: 'SSH key' }, { value: 'password', label: 'Password' }];
@@ -29,6 +30,8 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   const resolveController = useRef<AbortController | null>(null);
   const [fields, setFields] = useState({ name: '', host: '', port: '22', username: '', privateKeyPath: '' });
   const account = editServer?.tool === 'ssh';
+  const [showTools, setShowTools] = useState(false);
+  const canInstall = accounts.find(item => item.id === editServer?.id)?.installableTools?.length;
   const accountChoices = [...accounts, ...connections];
   const identityFiles = [...new Set(profile?.identityFiles ?? [])];
   const currentOverride = (tool: ToolDefinition) => {
@@ -134,6 +137,10 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     <DialogHeader><DialogTitle>{editServer ? 'Edit server' : 'Add server'}</DialogTitle>
       <DialogDescription>{account && editServer.desktopSocket ? 'Mac desktop Gate is deployed on this SSH account.'
         : editServer ? 'SSH connection settings.' : 'Connect over SSH to find your sessions.'}</DialogDescription></DialogHeader>
+    {account && !!canInstall && <>
+      <Button variant="outline" onClick={() => setShowTools(true)} disabled={busy}>AI tools</Button>
+      {showTools && <AiTools accountId={editServer.id} onClose={() => setShowTools(false)} />}
+    </>}
     <form key={editServer?.id ?? 'new'} onSubmit={save} className="space-y-4">
       {!editServer && <div className="form-field">
         <label htmlFor="ssh-host">SSH host</label>
@@ -162,7 +169,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
           <div className="mt-3 space-y-3">
             <p className="text-xs text-muted-foreground">Set an absolute path only if a tool is missing from the SSH login PATH.</p>
             {tools.map((tool) => <label key={tool.id} className="form-field">{tool.name} executable
-              <Input name={`executable-${tool.id}`} defaultValue={currentOverride(tool)} placeholder={tool.executable} />
+              <Input key={currentOverride(tool)} name={`executable-${tool.id}`} defaultValue={currentOverride(tool)} placeholder={tool.executable} />
             </label>)}
           </div>
         </details>

@@ -76,3 +76,15 @@ it('keeps login tools when interactive startup fails and offers a path for missi
   expect([...tools.keys()]).toEqual(['agy']);
   await expect(resolveTool(ssh, 'gate-tool-not-on-path')).rejects.toThrow('Set its absolute path in server settings.');
 });
+
+it('checks installer defaults only after both shell paths and respects explicit paths', async () => {
+  const bin = path.join(fixture, 'agent/bin');
+  mkdirSync(bin, { recursive: true });
+  executable(path.join(bin, 'codex'), 'exit 0');
+  executable(path.join(bin, 'claude'), 'exit 0');
+  env.PI_CODING_AGENT_DIR = path.join(fixture, 'agent');
+  const tools = await resolveTools(ssh, ['codex', 'claude', '/missing/claude']);
+  expect(tools.get('codex')?.file).toBe(path.join(interactive, 'codex'));
+  expect(tools.get('claude')?.file).toBe(path.join(bin, 'claude'));
+  expect(tools.has('/missing/claude')).toBe(false);
+});

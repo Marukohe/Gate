@@ -9,21 +9,18 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <style>
-      html { background: #fff }
-      @media (prefers-color-scheme: dark) {
-        html { background: #171717; color-scheme: dark }
-      }
+      html { background: var(--background, #fff); color-scheme: light }
+      html.dark { background: var(--background, #0a0a0a); color-scheme: dark }
     </style>
     <script>
       (function() {
-        var dark = false;
+        var dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
         try {
           var v = localStorage.getItem('gate-dark-mode');
-          dark = v !== null ? v === 'true' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (v === 'true' || v === 'false') dark = v === 'true';
         } catch(e) {}
         if (dark) {
           document.documentElement.classList.add('dark');
-          document.documentElement.style.background = '#171717';
           document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171717');
         }
       })();

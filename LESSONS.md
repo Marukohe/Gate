@@ -51,6 +51,8 @@
   capture the pointer across preview iframes and clear drag state on cancellation, focus loss and unmount.
   Keep folded terminal dimensions and its SSH connection intact. Route terminal bytes and resize events to the owning
   Gate; verify a real PTY through the authenticated browser, including folding and text entry.
+  With a fixed touch viewport, body can have zero height. Paint both html and #root with the active theme and
+  verify the conversation background after switching without a reload.
   Load Nerd Font glyphs before measuring the terminal. Test canvas pixels and socket identity when switching themes
   because Ghostty Web 0.4 does not apply theme changes through its options after opening.
   Hide the browser caret on Ghostty's editable host and keep the canvas cursor. Capture focused screenshots with
@@ -108,6 +110,8 @@
   ACP session list/load provides history, not other clients' live status or takeover. Keep protocols inside adapters,
   derive controls from capabilities, preserve native approval options, and replace replayed history when IDs are unstable.
   Share ACP transport and session handling across tools. Keep approval policy, launch flags and quota queries tool-specific.
+  Probe CLI versions with the same runtime PATH as launch. Accept a leading v and keep newer local versions
+  when the package registry lags, since older releases may fail to read a newer session database.
   Claude Code uses the upstream ACP bridge on the SSH account. Verify its native catalog and history independently of authentication for new turns.
   For Pi, use the SDK catalog and the native session file identity. Check for external edits before resuming writes.
   Prompt acknowledgement and `agent_end` can precede retries or queued work. Use `agent_settled` to advance a todo.
@@ -138,6 +142,8 @@
   Validate desktop deployment using a fresh SSH socket connection and the native session catalog after reconnect.
   A working desktop login and a successful executable lookup do not prove that SSH can use the saved credentials.
   When a Pi executable is a wrapper, resolve Node separately if it is missing from the SSH login PATH.
+  Check vendor install paths after both shell lookups. OpenCode v2 uses /v2/install and @opencode/cli.
+  The opencode-ai npm package tracks v1, so compare updates within the installed release line.
   Resolve actual executables without running aliases or mixing interactive startup output into the protocol stream.
   SSH config import reads Gate's machine, not the browser's. Use OpenSSH for effective values, preserve manual entry,
   abort stale selections, and reject proxy/certificate settings instead of silently discarding their connection requirements.

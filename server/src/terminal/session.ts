@@ -3,6 +3,7 @@ import type { ClientChannel } from 'ssh2';
 import { WebSocket, type RawData } from 'ws';
 import { connectSsh, quote } from '../ssh.js';
 import type { Database } from '../db.js';
+import { ToolManager } from '../agents/installer.js';
 import type { AgentService } from '../agents/service.js';
 import type { Gateways } from '../gateways.js';
 
@@ -51,13 +52,17 @@ class TerminalSession {
   private history = Buffer.alloc(bufferLimit);
 
   constructor(readonly id: string, readonly server: string, readonly thread: string, private cwd: string,
-    private channel: ClientChannel, private stop: AbortController, private onEnd: () => void) {
+    private channel: Awaited<ReturnType<ToolManager['login']>>, private stop: AbortController, private onEnd: () => void) {
     let shellExited = false;
-    channel.once('exit', () => { shellExited = true; });
+    let loginFailed = false;
+    channel.once('exit', (code: number | null) => {
+      shellExited = true;
+      loginFailed = thread.startsWith('login:') && code !== 0;
+    });
     channel.on('data', (data: Buffer) => this.output(data));
     channel.stderr.on('data', (data: Buffer) => this.output(data));
     channel.on('error', () => this.end('SSH terminal closed unexpectedly.'));
-    channel.once('close', () => this.end(shellExited ? undefined : 'SSH terminal connection was lost.'));
+    channel.once('close', () => this.end(loginFailed ? 'Sign-in did not finish.' : shellExited ? undefined : 'SSH terminal connection was lost.'));
   }
 
   private output(data: Buffer) {
@@ -130,7 +135,7 @@ class TerminalSession {
 
 export class Terminals {
   private sessions = new Map<string, TerminalSession>();
-  constructor(private db: Database, private agents: AgentService, private gateways: Gateways) {}
+  constructor(private db: Database, private agents: AgentService, private gateways: Gateways, private manager = new ToolManager(db, agents)) {}
 
   get busy() { return this.sessions.size > 0; }
   close() { for (const session of this.sessions.values()) session.end(); }
@@ -161,14 +166,15 @@ export class Terminals {
       }
 
       const server = this.db.getServer(serverId);
-      if (!server || server.tool === 'ssh') throw new Error('Server not found.');
-      const cwd = await this.agents.workingDirectory(serverId, sessionId);
+      const login = server?.tool === 'ssh' && sessionId.startsWith('login:') ? sessionId.slice(6) : '';
+      if (!server || (server.tool === 'ssh' && !login)) throw new Error('Server not found.');
+      const cwd = login ? '/' : await this.agents.workingDirectory(serverId, sessionId);
       if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('Session working directory is unavailable.');
       if (stop.signal.aborted || socket.readyState !== WebSocket.OPEN) return;
       // The PTY owns a separate SSH connection so closing it cannot stop the AI backend.
       const ssh = await connectSsh(server, stop.signal);
       const command = `sh -c ${quote('cd -- ' + quote(cwd) + ' && exec "${SHELL:-/bin/sh}" -il')}`;
-      const channel = await new Promise<ClientChannel>((resolve, reject) => {
+      const channel = login ? await this.manager.login(ssh, server, login, dimensions) : await new Promise<ClientChannel>((resolve, reject) => {
         ssh.exec(command, { pty: { term: 'xterm-256color', ...dimensions } }, (error, stream) => error ? reject(error) : resolve(stream));
       });
       if (stop.signal.aborted || socket.readyState !== WebSocket.OPEN) { stop.abort(); return; }

@@ -85,6 +85,7 @@
     @apply bg-background;
     }
   #root {
+    @apply bg-background;
     height: 100dvh;
     }
   @media (max-width: 767px), (pointer: coarse) {

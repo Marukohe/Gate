@@ -37,6 +37,13 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         requests: new Map(), finishedTurns: new Map(), projects: new Map(), projectsAt: 0, checkedAt: 0, hasMore: false });
     }
   }
+  signedIn(id: string) {
+    // An ACP process may have cached the unauthenticated state at startup.
+    const entry = this.entries.get(id);
+    if (!entry || entry.loading.size || this.hasActiveWork(id)) return;
+    entry.rpc?.close();
+    entry.checkedAt = 0;
+  }
   protected agentConnection(serverId: string) { return this.connection(this.entry(serverId)); }
   hasActiveWork(id?: string) {
     const entries = id ? [this.entry(id)] : [...this.entries.values()];

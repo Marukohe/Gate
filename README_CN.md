@@ -37,7 +37,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 
 在 **Gateways** 中也能看到由这台 Gate 部署的 Mac 桌面子 Gate。点击名称即可打开对应的 SSH 连接设置。
 
-- **Mac 服务器**。保存 SSH 账号后，Gate 会检测 macOS 并提示 **Deploy Gate**。子 Gate 随该用户登录桌面启动，在桌面会话中运行 Antigravity 和 Claude Code。Gate 可以自动安装校验过的私有 Node 运行时。Mac 需要已安装的工具以及可转发 Unix socket 的 SSH 服务。已有账号可编辑并保存来启用；选择 **Use SSH only** 可跳过安装。
+- **Mac 服务器**。保存 SSH 账号后，Gate 会检测 macOS 并提示 **Deploy Gate**。子 Gate 随该用户登录桌面启动，在桌面会话中运行 Antigravity 和 Claude Code。Gate 可以自动安装校验过的私有 Node 运行时。Mac 需要已登录的桌面会话和支持 Unix socket 转发的 SSH 服务。已有账号可编辑并保存来启用；选择 **Use SSH only** 可跳过安装。
 - **快速接入对端 Gate**：点击侧栏底部的 **Gateways** → **Add Gate**，填写名称、远端 Gate 的 HTTP(S) 地址及其访问 token 即可完成互联。随时可回到 **Gateways** 更新 token 或断开连接。
 - **全功能透传路由**：远端服务器在侧栏直接显示并附带来源标签（即使不同内网使用相同私有地址也不会冲突）。对话消息、实时事件、审批、SFTP 文件预览、Ghostty SSH 终端与定时任务都会自动路由至所属 Gate 执行。
 - **直连聚合、防止环路**：每个对端只向互联方提供自身本地服务器，即使两台 Gate 双向互连也只保留一份数据，不会产生中继环路。需要汇总多台 Gate 时分别直连即可；**Add server** 始终向当前登录的 Gate 添加 SSH 账号。
@@ -45,6 +45,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 
 ### 原生对话、控制与配额查看
 - **流畅对话体验**：实时流式输出与工具结果展示；向上滚动接近顶部自动加载更早历史并保持阅读位置；支持点击、拖放或在页面任意位置按 `Ctrl+V`／`⌘V` 粘贴图片附件（PNG/JPEG/WebP/GIF，最多 4 张、单张 5 MB、合计 10 MB，可仅发图片）；消息里的本地 Markdown 文件链接（如 `src/main.ts:42`）可直接在新标签页打开并定位行号。
+- **主题**：在侧栏 **Settings → Theme** 选择 **System**，即可实时跟随系统外观。选择 **Light** 或 **Dark** 可固定浅色或深色。点击侧栏的太阳或月亮按钮也会固定当前浏览器的主题。
 - **简洁模式**：打开侧栏的 **Settings** 并开启 **Simple mode**，即可隐藏工具调用和内联 Shell 命令。最近的对话太少时会自动往前加载几页。AI 工作时显示转圈提示，等待你批准或回答时保留操作入口。设置保存在当前 Gate 上，对连接它的所有浏览器及会话生效。
 - **模型、推理强度与重命名**：发送新轮次前从工具原生目录选择模型与推理强度。ACP 工具在选中模型后立即切换原生模型，然后提供该模型自己的推理强度选项。支持加速的 Codex 模型会把推理强度和速度放在同一个菜单中，菜单中可查看各档位的额度消耗说明。点击对话标题可重命名。Codex 和 Pi 保存原生名称，Antigravity、OpenCode 和 Claude Code 在 Gate 中保存显示名，并支持 **Use original name** 恢复原名。
 - **内联 `!shell` 命令**：输入 `!pwd`、`!git status` 或任意 `!命令`，直接通过 SSH 在会话工作目录执行，不触发模型推理（独立非交互 shell，60 秒超时、最多保留 128,000 字符，仅存于标签页内存；执行前需移除图片附件）。
@@ -143,13 +144,19 @@ gate
 
 ### 3. 在目标 SSH 服务器准备编程工具
 
-按需在目标 SSH 服务器上安装并登录所用工具：
+打开 **Edit server → AI tools**，可以查看版本、连接已有工具、安装、更新或登录。空服务器也会显示 **Install AI tool**。新建对话时，选择带 **Install** 的工具即可开始配置。Gate 会保留草稿和工作目录，连接成功后选中该工具。点击 **Sign in** 在内置终端完成工具自己的登录流程。Pi 用户输入 `/login` 选择提供商，完成后输入 `/quit`。
+
+支持 Linux 和 macOS 的 x64、arm64 机器。Gate 以所选 SSH 用户的身份运行各工具的官方安装脚本。脚本使用默认目录，可能会修改 Shell 配置。Gate 会复用已有工具，安装后重新检查可执行文件。更新共用的安装也会更新终端里的 CLI。目标机器需要能联网，并提供 curl、tar 和安装脚本所需的 Shell。
+
+Claude Code 还需要 npm 包 `claude-agent-acp`，Gate 只补装缺少的组件。Pi 和 ACP 桥接工具需要 Node.js 时，Gate 可以自动下载并校验运行时。旧版 Mac 桌面子 Gate 也能通过 SSH 安装和更新工具。在网页中登录 Claude Code 或 Antigravity 需要先更新旧版桌面子 Gate。
+
+安装期间可以关闭弹窗，重新打开 **AI tools** 查看进度或重试。Gate 会验证新程序并检查工具是否空闲，再切换执行路径，旧版本保留在磁盘上。也可以按以下方式手动配置。
 
 - 支持 `codex app-server daemon` 的 **Codex CLI**（已验证 `0.171.0`）。SSH 服务器需允许 Unix socket 转发，无需公开 Codex 端口。
 - **[支持 ACP 的 Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)**（已验证 `agy 1.5.16`）。用同一 SSH 账号运行 `agy acp --login`。如果 macOS 本地登录后 ACP 仍提示登录，[检查 SSH 会话能否访问登录钥匙串](https://antigravity.google/docs/cli/troubleshooting/)。
-- **[支持 ACP 会话列表和加载的 OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（已验证 `1.1.51` 和 `1.19.6`）。在该服务器配置模型提供商或运行 `opencode auth login` 登录。如果 SSH 账号已在 Gate 中保存，安装后编辑并保存该账号即可发现 OpenCode。
-- **[Claude Code ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)**（已验证 `0.113.0`）。在目标 SSH 账号下运行 `claude auth login` 登录，并用 Node.js 22+ 执行 `npm install -g @agentclientprotocol/claude-agent-acp`。如果 Gate 已经扫描过该账号，安装后重新保存 SSH 账号即可探测。
-- **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（已验证 `1.7.0`）。在 SSH 服务器上配置模型提供商，安装后重新保存已有的 SSH 账号即可发现 Pi。请等原终端的工作结束后再从 Gate 继续同一会话。
+- **[支持 ACP 会话列表和加载的 OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（已验证 `1.1.51` 和 `1.19.6`）。在该服务器配置模型提供商或运行 `opencode auth login` 登录。
+- **[Claude Code ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)**（已验证 `0.113.0`）。在目标 SSH 账号下运行 `claude auth login` 登录，并用 Node.js 22+ 执行 `npm install -g @agentclientprotocol/claude-agent-acp`。
+- **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（已验证 `1.7.0`）。在 SSH 服务器上配置模型提供商。请等原终端的工作结束后再从 Gate 继续同一会话。
 
 ## 安全与数据存储
 

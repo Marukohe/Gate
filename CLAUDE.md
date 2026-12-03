@@ -16,6 +16,10 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Adopt legacy tool connections at startup by exact SSH profile, then discover missing tools in the background.
   Recheck saved accounts when a tool is first registered and retry failed scans. Discovery adds each tool once per
   SSH endpoint and username.
+  Register installation sources and login arguments on each adapter. Only the owning Gate installs tools for a
+  saved SSH account. Keep monitor polling free of installation probes. Use vendor scripts with their default paths,
+  reuse existing CLIs, and verify versions before attaching. Preserve connection IDs, preferences and active work.
+  Login runs through a dedicated native PTY. Mac desktop login support is independent of installation over SSH.
   macOS accounts can opt into a per-user launchd desktop Gate when saved. Keep the existing server and session IDs.
   The child owns Antigravity and Claude native state across SSH reconnects and accepts only user-private Unix socket connections.
   Gateways lists directly deployed Mac desktop children by owning SSH account alongside HTTP peers.
