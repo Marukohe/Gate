@@ -1,5 +1,7 @@
 import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, ToolDefinition, UsageBucket } from '../types.js';
 
+// Draft Git actions have a selected directory before a native session exists.
+export type ShellTarget = string | { cwd: string };
 export type TurnProgress = { status: 'running' | 'done' | 'failed'; error?: string };
 
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
@@ -26,7 +28,7 @@ export interface AgentBackend {
   directory(serverId: string, sessionId: string, path: string): Promise<DirectoryListing>;
   folders(serverId: string, path: string): Promise<FolderListing>;
   file(serverId: string, sessionId: string, path: string): Promise<{ path: string; data: Buffer }>;
-  shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
+  shell(serverId: string, target: ShellTarget, command: string): Promise<ShellResult>;
   on(event: 'event', listener: (event: ServerEvent) => void): unknown;
   close(): void;
 }

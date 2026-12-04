@@ -5,7 +5,7 @@ import { describeRequest, decision } from './requests.js';
 import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
 import { accountUsage, sessionUsage, type NativeRateLimits } from './usage.js';
-import type { AgentBackend, TurnProgress } from '../backend.js';
+import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
 const compact = (text: unknown, length = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
@@ -236,9 +236,9 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const path = sessionFilePath(thread.cwd, filePath);
     return { path, data: await rpc.readFile(path) };
   }
-  async shell(serverId: string, threadId: string, command: string) {
+  async shell(serverId: string, target: ShellTarget, command: string) {
     const rpc = await this.connection(this.entry(serverId));
-    const cwd = await this.workingDirectory(serverId, threadId);
+    const cwd = typeof target === 'string' ? await this.workingDirectory(serverId, target) : target.cwd;
     if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('Session working directory is unavailable');
     // Direct SSH execution: no turn, prompt, or command output is sent to the model.
     return rpc.shell(cwd, command);

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { imageInputs } from '../images.js';
-import type { AgentAdapter, AgentBackend } from './backend.js';
+import type { AgentAdapter, AgentBackend, ShellTarget } from './backend.js';
 import type { Item, Server, ServerEvent, ToolDefinition } from '../types.js';
 
 import { desktopTool } from '../mac/tools.js';
@@ -171,9 +171,9 @@ export class AgentService extends EventEmitter implements AgentBackend {
   directory(id: string, session: string, path: string) { return this.backend(id).directory(id, session, path); }
   folders(id: string, path: string) { return this.backend(id).folders(id, path); }
   file(id: string, session: string, path: string) { return this.backend(id).file(id, session, path); }
-  async shell(id: string, session: string, command: string) {
+  async shell(id: string, target: ShellTarget, command: string) {
     this.runningShells++;
-    try { return await this.backend(id).shell(id, session, command); }
+    try { return await this.backend(id).shell(id, target, command); }
     finally { this.runningShells--; }
   }
   close() { this.owners.clear(); this.desktop.close(); for (const { backend } of this.registrations.values()) backend.close(); }

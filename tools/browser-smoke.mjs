@@ -47,6 +47,7 @@ const gitCommands = [];
 const gitRoot = '/home/alex/projects/gate';
 const gitBranch = 'feature/review';
 const gitWorktree = `${gitRoot}-feature-review`;
+const draftTrees = new Map([[gitRoot, 'main'], [gitWorktree, gitBranch]]);
 const gitMerge = 'a'.repeat(40);
 const gitLeft = 'b'.repeat(40);
 const gitRight = 'c'.repeat(40);
@@ -234,6 +235,21 @@ app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', t
   detail: sessionDetail, supportsNativeRename: (id) => db.getServer(id)?.tool !== 'agy',
   workingDirectory: async (id, thread) => (await sessionDetail(id, thread)).session.cwd,
   emit: (_event, message) => emit(message), async shell(serverId, threadId, command) {
+  if (typeof threadId === 'object') {
+    const { cwd } = threadId;
+    if (serverId !== server.id || !draftTrees.has(cwd)) {
+      return { stdout: '', stderr: 'not a git repository', exitCode: 128, timedOut: false, truncated: false };
+    }
+    if (command.includes('checkout -b')) {
+      assert.ok(command.includes("checkout -b 'fix/draft' HEAD"));
+      draftTrees.set(cwd, 'fix/draft');
+    } else if (command.includes('worktree add')) {
+      assert.ok(command.includes(`worktree add -b 'feature/new' -- '${cwd}-feature-new' HEAD`));
+      draftTrees.set(cwd + '-feature-new', 'feature/new');
+    } else assert.ok(command.includes('worktree list'));
+    const rows = [...draftTrees].map(([path, branch]) => `worktree ${path}\0HEAD ${gitMerge}\0branch refs/heads/${branch}\0\0`);
+    return { stdout: `\0${cwd}\0${rows.join('')}`, stderr: '', exitCode: 0, timedOut: false, truncated: false };
+  }
   if (command.includes('# Gate workspace search\n')) {
     assert.equal(serverId, server.id); assert.equal(threadId, 'gate');
     const results = command.includes('--files --null') ? './src/main.ts\0' : './src/search-target.ts\0' + '135:const workspaceNeedle = true;\n';
@@ -1468,6 +1484,26 @@ try {
   await gitPane.getByRole('button', { name: `New conversation in ${gitWorktree}`, exact: true }).click();
   const worktreeDraft = page.getByRole('main', { name: 'New conversation', exact: true });
   await worktreeDraft.getByText('gate-feature-review', { exact: true }).waitFor();
+  const branchPicker = worktreeDraft.getByRole('button', { name: 'Branches and worktrees', exact: true });
+  const branchMenu = page.getByRole('dialog', { name: 'Branches and worktrees', exact: true });
+  await worktreeDraft.getByLabel('Message', { exact: true }).fill('Keep this draft');
+  await branchPicker.click();
+  await branchMenu.getByRole('button', { name: 'New branch', exact: true }).click();
+  await branchMenu.getByLabel('New branch', { exact: true }).fill('fix/draft');
+  await branchMenu.getByRole('button', { name: 'Create and switch' }).click();
+  await branchPicker.getByText('fix/draft', { exact: true }).waitFor();
+  await branchPicker.click();
+  await branchMenu.getByRole('button', { name: 'New worktree', exact: true }).click();
+  await branchMenu.getByLabel('New branch', { exact: true }).fill('feature/new');
+  assert.equal(await branchMenu.getByLabel('Worktree directory').inputValue(), gitWorktree + '-feature-new');
+  await branchMenu.getByRole('button', { name: 'Create worktree' }).click();
+  await branchPicker.getByText('feature/new', { exact: true }).waitFor();
+  assert.equal(await worktreeDraft.getByLabel('Working directory').getAttribute('title'), gitWorktree + '-feature-new');
+  await branchPicker.click();
+  await branchMenu.getByText('fix/draft', { exact: true }).click();
+  await branchPicker.getByText('fix/draft', { exact: true }).waitFor();
+  assert.equal(await worktreeDraft.getByLabel('Message', { exact: true }).inputValue(), 'Keep this draft');
+  await worktreeDraft.getByLabel('Message', { exact: true }).fill('');
   assert.equal(writes.length, beforeWorktreeDraft, 'Starting a worktree draft does not send model input');
   await page.goBack();
   await page.getByRole('button', { name: 'Open files', exact: true }).click();

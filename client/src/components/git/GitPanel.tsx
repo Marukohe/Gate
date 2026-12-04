@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, GitBranch, LoaderCircle, MessageSquarePlus, PanelRightClose, Plus, RefreshCw, WrapText } from 'lucide-react';
 import { FileSource } from '@/components/files/FileSource';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { api, post } from '@/lib/api';
+import { BranchForm } from './BranchForm';
+import { useGitRead } from '@/hooks/use-git-read';
+import { post } from '@/lib/api';
 import { useUIStore } from '@/stores/ui-store';
 import { CommitMetadata, GitHistory } from './GitHistory';
 import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitStatus, GitSyncAction, GitSyncResult, GitWorktrees } from '../../../../server/src/types';
@@ -12,22 +13,6 @@ interface ChangeSelection { change: GitChange; kind: GitDiffKind }
 const tabs = [{ id: 'changes', label: 'Changes' }, { id: 'history', label: 'History' }, { id: 'worktrees', label: 'Worktrees' }] as const;
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 const syncActions = [{ action: 'pull', label: 'Pull', Icon: ArrowDown }, { action: 'push', label: 'Push', Icon: ArrowUp }] as const;
-
-function useGitRead<T>(url: string | null, revision: number): { value?: T; error?: string; loading: boolean } {
-  const key = JSON.stringify([url, revision]);
-  const [result, setResult] = useState<{ key: string; value?: T; error?: string }>();
-  useEffect(() => {
-    if (!url) return;
-    const controller = new AbortController();
-    void api<T>(url, { signal: controller.signal }).then((value) => {
-      if (!controller.signal.aborted) setResult({ key, value });
-    }).catch((error) => {
-      if (!controller.signal.aborted) setResult({ key, error: error.message });
-    });
-    return () => controller.abort();
-  }, [key, url]);
-  return result?.key === key ? { ...result, loading: false } : { loading: url !== null };
-}
 
 function DiffBody({ diff, wrap, empty }: { diff: GitDiff; wrap: boolean; empty: string }) {
   return <>
@@ -76,34 +61,12 @@ function WorktreeList({ data, base, onCreated, onStart }: {
   data: GitWorktrees; base: string; onCreated: () => void; onStart?: (path: string) => void;
 }) {
   const [form, setForm] = useState(false);
-  const [branch, setBranch] = useState('');
-  const [directory, setDirectory] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const path = directory ?? (branch.trim() ? `${data.root}-${branch.trim().replaceAll('/', '-')}` : '');
-  const create = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || !branch.trim() || !path.startsWith('/')) return;
-    setBusy(true); setError('');
-    try {
-      await post(`${base}/worktrees`, { branch: branch.trim(), directory: path });
-      setForm(false); setBranch(''); setDirectory(null); onCreated();
-    } catch (error) { setError((error as Error).message); }
-    finally { setBusy(false); }
-  };
   return <div className="space-y-2 p-2">
-    {form ? <form className="space-y-3 rounded-md border p-3" onSubmit={(event) => void create(event)}>
-      <label className="grid gap-1.5 text-xs font-medium">New branch<Input autoFocus required value={branch}
-        disabled={busy} maxLength={512} placeholder="feature/my-change" onChange={(event) => setBranch(event.target.value)} /></label>
-      <label className="grid gap-1.5 text-xs font-medium">Worktree directory<Input required value={path} disabled={busy}
-        maxLength={4096} className="font-mono text-xs" placeholder="/path/to/worktree" onChange={(event) => setDirectory(event.target.value)} /></label>
-      <p className="text-xs text-muted-foreground">Starts from the current HEAD.</p>
-      {error && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
-      <div className="flex justify-end gap-2">
-        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setForm(false); setError(''); }}>Cancel</Button>
-        <Button type="submit" size="sm" disabled={busy || !branch.trim() || !path.startsWith('/')}>{busy ? 'Creating…' : 'Create worktree'}</Button>
-      </div>
-    </form> : <Button size="sm" variant="outline" onClick={() => setForm(true)}><Plus /> New worktree</Button>}
+    {form ? <BranchForm root={data.root} mode="worktree" onCancel={() => setForm(false)}
+      onCreate={async (branch, directory) => {
+        await post(`${base}/worktrees`, { branch, directory });
+        setForm(false); onCreated();
+      }} /> : <Button size="sm" variant="outline" onClick={() => setForm(true)}><Plus /> New worktree</Button>}
     <ul aria-label="Worktrees" className="divide-y">
       {data.worktrees.map((tree) => <li key={tree.path} className="flex min-w-0 items-center gap-2 px-2 py-2.5">
         <GitBranch aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />

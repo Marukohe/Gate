@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { posix } from 'node:path';
-import type { AgentBackend, TurnProgress } from '../agents/backend.js';
+import type { AgentBackend, ShellTarget, TurnProgress } from '../agents/backend.js';
 import type { AcpRpc } from '../agents/acp/rpc.js';
 import { resolveTool } from '../agents/executable.js';
 import { connectSsh, connectionKey, runShell } from '../ssh.js';
@@ -127,8 +127,8 @@ export class DesktopBackend extends EventEmitter implements AgentBackend {
     return { path, data: await readRemoteFile((await this.connection(this.entry(id))).ssh, path) };
   }
   async folders(id: string, path: string) { return listRemoteFolders((await this.connection(this.entry(id))).ssh, path); }
-  async shell(id: string, session: string, command: string) {
-    const cwd = await this.workingDirectory(id, session);
+  async shell(id: string, target: ShellTarget, command: string) {
+    const cwd = typeof target === 'string' ? await this.workingDirectory(id, target) : target.cwd;
     return runShell((await this.connection(this.entry(id))).ssh, cwd, command);
   }
   close() { this.sync([]); }

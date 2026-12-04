@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { posix } from 'node:path';
-import type { AgentBackend, TurnProgress } from '../backend.js';
+import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -407,8 +407,8 @@ export class PiBackend extends EventEmitter implements AgentBackend {
     const path = sessionFilePath(await this.workingDirectory(serverId, id), file);
     return { path, data: await (await this.connection(this.entry(serverId))).file(path) };
   }
-  async shell(serverId: string, id: string, command: string) {
-    const cwd = sessionFilePath(await this.workingDirectory(serverId, id), '.');
+  async shell(serverId: string, target: ShellTarget, command: string) {
+    const cwd = sessionFilePath(typeof target === 'string' ? await this.workingDirectory(serverId, target) : target.cwd, '.');
     return (await this.connection(this.entry(serverId))).shell(cwd, command);
   }
   hasActiveWork() {

@@ -271,6 +271,12 @@ it('reads files relative to the native session cwd over the existing connection 
   expect(connect).toHaveBeenCalledOnce();
 });
 
+it('uses the draft folder on the existing SSH connection before a thread exists', async () => {
+  await service.shell(server.id, { cwd: '/repo/src' }, 'git worktree list');
+  expect(peer.shell).toHaveBeenCalledWith('/repo/src', 'git worktree list');
+  expect(peer.request).not.toHaveBeenCalled();
+});
+
 it('executes shell commands using native cwd without starting or steering an LLM turn', async () => {
   expect(await service.shell(server.id, 'native', 'git status | head')).toMatchObject({ stdout: 'done', exitCode: 0 });
   expect(peer.shell).toHaveBeenCalledWith('/repo', 'git status | head');

@@ -9,6 +9,7 @@ git_root() { git --no-optional-locks --literal-pathspecs -C "$root" "$@"; }`;
 const diffOptions = '--no-ext-diff --no-textconv --color=never --patch';
 const historyPageSize = 50;
 const objectId = /^(?:[\da-f]{40}|[\da-f]{64})$/;
+type BranchBase = { head: unknown; branch: unknown };
 
 function decorations(value: string): GitRef[] {
   const refs: GitRef[] = [];
@@ -185,18 +186,39 @@ git_root log --topo-order --branches --remotes --tags "$@" --no-patch --no-notes
     return { root: result.root, worktrees, truncated: result.truncated };
   }
 
-  async addWorktree(branch: unknown, directory: unknown) {
-    if (typeof branch !== 'string' || !branch || branch.length > 512 || branch.startsWith('-') || /[\s\0]/.test(branch)) {
-      throw new Error('Enter a new branch name.');
-    }
+  async addWorktree(branch: unknown, directory: unknown, base?: BranchBase) {
     if (typeof directory !== 'string' || !posix.isAbsolute(directory) || directory.length > 4096 || /[\0\r\n]/.test(directory)) {
       throw new Error('Enter an absolute worktree directory.');
     }
+    await this.createBranch(branch, base, directory);
+  }
+
+  async createBranch(branch: unknown, base: BranchBase | undefined, directory?: string) {
+    if (typeof branch !== 'string' || !branch || branch.length > 512 || branch.startsWith('-') || /[\s\0]/.test(branch)) {
+      throw new Error('Enter a new branch name.');
+    }
+    let guard = '';
+    if (base) {
+      if (typeof base.head !== 'string' || !objectId.test(base.head) ||
+          (base.branch !== null && (typeof base.branch !== 'string' || base.branch.length > 4096 || base.branch.includes('\0')))) {
+        throw new Error('Choose a starting commit.');
+      }
+      const ref = base.branch === null ? '' : 'refs/heads/' + base.branch;
+      guard = `[ "$(git_root rev-parse --verify HEAD)" = ${quote(base.head)} ] &&
+        [ "$(git_root symbolic-ref -q HEAD)" = ${quote(ref)} ] || {
+          echo 'The branch or commit changed. Reopen the branch menu.' >&2
+          exit 2
+        }`;
+    }
+    const command = directory
+      ? `git_root worktree add -b ${quote(branch)} -- ${quote(directory)} HEAD`
+      : `git_root checkout -b ${quote(branch)} HEAD`;
     const result = await this.run(`git_root check-ref-format ${quote(`refs/heads/${branch}`)} || {
       printf '%s\\n' 'Invalid branch name.' >&2
       exit 2
     }
-    git_root worktree add -b ${quote(branch)} -- ${quote(directory)} HEAD`);
-    if (!result) throw new Error('The session is outside a Git working tree.');
+    ${guard}
+    ${command}`);
+    if (!result) throw new Error('The directory is outside a Git working tree.');
   }
 }

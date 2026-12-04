@@ -188,6 +188,7 @@
   Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal
   pathspecs so spaces, renames and unusual filenames retain their meaning. Fall back to plain porcelain for
   worktree listing when the remote Git rejects `-z`. Start a new draft to use another worktree.
+  Verify the draft branch and commit at creation time. Keep the selected subdirectory for an in-place branch.
   Draw Git history from topologically ordered parent IDs. Invalidate pagination when refs or HEAD change, and keep
   loaded graph rows when opening and closing a commit diff.
   Verify the displayed branch and upstream before Git sync. Use fast-forward-only pull and an explicit push refspec.

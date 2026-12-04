@@ -72,6 +72,24 @@ it('lists linked worktrees and creates a new branch from HEAD without changing t
   expect(git('branch', '--show-current').trim()).toBe('main');
 });
 
+it('creates a draft branch in place and rejects stale bases for both creation modes', async () => {
+  const head = git('rev-parse', 'HEAD').trim();
+  const base = { head, branch: 'main' };
+  writeFileSync(join(root, 'staged.txt'), 'pending\n');
+  git('add', 'staged.txt');
+  await session.createBranch('feature/one', base);
+  expect(git('branch', '--show-current').trim()).toBe('feature/one');
+  expect(git('diff', '--cached')).toContain('+pending');
+  await expect(session.createBranch('feature/two', base)).rejects.toThrow('changed');
+  await expect(session.addWorktree('feature/two', join(directory, 'two'), base)).rejects.toThrow('changed');
+  await expect(session.createBranch('feature/two', { branch: 'feature/one', head: 'a'.repeat(40) })).rejects.toThrow('changed');
+  await expect(session.createBranch('-bad', base)).rejects.toThrow('branch name');
+  git('checkout', '--detach');
+  await session.addWorktree('feature/two', join(directory, 'two'), { head, branch: null });
+  expect(git('branch', '--show-current').trim()).toBe('');
+  expect(git('rev-parse', 'feature/two').trim()).toBe(head);
+});
+
 it('falls back to line-based porcelain when the remote Git lacks worktree -z', async () => {
   const worktree = join(directory, "feature 目录 'quoted'");
   await session.addWorktree('feature/legacy', worktree);

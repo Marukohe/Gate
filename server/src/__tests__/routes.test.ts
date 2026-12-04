@@ -252,6 +252,20 @@ it('preserves a saved password on edit without exposing it in any settings respo
   expect((await send('/servers', { ...fields, port: 0 })).status).toBe(400);
 });
 
+it('limits draft Git creation to a selected absolute directory and an explicit action and base', async () => {
+  const path = '/servers/connection/git/branches';
+  const body = { cwd: '/repo/src', branch: 'feature/test', head: 'b'.repeat(40), fromBranch: 'main', mode: 'branch' };
+  for (const patch of [{ cwd: '.' }, { mode: 'worktree' }, { mode: 'other' }, { head: undefined }, { branch: '-B' }]) {
+    expect((await send(path, { ...body, ...patch })).status).toBe(400);
+  }
+  expect(codex.shell).not.toHaveBeenCalled();
+  codex.shell.mockResolvedValue({ stdout: '\0/repo\0', stderr: '', exitCode: 0, timedOut: false, truncated: false });
+  expect((await send(path, body)).status).toBe(204);
+  expect(codex.shell).toHaveBeenCalledWith('connection', { cwd: '/repo/src' }, expect.stringContaining("checkout -b 'feature/test' HEAD"));
+  expect(codex.create).not.toHaveBeenCalled();
+  expect(codex.input).not.toHaveBeenCalled();
+});
+
 it('lists folders on the selected connection before any native session is created', async () => {
   const endpoint = origin + '/servers/connection/folders';
   codex.folders.mockResolvedValueOnce({ path: '/home/test', folders: ['project '], truncated: false });

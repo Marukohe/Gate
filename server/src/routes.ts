@@ -300,6 +300,24 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
       res.status(400).type('text/plain').send(`Cannot open file. ${(error as Error).message}`);
     }
   });
+  const draftGit = (id: string, path: unknown) => {
+    const cwd = filePath(path);
+    if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
+    return new SessionGit(command => agents.shell(id, { cwd }, command));
+  };
+  router.get('/servers/:id/git/worktrees', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await draftGit(req.params.id, req.query.cwd).worktrees());
+  });
+  router.post('/servers/:id/git/branches', async (req, res) => {
+    const repo = draftGit(req.params.id, req.body?.cwd);
+    const { mode, branch, directory, head, fromBranch } = req.body;
+    const base = { head, branch: fromBranch };
+    if (mode === 'worktree') await repo.addWorktree(branch, directory, base);
+    else if (mode === 'branch') await repo.createBranch(branch, base);
+    else throw new Error('Choose a new branch or worktree.');
+    res.status(204).end();
+  });
   const git = (id: string, thread: string) => new SessionGit((command) => agents.shell(id, thread, command));
   const gitPath = '/servers/:id/sessions/:thread/git';
   router.get(`${gitPath}/status`, async (req, res) => {

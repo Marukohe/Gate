@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { AcpConnector, AcpMessage, AcpRpc } from './connection.js';
-import type { AgentBackend, TurnProgress } from '../backend.js';
+import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -359,9 +359,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     if (!entry.sessions.some((session) => session.id === id)) await this.refresh(serverId);
     const path = sessionFilePath(this.session(entry, id).cwd, filePath); return { path, data: await rpc.readFile(path) };
   }
-  async shell(serverId: string, id: string, command: string) {
+  async shell(serverId: string, target: ShellTarget, command: string) {
     const entry = this.entry(serverId); const rpc = await this.connection(entry);
-    const cwd = await this.workingDirectory(serverId, id);
+    const cwd = typeof target === 'string' ? await this.workingDirectory(serverId, target) : target.cwd;
     if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('Session working directory is unavailable');
     return rpc.shell(cwd, command);
   }

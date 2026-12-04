@@ -11,6 +11,7 @@ import { absoluteDirectory, readFolders } from '@/lib/folders';
 import { api } from '@/lib/api';
 import type { ToolInventory, ToolStatus } from '../../../../server/src/types';
 import { FolderPicker } from './FolderPicker';
+import { BranchPicker } from '@/components/git/BranchPicker';
 import { MessageInput } from './MessageInput';
 
 function setupAction(status?: ToolStatus) {
@@ -103,8 +104,10 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
         <div className="flex min-w-0 items-center gap-2">
           <FolderPicker key={serverId} serverId={serverId} path={directory} recent={recent.filter((path) => path !== directory).slice(0, 12)}
             disabled={!connected || busy} onSelect={(directory) => onChange({ directory, error: undefined })} />
+          {connected && absoluteDirectory(directory) && <BranchPicker key={JSON.stringify([serverId, directory])}
+            serverId={serverId} cwd={directory} busy={busy} onChange={onChange} />}
           <SelectMenu aria-label="Tool" value={serverId} placeholder="Choose tool" disabled={busy} side="top"
-            className="h-8 w-auto max-w-[55%] shrink-0 px-2.5"
+            className="h-8 w-auto min-w-0 max-w-[55%] shrink px-2.5"
             onValueChange={value => {
               const option = setupOptions.find(item => item.value === value);
               if (option) setSetup(option);
