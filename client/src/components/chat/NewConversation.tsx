@@ -47,14 +47,24 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     return () => controller.abort();
   }, [serverId, connected, known, home]);
 
-  const [setup, setSetup] = useState<{ accountId: string; toolId?: string }>();
+  const [setup, setSetup] = useState<{ accountId: string; toolId?: string; owners?: Map<string, string> }>();
   const settings = useServerStore(state => state.servers);
-  const accounts = group.accounts.filter(account => account.installableTools?.length && account.state === 'connected');
+  // Legacy SSH profiles for one user can each own a different subset of tools.
+  const profiles = group.accounts.filter(account => account.installableTools?.length && account.state === 'connected');
+  const accounts = profiles.filter((account, index) => profiles.findIndex(other => other.username === account.username) === index)
+    .map(account => {
+      const connections = group.connections.filter(server => server.username === account.username);
+      const catalog = (account.installableTools ?? []).map(tool => {
+        const current = connections.find(server => server.tool === tool.id && server.state === 'connected')
+          ?? connections.find(server => server.tool === tool.id);
+        const owner = current && settings.find(server => server.id === current.id)?.sshAccountId;
+        return { tool, current, accountId: owner ?? account.id };
+      });
+      return { account, catalog };
+    });
   const [inventories, setInventories] = useState<Record<string, ToolStatus[]>>({});
-  // The monitor catalog describes supported tools. Only a CLI probe can confirm a missing install.
-  const accountIds = accounts.filter(account => account.installableTools?.some(tool =>
-    !settings.some(server => server.sshAccountId === account.id && server.tool === tool.id)))
-    .map(account => account.id).join(',');
+  const accountIds = accounts.filter(({ catalog }) => catalog.some(item => !item.current))
+    .map(({ account }) => account.id).join(',');
   useEffect(() => {
     if (!accountIds || setup) return;
     const controller = new AbortController();
@@ -68,19 +78,18 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     }
     return () => controller.abort();
   }, [accountIds, setup]);
-  const setupOptions = accounts.flatMap(account => {
-    const suffix = group.accounts.length > 1 ? ' · ' + account.username : '';
-    const missing = (account.installableTools ?? []).flatMap(tool => {
-      const saved = settings.find(server => server.sshAccountId === account.id && server.tool === tool.id);
-      const current = group.connections.find(server => server.id === saved?.id);
+  const setupOptions = accounts.flatMap(({ account, catalog }) => {
+    const suffix = accounts.length > 1 ? ' · ' + account.username : '';
+    const missing = catalog.flatMap(({ tool, current, accountId }) => {
       if (current && current.state !== 'error') return [];
-      const status = inventories[account.id]?.find(item => item.id === tool.id);
+      const status = inventories[accountId]?.find(item => item.id === tool.id);
       const action = current ? (/sign in|authenticate/i.test(current.error ?? '') ? 'Sign in' : 'Manage') : setupAction(status);
-      return [{ value: 'setup:' + account.id + ':' + tool.id, label: tool.name + suffix + ' · ' + action,
-        accountId: account.id, toolId: tool.id, connectionId: current?.id }];
+      return [{ value: 'setup:' + accountId + ':' + tool.id, label: tool.name + suffix + ' · ' + action,
+        accountId, toolId: tool.id, connectionId: current?.id }];
     });
+    const owners = new Map(catalog.map(({ tool, accountId }) => [tool.id, accountId]));
     return [...missing, { value: 'manage:' + account.id, label: 'AI tools…' + suffix, accountId: account.id,
-      toolId: undefined, connectionId: undefined }];
+      owners, toolId: undefined, connectionId: undefined }];
   });
   const tools = group.connections.filter(tool => !setupOptions.some(option => option.connectionId === tool.id))
     .map(tool => ({ value: tool.id, label: connectionLabel(tool, group.connections), disabled: tool.state !== 'connected' }));
@@ -102,7 +111,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
               else onChange({ serverId: value, error: undefined });
             }}
             options={[...tools, ...setupOptions]} />
-          {setup && <AiTools accountId={setup.accountId} toolId={setup.toolId} onClose={() => setSetup(undefined)}
+          {setup && <AiTools accountId={setup.accountId} toolId={setup.toolId} owners={setup.owners} onClose={() => setSetup(undefined)}
             onSelect={id => {
               onChange({ serverId: id, directory: directory || undefined, error: undefined });
               setSetup(undefined);

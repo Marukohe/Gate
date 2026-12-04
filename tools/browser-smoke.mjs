@@ -214,8 +214,8 @@ const installer = {
   },
   inventory(id) {
     return { platform: 'linux-x64', tools: this.catalog(id).map(tool => {
-      if (tool.id === 'opencode') return { ...tool, source: 'Fixture', state: 'installed', version: '2.4.4', signedIn: false };
       const connectionId = db.listServers().find(server => server.sshAccountId === id && server.tool === tool.id)?.id;
+      if (tool.id === 'opencode' && !connectionId) return { ...tool, source: 'Fixture', state: 'installed', version: '2.4.4', signedIn: false };
       return { ...tool, connectionId, source: 'Fixture', state: connectionId ? 'installed' : 'missing',
         signedIn: connectionId && tool.id === 'codex' ? true : undefined, version: connectionId ? '1.2.3' : undefined };
     }) };
@@ -2373,7 +2373,24 @@ try {
   await page.getByRole('button', { name: 'Save server', exact: true }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.ok(db.listServers().some(s => s.sshAccountId === imported.id && s.tool === 'agy' && s.executablePath === '/opt/agy'));
-  monitor.servers = monitor.servers.filter(server => server.sshAccountId !== imported.id);
+  // Legacy profiles for the same SSH user split tool ownership across saved connections.
+  const sibling = db.saveSshAccount({ name: 'Legacy SSH', host: imported.host, port: imported.port,
+    username: imported.username, authType: 'privateKey', privateKeyPath: '/keys/legacy' }, new Map([['opencode', 'opencode']]));
+  const siblingTool = db.listServers().find(server => server.sshAccountId === sibling.id && server.tool === 'opencode');
+  monitor.servers.push({ ...publicServer(siblingTool), toolName: 'OpenCode', state: 'connected', sessions: [], hasMore: false });
+  await page.reload();
+  await showSidebar();
+  await page.getByRole('button', { name: 'New session on Imported host' }).click();
+  await draftTool.click();
+  const toolMenu = page.getByRole('listbox');
+  assert.deepEqual(await toolMenu.getByRole('option').allTextContents(), ['Codex', 'Antigravity', 'OpenCode', 'AI tools…']);
+  await toolMenu.getByRole('option', { name: 'AI tools…', exact: true }).click();
+  await toolDialog.getByText('v1.2.3', { exact: true }).nth(2).waitFor();
+  assert.equal(await toolDialog.getByRole('button', { name: 'Connect', exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+  await showSidebar();
+  monitor.servers = monitor.servers.filter(server => server.sshAccountId !== imported.id && server.sshAccountId !== sibling.id);
+  db.deleteServer(sibling.id);
   db.deleteServer(imported.id);
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('SSH host', { exact: true }), 'delayed');

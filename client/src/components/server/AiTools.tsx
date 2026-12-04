@@ -9,6 +9,8 @@ import type { ToolInventory, ToolJob, ToolStatus } from '../../../../server/src/
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 const progress = { checking: 'Checking…', installing: 'Installing…', verifying: 'Verifying…', done: '', failed: '' };
 
+const toolsPath = (id: string) => `/servers/${encodeURIComponent(id)}/ai-tools`;
+
 function versionLabel(tool: ToolStatus) {
   if (tool.state === 'error') return tool.error;
   if (tool.state === 'missing') {
@@ -20,8 +22,8 @@ function versionLabel(tool: ToolStatus) {
   return tool.companionVersion ? `${cli} · ACP ${version}` : version;
 }
 
-export function AiTools({ accountId, toolId, onSelect, onClose }: {
-  accountId: string; toolId?: string; onSelect?: (serverId: string) => void; onClose: () => void;
+export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
+  accountId: string; toolId?: string; owners?: Map<string, string>; onSelect?: (serverId: string) => void; onClose: () => void;
 }) {
   const servers = useMonitorStore(state => state.servers);
   const account = servers?.find(server => server.id === accountId);
@@ -30,26 +32,38 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
   const [revision, setRevision] = useState(0);
   const [pending, setPending] = useState('');
   const [login, setLogin] = useState<ToolStatus>();
-  const terminal = useMemo(() => login && ({
-    key: accountId + ':' + login.id, serverId: accountId, threadId: 'login:' + login.id, cwd: login.name,
-  }), [accountId, login]);
-  const base = `/servers/${encodeURIComponent(accountId)}/ai-tools`;
-  const active = account?.installableTools?.find(tool => tool.job);
-  const completed = active?.job?.phase === 'done' ? active.job.id : '';
-  const busy = !!pending || !!(active?.job && progress[active.job.phase]);
+  const owner = (id: string) => owners?.get(id) ?? accountId;
+  const loginAccount = login && owner(login.id);
+  const terminal = useMemo(() => login && loginAccount && ({
+    key: loginAccount + ':' + login.id, serverId: loginAccount, threadId: 'login:' + login.id, cwd: login.name,
+  }), [loginAccount, login]);
+  const accountIds = useMemo(() => owners ? [...new Set(owners.values())] : [accountId], [accountId, owners]);
+  const jobs = servers?.filter(server => accountIds.includes(server.id)).flatMap(server =>
+    server.installableTools?.filter(tool => tool.job && owner(tool.id) === server.id) ?? []) ?? [];
+  const completed = jobs.filter(tool => tool.job?.phase === 'done').map(tool => tool.job?.id).join(',');
+  const busy = !!pending || jobs.some(tool => tool.job && progress[tool.job.phase]);
   const unavailable = !account?.installableTools?.length || account.state === 'error';
 
   useEffect(() => {
     if (unavailable) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void api<ToolInventory>(base, { signal }).then(result => {
+    void Promise.allSettled(accountIds.map(id => api<ToolInventory>(toolsPath(id), { signal }))).then(results => {
       if (signal.aborted) return;
-      setInventory(result);
-      setError('');
-    }).catch((e: Error) => { if (!signal.aborted) setError(e.message); });
+      const inventories = new Map<string, ToolInventory>();
+      const errors: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') inventories.set(accountIds[index], result.value);
+        else errors.push(result.reason.message);
+      });
+      const first = inventories.values().next().value;
+      const tools = owners && [...owners].flatMap(([toolId, id]) =>
+        inventories.get(id)?.tools.filter(tool => tool.id === toolId) ?? []);
+      setInventory(first && tools ? { platform: first.platform, tools } : first);
+      setError(errors.join(' '));
+    });
     return () => controller.abort();
-  }, [base, revision, completed, unavailable]);
+  }, [accountIds, owners, revision, completed, unavailable]);
 
   const connection = (tool: ToolStatus) => servers?.find(server => server.id ===
     (account?.gatewayId ? account.gatewayId + '~' + tool.connectionId : tool.connectionId));
@@ -63,11 +77,12 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
     setPending(id);
     setError('');
     try {
-      const job = await post<ToolJob>(base + '/' + encodeURIComponent(id), { action });
+      const target = owner(id);
+      const job = await post<ToolJob>(toolsPath(target) + '/' + encodeURIComponent(id), { action });
       const { refresh } = useMonitorStore.getState();
       await refresh();
       // A monitor read that predated the POST may still have been in flight.
-      const snapshot = useMonitorStore.getState().servers?.find(server => server.id === accountId);
+      const snapshot = useMonitorStore.getState().servers?.find(server => server.id === target);
       if (!snapshot?.installableTools?.some(tool => tool.job?.id === job.id)) await refresh();
     } catch (e) { setError((e as Error).message); }
     finally { setPending(''); }
@@ -103,7 +118,7 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
         {inventory && <div className="min-w-0 divide-y rounded-xl border px-3">
           {inventory.tools.filter(tool => !toolId || tool.id === toolId).map(tool => {
             const current = connection(tool);
-            const job = active?.id === tool.id ? active.job : undefined;
+            const job = jobs.find(item => item.id === tool.id)?.job;
             const phase = pending === tool.id ? 'Checking…' : job && progress[job.phase];
             const installed = tool.state === 'installed' || tool.state === 'signin';
             const needsLogin = tool.state === 'signin' || /sign in|authenticate/i.test(current?.error ?? '');

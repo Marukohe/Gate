@@ -150,7 +150,8 @@
   abort stale selections, and reject proxy/certificate settings instead of silently discarding their connection requirements.
   Keep transport signatures limited to SSH credentials, endpoint and executable so renames preserve active work.
   Migrate SSH settings independently of network availability. Keep legacy connection IDs and separate credentials,
-  persist pending discovery, and deduplicate auto-added tools even when different profiles reach the same SSH user.
+  persist pending discovery, and deduplicate discovery and setup options by SSH endpoint, username and tool.
+  Route tool management through the profile that owns each connection.
   Register new tool IDs and queue saved SSH accounts in the same transaction so discovery survives a restart.
 - Exercise an installed runtime with a clean PATH, its IPC worker, and a real SSH session. Run the same migrations and SSH protocol tests under the shipped runtime; a Node-only test suite misses Bun-specific failures.
 - Native addons follow the active Node.js ABI. For `ERR_DLOPEN_FAILED`, rebuild `better-sqlite3` with that Node installation.
