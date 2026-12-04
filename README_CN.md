@@ -144,7 +144,7 @@ gate
 
 ### 3. 在目标 SSH 服务器准备编程工具
 
-打开 **Edit server → AI tools**，可以查看版本、连接已有工具、安装、更新或登录。空服务器也会显示 **Install AI tool**。新建对话时，选择带 **Install** 的工具即可开始配置。Gate 会保留草稿和工作目录，连接成功后选中该工具。点击 **Sign in** 在内置终端完成工具自己的登录流程。Pi 用户输入 `/login` 选择提供商，完成后输入 `/quit`。
+打开 **Edit server → AI tools**，可以查看版本、连接已有工具、安装、更新或登录。空服务器也会显示 **Install AI tool**。新建对话时，工具菜单会根据安装和登录状态显示 **Install**、**Sign in** 或 **Connect**。使用本地模型时，即使未登录提供商，也可以选择 **Connect** 连接 OpenCode。Gate 会保留草稿和工作目录，连接成功后选中该工具。点击 **Sign in** 在内置终端完成工具自己的登录流程。Pi 用户输入 `/login` 选择提供商，完成后输入 `/quit`。
 
 支持 Linux 和 macOS 的 x64、arm64 机器。Gate 以所选 SSH 用户的身份运行各工具的官方安装脚本。脚本使用默认目录，可能会修改 Shell 配置。Gate 会复用已有工具，安装后重新检查可执行文件。更新共用的安装也会更新终端里的 CLI。目标机器需要能联网，并提供 curl、tar 和安装脚本所需的 Shell。
 

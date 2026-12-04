@@ -43,6 +43,7 @@ export type InstallRecipe = {
   source: string;
   login: string[];
   checkLogin?: string[];
+  optionalLogin?: { args: string[]; signedIn: (output: string) => boolean | undefined };
   hint?: string;
 } & (
   | { script: CliInstaller; npm: string | ((current: string) => string); manifest?: never; companion?: never }

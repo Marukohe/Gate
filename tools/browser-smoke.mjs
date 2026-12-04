@@ -209,11 +209,12 @@ const desktopUpdates = [];
 const installer = {
   catalog(id) {
     if (db.getServer(id)?.host !== 'overridden.local') return [];
-    return [{ id: 'codex', name: 'Codex' }, { id: 'agy', name: 'Antigravity' }]
+    return [{ id: 'codex', name: 'Codex' }, { id: 'agy', name: 'Antigravity' }, { id: 'opencode', name: 'OpenCode' }]
       .map(tool => ({ ...tool, job: this.last?.tool === tool.id ? this.last.job : undefined }));
   },
   inventory(id) {
     return { platform: 'linux-x64', tools: this.catalog(id).map(tool => {
+      if (tool.id === 'opencode') return { ...tool, source: 'Fixture', state: 'installed', version: '2.4.4', signedIn: false };
       const connectionId = db.listServers().find(server => server.sshAccountId === id && server.tool === tool.id)?.id;
       return { ...tool, connectionId, source: 'Fixture', state: connectionId ? 'installed' : 'missing',
         signedIn: connectionId && tool.id === 'codex' ? true : undefined, version: connectionId ? '1.2.3' : undefined };
@@ -2339,13 +2340,20 @@ try {
   await bounded();
   await toolDialog.getByRole('button', { name: 'Install', exact: true }).first().click();
   await toolDialog.getByText('v1.2.3', { exact: true }).waitFor();
-  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
+  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 1);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'New session on Imported host' }).click();
   const newMessage = page.getByLabel('Message', { exact: true });
   await newMessage.fill('Keep my draft.');
   const draftTool = page.getByLabel('Tool', { exact: true });
   await page.waitForFunction(() => document.querySelector('button[aria-label="Working directory"]')?.title === '/home/alex');
+  await chooseOption(draftTool, 'OpenCode · Sign in');
+  await toolDialog.getByText('v2.4.4 · Not signed in', { exact: true }).waitFor();
+  await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+  await toolDialog.getByRole('button', { name: 'Connect', exact: true }).waitFor();
+  assert.equal(await toolDialog.getByRole('button', { name: 'Install', exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+  await toolDialog.waitFor({ state: 'hidden' });
   await chooseOption(draftTool, 'Antigravity · Install');
   await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -2356,7 +2364,7 @@ try {
   await page.getByRole('button', { name: 'Edit Imported host', exact: true }).click();
   await page.getByRole('button', { name: 'AI tools', exact: true }).click();
   await toolDialog.getByText('v1.2.3', { exact: true }).first().waitFor();
-  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 1);
+  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 2);
   await page.keyboard.press('Escape');
   const agyPath = page.getByLabel('Antigravity (agy) executable', { exact: true });
   assert.equal(await agyPath.isVisible(), false);

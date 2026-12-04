@@ -48,7 +48,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   const router = Router();
   const sync = () => agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
   sync();
-  router.get('/servers/:id/ai-tools', async (req, res) => res.json(await manager.inventory(req.params.id)));
+  router.get('/servers/:id/ai-tools', async (req, res) => res.json(await manager.inventory(req.params.id, req.query.setup === '1')));
   router.post('/servers/:id/ai-tools/:tool', (req, res) => {
     res.status(202).json(manager.start(req.params.id, req.params.tool, req.body?.action));
   });

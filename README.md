@@ -146,7 +146,7 @@ Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `
 
 ### 3. Prepare coding tools on your SSH server(s)
 
-Open **Edit server → AI tools** to check versions, connect an existing CLI, install a missing tool, update it or sign in. Empty servers also show **Install AI tool**. In a new conversation, choose a tool marked **Install**. Gate keeps the draft and folder while setup runs, then selects the connected tool. Use **Sign in** to complete the tool’s own login in the embedded terminal. In Pi, enter `/login` and then `/quit`.
+Open **Edit server → AI tools** to check versions, connect an existing CLI, install a missing tool, update it or sign in. Empty servers also show **Install AI tool**. In a new conversation, tools show **Install**, **Sign in** or **Connect** based on the detected installation and login status. OpenCode also offers **Connect** for local models without a provider login. Gate keeps the draft and folder while setup runs, then selects the connected tool. Use **Sign in** to complete the tool’s own login in the embedded terminal. In Pi, enter `/login` and then `/quit`.
 
 On Linux and macOS (x64 or arm64), Gate runs the tool’s official installer as the selected SSH user. The installer chooses its default location and may update your shell profile. Gate reuses existing tools and checks the executable after installation. Updating a shared installation also updates the CLI you use in the terminal. The host needs network access, curl, tar and the installer’s shell.
 

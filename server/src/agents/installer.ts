@@ -63,7 +63,7 @@ async function version(ssh: Client, binary: Binary) {
 const newer = (candidate: string | undefined, current: string | undefined) =>
   !!candidate && !!current && candidate.localeCompare(current, 'en', { numeric: true }) > 0;
 
-async function inspect(ssh: Client, account: Server, target: Target, system: string, desktopReady: boolean): Promise<ToolStatus> {
+async function inspect(ssh: Client, account: Server, target: Target, system: string, desktopReady: boolean, setupOnly: boolean): Promise<ToolStatus> {
   const { adapter: { tool, installer }, previous, binary, companion } = target;
   const status: ToolStatus = { id: tool.id, name: tool.name, source: installer.source, hint: installer.hint,
     state: 'missing', connectionId: previous?.id,
@@ -91,10 +91,15 @@ async function inspect(ssh: Client, account: Server, target: Target, system: str
         status.signedIn = result.split('\n').at(-1) === 'yes';
       }
       if (!status.signedIn) status.state = 'signin';
+    } else if (installer.optionalLogin && !status.loginUnavailable) {
+      const { args, signedIn } = installer.optionalLogin;
+      status.signedIn = await execRemote(ssh, toolCommand(binary, args), 10_000)
+        .then(signedIn).catch(() => undefined);
     }
   } catch {
     return { ...status, state: 'error', error: 'Could not verify the tool. Check its path and runtime.' };
   }
+  if (setupOnly) return status;
   const release = await latestRelease(installer, system, status.version).catch(() => undefined);
   if (newer(release?.version, status.version)) status.latest = release?.version;
   if (newer(release?.companionVersion, status.companionVersion)) {
@@ -127,14 +132,17 @@ export class ToolManager {
       ({ id, name, job: active?.tool === id ? active.job : undefined }));
   }
 
-  async inventory(id: string): Promise<ToolInventory> {
+  async inventory(id: string, setupOnly = false): Promise<ToolInventory> {
     const account = this.account(id);
     const ssh = await connectSsh(account, AbortSignal.timeout(65_000));
     try {
       const system = await platform(ssh);
-      const targets = await locate(ssh, this.agents.adapters.filter(supported), this.connections(account));
+      const connections = this.connections(account);
+      const adapters = this.agents.adapters.filter(supported).filter(adapter =>
+        !setupOnly || !connections.some(server => server.tool === adapter.tool.id));
+      const targets = await locate(ssh, adapters, connections);
       let desktopReady = false;
-      if (account.desktopSocket) {
+      if (account.desktopSocket && adapters.some(adapter => desktopTool(adapter.tool.id))) {
         const wire = await desktopWire(ssh, account.desktopSocket).catch(() => undefined);
         if (wire) {
           try {
@@ -143,7 +151,7 @@ export class ToolManager {
           } finally { wire.close(); }
         }
       }
-      const tools = await Promise.all(targets.map(target => inspect(ssh, account, target, system, desktopReady)));
+      const tools = await Promise.all(targets.map(target => inspect(ssh, account, target, system, desktopReady, setupOnly)));
       return { platform: system, tools };
     } finally { ssh.end(); }
   }

@@ -15,6 +15,16 @@ export function createOpenCodeBackend(connector: AcpConnector = connectOpenCode)
 export const openCodeAdapter: AgentAdapter = {
   installer: { source: 'OpenCode', npm: current => current.startsWith('1.') ? 'opencode-ai' : '@opencode/cli',
     script: { url: 'https://opencode.ai/v2/install', shell: 'bash', update: ['upgrade'], brew: 'opencode' },
-    login: ['auth', 'login'] },
+    login: ['auth', 'login'],
+    // Local models can work without a provider account. Older versions may lack JSON output.
+    optionalLogin: {
+      args: ['auth', 'list', '--format', 'json'],
+      signedIn(output) {
+        const providers: unknown = JSON.parse(output);
+        if (!Array.isArray(providers) || !providers.every(item => Array.isArray(item?.connections))) return undefined;
+        return providers.some(item => item.connections.length > 0);
+      },
+    },
+  },
   tool, createBackend: createOpenCodeBackend,
 };

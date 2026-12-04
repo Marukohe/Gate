@@ -131,6 +131,32 @@ it('keeps the previous connection and redacts installer failures on update', asy
   } finally { agents.close(); db.close(); }
 });
 
+it.each([
+  ['[]', false],
+  ['[{"connections":[{}]}]', true],
+  ['Unsupported format', undefined],
+] as const)('distinguishes OpenCode provider status (%s) from a missing CLI during setup', async (output, signedIn) => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const account = db.saveSshAccount(settings, new Map([['codex', 'codex']]));
+    const manager = new ToolManager(db, agents);
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['opencode', binary('/bin/opencode')]]));
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Darwin arm64';
+      if (command.includes('--version')) return 'opencode v2.4.4';
+      return output;
+    });
+    const release = vi.fn();
+    vi.stubGlobal('fetch', release);
+    const { tools } = await manager.inventory(account.id, true);
+    expect(tools.find(tool => tool.id === 'opencode')).toMatchObject({ state: 'installed', version: '2.4.4', signedIn });
+    expect(tools.find(tool => tool.id === 'pi')?.state).toBe('missing');
+    expect(tools.some(tool => tool.id === 'codex')).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+  } finally { agents.close(); db.close(); }
+});
+
 it('keeps a newer local OpenCode even when an outdated client requests an update', async () => {
   const db = createDb(':memory:');
   const agents = createAgentService();

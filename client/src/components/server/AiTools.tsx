@@ -113,7 +113,8 @@ export function AiTools({ accountId, toolId, onSelect, onClose }: {
                 <div className="min-w-0 space-y-1">
                   <div className="text-sm font-medium">{tool.name}</div>
                   <div className="text-xs text-muted-foreground">{versionLabel(tool)}
-                    {needsLogin ? ' · Sign in required' : current?.state === 'connecting' ? ' · Connecting…' : ''}</div>
+                    {needsLogin ? ' · Sign in required' : tool.signedIn === false ? ' · Not signed in'
+                      : current?.state === 'connecting' ? ' · Connecting…' : ''}</div>
                 </div>
                 {phase ? <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <LoaderCircle className="size-3.5 animate-spin" />{phase}</span>
