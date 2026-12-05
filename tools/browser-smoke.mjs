@@ -69,6 +69,8 @@ let releaseShell;
 let historyProbe = false;
 let simpleHistoryProbe = '';
 const simpleHistoryRequests = [];
+const continuationIntro = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.';
+const compactedText = continuationIntro + '\n\n\nSummary:\n1. Primary Request and Intent:\nEarlier work.';
 let slowFirstPage = false;
 let sparseHistory = false;
 let probeStream = '';
@@ -146,10 +148,14 @@ app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
 async function sessionDetail(serverId, threadId, cursor) {
   const separate = separateDetails.get(`${serverId}/${threadId}`); if (separate) return separate;
   if (simpleHistoryProbe && threadId === 'gate') {
-    const result = { ...detail, historyVersion: simpleHistoryProbe };
-    if (!cursor) return { ...result, items: [{ id: 'simple-recent', kind: 'user', text: 'Recent conversation message.' }], nextCursor: '1' };
+    const result = { ...detail, toolName: 'Claude Code', historyVersion: simpleHistoryProbe };
+    if (!cursor) return { ...result, items: [
+      { id: 'simple-summary', kind: 'user', text: compactedText },
+      { id: 'simple-recent', kind: 'user', text: continuationIntro + ' What does this mean?' },
+    ], nextCursor: '1' };
     simpleHistoryRequests.push(cursor);
-    const lastPage = simpleHistoryProbe === 'short' ? 3 : 5;
+    const lastPage = simpleHistoryProbe === 'short' ? 3 : 6;
+    if (cursor === '5') return { ...result, items: [{ id: 'older-summary', kind: 'user', text: compactedText }], nextCursor: '6' };
     if (Number(cursor) === lastPage) return { ...result, items: [{ id: 'simple-old', kind: 'assistant', text: 'Earlier conversation message.' }], nextCursor: null };
     return { ...result, items: [{ id: 'simple-hidden-' + cursor, kind: 'tool', title: 'Hidden orchestration' }],
       nextCursor: String(Number(cursor) + 1) };
@@ -1686,7 +1692,8 @@ try {
   await earlierDialogue.waitFor();
   await earlierButton.waitFor({ state: 'hidden' });
   assert.deepEqual(simpleHistoryRequests, ['1', '2', '3']);
-  assert.equal(await page.locator('[data-message-id]').count(), 2, 'Simple mode omits all fetched commands');
+  assert.equal(await page.locator('[data-message-id]').count(), 2, 'Simple mode omits commands and Claude summaries');
+  await page.locator('[data-message-id="simple-recent"][data-speaker="user"]').waitFor();
   simpleHistoryProbe = 'long';
   simpleHistoryRequests.length = 0;
   await page.reload();
@@ -1695,7 +1702,8 @@ try {
   await earlierButton.click();
   await earlierDialogue.waitFor();
   await earlierButton.waitFor({ state: 'hidden' });
-  assert.deepEqual(simpleHistoryRequests, ['1', '2', '3', '4', '5'], 'Manual load resumes at the next unread page');
+  assert.deepEqual(simpleHistoryRequests, ['1', '2', '3', '4', '5', '6'], 'Manual load skips a page containing only a Claude summary');
+  assert.equal(await page.locator('[data-message-id$="-summary"]').count(), 0);
   await showSidebar();
   const settingsButton = page.getByRole('button', { name: 'Settings', exact: true });
   const simpleSwitch = page.getByRole('switch', { name: 'Simple mode' });
@@ -1705,6 +1713,15 @@ try {
   await page.keyboard.press('Escape');
   if (page.viewportSize().width < 768) await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
   assert.equal(await page.locator('[data-message-id^="simple-hidden-"]').count(), 4, 'Turning off simple mode restores commands from the fetched pages');
+  const compacted = page.locator('details[data-message-id="simple-summary"]');
+  const compactedToggle = compacted.getByText('Context compacted', { exact: true });
+  await compactedToggle.waitFor();
+  assert.equal(await compacted.getAttribute('open'), null);
+  await compactedToggle.click();
+  await compacted.locator('div').waitFor();
+  assert.equal(await compacted.locator('div').textContent(), compactedText);
+  await compactedToggle.click();
+  await compacted.locator('div').waitFor({ state: 'hidden' });
   simpleHistoryProbe = '';
   await page.reload();
   await page.getByRole('button', { name: 'Earlier messages' }).click();

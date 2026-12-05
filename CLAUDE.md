@@ -123,6 +123,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   before paint; manual loading/retry remains available. Initial bottom positioning must not drain history pages.
   The sidebar simple-mode switch is persisted per Gate instance and applies to every conversation shown there.
   Simple mode may prefill a bounded number of pages when tools leave little visible dialogue.
+  Collapse Claude Code context summaries in full view and exclude them from simple-mode display and history counts.
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.
   Keep the history control stable during loading, with a delayed progress indicator in reserved space.
 - Codex session renaming uses native `thread/name/set`; names belong to Codex and are shared with terminal clients.
