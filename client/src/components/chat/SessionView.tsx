@@ -391,7 +391,14 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         </div>}
       </Popover.Content></Popover.Portal>
     </Popover.Root>, headerTarget)}
-    <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto" ref={viewport} onScroll={() => {
+    <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto" ref={viewport} onLoadCapture={event => {
+      // Diagrams and images can finish sizing after the message was committed.
+      const node = event.currentTarget;
+      if (event.target instanceof HTMLImageElement && follow.current && visible && node.clientHeight) {
+        node.scrollTop = node.scrollHeight;
+        lastScrollTop.current = node.scrollTop;
+      }
+    }} onScroll={() => {
       const node = viewport.current;
       if (!node || !visible || !node.clientHeight) return;
       // Ignore scroll events from our own positioning; they must not turn follow back on.

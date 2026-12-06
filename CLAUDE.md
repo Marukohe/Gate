@@ -103,6 +103,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Markdown/HTML support Source / Preview without rereading the file. Markdown shares the chat renderer; relative assets
   resolve beside the viewed file. HTML is parsed in an inert document and rendered only in an opaque sandboxed iframe
   with restrictive CSP; no scripts, forms, nested frames or external stylesheets. Never inject it into Gate's document.
+  Render Mermaid fences in an opaque sandbox on demand. Display the resulting SVG only as an image, with source fallback.
   Browser-memory directory/file selection is keyed by connection and native session; abort stale reads on navigation.
   The Git pane uses the same session's SSH connection and Git worktree. List local changes and diffs, show the commit
   graph and patches, list worktrees, and create new worktrees from HEAD. A worktree opens a new draft in its directory.

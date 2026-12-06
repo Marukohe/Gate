@@ -1,5 +1,5 @@
 import { Check, Copy } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { PrismAsyncLight as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
@@ -12,9 +12,11 @@ const CODE_FONT = "ui-monospace, monospace";
 interface CodeBlockProps {
   code: string;
   language?: string;
+  actions?: ReactNode;
+  children?: ReactNode;
 }
 
-export function CodeBlock({ code, language }: CodeBlockProps) {
+export function CodeBlock({ code, language, actions, children }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const isDark = useUIStore((state) => state.darkMode);
 
@@ -41,7 +43,8 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
   return (
     <div className="my-2 overflow-hidden rounded-lg border border-border">
       <div className="flex items-center justify-between border-b border-border bg-muted/50 px-3 py-1">
-        <span className="text-xs text-muted-foreground">{displayLang}</span>
+        <span className="mr-auto text-xs text-muted-foreground">{displayLang}</span>
+        {actions}
         <Button
           aria-label="Copy code"
           variant="ghost"
@@ -52,7 +55,7 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
           {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
         </Button>
       </div>
-      <div className="overflow-x-auto">
+      {children ?? <div className="overflow-x-auto">
         <SyntaxHighlighter
           language={codeLanguageAliases[displayLang] ?? displayLang}
           style={isDark ? oneDark : oneLight}
@@ -69,7 +72,7 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
         >
           {code}
         </SyntaxHighlighter>
-      </div>
+      </div>}
     </div>
   );
 }

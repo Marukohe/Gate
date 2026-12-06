@@ -2,6 +2,7 @@ import { memo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from './chat/CodeBlock';
+import { MermaidBlock } from './chat/MermaidBlock';
 import { ScrollableTable } from './chat/ScrollableTable';
 import { messageUrl } from '@/lib/message-url';
 
@@ -10,6 +11,7 @@ const components: Components = {
   code({ className, children, ...props }) {
     const language = /language-([^\s]+)/.exec(className ?? '')?.[1];
     const code = String(children).replace(/\n$/, '');
+    if (language?.toLowerCase() === 'mermaid') return <MermaidBlock code={code} />;
     return language || code.includes('\n') ? <CodeBlock code={code} language={language ?? 'text'} />
       : <code className="break-all rounded bg-muted px-1 py-0.5" {...props}>{children}</code>;
   },

@@ -69,6 +69,8 @@ let releaseShell;
 let historyProbe = false;
 let simpleHistoryProbe = '';
 const simpleHistoryRequests = [];
+const graph = 'flowchart TB\n    iPhone & iPad & Mac --> SDK[GateKit · Swift]\n    SDK & Web --> Gate[子 Gate]';
+const diagram = '\n\n```mermaid\n' + graph + '\n```';
 const continuationIntro = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.';
 const compactedText = continuationIntro + '\n\n\nSummary:\n1. Primary Request and Intent:\nEarlier work.';
 let slowFirstPage = false;
@@ -306,7 +308,7 @@ app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', t
   if (path.endsWith('/archive.bin')) return { path, data: Buffer.from([0, 255]) };
   if (path.endsWith('/main.ts')) return { path, data: Buffer.from(sourceText) };
   if (path.endsWith('/search-target.ts')) return { path, data: Buffer.from('\n'.repeat(134) + 'const workspaceNeedle = true;\n' + '\n'.repeat(20)) };
-  if (path.endsWith('/guide.md')) return { path, data: Buffer.from('# File guide\n\n**Rendered markdown**\n\n| Name | Value |\n| --- | --- |\n| Gate | Ready |\n\n![Guide chart](images/chart.png)\n\n[Source](src/main.ts:2)\n\n[File guide](#file-guide)') };
+  if (path.endsWith('/guide.md')) return { path, data: Buffer.from('# File guide\n\n**Rendered markdown**\n\n| Name | Value |\n| --- | --- |\n| Gate | Ready |\n\n![Guide chart](images/chart.png)\n\n[Source](src/main.ts:2)\n\n[File guide](#file-guide)' + diagram) };
   if (path.endsWith('/page.html')) return { path, data: Buffer.from('<!doctype html><html><head><style>h1{color:rgb(20, 90, 150)}</style><script>window.previewRan=true; parent.fileExecuted=true</script></head><body style="padding:16px"><h1>HTML document</h1><img alt="HTML chart" src="images/chart.png" onload="parent.fileExecuted=true"><iframe src="/api/forbidden-preview-read"></iframe><form action="/api/forbidden-preview-write" method="post"><button>Submit preview form</button></form></body></html>') };
   if (path.endsWith('.png')) return { path, data: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
   if (path === 'missing.txt') throw new Error('No such file');
@@ -947,12 +949,24 @@ try {
   await page.getByRole('heading', { name: '修复登录 · Gate', exact: true }).waitFor();
   assert.deepEqual(writes.at(-1), { type: 'rename', serverId: server.id, threadId: 'gate', name: '修复登录 · Gate' });
   const originalItems = detail.items;
-  detail.items = [...originalItems, { id: 'file-links', kind: 'assistant', text:
+  detail.items = [...originalItems, { id: 'flow', kind: 'assistant', text: diagram }, { id: 'file-links', kind: 'assistant', text:
     '[Source](src/main.ts:2) · [Absolute](file:///tmp/a%20b.txt#L3) · [Missing](missing.txt) · [Website](https://example.com/)\n\n![Local chart](sandbox:/tmp/chart.png)' }];
   await page.reload();
   const chart = page.getByRole('img', { name: 'Local chart', exact: true });
   await chart.waitFor();
   await page.waitForFunction(() => document.querySelector('img[alt="Local chart"]')?.naturalWidth === 1);
+  const flow = page.locator('[data-message-id="flow"]');
+  await flow.scrollIntoViewIfNeeded();
+  const diagramImage = flow.getByAltText('Mermaid diagram', { exact: true });
+  await diagramImage.evaluate(image => image.decode());
+  assert.ok(await diagramImage.evaluate(image => image.src.startsWith('data:image/svg+xml')));
+  await flow.getByRole('button', { name: 'Show Mermaid source' }).click();
+  assert.equal(await flow.locator('pre').textContent(), graph);
+  await flow.getByRole('button', { name: 'Show Mermaid diagram' }).click();
+  await diagramImage.click();
+  await page.getByAltText('Expanded Mermaid diagram').waitFor();
+  await bounded();
+  await page.keyboard.press('Escape');
   const sourceLink = page.getByRole('link', { name: 'Source', exact: true });
   const previewPromise = page.waitForEvent('popup');
   await sourceLink.click();
@@ -1403,6 +1417,7 @@ try {
   assert.equal(await filePanel.locator('strong').innerText(), 'Rendered markdown');
   assert.equal(await filePanel.getByRole('cell', { name: 'Ready', exact: true }).count(), 1);
   await page.waitForFunction(() => document.querySelector('#session-files img[alt="Guide chart"]')?.naturalWidth === 1);
+  await filePanel.getByAltText('Mermaid diagram', { exact: true }).evaluate(image => image.decode());
   const guideImage = new URL(await filePanel.getByAltText('Guide chart').getAttribute('src'), page.url());
   assert.equal(guideImage.searchParams.get('path'), detail.session.cwd + '/images/chart.png');
   const routeBeforeAnchor = page.url(); await filePanel.getByRole('link', { name: 'File guide', exact: true }).click();
