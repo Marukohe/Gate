@@ -61,9 +61,14 @@ type Connector = typeof connectCodex;
 export class CodexService extends EventEmitter implements AgentBackend {
   readonly supportsServiceTier = true;
   private entries = new Map<string, Entry>();
+  private rev = 1;
   constructor(private connector: Connector = connectCodex) { super(); }
-  private publish(event: ServerEvent) { this.emit('event', event); }
+  private publish(event: ServerEvent) {
+    if (event.type !== 'delta') this.rev++;
+    this.emit('event', event);
+  }
   sync(servers: Server[]) {
+    this.rev++;
     const ids = new Set(servers.map((s) => s.id));
     for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.controller.abort(); entry.rpc?.close(); this.entries.delete(id); }
     for (const settings of servers) {
@@ -85,7 +90,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (entry.connecting) return entry.connecting;
     entry.connecting = this.connector(entry.settings, entry.controller.signal).then((rpc) => {
       if (entry.controller.signal.aborted) { rpc.close(); throw new Error('Connection canceled'); }
-      entry.rpc = rpc; entry.error = undefined;
+      entry.rpc = rpc; entry.error = undefined; this.rev++;
       rpc.on('event', (event: RpcMessage) => { if (entry.rpc === rpc) this.event(entry, event); });
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
@@ -152,11 +157,16 @@ export class CodexService extends EventEmitter implements AgentBackend {
         }
         if (entry.rpc !== rpc) throw new Error('Disconnected from Codex; reconnecting automatically.');
         entry.sessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) ?? session.cwd }));
-        entry.hasMore = !!response.nextCursor; entry.error = undefined;
-      } catch (error) { entry.error = (error as Error).message; }
+        entry.hasMore = !!response.nextCursor; entry.error = undefined; this.rev++;
+      } catch (error) { entry.error = (error as Error).message; this.rev++; }
       finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; }
     })();
     return entry.refreshing;
+  }
+  monitorVersion(): number {
+    const now = Date.now();
+    for (const entry of this.entries.values()) if (now - entry.checkedAt > 3000) void this.refresh(entry.settings.id);
+    return this.rev;
   }
   monitor(): { servers: MonitorServer[] } {
     return { servers: [...this.entries.values()].map((entry) => {
@@ -190,6 +200,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
           const pending = questionState(item);
           if (pending === undefined) continue;
           entry.questions.set(threadId, pending);
+          if (pending) this.rev++;
           return;
         }
         const cursor = page.nextCursor;
@@ -256,6 +267,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (!entry.settingsByThread.has(session.id)) this.rememberSettings(entry, session.id, result);
     entry.subscriptions.set(session.id, Promise.resolve());
     entry.sessions.unshift(session);
+    this.rev++;
     return session;
   }
   async models(serverId: string): Promise<ModelOption[]> {

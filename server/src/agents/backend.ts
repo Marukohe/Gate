@@ -12,6 +12,7 @@ export interface AgentBackend {
   // Sync receives the complete set of connections owned by this adapter, including an empty set on removal.
   sync(servers: Server[]): void;
   monitor(): { servers: MonitorServer[] };
+  monitorVersion?(): number | undefined;
   detail(serverId: string, sessionId: string, cursor?: string): Promise<SessionDetail>;
   workingDirectory(serverId: string, sessionId: string): Promise<string>;
   create(serverId: string, cwd: string): Promise<Session>;

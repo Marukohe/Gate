@@ -110,7 +110,10 @@ async function inspect(ssh: Client, account: Server, target: Target, system: str
 
 export class ToolManager {
   private jobs = new Map<string, { tool: string; job: ToolJob }>();
+  private rev = 1;
   constructor(private db: Database, private agents: AgentService) {}
+
+  version() { return this.rev; }
 
   get busy() {
     return [...this.jobs.values()].some(({ job }) => job.phase !== 'failed' && job.phase !== 'done');
@@ -184,17 +187,20 @@ export class ToolManager {
     if (existing && !['failed', 'done'].includes(existing.phase)) throw new Error('Installation already in progress.');
     const job: ToolJob = { id: randomUUID(), phase: 'checking' };
     this.jobs.set(id, { tool, job });
+    this.rev++;
     void this.install(account, adapter, job, action).then(() => {
       job.phase = 'done';
+      this.rev++;
     }).catch(() => {
       // Native installers can print proxy URLs and credentials. Never relay their output.
       job.error = job.phase === 'checking' ? 'Check SSH, tool paths and release availability. Updates require an idle tool.'
         : job.phase === 'installing' ? 'Installation failed. Check network access, write permissions and the installer requirements.'
         : 'Could not activate the tool. Check its version, account settings and active sessions.';
       job.phase = 'failed';
+      this.rev++;
     }).finally(() => {
       setTimeout(() => {
-        if (this.jobs.get(id)?.job === job) this.jobs.delete(id);
+        if (this.jobs.get(id)?.job === job) { this.jobs.delete(id); this.rev++; }
       }, 600_000).unref();
     });
     return job;
@@ -230,14 +236,14 @@ export class ToolManager {
       let resolved = target;
       if (plan.main || plan.companion) {
         if (!idle()) throw new Error();
-        job.phase = 'installing';
+        job.phase = 'installing'; this.rev++;
         const script = installationScript(system, installer, plan);
         const output = await execRemote(ssh, `"$SHELL" -lc ${quote('sh -c ' + quote(script))}`, 480_000);
-        job.phase = 'verifying';
+        job.phase = 'verifying'; this.rev++;
         const bridge = installer.companion && output.split('\n').at(-1)?.match(/^gate-bridge:(\/[^\0\r\n]+)$/)?.[1];
         [resolved] = await locate(ssh, [adapter], this.connections(account), bridge);
       }
-      job.phase = 'verifying';
+      job.phase = 'verifying'; this.rev++;
       if (!resolved.binary?.file.startsWith('/') || !idle()) throw new Error();
       const after = await version(ssh, resolved.binary);
       if (before && plan.main && !newer(after, before)) throw new Error();

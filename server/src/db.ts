@@ -76,9 +76,14 @@ export function createDb(file: string) {
   }
   if (!columns.some(c => c.name === 'desktopSocket')) db.exec('ALTER TABLE servers ADD COLUMN desktopSocket TEXT');
   const serverFields = [...fields, 'sshAccountId'] as const;
-  const rawServer = (id: string) => (db.prepare('SELECT * FROM servers WHERE id = ?').get(id) ?? undefined) as Server | undefined;
-  const inheritSsh = (server: Server) => {
-    const account = server.sshAccountId ? rawServer(server.sshAccountId) : undefined;
+  const selectServerById = db.prepare('SELECT * FROM servers WHERE id = ?');
+  const selectAllServers = db.prepare('SELECT * FROM servers ORDER BY createdAt DESC, rowid DESC');
+  const insertServerStmt = db.prepare(`INSERT INTO servers (id, createdAt, ${serverFields.join(', ')}) VALUES (${Array(serverFields.length + 2).fill('?').join(', ')})`);
+  const deleteServerById = db.prepare('DELETE FROM servers WHERE id = ?');
+  const updateDesktopSocketStmt = db.prepare("UPDATE servers SET desktopSocket = ? WHERE id = ? AND tool = 'ssh'");
+  const rawServer = (id: string) => (selectServerById.get(id) ?? undefined) as Server | undefined;
+  const inheritSsh = (server: Server, accounts?: Map<string, Server>) => {
+    const account = server.sshAccountId ? (accounts ? accounts.get(server.sshAccountId) : rawServer(server.sshAccountId)) : undefined;
     return account ? { ...server, ...sshSettings(account), desktopSocket: account.desktopSocket } : server;
   };
   db.exec(`CREATE TABLE IF NOT EXISTS monitor_preferences (
@@ -112,72 +117,130 @@ export function createDb(file: string) {
   if (!scheduleColumns.some(({ name }) => name === 'intervalSeconds')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN intervalSeconds INTEGER');
   const monitorAccounts = db.prepare("SELECT id, name, host, port, username, createdAt FROM servers WHERE tool = 'ssh' ORDER BY createdAt DESC, rowid DESC");
   const visibilityAccount = db.prepare('SELECT sshAccountId FROM servers WHERE id = ?');
-  const visibilityOwner = (id: string) =>
-    (visibilityAccount.get(id) as { sshAccountId: string | null } | undefined)?.sshAccountId ?? id;
   const directoryRules = db.prepare(`SELECT excludedDirectories FROM monitor_preferences
     WHERE serverId = ? OR serverId IN (SELECT id FROM servers WHERE sshAccountId = ?)`);
   const saveDirectoryRules = db.prepare(`INSERT INTO monitor_preferences (serverId, excludedDirectories) VALUES (?, ?)
     ON CONFLICT(serverId) DO UPDATE SET excludedDirectories = excluded.excludedDirectories`);
   const clearToolRules = db.prepare('DELETE FROM monitor_preferences WHERE serverId IN (SELECT id FROM servers WHERE sshAccountId = ?)');
   const archives = db.prepare('SELECT sessionId AS id, name, cwd, archivedAt FROM session_archives WHERE serverId = ? ORDER BY archivedAt DESC');
+  const insertArchive = db.prepare(`INSERT INTO session_archives (serverId, sessionId, name, cwd, archivedAt) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(serverId, sessionId) DO NOTHING`);
+  const deleteArchive = db.prepare('DELETE FROM session_archives WHERE serverId = ? AND sessionId = ?');
   const displayNames = db.prepare('SELECT sessionId, name FROM session_display_names WHERE serverId = ?');
+  const selectDisplayName = db.prepare('SELECT name FROM session_display_names WHERE serverId = ? AND sessionId = ?');
+  const deleteDisplayName = db.prepare('DELETE FROM session_display_names WHERE serverId = ? AND sessionId = ?');
+  const upsertDisplayName = db.prepare(`INSERT INTO session_display_names (serverId, sessionId, name) VALUES (?, ?, ?)
+    ON CONFLICT(serverId, sessionId) DO UPDATE SET name = excluded.name`);
+  const selectSchedules = db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC');
+  const selectScheduleById = db.prepare('SELECT * FROM scheduled_prompts WHERE serverId = ? AND id = ?');
+  const insertScheduleStmt = db.prepare(`INSERT INTO scheduled_prompts (id, serverId, cwd, prompt, time, timeZone, weekday, nextRunAt, sessionId, intervalSeconds)
+    VALUES (@id, @serverId, @cwd, @prompt, @time, @timeZone, @weekday, @nextRunAt, @sessionId, @intervalSeconds) RETURNING *`);
+  const updateScheduleStmt = db.prepare(`UPDATE scheduled_prompts SET cwd = @cwd, prompt = @prompt, time = @time, timeZone = @timeZone,
+    weekday = @weekday, intervalSeconds = @intervalSeconds, nextRunAt = @nextRunAt
+    WHERE id = @id AND serverId = @serverId RETURNING *`);
+  const deleteScheduleStmt = db.prepare('DELETE FROM scheduled_prompts WHERE serverId = ? AND id = ?');
+  const selectDueSchedules = db.prepare('SELECT * FROM scheduled_prompts WHERE nextRunAt <= ? ORDER BY nextRunAt LIMIT 32');
+  const advanceScheduleStmt = db.prepare('UPDATE scheduled_prompts SET nextRunAt = ? WHERE id = ? AND nextRunAt = ?');
+  const claimScheduleStmt = db.prepare(`UPDATE scheduled_prompts SET nextRunAt = ?, lastRunAt = ?,
+    lastSessionId = CASE WHEN intervalSeconds IS NULL THEN NULL ELSE lastSessionId END,
+    lastStatus = 'submitting', lastError = NULL WHERE id = ? AND nextRunAt = ?`);
+  const recordScheduleStmt = db.prepare(`UPDATE scheduled_prompts SET lastSessionId = ?, lastStatus = ?, lastError = ? WHERE id = ? AND lastRunAt = ?`);
+  const selectGateways = db.prepare('SELECT * FROM gateways ORDER BY name, id');
+  const upsertGatewayStmt = db.prepare(`INSERT INTO gateways (id, name, url, instanceId, token) VALUES (@id, @name, @url, @instanceId, @token)
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, url = excluded.url, token = excluded.token`);
+  const deleteGatewayStmt = db.prepare('DELETE FROM gateways WHERE id = ?');
+
+  // Read-through caches for hot monitor queries; invalidated on every write.
+  let monitorRev = 1;
+  let simpleModeCache: boolean | undefined;
+  let pinsCache: string[] | undefined;
+  let accountsCache: Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[] | undefined;
+  const ownerCache = new Map<string, string>();
+  const visibilityCache = new Map<string, { settings: VisibilitySettings; archivedIds: ReadonlySet<string> }>();
+  const displayNamesCache = new Map<string, Map<string, string>>();
+  const invalidateServers = () => {
+    monitorRev++;
+    accountsCache = undefined;
+    ownerCache.clear();
+    visibilityCache.clear();
+    displayNamesCache.clear();
+  };
+  const visibilityOwner = (id: string) => {
+    let owner = ownerCache.get(id);
+    if (owner === undefined) {
+      owner = (visibilityAccount.get(id) as { sshAccountId: string | null } | undefined)?.sshAccountId ?? id;
+      ownerCache.set(id, owner);
+    }
+    return owner;
+  };
+  const cachedVisibility = (serverId: string) => {
+    let entry = visibilityCache.get(serverId);
+    if (!entry) {
+      const owner = visibilityOwner(serverId);
+      // Older databases saved paths per tool. Read their union until a save replaces those rules.
+      const rows = directoryRules.all(owner, owner) as { excludedDirectories: string }[];
+      const directories = rows.length ? [...new Set(rows.flatMap(row => JSON.parse(row.excludedDirectories) as string[]))].sort() : [];
+      const archivedSessions = archives.all(serverId) as ArchivedSession[];
+      const settings: VisibilitySettings = { excludedDirectories: directories, archivedSessions };
+      entry = { settings, archivedIds: new Set(archivedSessions.map(s => s.id)) };
+      visibilityCache.set(serverId, entry);
+    }
+    return entry;
+  };
+
   const store = {
     instanceId,
-    simpleMode: () => (readSimpleMode.get() as { simpleMode: number } | undefined)?.simpleMode === 1,
-    setSimpleMode: (enabled: boolean) => { saveSimpleMode.run(Number(enabled)); },
-    pinnedSessions: () => (readPins.all() as { sessionKey: string }[]).map(row => row.sessionKey),
-    setSessionPin: (key: string, pinned: boolean) => { savePin.run(key, Number(pinned)); },
+    monitorVersion: () => monitorRev,
+    simpleMode: () => {
+      if (simpleModeCache === undefined) simpleModeCache = (readSimpleMode.get() as { simpleMode: number } | undefined)?.simpleMode === 1;
+      return simpleModeCache;
+    },
+    setSimpleMode: (enabled: boolean) => { saveSimpleMode.run(Number(enabled)); simpleModeCache = enabled; monitorRev++; },
+    pinnedSessions: () => {
+      if (pinsCache === undefined) pinsCache = (readPins.all() as { sessionKey: string }[]).map(row => row.sessionKey);
+      return pinsCache;
+    },
+    setSessionPin: (key: string, pinned: boolean) => { savePin.run(key, Number(pinned)); pinsCache = undefined; monitorRev++; },
     importSessionPins(keys: string[]) {
       db.transaction(() => {
         for (const key of keys) importPin.run(key);
       })();
+      pinsCache = undefined;
+      monitorRev++;
     },
     todos: createTodoStore(db),
     schedules: {
-      list: () => db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC').all() as ScheduledPrompt[],
-      get: (serverId: string, id: string) => db.prepare('SELECT * FROM scheduled_prompts WHERE serverId = ? AND id = ?')
-        .get(serverId, id) as ScheduledPrompt | null ?? undefined,
+      list: () => selectSchedules.all() as ScheduledPrompt[],
+      get: (serverId: string, id: string) => selectScheduleById.get(serverId, id) as ScheduledPrompt | null ?? undefined,
       create(serverId: string, settings: ScheduleSettings, nextRunAt: number, sessionId: string | null = null) {
-        return db.prepare(`INSERT INTO scheduled_prompts (id, serverId, cwd, prompt, time, timeZone, weekday, nextRunAt, sessionId, intervalSeconds)
-          VALUES (@id, @serverId, @cwd, @prompt, @time, @timeZone, @weekday, @nextRunAt, @sessionId, @intervalSeconds) RETURNING *`)
-          .get({ id: randomUUID(), serverId, ...settings, intervalSeconds: settings.intervalSeconds ?? null, nextRunAt, sessionId }) as ScheduledPrompt;
+        return insertScheduleStmt.get({ id: randomUUID(), serverId, ...settings, intervalSeconds: settings.intervalSeconds ?? null, nextRunAt, sessionId }) as ScheduledPrompt;
       },
       update(serverId: string, id: string, settings: ScheduleSettings, nextRunAt: number | null) {
-        return db.prepare(`UPDATE scheduled_prompts SET cwd = @cwd, prompt = @prompt, time = @time, timeZone = @timeZone,
-          weekday = @weekday, intervalSeconds = @intervalSeconds, nextRunAt = @nextRunAt
-          WHERE id = @id AND serverId = @serverId RETURNING *`)
-          .get({ ...settings, intervalSeconds: settings.intervalSeconds ?? null, serverId, id, nextRunAt }) as ScheduledPrompt | null ?? undefined;
+        return updateScheduleStmt.get({ ...settings, intervalSeconds: settings.intervalSeconds ?? null, serverId, id, nextRunAt }) as ScheduledPrompt | null ?? undefined;
       },
-      remove: (serverId: string, id: string) => db.prepare('DELETE FROM scheduled_prompts WHERE serverId = ? AND id = ?').run(serverId, id),
-      due: (now: number) => db.prepare('SELECT * FROM scheduled_prompts WHERE nextRunAt <= ? ORDER BY nextRunAt LIMIT 32')
-        .all(now) as (ScheduledPrompt & { nextRunAt: number })[],
+      remove: (serverId: string, id: string) => deleteScheduleStmt.run(serverId, id),
+      due: (now: number) => selectDueSchedules.all(now) as (ScheduledPrompt & { nextRunAt: number })[],
       advance(id: string, dueAt: number, nextRunAt: number) {
-        db.prepare('UPDATE scheduled_prompts SET nextRunAt = ? WHERE id = ? AND nextRunAt = ?').run(nextRunAt, id, dueAt);
+        advanceScheduleStmt.run(nextRunAt, id, dueAt);
       },
       claim(id: string, dueAt: number, nextRunAt: number) {
-        return db.prepare(`UPDATE scheduled_prompts SET nextRunAt = ?, lastRunAt = ?,
-          lastSessionId = CASE WHEN intervalSeconds IS NULL THEN NULL ELSE lastSessionId END,
-          lastStatus = 'submitting', lastError = NULL WHERE id = ? AND nextRunAt = ?`).run(nextRunAt, dueAt, id, dueAt).changes === 1;
+        return claimScheduleStmt.run(nextRunAt, dueAt, id, dueAt).changes === 1;
       },
       record(id: string, dueAt: number, sessionId: string | null, status: ScheduledPrompt['lastStatus'], error: string | null) {
-        db.prepare(`UPDATE scheduled_prompts SET lastSessionId = ?, lastStatus = ?, lastError = ? WHERE id = ? AND lastRunAt = ?`)
-          .run(sessionId, status, error, id, dueAt);
+        recordScheduleStmt.run(sessionId, status, error, id, dueAt);
       },
     },
-    listGateways: () => db.prepare('SELECT * FROM gateways ORDER BY name, id').all() as GatewayConnection[],
-    saveGateway(gateway: GatewayConnection) {
-      db.prepare(`INSERT INTO gateways (id, name, url, instanceId, token) VALUES (@id, @name, @url, @instanceId, @token)
-        ON CONFLICT(id) DO UPDATE SET name = excluded.name, url = excluded.url, token = excluded.token`).run(gateway);
+    listGateways: () => selectGateways.all() as GatewayConnection[],
+    saveGateway(gateway: GatewayConnection) { upsertGatewayStmt.run(gateway); },
+    deleteGateway(id: string) { deleteGatewayStmt.run(id); },
+    monitorAccounts: () => {
+      if (accountsCache === undefined) accountsCache = monitorAccounts.all() as Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[];
+      return accountsCache;
     },
-    deleteGateway(id: string) { db.prepare('DELETE FROM gateways WHERE id = ?').run(id); },
-    monitorAccounts: () => monitorAccounts.all() as Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[],
     visibilityOwner,
+    cachedVisibility,
     getVisibility(serverId: string): VisibilitySettings {
-      const owner = visibilityOwner(serverId);
-      // Older databases saved paths per tool. Read their union until a save replaces those rules.
-      const rows = directoryRules.all(owner, owner) as { excludedDirectories: string }[];
-      const directories = new Set(rows.flatMap(row => JSON.parse(row.excludedDirectories) as string[]));
-      return { excludedDirectories: [...directories].sort(), archivedSessions: archives.all(serverId) as ArchivedSession[] };
+      return cachedVisibility(serverId).settings;
     },
     setExcludedDirectories(serverId: string, directories: string[]) {
       db.transaction(() => {
@@ -185,45 +248,67 @@ export function createDb(file: string) {
         saveDirectoryRules.run(owner, JSON.stringify(directories));
         clearToolRules.run(owner);
       }).immediate();
+      visibilityCache.clear();
+      monitorRev++;
     },
     archiveSession(serverId: string, session: Pick<ArchivedSession, 'id' | 'name' | 'cwd'>) {
-      db.prepare(`INSERT INTO session_archives (serverId, sessionId, name, cwd, archivedAt) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(serverId, sessionId) DO NOTHING`).run(serverId, session.id, session.name, session.cwd, Date.now());
+      insertArchive.run(serverId, session.id, session.name, session.cwd, Date.now());
+      visibilityCache.delete(serverId);
+      monitorRev++;
     },
     restoreSession(serverId: string, id: string) {
-      db.prepare('DELETE FROM session_archives WHERE serverId = ? AND sessionId = ?').run(serverId, id);
+      deleteArchive.run(serverId, id);
+      visibilityCache.delete(serverId);
+      monitorRev++;
     },
     sessionDisplayNames(serverId: string) {
-      const rows = displayNames.all(serverId) as
-        { sessionId: string; name: string }[];
-      return new Map(rows.map(({ sessionId, name }) => [sessionId, name]));
+      let map = displayNamesCache.get(serverId);
+      if (!map) {
+        const rows = displayNames.all(serverId) as { sessionId: string; name: string }[];
+        map = new Map(rows.map(({ sessionId, name }) => [sessionId, name]));
+        displayNamesCache.set(serverId, map);
+      }
+      return map;
     },
     sessionDisplayName(serverId: string, sessionId: string) {
-      const row = db.prepare('SELECT name FROM session_display_names WHERE serverId = ? AND sessionId = ?').get(serverId, sessionId) as
-        { name: string } | undefined;
+      const cached = displayNamesCache.get(serverId);
+      if (cached) return cached.get(sessionId);
+      const row = selectDisplayName.get(serverId, sessionId) as { name: string } | undefined;
       return row?.name;
     },
     setSessionDisplayName(serverId: string, sessionId: string, name: string | null) {
-      if (name === null) db.prepare('DELETE FROM session_display_names WHERE serverId = ? AND sessionId = ?').run(serverId, sessionId);
-      else db.prepare(`INSERT INTO session_display_names (serverId, sessionId, name) VALUES (?, ?, ?)
-        ON CONFLICT(serverId, sessionId) DO UPDATE SET name = excluded.name`).run(serverId, sessionId, name);
+      if (name === null) deleteDisplayName.run(serverId, sessionId);
+      else upsertDisplayName.run(serverId, sessionId, name);
+      displayNamesCache.delete(serverId);
+      monitorRev++;
     },
-    setDesktopSocket(id: string, path: string | null) { db.prepare("UPDATE servers SET desktopSocket = ? WHERE id = ? AND tool = 'ssh'").run(path, id); },
-    listServers: () => (db.prepare('SELECT * FROM servers ORDER BY createdAt DESC, rowid DESC').all() as Server[]).map(inheritSsh),
+    setDesktopSocket(id: string, path: string | null) {
+      updateDesktopSocketStmt.run(path, id);
+      invalidateServers();
+    },
+    listServers: () => {
+      const all = selectAllServers.all() as Server[];
+      const accounts = new Map<string, Server>();
+      for (let i = 0; i < all.length; i++) if (all[i].tool === 'ssh') accounts.set(all[i].id, all[i]);
+      return all.map((server) => inheritSsh(server, accounts));
+    },
     getServer(id: string) { const server = rawServer(id); return server && inheritSsh(server); },
     createServer(input: Omit<Server, 'id' | 'createdAt'>): Server {
       const server = { ...input, tool: input.tool || 'codex', executablePath: input.executablePath || input.codexPath,
         id: randomUUID(), createdAt: Date.now() };
-      db.prepare(`INSERT INTO servers (id, createdAt, ${serverFields.join(', ')}) VALUES (${Array(serverFields.length + 2).fill('?').join(', ')})`)
-        .run(server.id, server.createdAt, ...serverFields.map((f) => server[f] ?? null));
+      insertServerStmt.run(server.id, server.createdAt, ...serverFields.map((f) => server[f] ?? null));
+      invalidateServers();
       return server;
     },
     updateServer(id: string, input: Partial<Server>) {
       const changed = fields.filter((field) => input[field] !== undefined);
-      if (changed.length) db.prepare(`UPDATE servers SET ${changed.map((field) => `${field} = ?`).join(', ')} WHERE id = ?`)
-        .run(...changed.map((field) => input[field] ?? null), id);
+      if (changed.length) {
+        db.prepare(`UPDATE servers SET ${changed.map((field) => `${field} = ?`).join(', ')} WHERE id = ?`)
+          .run(...changed.map((field) => input[field] ?? null), id);
+        invalidateServers();
+      }
     },
-    deleteServer: (id: string) => { db.prepare('DELETE FROM servers WHERE id = ?').run(id); },
+    deleteServer: (id: string) => { deleteServerById.run(id); invalidateServers(); },
     close: () => { db.close(); },
   };
 
@@ -241,6 +326,7 @@ export function createDb(file: string) {
       tools.add(server.tool);
       attached = true;
     }
+    if (attached) invalidateServers();
     return attached;
   }
 

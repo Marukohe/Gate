@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { Router } from 'express';
 import { availableDirectories, excludedDirectories, visibleSessions } from './visibility.js';
 import type { Database } from './db.js';
@@ -240,23 +242,62 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     db.updateServer(server.id, settings(req.body, server)); sync(); res.json(publicServer(db.getServer(server.id)!));
   });
   router.delete('/servers/:id', (req, res) => { db.deleteServer(req.params.id); sync(); res.sendStatus(204); });
+  const monitorCache = new Map<'local' | 'full', { versionKey?: string; json: string; etag: string; gzip?: Buffer }>();
+  const fastEtag = (payload: string) => {
+    const bun = (globalThis as { Bun?: { hash(input: string): number | bigint } }).Bun;
+    const digest = bun ? bun.hash(payload).toString(36) : createHash('sha1').update(payload).digest('base64url').slice(0, 16);
+    return `W/"${payload.length.toString(16)}-${digest}"`;
+  };
+  const sendCachedJson = (req: import('express').Request, res: import('express').Response, entry: { json: string; etag: string; gzip?: Buffer }) => {
+    res.set('ETag', entry.etag);
+    const inm = req.headers['if-none-match'];
+    if (inm === entry.etag || (typeof inm === 'string' && inm.includes(entry.etag))) {
+      res.status(304).end();
+      return;
+    }
+    res.set('Content-Type', 'application/json; charset=utf-8');
+    res.vary('Accept-Encoding');
+    if (entry.json.length >= 4096 && /\bgzip\b/i.test(String(req.headers['accept-encoding'] ?? ''))) {
+      entry.gzip ??= gzipSync(Buffer.from(entry.json), { level: 1 });
+      res.set('Content-Encoding', 'gzip');
+      res.end(entry.gzip);
+      return;
+    }
+    res.end(entry.json);
+  };
   router.get('/monitor', async (req, res) => {
-    const snapshot = agents.monitor();
-    const accounts = db.monitorAccounts().map(account => ({ ...account, installableTools: manager.catalog(account.id), tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
-    const local = [...accounts, ...snapshot.servers.map((server) => {
-      const visibility = db.getVisibility(server.id);
-      const names = agents.supportsNativeRename(server.id) ? undefined : db.sessionDisplayNames(server.id);
-      const visible = visibleSessions(server.sessions, visibility);
-      const sessions = names?.size ? visible.map((session) => {
-        const name = names.get(session.id);
-        return name === undefined ? session : { ...session, name };
-      }) : visible;
-      return { ...server, sessions,
-        hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0 };
-    })];
-    const remote = req.query.local === '1' ? undefined : await gateways?.monitor();
-    res.json({ servers: [...local, ...remote?.servers ?? []], gateways: remote?.gateways ?? [], simpleMode: db.simpleMode(),
-      pinnedSessions: req.query.local === '1' ? undefined : db.pinnedSessions() });
+    const isLocal = req.query.local === '1';
+    const cacheKey = isLocal ? 'local' : 'full';
+    const agentRev = agents.monitorVersion?.();
+    const remote = isLocal ? undefined : await gateways?.monitor();
+    const remoteRev = isLocal ? 0 : (gateways ? gateways.monitorVersion() : 0);
+    const versionKey = agentRev !== undefined
+      ? `${db.monitorVersion()}:${agentRev}:${manager.version()}:${remoteRev}` : undefined;
+    let entry = monitorCache.get(cacheKey);
+    if (!entry || !versionKey || entry.versionKey !== versionKey) {
+      const snapshot = agents.monitor();
+      const accounts = db.monitorAccounts().map(account => ({ ...account, installableTools: manager.catalog(account.id), tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
+      const local = [...accounts, ...snapshot.servers.map((server) => {
+        const { settings: visibility, archivedIds } = db.cachedVisibility(server.id);
+        const names = agents.supportsNativeRename(server.id) ? undefined : db.sessionDisplayNames(server.id);
+        const visible = visibleSessions(server.sessions, visibility, archivedIds);
+        const sessions = names?.size ? visible.map((session) => {
+          const name = names.get(session.id);
+          return name === undefined ? session : { ...session, name };
+        }) : visible;
+        return { ...server, sessions,
+          hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0 };
+      })];
+      const json = JSON.stringify({ servers: [...local, ...remote?.servers ?? []], gateways: remote?.gateways ?? [], simpleMode: db.simpleMode(),
+        pinnedSessions: isLocal ? undefined : db.pinnedSessions() });
+      if (!entry || entry.json !== json) {
+        entry = { versionKey, json, etag: fastEtag(json) };
+        monitorCache.set(cacheKey, entry);
+      } else {
+        entry.versionKey = versionKey;
+      }
+    }
+    sendCachedJson(req, res, entry);
   });
   router.use('/servers/:id/visibility', (req, res, next) => {
     if (!db.getServer(req.params.id)) return res.status(404).json({ error: 'Server not found' });
@@ -296,10 +337,14 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const { id, thread } = req.params;
     const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
     const detail = await agents.detail(id, thread, cursor);
-    if (agents.supportsNativeRename(id)) return res.json(detail);
-    const name = db.sessionDisplayName(id, thread);
-    res.json({ ...detail, renameScope: 'display',
-      ...(name === undefined ? {} : { nativeName: detail.session.name, session: { ...detail.session, name } }) });
+    let payload: unknown = detail;
+    if (!agents.supportsNativeRename(id)) {
+      const name = db.sessionDisplayName(id, thread);
+      payload = { ...detail, renameScope: 'display',
+        ...(name === undefined ? {} : { nativeName: detail.session.name, session: { ...detail.session, name } }) };
+    }
+    const json = JSON.stringify(payload);
+    sendCachedJson(req, res, { json, etag: fastEtag(json) });
   });
   router.get('/servers/:id/sessions/:thread/files', async (req, res) => {
     res.set('Cache-Control', 'no-store');

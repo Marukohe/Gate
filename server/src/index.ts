@@ -96,6 +96,7 @@ for (const hub of hubs) hub.on('connection', (client, req) => {
 const clientDist = fileURLToPath(new URL('../../client/dist/', import.meta.url));
 if (fs.existsSync(path.join(clientDist, 'index.html'))) {
   app.use(compression({ filter: (req, res) => !req.headers.range && compression.filter(req, res) }));
+  app.use('/assets', express.static(path.join(clientDist, 'assets'), { maxAge: '1y', immutable: true }));
   app.use(express.static(clientDist));
   app.get('/{*path}', (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
 }

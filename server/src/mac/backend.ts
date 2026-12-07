@@ -15,7 +15,9 @@ type Entry = { server: Server; key: string; stop: AbortController; connection?: 
 
 export class DesktopBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
+  private rev = 1;
   sync(servers: Server[]) {
+    this.rev++;
     const ids = new Set(servers.map(s => s.id));
     for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.stop.abort(); this.entries.delete(id); }
     for (const server of servers) {
@@ -50,6 +52,7 @@ export class DesktopBackend extends EventEmitter implements AgentBackend {
           if (entry.connection === pending) {
             entry.connection = undefined;
             entry.checked = 0;
+            this.rev++;
             this.emit('event', { type: 'disconnected', serverId: server.id });
           }
           ssh.end();
@@ -71,16 +74,25 @@ export class DesktopBackend extends EventEmitter implements AgentBackend {
     // A desktop operation can include several native requests, each with its own timeout.
     return wire.request<T>(method, { args }, 90_000);
   }
+  private triggerRefresh(entry: Entry) {
+    if (!entry.refreshing && Date.now() - entry.checked > 2500) {
+      entry.refreshing = this.call<MonitorServer>(entry.server.id, 'monitor').then(snapshot => {
+        entry.snapshot = snapshot;
+        this.rev++;
+      }).catch((error: Error) => {
+        entry.snapshot = { ...entry.snapshot, state: 'error', error: error.message,
+          sessions: entry.snapshot.sessions.map(s => ({ ...s, state: 'unknown' })) };
+        this.rev++;
+      }).finally(() => { entry.checked = Date.now(); entry.refreshing = undefined; });
+    }
+  }
+  monitorVersion(): number {
+    for (const entry of this.entries.values()) this.triggerRefresh(entry);
+    return this.rev;
+  }
   monitor() {
     return { servers: [...this.entries.values()].map(entry => {
-      if (!entry.refreshing && Date.now() - entry.checked > 2500) {
-        entry.refreshing = this.call<MonitorServer>(entry.server.id, 'monitor').then(snapshot => {
-          entry.snapshot = snapshot;
-        }).catch((error: Error) => {
-          entry.snapshot = { ...entry.snapshot, state: 'error', error: error.message,
-            sessions: entry.snapshot.sessions.map(s => ({ ...s, state: 'unknown' })) };
-        }).finally(() => { entry.checked = Date.now(); entry.refreshing = undefined; });
-      }
+      this.triggerRefresh(entry);
       const { id, name, host, username, port, createdAt } = entry.server;
       return { ...entry.snapshot, id, name, host, username, port, createdAt };
     }) };

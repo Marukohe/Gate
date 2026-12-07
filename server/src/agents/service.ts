@@ -14,6 +14,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
   private readonly pendingInput = new Map<string, number>();
   private readonly automaticSubmissions = new Map<string, 'scheduled prompt' | 'todo task'>();
   private runningShells = 0;
+  private rev = 1;
 
   constructor(readonly adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
     super();
@@ -51,6 +52,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
       if (group) group.push(server); else byTool.set(toolId, [server]);
     }
     this.owners = owners;
+    this.rev++;
     this.desktop.sync(desktopServers);
     for (const [toolId, { backend }] of this.registrations) backend.sync(byTool.get(toolId) ?? []);
   }
@@ -67,6 +69,15 @@ export class AgentService extends EventEmitter implements AgentBackend {
     return backend;
   }
   monitor() { return { servers: [...this.registrations.values()].flatMap(({ backend }) => backend.monitor().servers).concat(this.desktop.monitor().servers) }; }
+  monitorVersion(): number | undefined {
+    let total = this.rev + this.desktop.monitorVersion();
+    for (const { backend } of this.registrations.values()) {
+      const version = backend.monitorVersion?.();
+      if (version === undefined) return undefined;
+      total += version;
+    }
+    return total;
+  }
   get busy() {
     return this.pendingInput.size > 0 || this.automaticSubmissions.size > 0 || this.runningShells > 0 ||
       [...this.registrations.values()].some(({ backend }) => backend.hasActiveWork?.());

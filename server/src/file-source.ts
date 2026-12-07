@@ -1,11 +1,69 @@
 import { posix } from 'node:path';
-import type { refractor } from 'refractor/all';
+import type { refractor as RefractorInstance } from 'refractor/core';
 import { fileHighlightLanguage } from './file-language.js';
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (character) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
 
-type SourceNode = ReturnType<typeof refractor.highlight>['children'][number];
+type SourceNode = ReturnType<typeof RefractorInstance.highlight>['children'][number];
+type GrammarModule = { default: Parameters<typeof RefractorInstance.register>[0] };
+
+// Static per-language loaders keep standalone bundles and first-file highlighting lean.
+const languageLoaders: Record<string, () => Promise<GrammarModule>> = {
+  javascript: () => import('refractor/javascript'),
+  jsx: () => import('refractor/jsx'),
+  typescript: () => import('refractor/typescript'),
+  tsx: () => import('refractor/tsx'),
+  python: () => import('refractor/python'),
+  ruby: () => import('refractor/ruby'),
+  rust: () => import('refractor/rust'),
+  go: () => import('refractor/go'),
+  c: () => import('refractor/c'),
+  cpp: () => import('refractor/cpp'),
+  csharp: () => import('refractor/csharp'),
+  java: () => import('refractor/java'),
+  kotlin: () => import('refractor/kotlin'),
+  swift: () => import('refractor/swift'),
+  php: () => import('refractor/php'),
+  lua: () => import('refractor/lua'),
+  r: () => import('refractor/r'),
+  bash: () => import('refractor/bash'),
+  powershell: () => import('refractor/powershell'),
+  markup: () => import('refractor/markup'),
+  css: () => import('refractor/css'),
+  scss: () => import('refractor/scss'),
+  sass: () => import('refractor/sass'),
+  less: () => import('refractor/less'),
+  json: () => import('refractor/json'),
+  json5: () => import('refractor/json5'),
+  yaml: () => import('refractor/yaml'),
+  ini: () => import('refractor/ini'),
+  toml: () => import('refractor/toml'),
+  sql: () => import('refractor/sql'),
+  markdown: () => import('refractor/markdown'),
+  diff: () => import('refractor/diff'),
+  cmake: () => import('refractor/cmake'),
+  hcl: () => import('refractor/hcl'),
+  docker: () => import('refractor/docker'),
+  makefile: () => import('refractor/makefile'),
+  ignore: () => import('refractor/ignore'),
+};
+
+let refractorPromise: Promise<typeof RefractorInstance> | undefined;
+const loadedLanguages = new Set<string>();
+
+async function loadRefractor(language: string) {
+  const loader = languageLoaders[language];
+  if (!loader) return undefined;
+  refractorPromise ??= import('refractor/core').then((mod) => mod.refractor);
+  const refractor = await refractorPromise;
+  if (!loadedLanguages.has(language)) {
+    const grammar = await loader();
+    refractor.register(grammar.default);
+    loadedLanguages.add(language);
+  }
+  return refractor;
+}
 
 function renderLines(nodes: readonly SourceNode[]): string[] {
   const lines = [''];
@@ -33,8 +91,8 @@ async function sourceLines(filename: string, text: string): Promise<string[]> {
   const language = fileHighlightLanguage(filename, text.length);
   if (language) {
     try {
-      const { refractor } = await import('refractor/all');
-      return renderLines(refractor.highlight(text, language).children);
+      const refractor = await loadRefractor(language);
+      if (refractor) return renderLines(refractor.highlight(text, language).children);
     } catch { /* Keep the source readable if highlighting fails. */ }
   }
   return text.split('\n').map(escapeHtml);

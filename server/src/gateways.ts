@@ -49,6 +49,7 @@ interface Link {
   terminals: Set<WebSocket>;
   retry?: NodeJS.Timeout;
   monitor?: Promise<void>;
+  monitorEtag?: string;
   snapshot: MonitorServer[];
   settings: PublicServer[];
   error?: string;
@@ -56,13 +57,17 @@ interface Link {
 
 export class Gateways {
   private links = new Map<string, Link>();
+  private rev = 1;
   constructor(private db: Database, private publish: (event: ServerEvent) => void) {
     for (const peer of db.listGateways()) this.connect(peer);
   }
 
+  monitorVersion() { return this.rev; }
+
   private connect(peer: GatewayConnection) {
     const link: Link = { peer, snapshot: [], settings: [], terminals: new Set() };
     this.links.set(peer.id, link);
+    this.rev++;
     this.openSocket(link);
   }
 
@@ -100,6 +105,7 @@ export class Gateways {
     const link = this.links.get(id);
     if (!link) return;
     this.links.delete(id);
+    this.rev++;
     clearTimeout(link.retry);
     link.socket?.terminate();
     for (const terminal of link.terminals) terminal.terminate();
@@ -134,12 +140,35 @@ export class Gateways {
   async monitor() {
     const links = [...this.links.values()];
     await Promise.all(links.map((link) => {
-      link.monitor ??= peerJson<{ servers: MonitorServer[] }>(link.peer, '/api/monitor?local=1')
-        .then(({ servers }) => {
-          if (!Array.isArray(servers)) throw new Error('Invalid Gate monitor response.');
-          link.snapshot = servers.filter((server) => typeof server?.id === 'string' && identifier.test(server.id) && Array.isArray(server.sessions));
-          link.error = undefined;
-        }).catch((error: Error) => { link.error = error.message; })
+      link.monitor ??= (async () => {
+        let response: globalThis.Response;
+        try {
+          response = await fetch(link.peer.url + '/api/monitor?local=1', {
+            headers: {
+              Authorization: `Bearer ${link.peer.token}`,
+              ...(link.monitorEtag && { 'If-None-Match': link.monitorEtag }),
+            },
+            redirect: 'error', signal: AbortSignal.timeout(3_000),
+          });
+        } catch { throw new Error('Could not reach the Gate API.'); }
+        if (response.status === 304 && link.monitorEtag) {
+          await response.body?.cancel();
+          if (link.error !== undefined) { link.error = undefined; this.rev++; }
+          return;
+        }
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new PeerApiError(response.status);
+        }
+        const { servers } = await response.json() as { servers: MonitorServer[] };
+        if (!Array.isArray(servers)) throw new Error('Invalid Gate monitor response.');
+        link.snapshot = servers.filter((server) => typeof server?.id === 'string' && identifier.test(server.id) && Array.isArray(server.sessions));
+        link.monitorEtag = response.headers.get('etag') ?? undefined;
+        link.error = undefined;
+        this.rev++;
+      })().catch((error: Error) => {
+        if (link.error !== error.message) { link.error = error.message; this.rev++; }
+      })
         .finally(() => { link.monitor = undefined; });
       return link.monitor;
     }));

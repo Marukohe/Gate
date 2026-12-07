@@ -23,10 +23,12 @@ export class AcpRpc extends EventEmitter {
     stream.setEncoding('utf8');
     stream.on('data', (chunk: string) => {
       this.buffer += chunk;
+      let offset = 0;
       let end: number;
-      while (!this.closed && (end = this.buffer.indexOf('\n')) >= 0) {
-        if (end > 32 * 1024 * 1024) { this.close('ACP message exceeds 32 MB'); break; }
-        const line = this.buffer.slice(0, end).trim(); this.buffer = this.buffer.slice(end + 1);
+      while (!this.closed && (end = this.buffer.indexOf('\n', offset)) >= 0) {
+        if (end - offset > 32 * 1024 * 1024) { this.close('ACP message exceeds 32 MB'); break; }
+        const line = this.buffer.slice(offset, end).trim();
+        offset = end + 1;
         if (!line) continue;
         let message: AcpMessage;
         try { message = JSON.parse(line); } catch { this.close('Invalid JSON from the ACP agent'); break; }
@@ -38,7 +40,10 @@ export class AcpRpc extends EventEmitter {
           ? 'Sign in to the tool on this SSH server, then reconnect.' : nativeError(message.error)));
         else pending.resolve(message.result);
       }
-      if (this.buffer.length > 32 * 1024 * 1024) this.close('ACP message exceeds 32 MB');
+      if (!this.closed) {
+        if (offset > 0) this.buffer = offset === this.buffer.length ? '' : this.buffer.slice(offset);
+        if (this.buffer.length > 32 * 1024 * 1024) this.close('ACP message exceeds 32 MB');
+      }
     });
     stream.on('error', () => this.close());
     stream.on('close', () => this.close());

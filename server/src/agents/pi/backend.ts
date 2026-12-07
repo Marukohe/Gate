@@ -25,13 +25,16 @@ const modelId = (model?: Model) => model ? `${model.provider}/${model.id}` : und
 
 export class PiBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
+  private rev = 1;
   constructor(private readonly connector = connectPi) { super(); }
 
   private publish(entry: Entry, id?: string, item?: Item) {
+    if (!item) this.rev++;
     this.emit('event', { serverId: entry.settings.id, threadId: id, type: item ? 'item' : 'changed', item } satisfies ServerEvent);
   }
 
   sync(servers: Server[]) {
+    this.rev++;
     const ids = new Set(servers.map(({ id }) => id));
     for (const [id, entry] of this.entries) if (!ids.has(id)) { this.dispose(entry); this.entries.delete(id); }
     for (const settings of servers) {
@@ -55,11 +58,13 @@ export class PiBackend extends EventEmitter implements AgentBackend {
     if (!entry.connecting) entry.connecting = this.connector(entry.settings, entry.controller.signal).then((connection) => {
       if (entry.controller.signal.aborted) { connection.close(); throw new Error('Connection canceled'); }
       entry.connection = connection;
+      this.rev++;
       connection.once('disconnected', () => {
         if (entry.connection !== connection) return;
         entry.connection = undefined;
         entry.error = 'Disconnected from Pi over SSH.';
         for (const record of entry.records.values()) record.worker?.rpc.close();
+        this.rev++;
         this.emit('event', { serverId: entry.settings.id, type: 'disconnected' } satisfies ServerEvent);
       });
       return connection;
@@ -97,15 +102,29 @@ export class PiBackend extends EventEmitter implements AgentBackend {
         // Empty native sessions are only written to disk after the first prompt.
         for (const [id, record] of entry.records) if (record.worker || record.opening) records.set(id, record);
         entry.records = records;
-        entry.error = undefined; entry.catalogReady = true; entry.hasMore = catalog.hasMore;
+        entry.error = undefined; entry.catalogReady = true; entry.hasMore = catalog.hasMore; this.rev++;
         for (const record of records.values()) {
           const worker = record.worker;
           if (worker && !worker.turn && !record.opening && !this.activeRequests(worker).length && Date.now() - worker.lastUsed > 5 * 60_000) this.detach(record);
         }
-      } catch (error) { entry.error = (error as Error).message; }
+      } catch (error) { entry.error = (error as Error).message; this.rev++; }
       finally { entry.checkedAt = Date.now(); entry.refresh = undefined; }
     })();
     return entry.refresh;
+  }
+
+  monitorVersion(): number {
+    const now = Date.now();
+    for (const entry of this.entries.values()) {
+      if (now - entry.checkedAt > 15_000) void this.refresh(entry.settings.id);
+      for (const record of entry.records.values()) {
+        if (!record.worker) continue;
+        const before = record.worker.requests.size;
+        this.activeRequests(record.worker);
+        if (record.worker.requests.size !== before) this.rev++;
+      }
+    }
+    return this.rev;
   }
 
   private activeRequests(worker: Worker) {
@@ -144,6 +163,7 @@ export class PiBackend extends EventEmitter implements AgentBackend {
     record.session.model = modelId(state.model);
     record.session.effort = state.thinkingLevel;
     if (state.sessionName) record.session.name = short(state.sessionName, 1000);
+    this.rev++;
   }
 
   private async usage(worker: Worker) {
@@ -170,6 +190,7 @@ export class PiBackend extends EventEmitter implements AgentBackend {
     const worker = record.worker;
     record.worker = undefined; worker?.rpc.close();
     record.session.state = 'saved';
+    this.rev++;
   }
 
   private async attach(entry: Entry, record: PiRecord, checkDisk = false): Promise<Worker> {

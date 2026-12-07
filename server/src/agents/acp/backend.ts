@@ -12,7 +12,7 @@ const choices = (option: any): any[] => (option?.options ?? []).flatMap((entry: 
 const compact = (value: unknown, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const time = (value: unknown) => typeof value === 'string' ? Date.parse(value) || 0 : 0;
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-type Cache = { items: Item[]; version: string; config: any[]; legacyModels: any; turnId: string | null;
+type Cache = { items: Item[]; index: Map<string, number>; version: string; config: any[]; legacyModels: any; turnId: string | null;
   replaying: boolean; sequence: number; lastMessage?: string; skipUserEcho: boolean; dirty: boolean; usage?: SessionUsage };
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: AcpRpc; connecting?: Promise<AcpRpc>;
   sessions: Session[]; cache: Map<string, Cache>; loading: Map<string, Promise<Cache>>; requests: Map<string, { request: Request; message: AcpMessage }>;
@@ -21,12 +21,15 @@ type Entry = { settings: Server; signature: string; controller: AbortController;
 
 export class AcpBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
+  private rev = 1;
   constructor(private readonly tool: Pick<ToolDefinition, 'name' | 'id' | 'executable'>, private readonly connector: AcpConnector,
     private readonly behavior: { autoApprove?: boolean; historyNote?: string } = {}) { super(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {
+    if (!item) this.rev++;
     this.emit('event', { serverId: entry.settings.id, threadId, type: item ? 'item' : 'changed', ...(item ? { item } : {}) } satisfies ServerEvent);
   }
   sync(servers: Server[]) {
+    this.rev++;
     const ids = new Set(servers.map((server) => server.id));
     for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.controller.abort(); entry.rpc?.close(); this.entries.delete(id); }
     for (const settings of servers) {
@@ -55,13 +58,14 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     if (entry.connecting) return entry.connecting;
     entry.connecting = this.connector(entry.settings, entry.controller.signal).then((rpc) => {
       if (entry.controller.signal.aborted) { rpc.close(); throw new Error('Connection canceled'); }
-      entry.rpc = rpc; entry.error = undefined;
+      entry.rpc = rpc; entry.error = undefined; this.rev++;
       rpc.on('event', (message: AcpMessage) => this.event(entry, rpc, message));
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
         entry.rpc = undefined; entry.cache.clear(); entry.loading.clear(); entry.requests.clear();
         entry.error = `Disconnected from ${this.tool.name}. Check the session before sending again.`;
         entry.sessions = entry.sessions.map((session) => ({ ...session, state: 'unknown' }));
+        this.rev++;
         this.emit('event', { serverId: entry.settings.id, type: 'disconnected' } satisfies ServerEvent);
       });
       return rpc;
@@ -74,8 +78,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
   }
   private setItem(entry: Entry, id: string, item: Item) {
     const cache = entry.cache.get(id); if (!cache) return;
-    const index = cache.items.findIndex((current) => current.id === item.id);
-    if (index < 0) cache.items.push(item); else cache.items[index] = item;
+    const index = cache.index.get(item.id);
+    if (index === undefined) { cache.index.set(item.id, cache.items.length); cache.items.push(item); }
+    else cache.items[index] = item;
     if (!cache.replaying) this.publish(entry, id, item);
   }
   private configure(entry: Entry, id: string, result: any) {
@@ -127,21 +132,30 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       if (kind === 'user_message_chunk' && cache.skipUserEcho && !cache.replaying) return;
       if (kind === 'agent_message_chunk') cache.skipUserEcho = false;
       const role = kind === 'user_message_chunk' ? 'user' : 'assistant';
-      const last = cache.items.find((item) => item.id === cache.lastMessage);
+      const lastIndex = cache.lastMessage !== undefined ? cache.index.get(cache.lastMessage) : undefined;
+      const last = lastIndex !== undefined ? cache.items[lastIndex] : undefined;
       const itemId = update.messageId ? `message-${update.messageId}` : !cache.replaying && role === 'assistant' && last?.kind === role
         ? last.id : `message-${++cache.sequence}`;
-      const previous = cache.items.find((item) => item.id === itemId);
+      const previousIndex = cache.index.get(itemId);
+      const previous = previousIndex !== undefined ? cache.items[previousIndex] : undefined;
       const content = update.content ?? {};
       const images = content.type === 'image' && content.data && content.mimeType
         ? [`data:${content.mimeType};base64,${content.data}`] : [];
       const text = content.type === 'text' ? content.text ?? '' : images.length ? '' : `[${content.type ?? 'content'}]`;
-      this.setItem(entry, id, { id: itemId, kind: role, text: ((previous?.text ?? '') + text).slice(-200_000),
-        ...((previous?.images?.length || images.length) ? { images: [...(previous?.images ?? []), ...images] } : {}) });
+      if (previous && previousIndex !== undefined && !images.length && text.length > 0 && previous.text.length + text.length <= 200_000) {
+        previous.text += text;
+        if (!cache.replaying) this.emit('event', { serverId: entry.settings.id, threadId: id, type: 'delta', itemId, delta: text } satisfies ServerEvent);
+      } else {
+        this.setItem(entry, id, { id: itemId, kind: role, text: ((previous?.text ?? '') + text).slice(-200_000),
+          ...((previous?.images?.length || images.length) ? { images: [...(previous?.images ?? []), ...images] } : {}) });
+      }
       cache.lastMessage = itemId; return;
     }
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       cache.lastMessage = undefined; cache.skipUserEcho = false;
-      const itemId = `tool-${update.toolCallId}`; const previous = cache.items.find((item) => item.id === itemId);
+      const itemId = `tool-${update.toolCallId}`;
+      const previousIndex = cache.index.get(itemId);
+      const previous = previousIndex !== undefined ? cache.items[previousIndex] : undefined;
       const content = update.content?.map((part: any) => part.type === 'diff' ? `${part.path}\n${part.newText ?? ''}`
         : part.content?.text ?? '').filter(Boolean).join('\n');
       const output = content || (update.rawOutput !== undefined ? JSON.stringify(update.rawOutput, null, 2) : undefined);
@@ -184,10 +198,15 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         // Newly created empty sessions may not appear in the native list until their first prompt.
         for (const old of entry.sessions) if (entry.cache.has(old.id) && !sessions.some((session) => session.id === old.id)) sessions.push(old);
         entry.sessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) || session.cwd }));
-        entry.hasMore = !!cursor || records.length > 100; entry.error = undefined;
-      } catch (error) { entry.error = (error as Error).message; }
+        entry.hasMore = !!cursor || records.length > 100; entry.error = undefined; this.rev++;
+      } catch (error) { entry.error = (error as Error).message; this.rev++; }
       finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; }
     })(); return entry.refreshing;
+  }
+  monitorVersion(): number {
+    const now = Date.now();
+    for (const entry of this.entries.values()) if (now - entry.checkedAt > 3000) void this.refresh(entry.settings.id);
+    return this.rev;
   }
   monitor(): { servers: MonitorServer[] } {
     return { servers: [...this.entries.values()].map((entry) => {
@@ -198,7 +217,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         hasMore: entry.hasMore, sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
     }) };
   }
-  private fresh(): Cache { return { items: [], version: randomUUID(), config: [], legacyModels: null, turnId: null, replaying: true, sequence: 0, skipUserEcho: false, dirty: false }; }
+  private fresh(): Cache { return { items: [], index: new Map(), version: randomUUID(), config: [], legacyModels: null, turnId: null, replaying: true, sequence: 0, skipUserEcho: false, dirty: false }; }
   private async load(entry: Entry, id: string): Promise<Cache> {
     if (entry.loading.has(id)) return entry.loading.get(id)!;
     const cached = entry.cache.get(id); if (cached && !cached.dirty) return cached;
@@ -209,7 +228,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       try {
         const result = await rpc.request('session/load', { sessionId: id, cwd: session.cwd, mcpServers: [] });
         if (entry.rpc !== rpc) throw new Error('ACP disconnected during history load');
-        this.configure(entry, id, result); this.session(entry, id).state = 'saved';
+        this.configure(entry, id, result); this.session(entry, id).state = 'saved'; this.rev++;
         cache.replaying = false; cache.lastMessage = undefined; return cache;
       } catch (error) { if (entry.cache.get(id) === cache) entry.cache.delete(id); throw error; }
     })();
@@ -233,7 +252,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     const result = await rpc.request('session/new', { cwd, mcpServers: [] });
     const session: Session = { id: result.sessionId, name: cwd.split('/').at(-1) || 'New session', cwd, preview: '', updatedAt: Date.now(), state: 'idle', canInput: true };
     entry.sessions.unshift(session); const cache = this.fresh(); cache.replaying = false; entry.cache.set(session.id, cache);
-    this.configure(entry, session.id, result); return session;
+    this.configure(entry, session.id, result); this.rev++; return session;
   }
   async models(serverId: string, id?: string): Promise<ModelOption[]> {
     if (!id) return [];
