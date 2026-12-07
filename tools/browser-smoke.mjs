@@ -378,6 +378,8 @@ async function checkFieldGaps(dialog, labels) {
 async function showSidebar() {
   if (!await page.getByRole('complementary', { name: 'Sessions', exact: true }).isVisible()) {
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
+    // App moves focus on the next frame. Wait before sending keys to a session control.
+    await page.locator('#session-sidebar [aria-label="Close sidebar"]:focus').waitFor();
   }
 }
 async function searchGate(query) {
@@ -1262,7 +1264,10 @@ try {
   assert.equal(terminalConnections.length, 1, 'Opening a hidden terminal reuses its socket');
   assert.ok(terminalConnections[0].sizes.length > 0, 'Fit changes are sent to the PTY');
   assert.equal(gitCommands.length, 0, 'Closed Git pane performs no Git requests');
+  const gitPane = page.getByRole('complementary', { name: 'Session Git', exact: true });
   await page.getByRole('button', { name: 'Open Git', exact: true }).click();
+  // The terminal briefly fills the sidebar while the lazy Git pane loads.
+  await gitPane.waitFor();
   await terminalCanvas.click();
   const fullScreen = await terminalScreen.boundingBox();
   const fullRows = terminalConnections[0].sizes.at(-1).rows;
@@ -1477,7 +1482,6 @@ try {
   await filePanel.getByLabel('File content', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Open Git', exact: true }).click();
   assert.equal(await filePanel.isVisible(), false);
-  const gitPane = page.getByRole('complementary', { name: 'Session Git', exact: true });
   const gitViews = gitPane.getByRole('group', { name: 'Git views' });
   assert.deepEqual(await gitViews.getByRole('button').allTextContents(), ['History', 'Changes', 'Worktrees']);
   await gitPane.getByRole('list', { name: 'Commit history' }).waitFor();
