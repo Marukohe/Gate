@@ -66,14 +66,19 @@ http.on('upgrade', (req, socket, head) => {
     if (hub === terminalWss) void terminals.open(client, query);
   });
 });
+const port = Number(process.env.PORT) || 3030;
+const host = process.env.HOST || '0.0.0.0';
+const previewPortRaw = process.env.GATE_PREVIEW_PORT;
+const previewPort = previewPortRaw === undefined ? port + 1 : previewPortRaw === 'off' ? -1 : Number(previewPortRaw);
+const previewEnabled = Number.isInteger(previewPort) && previewPort >= 0 && previewPort <= 65535;
+const htmlPreviewServer = previewEnabled ? createHtmlPreviewServer(
+  async (serverId, threadId, filePath) => (await gateways.readSessionFile(serverId, threadId, filePath)) ?? agents.file(serverId, threadId, filePath),
+  { host, preferredPort: previewPort, configuredOrigin: process.env.GATE_PREVIEW_ORIGIN },
+) : undefined;
 // Monitor snapshots and history pages can carry hundreds of KiB of repeated text.
 // Match both local and relayed reads before either router writes the response.
 app.get(['/api/monitor', '/api/servers/:id/sessions/:thread'], compression({ level: 1, threshold: '4kb' }));
-const htmlPreviewServer = createHtmlPreviewServer(
-  async (serverId, threadId, filePath) => (await gateways.readSessionFile(serverId, threadId, filePath)) ?? agents.file(serverId, threadId, filePath),
-  process.env.GATE_PREVIEW_ORIGIN,
-);
-app.use('/api', htmlPreviewServer.router);
+if (htmlPreviewServer) app.use('/api', htmlPreviewServer.router);
 app.use('/api', gateways.router());
 app.use('/api', routes(db, agents, undefined, undefined, gateways, undefined, undefined, manager));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
@@ -106,9 +111,6 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
   app.use(express.static(clientDist));
   app.get('/{*path}', (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
 }
-const port = Number(process.env.PORT) || 3030;
-const host = process.env.HOST || '0.0.0.0';
-const previewPort = process.env.GATE_PREVIEW_PORT !== undefined ? Number(process.env.GATE_PREVIEW_PORT) : port + 1;
 const checkTasks = () => {
   if (updates.draining) return;
   void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
@@ -118,11 +120,6 @@ const scheduleTimer = setInterval(checkTasks, 1_000);
 const stopToolDiscovery = startToolDiscovery(db, agents);
 http.listen(port, host, () => {
   console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
-  if (Number.isInteger(previewPort) && previewPort >= 0 && previewPort <= 65535) {
-    void htmlPreviewServer.listen(host, previewPort)
-      .then((bound) => console.log(`HTML preview running on http://${host}:${bound}`))
-      .catch((error: Error) => console.error('HTML preview server failed to start.', error.message));
-  }
   updates.ready();
   checkTasks();
 });
@@ -133,7 +130,7 @@ function shutdown() {
   stopToolDiscovery();
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
   clearInterval(heartbeat); clearInterval(terminalHeartbeat);
-  htmlPreviewServer.close();
+  htmlPreviewServer?.close();
   terminals.close(); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {
     for (const client of hub.clients) client.terminate();

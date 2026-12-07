@@ -1,10 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { posix } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { Router } from 'express';
 
 export type PreviewFileReader = (serverId: string, threadId: string, path: string) => Promise<{ path: string; data: Buffer }>;
+
+export interface HtmlPreviewOptions {
+  host: string;
+  preferredPort: number;
+  configuredOrigin?: string;
+  grantTtlMs?: number;
+}
 
 interface PreviewGrant {
   id: string;
@@ -17,7 +24,7 @@ interface PreviewGrant {
   queue: (() => void)[];
 }
 
-const GRANT_TTL_MS = 30 * 60_000;
+const DEFAULT_GRANT_TTL_MS = 30 * 60_000;
 const MAX_GRANTS = 64;
 const MAX_CONCURRENT_READS = 4;
 const GRANT_ID_RE = /^[A-Za-z0-9_-]{24,64}$/;
@@ -110,13 +117,29 @@ async function withConcurrency<T>(grant: PreviewGrant, fn: () => Promise<T>): Pr
 export interface HtmlPreviewServer {
   router: Router;
   port: () => number | undefined;
-  listen: (host: string, preferredPort: number) => Promise<number>;
   close: () => void;
 }
 
-export function createHtmlPreviewServer(readFile: PreviewFileReader, configuredOrigin?: string): HtmlPreviewServer {
+export function createHtmlPreviewServer(readFile: PreviewFileReader, options: HtmlPreviewOptions): HtmlPreviewServer {
+  const { host, preferredPort, configuredOrigin, grantTtlMs = DEFAULT_GRANT_TTL_MS } = options;
   const grants = new Map<string, PreviewGrant>();
+  let server: Server | undefined;
   let listeningPort: number | undefined;
+  let starting: Promise<number> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let inFlight = 0;
+  let closed = false;
+
+  const stopServer = () => {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+    const current = server;
+    server = undefined;
+    listeningPort = undefined;
+    if (current) {
+      current.close();
+      current.closeAllConnections?.();
+    }
+  };
 
   const prune = () => {
     const now = Date.now();
@@ -130,6 +153,28 @@ export function createHtmlPreviewServer(readFile: PreviewFileReader, configuredO
     }
   };
 
+  const scheduleIdleStop = () => {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+    if (!server) return;
+    prune();
+    if (!grants.size) {
+      if (inFlight === 0) stopServer();
+      return;
+    }
+    let latestExpiry = 0;
+    for (const grant of grants.values()) {
+      if (grant.expiresAt > latestExpiry) latestExpiry = grant.expiresAt;
+    }
+    const delay = Math.max(10, latestExpiry - Date.now() + 10);
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      prune();
+      if (!grants.size && inFlight === 0) stopServer();
+      else if (server) scheduleIdleStop();
+    }, delay);
+    idleTimer.unref();
+  };
+
   const getGrant = (id: string | undefined): PreviewGrant | undefined => {
     if (!id || !GRANT_ID_RE.test(id)) return undefined;
     const grant = grants.get(id);
@@ -138,7 +183,8 @@ export function createHtmlPreviewServer(readFile: PreviewFileReader, configuredO
       grants.delete(id);
       return undefined;
     }
-    grant.expiresAt = Date.now() + GRANT_TTL_MS;
+    grant.expiresAt = Date.now() + grantTtlMs;
+    scheduleIdleStop();
     return grant;
   };
 
@@ -202,74 +248,99 @@ export function createHtmlPreviewServer(readFile: PreviewFileReader, configuredO
     }
   };
 
-  const server = createServer((req, res) => {
-    void handleRequest(req, res).catch(() => {
-      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Preview error');
-    });
+  const listenOn = (candidate: Server, port: number) => new Promise<number>((resolve, reject) => {
+    const onError = (error: NodeJS.ErrnoException) => {
+      candidate.off('listening', onListen);
+      reject(error);
+    };
+    const onListen = () => {
+      candidate.off('error', onError);
+      resolve((candidate.address() as AddressInfo).port);
+    };
+    candidate.once('error', onError);
+    candidate.once('listening', onListen);
+    candidate.listen(port, host);
   });
+
+  const ensureListening = (): Promise<number> => {
+    if (listeningPort !== undefined) return Promise.resolve(listeningPort);
+    if (starting) return starting;
+    if (closed) return Promise.reject(new Error('Preview server is closed.'));
+    const candidate = createServer((req, res) => {
+      inFlight++;
+      void handleRequest(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Preview error');
+      }).finally(() => {
+        inFlight--;
+        if (!grants.size && inFlight === 0) stopServer();
+      });
+    });
+    starting = (async () => {
+      try {
+        let bound: number;
+        try {
+          bound = await listenOn(candidate, preferredPort);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE' && preferredPort !== 0) {
+            bound = await listenOn(candidate, 0);
+          } else {
+            throw error;
+          }
+        }
+        if (closed) {
+          candidate.close();
+          candidate.closeAllConnections?.();
+          throw new Error('Preview server is closed.');
+        }
+        server = candidate;
+        listeningPort = bound;
+        return bound;
+      } catch (error) {
+        candidate.close();
+        throw error;
+      } finally {
+        starting = undefined;
+      }
+    })();
+    return starting;
+  };
 
   const router = Router();
   router.post('/servers/:id/sessions/:thread/preview', async (req, res) => {
-    if (!listeningPort && !configuredOrigin) {
-      return res.status(503).json({ error: 'Preview server is unavailable.' });
-    }
+    if (closed) return res.status(503).json({ error: 'Preview server is unavailable.' });
     const rawPath = req.body?.path;
     if (typeof rawPath !== 'string' || !rawPath || rawPath.length > 4096 || /[\0\r\n]/.test(rawPath) || !/\.html?$/i.test(rawPath)) {
       return res.status(400).json({ error: 'Choose an HTML file to preview.' });
     }
     const { id: serverId, thread: threadId } = req.params;
     const loaded = await readFile(serverId, threadId, rawPath);
+    const boundPort = await ensureListening();
     const rootDir = posix.dirname(loaded.path);
     const entry = posix.basename(loaded.path);
     prune();
     const id = randomBytes(24).toString('base64url');
     grants.set(id, {
       id, serverId, threadId, rootDir, entry,
-      expiresAt: Date.now() + GRANT_TTL_MS,
+      expiresAt: Date.now() + grantTtlMs,
       active: 0, queue: [],
     });
+    scheduleIdleStop();
     res.set('Cache-Control', 'no-store');
     res.json({
-      port: listeningPort,
+      port: boundPort,
       origin: configuredOrigin || undefined,
       path: `/p/${id}/${encodeURIComponent(entry)}`,
     });
   });
 
-  const listenOn = (host: string, port: number) => new Promise<number>((resolve, reject) => {
-    const onError = (error: NodeJS.ErrnoException) => {
-      server.off('listening', onListen);
-      reject(error);
-    };
-    const onListen = () => {
-      server.off('error', onError);
-      const addr = server.address() as AddressInfo;
-      listeningPort = addr.port;
-      resolve(addr.port);
-    };
-    server.once('error', onError);
-    server.once('listening', onListen);
-    server.listen(port, host);
-  });
-
   return {
     router,
     port: () => listeningPort,
-    async listen(host: string, preferredPort: number) {
-      try {
-        return await listenOn(host, preferredPort);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE' && preferredPort !== 0) {
-          return listenOn(host, 0);
-        }
-        throw error;
-      }
-    },
     close() {
+      closed = true;
       grants.clear();
-      server.close();
-      server.closeAllConnections?.();
+      stopServer();
     },
   };
 }

@@ -10,7 +10,7 @@ describe('html preview server', () => {
   const closers: (() => void)[] = [];
   afterEach(() => { while (closers.length) closers.pop()!(); });
 
-  it('serves HTML and relative/root-relative assets confined to the HTML directory on a separate port', async () => {
+  it('starts on demand, serves HTML/assets confined to the HTML directory, and stops when idle', async () => {
     const files = new Map<string, string>([
       ['/repo/dist/index.html', '<!doctype html><script type="module" src="/assets/app.js"></script><link rel="stylesheet" href="./style.css">'],
       ['/repo/dist/style.css', 'body { color: red; }'],
@@ -23,9 +23,11 @@ describe('html preview server', () => {
       const content = files.get(filePath);
       if (content === undefined) throw new Error('ENOENT');
       return { path: filePath, data: Buffer.from(content) };
-    });
-    const previewPort = await preview.listen('127.0.0.1', 0);
+    }, { host: '127.0.0.1', preferredPort: 0, grantTtlMs: 80 });
     closers.push(() => preview.close());
+
+    // Zero server/port bound until a preview is requested.
+    expect(preview.port()).toBeUndefined();
 
     const app = express();
     const auth = gateAuth('test-secret-token', 'inst-1');
@@ -38,19 +40,22 @@ describe('html preview server', () => {
     const mainPort = (main.address() as AddressInfo).port;
     const headers = { Authorization: 'Bearer test-secret-token', 'Content-Type': 'application/json' };
 
-    // Non-HTML files are rejected.
+    // Non-HTML files are rejected without starting the preview server.
     const bad = await fetch(`http://127.0.0.1:${mainPort}/api/servers/s1/sessions/t1/preview`, {
       method: 'POST', headers, body: JSON.stringify({ path: '/repo/secret.txt' }),
     });
     expect(bad.status).toBe(400);
+    expect(preview.port()).toBeUndefined();
 
-    // Valid HTML creates an isolated preview grant.
+    // Valid HTML starts the preview server on demand and returns an isolated grant.
     const created = await fetch(`http://127.0.0.1:${mainPort}/api/servers/s1/sessions/t1/preview`, {
       method: 'POST', headers, body: JSON.stringify({ path: '/repo/dist/index.html' }),
     });
     expect(created.status).toBe(200);
     const grant = await created.json() as { port: number; path: string };
-    expect(grant.port).toBe(previewPort);
+    const previewPort = grant.port;
+    expect(previewPort).toBeGreaterThan(0);
+    expect(preview.port()).toBe(previewPort);
     expect(grant.path).toMatch(/^\/p\/[A-Za-z0-9_-]+\/index\.html$/);
 
     const previewBase = `http://127.0.0.1:${previewPort}`;
@@ -78,7 +83,7 @@ describe('html preview server', () => {
     expect(chunkRes.status).toBe(200);
     expect(await chunkRes.text()).toBe('export const ok = 1;');
 
-    // Path traversal outside /repo/dist is blocked (both URL-normalized and raw encoded %2e%2e)
+    // Path traversal outside /repo/dist is blocked (raw encoded %2e%2e)
     const rawGet = (path: string, extraHeaders: Record<string, string> = {}) => new Promise<number>((resolve, reject) => {
       const req = httpRequest({ host: '127.0.0.1', port: previewPort, path, headers: extraHeaders }, (res) => {
         res.resume();
@@ -101,5 +106,18 @@ describe('html preview server', () => {
       body: JSON.stringify({ path: '/repo/dist/index.html' }),
     });
     expect(crossOrigin.status).toBe(403);
+
+    // After the grant TTL expires with no activity, the preview server stops and frees its port.
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(preview.port()).toBeUndefined();
+
+    // A subsequent preview request cleanly starts the server again.
+    const restarted = await fetch(`http://127.0.0.1:${mainPort}/api/servers/s1/sessions/t1/preview`, {
+      method: 'POST', headers, body: JSON.stringify({ path: '/repo/dist/index.html' }),
+    });
+    expect(restarted.status).toBe(200);
+    const secondGrant = await restarted.json() as { port: number; path: string };
+    expect(secondGrant.port).toBeGreaterThan(0);
+    expect(preview.port()).toBe(secondGrant.port);
   });
 });
