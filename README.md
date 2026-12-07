@@ -46,7 +46,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 ### Native Conversations, Controls & Quotas
 - **Rich native chat:** stream responses and tool output, auto-load earlier history upward while staying anchored, attach images via button, drag-and-drop, or `Ctrl+V` / `⌘V` anywhere in the conversation (PNG/JPEG/WebP/GIF, up to 4 images, 5 MB each / 10 MB total; text optional), and click local Markdown file links such as `src/main.ts:42` to inspect remote files.
-- **Theme.** Choose **Settings → Theme → System** to follow device appearance automatically. Use **Light** or **Dark** for a fixed theme. The sidebar sun or moon button sets a fixed theme in this browser.
+- **Theme.** Choose **Settings → Theme → System** to follow device appearance automatically. Use **Light** or **Dark** for a fixed theme.
 - **Mermaid diagrams.** Fenced `mermaid` blocks render locally in assistant replies and Markdown file previews. Click a diagram to enlarge it or choose **Source** to view the code. Invalid diagrams fall back to source.
 - **Markdown tables.** Gate previews tables inside `markdown` and `md` code blocks. Choose **Wrap** to fit wide tables, **Source** to inspect the text, or **Copy code** to copy the original Markdown.
 - **Simple mode.** Open **Settings** in the sidebar and enable **Simple mode** to hide tool output and inline shell commands. Claude Code summaries are collapsed under **Context compacted** in the full view and hidden in simple mode. Gate looks back a few pages when the recent history has little visible dialogue. A spinner shows when the AI is working. Gate saves this setting for all conversations and browsers on the instance.

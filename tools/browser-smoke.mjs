@@ -740,6 +740,11 @@ try {
   await checkSignInAgain();
   assert.equal(await page.getByRole('navigation', { name: 'Server sessions' }).count(), 1);
   const sidebar = page.getByRole('complementary', { name: 'Sessions', exact: true });
+  async function chooseTheme(label) {
+    await sidebar.getByRole('button', { name: 'Settings', exact: true }).click();
+    await chooseOption(page.getByRole('combobox', { name: 'Theme', exact: true }), label);
+    await page.keyboard.press('Escape');
+  }
   assert.equal(await sidebar.getByLabel('Search sessions', { exact: true }).count(), 0);
   const monitorNode = await sidebar.getByRole('navigation', { name: 'Server sessions' }).elementHandle();
   await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
@@ -1070,12 +1075,12 @@ try {
     assert.equal(await sourceLines.nth(1).locator('.token[style*="color"]').textContent(), '<script>window.fileExecuted = true</script>\n');
     assert.equal(await page.evaluate(() => window.fileExecuted), undefined, 'File preview must render HTML as text');
     if (width === 1365) {
-      const theme = sidebar.getByRole('button', { name: 'Toggle theme', exact: true });
+      assert.equal(await sidebar.getByRole('button', { name: 'Toggle theme', exact: true }).count(), 0);
       const color = () => keyword.evaluate((element) => getComputedStyle(element).color);
       const initialColor = await color();
-      await theme.click();
+      await chooseTheme('Dark');
       assert.notEqual(await color(), initialColor, 'Source tokens should follow the Gate theme');
-      await theme.click();
+      await chooseTheme('Light');
       assert.equal(await color(), initialColor);
       // Touch layouts fix #root to the viewport, leaving the body with zero height.
       const expectTheme = async (scheme) => {
@@ -1087,9 +1092,7 @@ try {
       };
       await page.emulateMedia({ colorScheme: 'dark' });
       await expectTheme('light');
-      await sidebar.getByRole('button', { name: 'Settings', exact: true }).click();
-      await chooseOption(page.getByRole('combobox', { name: 'Theme', exact: true }), 'System');
-      await page.keyboard.press('Escape');
+      await chooseTheme('System');
       await expectTheme('dark');
       assert.notEqual(await color(), initialColor);
       await page.emulateMedia({ colorScheme: 'light' });
@@ -1222,13 +1225,12 @@ try {
   const darkCanvas = { background: [22, 24, 29], ansiRed: [228, 124, 135] };
   const lightCanvas = { background: [250, 250, 252], ansiRed: [170, 39, 58] };
   const wasDark = await page.locator('html').evaluate((html) => html.classList.contains('dark'));
-  const themeButton = sidebar.getByRole('button', { name: 'Toggle theme', exact: true });
   await page.waitForFunction(hasTerminalColors, wasDark ? darkCanvas : lightCanvas);
-  await themeButton.click();
+  await chooseTheme(wasDark ? 'Light' : 'Dark');
   await page.waitForFunction(hasTerminalColors, wasDark ? lightCanvas : darkCanvas);
   assert.ok(await terminalCanvas.evaluate((canvas, original) => canvas === original, canvasNode));
   assert.equal(terminalConnections.length, 1, 'Theme switching must keep the live terminal connection');
-  await themeButton.click();
+  await chooseTheme('System');
   await page.waitForFunction(hasTerminalColors, wasDark ? darkCanvas : lightCanvas);
   const terminalHeight = (await terminalPanel.boundingBox()).height;
   await page.getByRole('button', { name: 'Open files', exact: true }).click();

@@ -66,7 +66,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Restore the draft on failure if the message is still unconfirmed. Never replay a send automatically.
 - Chats use one compact header. SessionView portals its title/details into AppHeader so live metadata and rename state
   stay with the conversation; sidebar/return/next attention navigation shares the same row; mobile status buttons use icons
-  and counts. Theme and session navigation are available through the sidebar.
+  and counts. Choose the theme in sidebar Settings.
   Use the shared themed select menu for choice lists. Composer controls fit their selected labels.
 - Tools own sessions, history, approvals, and execution. Gate stores connection/tool settings and display preferences.
 - Scheduled prompts are opt-in intervals or daily and weekly settings on the owning Gate. A new draft schedules a fresh

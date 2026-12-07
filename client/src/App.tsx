@@ -1,6 +1,6 @@
 import { Popover } from 'radix-ui';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Settings, Sun } from 'lucide-react';
+import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -92,7 +92,6 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [editing, setEditing] = useState<Server | null>(null);
   const [error, setError] = useState('');
   const searchReturnFocus = useRef<HTMLElement | null>(null);
-  const dark = useUIStore((s) => s.darkMode);
   const servers = useServerStore((s) => s.servers);
   const desktops = useMemo(() => servers.filter(s => !s.gatewayId && s.tool === 'ssh' && s.desktopSocket), [servers]);
   const setServers = useServerStore((s) => s.setServers);
@@ -316,7 +315,6 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
-        <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" title="Toggle theme" onClick={() => setTheme(dark ? 'light' : 'dark')}>{dark ? <Sun /> : <Moon />}</Button>
         <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
       </div>
     </aside>
