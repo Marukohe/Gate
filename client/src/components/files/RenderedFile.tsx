@@ -8,7 +8,7 @@ export const RenderedFile = memo(function RenderedFile({ text, kind, endpoint, d
   allowScripts?: boolean; onAllowScripts?: (allow: boolean) => void;
 }) {
   const [preview, setPreview] = useState<{
-    text: string; endpoint: string; directory: string; allowScripts: boolean; html: string; hasScripts: boolean;
+    text: string; endpoint: string; directory: string; allowScripts: boolean; html: string; hasScripts: boolean; error?: string;
   } | null>(null);
   useEffect(() => {
     if (kind !== 'html') return;
@@ -16,6 +16,10 @@ export const RenderedFile = memo(function RenderedFile({ text, kind, endpoint, d
     void htmlPreview(text, endpoint, directory, controller.signal, { allowScripts }).then((result) => {
       if (!controller.signal.aborted) {
         setPreview({ text, endpoint, directory, allowScripts, html: result.html, hasScripts: result.hasScripts });
+      }
+    }).catch((error: Error) => {
+      if (!controller.signal.aborted) {
+        setPreview({ text, endpoint, directory, allowScripts, html: '', hasScripts: true, error: error.message || 'Could not prepare HTML preview.' });
       }
     });
     return () => controller.abort();
@@ -37,13 +41,13 @@ export const RenderedFile = memo(function RenderedFile({ text, kind, endpoint, d
         </Button>
       </div>
     )}
-    <iframe
+    {current.error ? <p role="alert" className="p-4 text-sm text-destructive">{current.error}</p> : <iframe
       key={allowScripts ? 'scripts' : 'static'}
       title="HTML preview"
       sandbox={allowScripts ? 'allow-scripts' : ''}
       referrerPolicy="no-referrer"
       srcDoc={current.html}
       className="block min-h-0 w-full flex-1 border-0 bg-white"
-    />
+    />}
   </div>;
 });

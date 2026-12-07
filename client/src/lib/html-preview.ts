@@ -6,8 +6,12 @@ export interface HtmlPreviewResult {
   hasScripts: boolean;
 }
 
-const MAX_ASSET_BYTES = 2 * 1024 * 1024;
-const MAX_LOCAL_ASSETS = 24;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_TEXT_ASSET_BYTES = 1024 * 1024;
+const MAX_TOTAL_TEXT_BYTES = 3 * 1024 * 1024;
+const MAX_LOCAL_ASSETS = 12;
+const MAX_CONCURRENT_FETCHES = 4;
+const ASSET_TIMEOUT_MS = 5_000;
 
 function posixDirname(path: string) {
   const clean = path.replace(/\/+$/, '');
@@ -40,11 +44,34 @@ function localCandidates(raw: string, directory: string): string[] {
 
 function toBase64Utf8(text: string) {
   const bytes = new TextEncoder().encode(text);
-  let binary = '';
+  const chunks: string[] = [];
   for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
+}
+
+function assetSignal(parent: AbortSignal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ASSET_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (parent.aborted) controller.abort();
+  else parent.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => { clearTimeout(timer); parent.removeEventListener('abort', onAbort); },
+  };
+}
+
+function createLimiter(limit: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => queue.push(resolve));
+    active++;
+    try { return await fn(); }
+    finally { active--; queue.shift()?.(); }
+  };
 }
 
 // Parse inside a template's inert document: original resource URLs never load in Gate's document.
@@ -78,9 +105,14 @@ export async function htmlPreview(
   const styleSources = new Set<string>();
   const fontSources = new Set<string>();
   const fileEndpoint = new URL(endpoint, location.href);
+  const limit = createLimiter(MAX_CONCURRENT_FETCHES);
   const images = new Map<string, Promise<string>>();
   const textCache = new Map<string, Promise<{ path: string; text: string } | null>>();
-  const moduleDataUrls = new Map<string, Promise<string | null>>();
+  const importMap = new Map<string, string>();
+  const moduleIds = new Map<string, string>();
+  const scheduledModules = new Set<string>();
+  const pendingModules: Promise<unknown>[] = [];
+  let totalTextBytes = 0;
   const embedded: Promise<void>[] = [];
 
   const readLocalText = (raw: string, baseDir: string): Promise<{ path: string; text: string } | null> => {
@@ -89,72 +121,74 @@ export async function htmlPreview(
     const cacheKey = `${baseDir}\0${raw}`;
     let pending = textCache.get(cacheKey);
     if (!pending) {
-      if (textCache.size >= MAX_LOCAL_ASSETS) return Promise.resolve(null);
-      pending = (async () => {
+      if (textCache.size >= MAX_LOCAL_ASSETS || totalTextBytes >= MAX_TOTAL_TEXT_BYTES) return Promise.resolve(null);
+      pending = limit(async () => {
         for (const candidate of candidates) {
+          if (signal.aborted || totalTextBytes >= MAX_TOTAL_TEXT_BYTES) return null;
           const url = `${endpoint}?${new URLSearchParams({ path: candidate, view: 'preview' })}`;
+          const guard = assetSignal(signal);
           try {
-            const response = await fetch(url, { signal, redirect: 'error' });
+            const response = await fetch(url, { signal: guard.signal, redirect: 'error' });
             if (!response.ok) { await response.body?.cancel(); continue; }
             const payload = await response.json() as FilePreview;
-            if (payload.kind === 'text' && payload.text.length <= MAX_ASSET_BYTES) {
+            if (payload.kind === 'text' && payload.text.length <= MAX_TEXT_ASSET_BYTES &&
+                totalTextBytes + payload.text.length <= MAX_TOTAL_TEXT_BYTES) {
+              totalTextBytes += payload.text.length;
               return { path: candidate, text: payload.text };
             }
           } catch {
             if (signal.aborted) return null;
+          } finally {
+            guard.cleanup();
           }
         }
         return null;
-      })();
+      });
       textCache.set(cacheKey, pending);
     }
     return pending;
   };
 
-  const inlineModuleSource = async (source: string, moduleDir: string, stack = new Set<string>()): Promise<string> => {
-    const matches: { full: string; start: number; end: number; specifier: string; replace: (nextUrl: string) => string }[] = [];
-    const patterns: [RegExp, (m: RegExpExecArray, nextUrl: string) => string][] = [
-      [/\b(from\s*)(['"])((?:\.\.?\/|\/)[^'"]+)\2/g, (m, nextUrl) => `${m[1]}${m[2]}${nextUrl}${m[2]}`],
-      [/\b(import\s*)(['"])((?:\.\.?\/|\/)[^'"]+)\2/g, (m, nextUrl) => `${m[1]}${m[2]}${nextUrl}${m[2]}`],
-      [/\b(import\s*\(\s*)(['"])((?:\.\.?\/|\/)[^'"]+)\2(\s*\))/g, (m, nextUrl) => `${m[1]}${m[2]}${nextUrl}${m[2]}${m[4]}`],
+  // Rewrite static ES module imports to flat importmap entries so each module is encoded once (no exponential nesting).
+  const rewriteModuleImports = async (source: string, moduleDir: string): Promise<string> => {
+    const matches: { start: number; end: number; specifier: string; prefix: string; quote: string }[] = [];
+    const patterns = [
+      /\b(from\s*)(['"])((?:\.\.?\/|\/)[^'"\r\n]+)\2/g,
+      /\b(import\s*)(['"])((?:\.\.?\/|\/)[^'"\r\n]+)\2/g,
     ];
-    for (const [regex, build] of patterns) {
+    for (const regex of patterns) {
       let match: RegExpExecArray | null;
       while ((match = regex.exec(source)) !== null) {
-        const current = match;
-        matches.push({
-          full: current[0],
-          start: current.index,
-          end: current.index + current[0].length,
-          specifier: current[3],
-          replace: (nextUrl) => build(current, nextUrl),
-        });
+        matches.push({ start: match.index, end: match.index + match[0].length, prefix: match[1], quote: match[2], specifier: match[3] });
       }
     }
     if (!matches.length) return source;
     matches.sort((a, b) => a.start - b.start);
-    const resolved = await Promise.all(matches.map(async (item) => {
+    const resolvedIds = await Promise.all(matches.map(async (item) => {
       const target = await readLocalText(item.specifier, item.specifier.startsWith('/') ? directory : moduleDir);
-      if (!target || stack.has(target.path)) return null;
-      let dataUrlPromise = moduleDataUrls.get(target.path);
-      if (!dataUrlPromise) {
-        const nextStack = new Set(stack);
-        nextStack.add(target.path);
-        dataUrlPromise = inlineModuleSource(target.text, posixDirname(target.path), nextStack)
-          .then((rewritten) => `data:text/javascript;base64,${toBase64Utf8(rewritten)}`)
-          .catch(() => null);
-        moduleDataUrls.set(target.path, dataUrlPromise);
+      if (!target) return null;
+      let id = moduleIds.get(target.path);
+      if (!id) {
+        id = `@gate-preview/m${moduleIds.size}`;
+        moduleIds.set(target.path, id);
       }
-      return dataUrlPromise;
+      if (!scheduledModules.has(target.path)) {
+        scheduledModules.add(target.path);
+        const currentId = id;
+        pendingModules.push(rewriteModuleImports(target.text, posixDirname(target.path)).then((rewritten) => {
+          importMap.set(currentId, `data:text/javascript;base64,${toBase64Utf8(rewritten)}`);
+        }).catch(() => {}));
+      }
+      return id;
     }));
     let out = '';
     let cursor = 0;
     for (let i = 0; i < matches.length; i++) {
       const item = matches[i];
       if (item.start < cursor) continue;
-      const nextUrl = resolved[i];
-      if (!nextUrl) continue;
-      out += source.slice(cursor, item.start) + item.replace(nextUrl);
+      const mapped = resolvedIds[i];
+      if (!mapped) continue;
+      out += source.slice(cursor, item.start) + `${item.prefix}${item.quote}${mapped}${item.quote}`;
       cursor = item.end;
     }
     return out + source.slice(cursor);
@@ -172,14 +206,14 @@ export async function htmlPreview(
       if (first.origin === fileEndpoint.origin && first.pathname === fileEndpoint.pathname) {
         const cacheKey = valid.join('\0');
         // An opaque iframe cannot use the browser's sign-in cookie. Read images in the parent first.
-        if (!images.has(cacheKey) && images.size < 12) {
-          images.set(cacheKey, (async () => {
+        if (!images.has(cacheKey) && images.size < MAX_LOCAL_ASSETS) {
+          images.set(cacheKey, limit(async () => {
             for (const url of valid) {
               const src = await inlineImage(new URL(url, location.href).href, signal);
               if (src) return src;
             }
             return '';
-          })());
+          }));
         }
         embedded.push((images.get(cacheKey) ?? Promise.resolve('')).then((src) => {
           if (src) node.setAttribute(attribute, src); else node.removeAttribute(attribute);
@@ -235,7 +269,7 @@ export async function htmlPreview(
         if (local.length) {
           embedded.push(readLocalText(src, directory).then(async (file) => {
             if (!file) { node.remove(); return; }
-            const code = isModule ? await inlineModuleSource(file.text, posixDirname(file.path)) : file.text;
+            const code = isModule ? await rewriteModuleImports(file.text, posixDirname(file.path)) : file.text;
             node.removeAttribute('src');
             node.removeAttribute('integrity');
             node.removeAttribute('crossorigin');
@@ -253,7 +287,7 @@ export async function htmlPreview(
         }
       } else if (isModule && node.textContent) {
         const original = node.textContent;
-        embedded.push(inlineModuleSource(original, directory).then((code) => {
+        embedded.push(rewriteModuleImports(original, directory).then((code) => {
           node.textContent = code.replace(/<\/script/gi, '<\\/script');
         }));
       }
@@ -272,6 +306,10 @@ export async function htmlPreview(
     }
   }
   await Promise.all(embedded);
+  while (pendingModules.length) {
+    const batch = pendingModules.splice(0, pendingModules.length);
+    await Promise.all(batch);
+  }
   const head = html.querySelector('head') ?? html.insertBefore(inert.createElement('head'), html.firstChild);
   const policy = inert.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
@@ -285,21 +323,29 @@ export async function htmlPreview(
   }
   const viewport = inert.createElement('meta');
   viewport.name = 'viewport'; viewport.content = 'width=device-width, initial-scale=1';
-  head.prepend(policy, viewport);
+  if (allowScripts && importMap.size) {
+    const mapScript = inert.createElement('script');
+    mapScript.type = 'importmap';
+    mapScript.textContent = JSON.stringify({ imports: Object.fromEntries(importMap) }).replace(/<\/script/gi, '<\\/script');
+    head.prepend(policy, viewport, mapScript);
+  } else {
+    head.prepend(policy, viewport);
+  }
   return { html: '<!doctype html>' + html.outerHTML, hasScripts };
 }
 
 async function inlineImage(url: string, signal: AbortSignal) {
+  const guard = assetSignal(signal);
   try {
-    const response = await fetch(url, { signal, redirect: 'error' });
+    const response = await fetch(url, { signal: guard.signal, redirect: 'error' });
     const type = response.headers.get('content-type') ?? '';
     if (!response.ok || !/^image\/(png|jpeg|gif|webp|avif|bmp|x-icon)$/.test(type) ||
-        Number(response.headers.get('content-length')) > MAX_ASSET_BYTES) {
+        Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) {
       await response.body?.cancel();
       return '';
     }
     const image = await response.blob();
-    if (image.size > MAX_ASSET_BYTES) return '';
+    if (image.size > MAX_IMAGE_BYTES) return '';
     return await new Promise<string>((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
@@ -307,4 +353,5 @@ async function inlineImage(url: string, signal: AbortSignal) {
       reader.readAsDataURL(image);
     });
   } catch { return ''; }
+  finally { guard.cleanup(); }
 }
