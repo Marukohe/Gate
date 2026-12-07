@@ -1465,6 +1465,10 @@ try {
   await page.getByRole('button', { name: 'Open Git', exact: true }).click();
   assert.equal(await filePanel.isVisible(), false);
   const gitPane = page.getByRole('complementary', { name: 'Session Git', exact: true });
+  const gitViews = gitPane.getByRole('group', { name: 'Git views' });
+  assert.deepEqual(await gitViews.getByRole('button').allTextContents(), ['History', 'Changes', 'Worktrees']);
+  await gitPane.getByRole('list', { name: 'Commit history' }).waitFor();
+  await gitViews.getByRole('button', { name: 'Changes', exact: true }).click();
   await gitPane.getByText('origin/main', { exact: true }).waitFor();
   await gitPane.getByRole('button', { name: 'Pull', exact: true }).click();
   await gitPane.getByText('Pull · origin/main complete', { exact: true }).waitFor();
@@ -1481,7 +1485,9 @@ try {
   await gitPane.getByRole('button', { name: 'Back to changes', exact: true }).click();
   assert.ok(await gitPane.getByRole('button', { name: 'View unstaged diff for src/main.ts', exact: true }).isVisible());
   assert.ok(await gitPane.getByRole('button', { name: 'View untracked diff for notes.txt', exact: true }).isVisible());
-  await gitPane.getByRole('button', { name: 'History', exact: true }).click();
+  await gitPane.getByRole('button', { name: 'Close Git', exact: true }).click();
+  await page.getByRole('button', { name: 'Open Git', exact: true }).click();
+  assert.equal(await gitViews.getByRole('button', { name: 'History' }).getAttribute('aria-pressed'), 'true');
   const mergeCommit = gitPane.getByRole('button', { name: /^View commit .*Merge feature$/ });
   await mergeCommit.waitFor();
   const currentScope = gitPane.getByRole('button', { name: 'Current branch', exact: true });

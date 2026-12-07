@@ -340,7 +340,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <SessionTools {...tools} />
       </div>}
       {selected && <FileBrowser key={`${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen && filesOpen} onClose={closeFiles} />}
-      {selected && <GitPanel key={`git:${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen && gitOpen} onClose={closeGit}
+      {selected && gitOpen && <GitPanel key={`git:${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen} onClose={closeGit}
         onStart={selectedGroup ? (path) => startConversation(selectedGroup.key, path) : undefined} />}
       <div id="session-terminals" className="terminal-stack" hidden={terminalKey === null}>
         {terminals.map((target) => <Suspense key={target.key} fallback={target.key === terminalKey && <p role="status" className="p-3 text-sm text-muted-foreground">Loading terminal…</p>}>

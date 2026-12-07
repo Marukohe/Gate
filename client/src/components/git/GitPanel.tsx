@@ -10,7 +10,7 @@ import { CommitMetadata, GitHistory } from './GitHistory';
 import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitHistoryScope, GitStatus, GitSyncAction, GitSyncResult, GitWorktrees } from '../../../../server/src/types';
 
 interface ChangeSelection { change: GitChange; kind: GitDiffKind }
-const tabs = [{ id: 'changes', label: 'Changes' }, { id: 'history', label: 'History' }, { id: 'worktrees', label: 'Worktrees' }] as const;
+const tabs = [{ id: 'history', label: 'History' }, { id: 'changes', label: 'Changes' }, { id: 'worktrees', label: 'Worktrees' }] as const;
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 const syncActions = [{ action: 'pull', label: 'Pull', Icon: ArrowDown }, { action: 'push', label: 'Push', Icon: ArrowUp }] as const;
 
@@ -89,7 +89,7 @@ function WorktreeList({ data, base, onCreated, onStart }: {
 export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   serverId: string; threadId: string; open: boolean; onClose: () => void; onStart?: (path: string) => void;
 }) {
-  const [tab, setTab] = useState<(typeof tabs)[number]['id']>('changes');
+  const [tab, setTab] = useState<(typeof tabs)[number]['id']>(tabs[0].id);
   const [selection, setSelection] = useState<ChangeSelection | null>(null);
   const [commit, setCommit] = useState<GitCommit | null>(null);
   const [scope, setScope] = useState<GitHistoryScope>('current');
