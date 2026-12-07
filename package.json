@@ -22,6 +22,9 @@
     "build": "npm run build --workspace=client && npm run build --workspace=server",
     "start": "npm run start --workspace=server",
     "prepare": "npm run build",
+    "test": "npm test --workspace=server -- --run",
+    "test:core": "playwright test --config tools/regression/playwright.config.mjs",
+    "verify": "npm run lint --workspace=client && npm test && npm run build && npm run test:core && npm run test:ui",
     "test:ui": "node tools/browser-smoke.mjs"
   },
   "dependencies": {

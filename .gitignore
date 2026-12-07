@@ -6,6 +6,7 @@ dist/
 .worktrees/
 .claude/
 .entire/
+/test-results/
 
 # Local agent working notes and generated process documents
 .agent-notes/

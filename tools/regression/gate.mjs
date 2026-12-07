@@ -1,0 +1,120 @@
+import { EventEmitter, once } from 'node:events';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { test as base, expect } from 'playwright/test';
+import { WebSocket, WebSocketServer } from 'ws';
+import { CodexService } from '../../server/dist/agents/codex/backend.js';
+import { codexAdapter } from '../../server/dist/agents/codex/index.js';
+import { AgentService } from '../../server/dist/agents/service.js';
+import { gateAuth } from '../../server/dist/auth.js';
+import { createDb } from '../../server/dist/db.js';
+import { Gateways } from '../../server/dist/gateways.js';
+import { INPUT_BODY_LIMIT } from '../../server/dist/images.js';
+import { routes } from '../../server/dist/routes.js';
+
+// Replace the SSH peer only. Browser actions still pass through Gate's routes,
+// agent dispatch and native request/response translation.
+class NativeSession {
+  calls = [];
+  replies = [];
+  thread = { id: 'native', name: 'Review', cwd: '/repo', updatedAt: 1700000000,
+    status: { type: 'idle' }, canAcceptDirectInput: true };
+  turns = [];
+  disconnectOnStart = false;
+
+  connect() {
+    this.peer = Object.assign(new EventEmitter(), {
+      request: async (method, params) => this.request(method, params),
+      send: async message => { this.replies.push(message); },
+      projectPaths: async dirs => dirs,
+      close() {},
+    });
+    return this.peer;
+  }
+
+  request(method, params) {
+    this.calls.push({ method, params });
+    switch (method) {
+      case 'thread/list': return { data: [this.thread], nextCursor: null };
+      case 'thread/resume':
+      case 'thread/read': return { thread: this.thread };
+      case 'thread/items/list':
+        return { data: [{ item: { id: 'previous', type: 'agentMessage', text: 'Existing history' } }], nextCursor: null };
+      case 'thread/turns/list': return { data: this.turns, nextCursor: null };
+      case 'model/list': return { data: [], nextCursor: null };
+      case 'account/rateLimits/read': return {};
+      case 'turn/start':
+        this.thread.status = { type: 'active', activeFlags: [] };
+        this.turns = [{ id: 'active-turn', status: 'inProgress' }];
+        if (this.disconnectOnStart) {
+          this.peer.emit('disconnected');
+          throw new Error('Lost acknowledgement');
+        }
+        return { turn: this.turns[0] };
+      case 'turn/steer': return { turnId: this.turns[0].id };
+      case 'turn/interrupt':
+        this.thread.status = { type: 'idle' };
+        this.turns[0].status = 'interrupted';
+        return {};
+      default: throw new Error('Unexpected RPC: ' + method);
+    }
+  }
+
+  get writes() {
+    return this.calls.filter(({ method }) => method.startsWith('turn/') || method === 'thread/start');
+  }
+}
+
+export const test = base.extend({
+  other: async ({ browser }, use) => {
+    const page = await browser.newPage();
+    try { await use(page); } finally { await page.close(); }
+  },
+  gate: async ({}, use) => {
+    const db = createDb(':memory:');
+    const server = db.createServer({ name: 'Development', host: 'dev.invalid', username: 'tester',
+      port: 22, authType: 'password', password: 'test-password', tool: 'codex' });
+    const native = new NativeSession();
+    const backend = new CodexService(async () => native.connect());
+    const agents = new AgentService([{ ...codexAdapter, createBackend: () => backend }], 'codex');
+    const app = express();
+    const http = createServer(app);
+    const token = 'test-access-token';
+    const access = gateAuth(token, db.instanceId);
+    const sockets = new WebSocketServer({ server: http, path: '/ws', verifyClient: ({ req }) => access.auth(req) });
+    const broadcast = event => {
+      for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
+    };
+    agents.on('event', broadcast);
+    const gateways = new Gateways(db, broadcast);
+    try {
+      app.use('/api', access.router, express.json({ limit: INPUT_BODY_LIMIT }), gateways.router());
+      app.get('/api/update', (_req, res) => res.json(null));
+      app.use('/api', routes(db, agents, undefined, undefined, gateways));
+      app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
+      app.use(express.static(fileURLToPath(new URL('../../client/dist/', import.meta.url))));
+      await backend.refresh(server.id);
+      http.listen(0, '127.0.0.1');
+      await once(http, 'listening');
+      const origin = 'http://127.0.0.1:' + http.address().port;
+      const serverUrl = origin + '/api/servers/' + server.id;
+      const sessionUrl = serverUrl + '/sessions/' + native.thread.id;
+      async function open(page) {
+        await page.goto(origin + '/#session/' + server.id + '/' + native.thread.id);
+        await page.getByLabel('Access token', { exact: true }).fill(token);
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+      }
+      await use({ native, open, origin, serverUrl, sessionUrl, sockets });
+    } finally {
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
+      http.closeAllConnections();
+      http.close();
+      gateways.close();
+      agents.close();
+      db.close();
+    }
+  },
+});
