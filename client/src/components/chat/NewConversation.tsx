@@ -13,6 +13,7 @@ import type { ToolInventory, ToolStatus } from '../../../../server/src/types';
 import { FolderPicker } from './FolderPicker';
 import { BranchPicker } from '@/components/git/BranchPicker';
 import { MessageInput } from './MessageInput';
+import { MessageBubble } from './MessageBubble';
 
 function setupAction(status?: ToolStatus) {
   if (status?.state === 'missing') return 'Install';
@@ -96,9 +97,11 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     .map(tool => ({ value: tool.id, label: connectionLabel(tool, group.connections), disabled: tool.state !== 'connected' }));
   const canSend = connected && absoluteDirectory(directory) && !!draft.text.trim() && !busy;
   return <main className="flex h-full min-h-0 flex-col" aria-label="New conversation">
-    <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-center">
+    {draft.sending ? <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto max-w-3xl px-4 py-4 sm:px-6"><MessageBubble item={draft.sending.item} /></div>
+    </div> : <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-center">
       <h1 className="text-xl font-semibold tracking-tight">New conversation</h1>
-    </div>
+    </div>}
     <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
       <div className="mx-auto max-w-3xl space-y-3">
         <div className="flex min-w-0 items-center gap-2">

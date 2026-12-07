@@ -18,6 +18,7 @@ import { needsAttention, otherSessions, type SessionTarget } from '@/lib/attenti
 import { groupServers, serverLabel } from '@/lib/server-groups';
 import { fitSidebarWidths, sidebarLimits, type SidebarWidths } from '@/lib/sidebar-widths';
 import { emptyDraft, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { pendingMessage } from '@/lib/session';
 import type { TerminalTarget } from '@/components/terminal/TerminalPane';
 import type { Session } from '../../server/src/types';
 
@@ -185,17 +186,18 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const sendFirstMessage = async (key: string, serverId: string, directory: string, prompt: string) => {
     const store = useSessionViewStore.getState();
     if (store.drafts[key]?.busy) return;
-    store.updateDraft(key, { busy: true, error: undefined });
+    const sending = pendingMessage(prompt);
+    store.updateDraft(key, { busy: true, sending, text: '', error: undefined });
     try {
       const { session, error } = await post<{ session: Session; error?: string }>(
         `/servers/${encodeURIComponent(serverId)}/sessions`, { cwd: directory, prompt });
-      if (error) store.update(sessionKey(serverId, session.id), { text: prompt });
+      store.update(sessionKey(serverId, session.id), error ? { text: prompt } : { pending: [sending] });
       store.clearDraft(key);
       const current = route();
       if (current && 'draft' in current && current.draft === key) open(serverId, session.id, error, true);
       void useMonitorStore.getState().refresh();
     } catch (error) {
-      store.updateDraft(key, { busy: false, error: (error as Error).message });
+      store.updateDraft(key, { busy: false, sending: undefined, text: prompt, error: (error as Error).message });
     }
   };
   const add = () => { setEditing(null); setDialog(true); };

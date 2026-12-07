@@ -45,11 +45,56 @@ test('continue an existing thread, stream its reply, steer and stop the same tur
   expect(native.calls.filter(call => call.method === 'thread/resume')).toHaveLength(1);
 });
 
+test('show a sent message before acknowledgement and reconcile a late echo in simple mode', async ({ page, gate }) => {
+  await gate.open(page);
+  await page.request.put(gate.origin + '/api/preferences/simple-mode', { data: { enabled: true } });
+  await page.reload();
+  await expect(page.getByText('Existing history')).toBeVisible();
+  const { native } = gate;
+  const messages = page.locator('[data-speaker]');
+  const echo = id => native.peer.emit('event', { method: 'item/completed', params: {
+    threadId: 'native', item: { id, type: 'userMessage', content: [{ type: 'text', text: 'Continue' }] },
+  } });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/sessions/native/input', async route => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await send(page, 'Continue');
+    await expect.poll(() => native.writes.length).toBe(1);
+    await expect(messages).toHaveText(['Existing history', 'Continue']);
+    await expect(page.getByLabel('Message', { exact: true })).toHaveValue('');
+  } finally { release(); }
+  await expect(page.getByLabel('AI is working')).toBeVisible();
+  native.peer.emit('event', { method: 'item/started', params: {
+    threadId: 'native', item: { id: 'reply', type: 'agentMessage', text: 'Running checks' },
+  } });
+  await expect(messages).toHaveText(['Existing history', 'Continue', 'Running checks']);
+  echo('first');
+  await expect(page.locator('[data-message-id="first"]')).toBeVisible();
+  await send(page, 'Continue', 'Send update');
+  await expect(messages).toHaveText(['Existing history', 'Continue', 'Running checks', 'Continue']);
+  await send(page, 'Continue', 'Send update');
+  echo('first');
+  echo('second');
+  await expect(page.locator('[data-message-id="second"]')).toBeVisible();
+  await expect(messages).toHaveText(['Existing history', 'Continue', 'Running checks', 'Continue', 'Continue']);
+  echo('third');
+  await expect(page.locator('[data-message-id="third"]')).toBeVisible();
+  await expect(messages).toHaveCount(5);
+  expect(native.writes.map(call => call.method)).toEqual(['turn/start', 'turn/steer', 'turn/steer']);
+});
+
 test('reconnect after a lost acknowledgement without replaying the message', async ({ page, gate }) => {
   await gate.open(page);
   gate.native.disconnectOnStart = true;
   await send(page, 'Send once');
   await expect(page.getByText('Lost acknowledgement', { exact: false })).toBeVisible();
+  await expect(page.locator('[data-speaker="user"]')).toHaveCount(0);
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Send once');
   await expect(page.getByRole('button', { name: 'Send update' })).toBeVisible();
   expect(gate.native.calls.filter(call => call.method === 'thread/resume')).toHaveLength(2);
   await page.reload();

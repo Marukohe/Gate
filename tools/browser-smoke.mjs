@@ -1804,6 +1804,7 @@ try {
   await page.route('**/sessions/gate/input', route => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Image request rejected' }) }));
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByRole('alert').getByText('Image request rejected').waitFor();
+  assert.equal(await page.locator('[data-speaker="user"]').filter({ hasText: 'Review this screenshot.' }).count(), 0);
   assert.equal(await previews.getByRole('img').count(), 1, 'A failed send retains image drafts');
   assert.equal(await imageComposer.inputValue(), 'Review this screenshot.');
   await page.unroute('**/sessions/gate/input');
@@ -2176,11 +2177,14 @@ try {
   await page.getByRole('button', { name: /^Return to 修复登录/ }).click();
   await page.getByRole('heading', { name: '修复登录 · Gate', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isDisabled(), true, 'A pending send stays pending across switches');
+  const pendingBubble = page.locator('[data-speaker="user"]').filter({ hasText: 'Pending switch check' });
+  await pendingBubble.getByRole('img', { name: 'Attached image 1' }).waitFor();
   holdInput = false; releaseInput();
   await page.getByRole('button', { name: 'Stop current turn', exact: true }).waitFor();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), '', 'Confirmed send clears the original draft');
   assert.equal(writes.slice(writesBeforeSwitch).filter(w => w.type === 'input').length, 1, 'Switching must not replay pending sends');
   assert.deepEqual(writes.at(-1).images, [imageUrl]);
+  assert.equal(await pendingBubble.count(), 1, 'History replaces the local message after switching back');
   assert.equal(await previews.count(), 0, 'Confirmed send clears attachments even after switching away and back');
   await page.getByRole('button', { name: 'Stop current turn', exact: true }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
@@ -2267,7 +2271,15 @@ try {
   await schedulesPanel.getByText('No scheduled prompts.', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Add a focused regression test.');
+  let releaseCreation;
+  const creation = new Promise(resolve => { releaseCreation = resolve; });
+  await page.route('**/servers/*/sessions', async route => {
+    await creation;
+    await route.continue();
+  }, { times: 1 });
   await page.getByLabel('Message', { exact: true }).press('Enter');
+  await page.locator('[data-speaker="user"]').getByText('Add a focused regression test.', { exact: true }).waitFor();
+  releaseCreation();
   await page.waitForURL((url) => url.hash === `#session/${server.id}/created`);
   await page.getByText('Add a focused regression test.', { exact: true }).waitFor();
   assert.deepEqual(writes.at(-1), { type: 'create', cwd: server.defaultWorkingDir, prompt: 'Add a focused regression test.' });

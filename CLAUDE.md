@@ -62,6 +62,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   cached history, and scroll position. Cached approval requests are discarded and native state is refreshed before input.
   Polls revalidate monitor and session snapshots with ETags when available. Keep live items and older pages on a 304.
   Merge changed snapshots with message items updated while the request was in flight.
+  Show submitted messages immediately. Reconcile each with one new native echo after its send position.
+  Restore the draft on failure if the message is still unconfirmed. Never replay a send automatically.
 - Chats use one compact header. SessionView portals its title/details into AppHeader so live metadata and rename state
   stay with the conversation; sidebar/return/next attention navigation shares the same row; mobile status buttons use icons
   and counts. Theme and session navigation are available through the sidebar.

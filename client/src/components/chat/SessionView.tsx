@@ -19,7 +19,7 @@ import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
 import { needsAttention } from '@/lib/attention';
-import { labels, simpleMessages } from '@/lib/session';
+import { labels, pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '../../../../server/src/types';
@@ -79,11 +79,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const { model, effort, serviceTier, busy, shellRuns, images, isShell, hasInput } = useSessionViewStore(useShallow(state => {
+  const { model, effort, serviceTier, busy, shellRuns, pending, images, isShell, hasInput } = useSessionViewStore(useShallow(state => {
     const view = state.views[key] ?? emptyView;
     const text = view.text.trim();
     const isShell = text.startsWith('!');
-    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, images: view.images,
+    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, pending: view.pending, images: view.images,
       isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const simpleMode = useMonitorStore(state => state.simpleMode);
@@ -99,7 +99,19 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
   const [error, setError] = useState(initialError);
   const [offline, setOffline] = useState(!!saved.detail);
-  const visibleItems = useMemo(() => simpleMode && detail ? simpleMessages(detail) : detail?.items, [detail, simpleMode]);
+  const timeline = useMemo(() => reconcileMessages(detail?.items ?? [], pending), [detail?.items, pending]);
+  const visibleItems = useMemo(() => simpleMode && detail ? simpleMessages({ ...detail, items: timeline.items }) : timeline.items,
+    [detail, timeline, simpleMode]);
+  useLayoutEffect(() => {
+    if (!detail || timeline.pending.length === pending.length || useSessionViewStore.getState().views[key]?.pending !== pending) return;
+    // Keep the native ID at the original send position even if a reply arrived first.
+    const local = new Set(timeline.pending.map(message => message.item));
+    const items = timeline.items.filter(item => !local.has(item));
+    if (items.some((item, i) => item !== detail.items[i])) {
+      setDetail(previous => previous?.items === detail.items ? { ...previous, items } : previous);
+    }
+    update(key, { pending: timeline.pending });
+  }, [detail, key, pending, timeline, update]);
   const showWorking = simpleMode && !offline && detail?.session.state === 'running' &&
     !needsAttention(detail.session) && detail.requests.length === 0;
   const supportsSchedules = useScheduleSupport(base, !!detail && !offline);
@@ -286,7 +298,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, shellRuns, visible, simpleMode]);
+  }, [detail, pending, shellRuns, visible, simpleMode]);
   const canAttach = !!detail?.session.canInput && !offline && capabilities?.images !== false;
   const attach = useCallback(async (files: File[]) => {
     const draft = useSessionViewStore.getState().views[key] ?? emptyView;
@@ -339,14 +351,25 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       finally { setBusy(false); }
       return;
     }
+    const urls = images.length ? images.map(image => image.url) : undefined;
+    const message = pendingMessage(text, urls, detail.items.at(-1)?.id);
+    follow.current = true;
+    update(key, { text: '', images: [], pending: [...pending, message] });
     try {
-      await post(`${base}/input`, { text, ...(images.length ? { images: images.map((image) => image.url) } : {}),
+      await post(`${base}/input`, { text, images: urls,
         turnId: detail?.turnId, ...(!detail?.turnId && model ? { model } : {}),
         ...(!detail?.turnId && effortOverride ? { effort: effortOverride } : {}),
         ...(!detail?.turnId && speedOverride ? { serviceTier: speedOverride } : {}) });
-      update(key, { text: '', images: [], model: '', effort: '', serviceTier: '' }); follow.current = true; await refresh();
+      update(key, { model: '', effort: '', serviceTier: '' });
+    } catch (e) {
+      const current = useSessionViewStore.getState().views[key].pending;
+      const remaining = current.filter(entry => entry.item !== message.item);
+      if (remaining.length < current.length) update(key, { text, images, pending: remaining });
+      setError((e as Error).message);
+    } finally {
+      await refresh();
+      setBusy(false);
     }
-    catch (e) { setError((e as Error).message); await refresh(); } finally { setBusy(false); }
   }
   async function stop() {
     if (!detail?.turnId) return;
@@ -488,7 +511,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
           <span>Working…</span>
         </div>}
-      {!detail && !error && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
+      {!detail && !pending.length && !error && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
       {detail && !visibleItems?.length && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
     </div></div>
     <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"><div className="mx-auto max-w-3xl space-y-3">

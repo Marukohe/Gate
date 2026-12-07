@@ -1,3 +1,4 @@
+import type { PendingMessage } from '@/lib/session';
 import { create } from 'zustand';
 import type { SessionDetail, ShellResult } from '../../../server/src/types';
 import type { ImageAttachment } from '@/lib/image-attachments';
@@ -5,6 +6,7 @@ import type { ImageAttachment } from '@/lib/image-attachments';
 export const sessionKey = (serverId: string, threadId: string) => JSON.stringify([serverId, threadId]);
 export interface ConversationDraft {
   serverId?: string; directory?: string; text: string; error?: string; busy?: boolean;
+  sending?: PendingMessage;
   previousFolder?: { serverId: string; path: string };
 }
 export const emptyDraft: ConversationDraft = { text: '' };
@@ -15,10 +17,11 @@ interface ViewState {
   text: string; model: string; effort: string; serviceTier: string; busy: boolean;
   detail: SessionDetail | null; scrollTop: number; follow: boolean;
   shellRuns: ShellRun[];
+  pending: PendingMessage[];
   images: ImageAttachment[];
   files?: { directory: string; file: string | null; line?: number };
 }
-export const emptyView: ViewState = { text: '', model: '', effort: '', serviceTier: '', busy: false, detail: null, scrollTop: 0, follow: true, shellRuns: [], images: [] };
+export const emptyView: ViewState = { text: '', model: '', effort: '', serviceTier: '', busy: false, detail: null, scrollTop: 0, follow: true, shellRuns: [], pending: [], images: [] };
 // In-memory only: preserve a visit without writing conversations or drafts into browser storage.
 export const useSessionViewStore = create<{
   views: Record<string, ViewState>; update: (key: string, patch: Partial<ViewState>) => void;
