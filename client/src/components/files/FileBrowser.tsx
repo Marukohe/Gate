@@ -27,6 +27,7 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
   const wrap = useUIStore((state) => state.fileWrap);
   const toggleWrap = useUIStore((state) => state.toggleFileWrap);
   const [rendered, setRendered] = useState(false);
+  const [allowScripts, setAllowScripts] = useState(false);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loading, setLoading] = useState(open);
   const [error, setError] = useState('');
@@ -36,7 +37,7 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
   const [matchIndex, setMatchIndex] = useState(0);
   const [findFile, setFindFile] = useState(file);
   if (file !== findFile) {
-    setFindFile(file); setFindQuery(null); setMatchIndex(0);
+    setFindFile(file); setFindQuery(null); setMatchIndex(0); setAllowScripts(false);
   }
   const closeButton = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -126,7 +127,7 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
     <div className="file-sidebar-header">
       <Folder className="size-4 text-muted-foreground" /><h2 className="min-w-0 flex-1 text-sm font-semibold">Files</h2>
       {format && preview?.kind === 'text' && <div className="flex gap-0.5" role="group" aria-label="File display">
-        <Button size="xs" variant={!showRendered ? 'secondary' : 'ghost'} aria-pressed={!showRendered} onClick={() => setRendered(false)}>Source</Button>
+        <Button size="xs" variant={!showRendered ? 'secondary' : 'ghost'} aria-pressed={!showRendered} onClick={() => { setRendered(false); setAllowScripts(false); }}>Source</Button>
         <Button size="xs" variant={showRendered ? 'secondary' : 'ghost'} aria-pressed={showRendered}
           onClick={() => {
             if (line) update(key, { files: { directory, file } });
@@ -191,7 +192,8 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
         {listing.truncated && <li className="px-2 py-3 text-xs text-muted-foreground">Showing the first {listing.entries.length} entries. Enter a folder path above to browse further.</li>}
       </ul>}
       {!error && file && preview?.kind === 'text' && (showRendered && format
-        ? <RenderedFile text={preview.text} kind={format} endpoint={`/api${base}/file`} directory={parent(file)} />
+        ? <RenderedFile text={preview.text} kind={format} endpoint={`/api${base}/file`} directory={parent(file)}
+            allowScripts={allowScripts} onAllowScripts={setAllowScripts} />
         : <FileSource filename={basename(file)} text={preview.text} wrap={wrap} />)}
       {!error && file && preview?.kind === 'image' && (imageFailed ? <p role="alert" className="p-4 text-xs text-destructive">This image could not be displayed. Refresh or download it.</p>
         : <img key={`${fileUrl}:${revision}`} src={fileUrl} alt={basename(file)} onError={() => setImageFailed(true)} className="mx-auto max-w-full p-3" />)}

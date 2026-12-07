@@ -312,7 +312,9 @@ app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', t
   if (path.endsWith('/main.ts')) return { path, data: Buffer.from(sourceText) };
   if (path.endsWith('/search-target.ts')) return { path, data: Buffer.from('\n'.repeat(134) + 'const workspaceNeedle = true;\n' + '\n'.repeat(20)) };
   if (path.endsWith('/guide.md')) return { path, data: Buffer.from('# File guide\n\n**Rendered markdown**\n\n| Name | Value |\n| --- | --- |\n| Gate | Ready |\n\n![Guide chart](images/chart.png)\n\n[Source](src/main.ts:2)\n\n[File guide](#file-guide)' + diagram) };
-  if (path.endsWith('/page.html')) return { path, data: Buffer.from('<!doctype html><html><head><style>h1{color:rgb(20, 90, 150)}</style><script>window.previewRan=true; parent.fileExecuted=true</script></head><body style="padding:16px"><h1>HTML document</h1><img alt="HTML chart" src="images/chart.png" onload="parent.fileExecuted=true"><iframe src="/api/forbidden-preview-read"></iframe><form action="/api/forbidden-preview-write" method="post"><button>Submit preview form</button></form></body></html>') };
+  if (path.endsWith('/page.html')) return { path, data: Buffer.from('<!doctype html><html><head><link rel="stylesheet" href="page.css"><style>h1{color:rgb(20, 90, 150)}</style><script>window.previewRan=true; try{parent.fileExecuted=true}catch{}</script><script src="page.js"></script></head><body style="padding:16px"><h1>HTML document</h1><p id="script-out">static</p><img alt="HTML chart" src="images/chart.png" onload="try{parent.fileExecuted=true}catch{}"><iframe src="/api/forbidden-preview-read"></iframe><form action="/api/forbidden-preview-write" method="post"><button>Submit preview form</button></form></body></html>') };
+  if (path.endsWith('/page.css')) return { path, data: Buffer.from('#script-out { color: rgb(12, 120, 60); }') };
+  if (path.endsWith('/page.js')) return { path, data: Buffer.from('document.addEventListener("DOMContentLoaded", () => { const el = document.getElementById("script-out"); if (el) el.textContent = "interactive-ready"; });') };
   if (path.endsWith('.png')) return { path, data: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
   if (path === 'missing.txt') throw new Error('No such file');
   return { path: '/remote/repo/' + path, data: Buffer.from('first line\n<script>window.fileExecuted = true</script>\nthird line') };
@@ -1458,6 +1460,17 @@ try {
   assert.equal(await page.evaluate(() => window.fileExecuted), undefined);
   assert.deepEqual(forbiddenPreviewRequests, []); page.off('request', watchPreview);
   await bounded(); await shot('files-html');
+  // Opt-in script execution runs local JS/CSS inside an opaque allow-scripts sandbox without touching Gate's origin.
+  await filePanel.getByRole('button', { name: 'Run scripts', exact: true }).click();
+  await htmlPreview.getByText('interactive-ready', { exact: true }).waitFor();
+  assert.equal(await filePanel.locator('iframe').getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await htmlPreview.locator('#script-out').evaluate(node => getComputedStyle(node).color), 'rgb(12, 120, 60)');
+  assert.equal(await htmlPreview.locator('body').evaluate(() => window.previewRan), true);
+  assert.equal(await filePanel.locator('iframe').evaluate(frame => frame.contentDocument), null, 'Scripted HTML preview still has an opaque origin');
+  assert.equal(await page.evaluate(() => window.fileExecuted), undefined, 'Scripted HTML preview must never touch Gate');
+  await filePanel.getByRole('button', { name: 'Stop scripts', exact: true }).click();
+  await htmlPreview.getByText('static', { exact: true }).waitFor();
+  assert.equal(await filePanel.locator('iframe').getAttribute('sandbox'), '');
   await filePanel.getByRole('button', { name: 'Preview', exact: true }).press('ControlOrMeta+f');
   await filePanel.getByRole('searchbox', { name: 'Find in file' }).fill('HTML document');
   await filePanel.getByRole('status').filter({ hasText: /^1 \/ 1$/ }).waitFor();
