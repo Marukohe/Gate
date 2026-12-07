@@ -1,13 +1,6 @@
 import { Check, Copy } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
-import { PrismAsyncLight as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { memo, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
-import { codeLanguageAliases } from '@/lib/code-languages';
-import { useUIStore } from '@/stores/ui-store';
-
-const CODE_FONT = "ui-monospace, monospace";
 
 interface CodeBlockProps {
   code: string;
@@ -16,9 +9,68 @@ interface CodeBlockProps {
   children?: ReactNode;
 }
 
-export function CodeBlock({ code, language, actions, children }: CodeBlockProps) {
+type HighlighterProps = { code: string; language: string };
+let loadedHighlighter: ComponentType<HighlighterProps> | null = null;
+let highlighterPromise: Promise<ComponentType<HighlighterProps>> | null = null;
+function loadHighlighter() {
+  if (!highlighterPromise) {
+    highlighterPromise = import('./HighlightedCode').then((mod) => {
+      loadedHighlighter = mod.default;
+      return mod.default;
+    });
+  }
+  return highlighterPromise;
+}
+
+const visibilityCallbacks = new WeakMap<Element, () => void>();
+let sharedObserver: IntersectionObserver | null = null;
+function observeNearViewport(element: Element, onVisible: () => void) {
+  if (typeof IntersectionObserver === 'undefined') {
+    onVisible();
+    return () => {};
+  }
+  if (!sharedObserver) {
+    sharedObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const cb = visibilityCallbacks.get(entry.target);
+        if (cb) {
+          visibilityCallbacks.delete(entry.target);
+          sharedObserver?.unobserve(entry.target);
+          cb();
+        }
+      }
+    }, { rootMargin: '400px 0px' });
+  }
+  visibilityCallbacks.set(element, onVisible);
+  sharedObserver.observe(element);
+  return () => {
+    visibilityCallbacks.delete(element);
+    sharedObserver?.unobserve(element);
+  };
+}
+
+export const CodeBlock = memo(function CodeBlock({ code, language, actions, children }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
-  const isDark = useUIStore((state) => state.darkMode);
+  const [visible, setVisible] = useState(false);
+  const [Highlighter, setHighlighter] = useState<ComponentType<HighlighterProps> | null>(() => loadedHighlighter);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (children || visible) return;
+    const node = containerRef.current;
+    if (!node) return;
+    return observeNearViewport(node, () => setVisible(true));
+  }, [children, visible]);
+
+  useEffect(() => {
+    if (children || !visible || Highlighter) return;
+    let active = true;
+    void loadHighlighter().then((Component) => {
+      if (active) setHighlighter(() => Component);
+    });
+    return () => { active = false; };
+  }, [children, visible, Highlighter]);
 
   const handleCopy = async () => {
     try {
@@ -41,7 +93,7 @@ export function CodeBlock({ code, language, actions, children }: CodeBlockProps)
   const displayLang = language ?? 'text';
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-border">
+    <div ref={containerRef} className="my-2 overflow-hidden rounded-lg border border-border">
       <div className="flex items-center justify-between border-b border-border bg-muted/50 px-3 py-1">
         <span className="mr-auto text-xs text-muted-foreground">{displayLang}</span>
         {actions}
@@ -56,23 +108,14 @@ export function CodeBlock({ code, language, actions, children }: CodeBlockProps)
         </Button>
       </div>
       {children ?? <div className="overflow-x-auto">
-        <SyntaxHighlighter
-          language={codeLanguageAliases[displayLang] ?? displayLang}
-          style={isDark ? oneDark : oneLight}
-          customStyle={{
-            margin: 0,
-            fontSize: '0.8125rem',
-            lineHeight: 1.45,
-            background: 'none',
-            fontFamily: CODE_FONT,
-          }}
-          codeTagProps={{
-            style: { background: 'none', fontFamily: CODE_FONT },
-          }}
-        >
-          {code}
-        </SyntaxHighlighter>
+        {visible && Highlighter ? (
+          <Highlighter code={code} language={displayLang} />
+        ) : (
+          <pre className="code-block-pre">
+            <code className="code-block-code">{code}</code>
+          </pre>
+        )}
       </div>}
     </div>
   );
-}
+});

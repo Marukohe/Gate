@@ -1,23 +1,52 @@
-import { memo, useCallback, useId, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useId, useMemo, useState } from 'react';
 import { Archive, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { useUIStore } from '@/stores/ui-store';
-import { groupServers, serverLabel, toolName, type ServerSession } from '@/lib/server-groups';
+import { groupServers, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { PinnedSessions } from './PinnedSessions';
-import { AiTools } from '@/components/server/AiTools';
-import { SessionFilters } from './SessionFilters';
 import { SessionLink } from './SessionLink';
 import { SessionPinButton } from './SessionPinButton';
 import { needsAttention, type SessionTarget } from '@/lib/attention';
 import { groupProjects, isPastSession, type ProjectGroup } from '@/lib/project-groups';
+
+const AiTools = lazy(() => import('@/components/server/AiTools').then((m) => ({ default: m.AiTools })));
+const SessionFilters = lazy(() => import('./SessionFilters').then((m) => ({ default: m.SessionFilters })));
+
 export type MonitorFilter = 'running' | 'waiting' | null;
+
 async function archiveSession(session: ServerSession) {
   await post(`/servers/${encodeURIComponent(session.connectionId)}/sessions/${encodeURIComponent(session.id)}/archive`, { name: session.name, cwd: session.cwd });
   await useMonitorStore.getState().refresh();
 }
+
+function sameSession(a: ServerSession, b: ServerSession) {
+  return a === b || (
+    a.id === b.id && a.connectionId === b.connectionId && a.name === b.name && a.state === b.state &&
+    a.cwd === b.cwd && a.projectPath === b.projectPath && a.preview === b.preview && a.updatedAt === b.updatedAt &&
+    a.canInput === b.canInput && a.model === b.model && a.effort === b.effort && a.serviceTier === b.serviceTier &&
+    a.attentionReason === b.attentionReason && a.toolName === b.toolName && a.toolNote === b.toolNote && a.username === b.username
+  );
+}
+
+function sameServerGroup(a: ServerGroup, b: ServerGroup) {
+  if (a === b) return true;
+  if (a.key !== b.key || a.name !== b.name || a.host !== b.host || a.port !== b.port || a.gatewayName !== b.gatewayName) return false;
+  if (a.accounts.length !== b.accounts.length || a.connections.length !== b.connections.length || a.sessions.length !== b.sessions.length) return false;
+  for (let i = 0; i < a.accounts.length; i++) {
+    const x = a.accounts[i], y = b.accounts[i];
+    if (x.id !== y.id || x.username !== y.username || (x.installableTools?.length ?? 0) !== (y.installableTools?.length ?? 0)) return false;
+  }
+  for (let i = 0; i < a.connections.length; i++) {
+    const x = a.connections[i], y = b.connections[i];
+    if (x.id !== y.id || x.state !== y.state || x.error !== y.error || x.hasFilters !== y.hasFilters || x.hasMore !== y.hasMore || x.username !== y.username) return false;
+  }
+  for (let i = 0; i < a.sessions.length; i++) if (!sameSession(a.sessions[i], b.sessions[i])) return false;
+  return true;
+}
+
 export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFilter, onStatusFilter }: {
   onOpen: (serverId: string, sessionId: string) => void; onNew: (serverKey: string) => void; onEditServer: (id: string) => void;
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
@@ -30,18 +59,30 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
   const groups = groupServers(servers ?? []);
-  const sessions = groups.flatMap((s) => s.sessions);
-  const filteringServer = groups.find((s) => s.key === filterServer);
+  const { waitingCount, runningCount } = useMemo(() => {
+    let waiting = 0, running = 0;
+    for (const server of groups) {
+      for (const session of server.sessions) {
+        if (needsAttention(session)) waiting++;
+        if (session.state === 'running') running++;
+      }
+    }
+    return { waitingCount: waiting, runningCount: running };
+  }, [groups]);
+  const filteringServer = filterServer ? groups.find((s) => s.key === filterServer) : undefined;
   const filtering = statusFilter !== null;
-  const filtered = filtering ? groups.map((server) => ({ ...server,
+  const filtered = useMemo(() => filtering ? groups.map((server) => ({ ...server,
     sessions: server.sessions.filter((session) => !error && (statusFilter === 'waiting' ? needsAttention(session) : session.state === statusFilter)),
-  })).filter((server) => server.sessions.length || server.connections.some((connection) => connection.error)) : groups;
+  })).filter((server) => server.sessions.length || server.connections.some((connection) => connection.error)) : groups, [filtering, groups, error, statusFilter]);
+  const currentKey = current ? sessionKey(current.serverId, current.threadId) : null;
+  const collapsedSet = useMemo(() => collapsedServers.length ? new Set(collapsedServers) : null, [collapsedServers]);
+
   return <div className="session-monitor">
     <div className="sidebar-controls">
       <div role="group" aria-label="Session summary" className="grid grid-cols-3 gap-1.5">
         {([
-          { label: 'Needs you', count: sessions.filter(needsAttention).length, tone: 'waiting' },
-          { label: 'Running', count: sessions.filter((s) => s.state === 'running').length, tone: 'running' },
+          { label: 'Needs you', count: waitingCount, tone: 'waiting' },
+          { label: 'Running', count: runningCount, tone: 'running' },
           { label: 'Servers', count: groups.length, tone: 'unknown' },
         ] as const).map(({ label, count, tone }) => {
           const className = `monitor-summary monitor-${error || !servers ? 'unknown' : tone}`;
@@ -61,69 +102,96 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
     {servers?.length === 0 && <div className="monitor-empty"><ServerIcon className="mx-auto mb-4 size-7 text-muted-foreground" />
       <h2 className="font-medium">Your servers. Your sessions.</h2><p className="mt-2 text-sm text-muted-foreground">Add a server below to see its sessions.</p></div>}
     {filtered.map((server, index) => {
-      const name = serverLabel(server);
-      const installable = server.accounts.filter(account => account.installableTools?.length);
-      const expanded = filtering || !collapsedServers.includes(server.key);
-      const contentId = `${sessionsId}-${index}`;
-      return <section key={server.key} aria-label={`${name} sessions`} className="server-group">
-        <div className="server-group-header">
-          <h2 className="min-w-0 flex-1">
-            <button type="button" className="server-group-toggle" aria-expanded={expanded} aria-controls={contentId}
-              aria-label={`${filtering ? 'Matching sessions on' : expanded ? 'Collapse' : 'Expand'} ${name}`}
-              title={`${[...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', ')}@${server.host}:${server.port}`}
-              disabled={filtering} onClick={() => toggleServerCollapsed(server.key)}>
-              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} />
-              <ServerIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2"><span className="truncate font-semibold">{server.name}</span>
-                  <span className="shrink-0 font-normal text-muted-foreground tabular-nums">{server.sessions.length}</span></span>
-                {server.gatewayName && <span className="block truncate text-[10px] text-muted-foreground">{server.gatewayName}</span>}
-              </span>
-            </button>
-          </h2>
-          {server.connections.length > 0 && <Button variant="ghost" size="icon-sm" aria-label={`Filter sessions on ${name}`} title="Session filters"
-            className={server.connections.some((c) => c.hasFilters) ? 'text-primary bg-accent' : ''} onClick={() => setFilterServer(server.key)}><Filter /></Button>}
-          <Button variant="ghost" size="icon-sm" aria-label={`Edit ${name}`} onClick={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 /></Button>
-          {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
-        </div>
-        <div id={contentId} hidden={!expanded}>
-          {server.connections.map((connection) => connection.error
-            ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
-            : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
-          {groupProjects(server.sessions).map((project) => <ProjectSessions key={project.path} project={project}
-            current={current} filtering={filtering} stale={!!error} onOpen={openSession} onArchive={archiveSession} />)}
-          {!server.connections.length && installable.map(account =>
-            <Button key={account.id} variant="outline" size="sm" className="mx-4 my-2" onClick={() => setInstallAccount(account.id)}>
-              <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
-            </Button>)}
-          {!server.connections.length && !installable.length && <p className="px-5 py-3 text-xs text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
-          {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="px-5 py-8 text-sm text-muted-foreground">{filtering ? 'No matching sessions.' : server.connections.some((c) => c.hasFilters) ? 'No visible sessions. Check your session filters.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
-          {server.connections.some((c) => c.hasMore) && <p className="px-5 py-3 text-xs text-muted-foreground">Showing the most recent sessions.</p>}
-        </div>
-      </section>;
+      const serverSelected = current && server.connections.some((c) => c.id === current.serverId) ? currentKey : null;
+      return <ServerSection key={server.key} server={server} contentId={`${sessionsId}-${index}`}
+        expanded={filtering || !collapsedSet?.has(server.key)} filtering={filtering} stale={!!error}
+        selectedKey={serverSelected} onToggleCollapse={toggleServerCollapsed} onFilter={setFilterServer}
+        onInstall={setInstallAccount} onOpen={openSession} onNew={onNew} onEditServer={onEditServer} />;
     })}
     {servers && !error && filtering && !filtered.length && <p role="status" className="py-12 text-center text-sm text-muted-foreground">
       {statusFilter === 'running' ? 'No sessions are running.' : 'No sessions need your attention.'}
     </p>}
     </nav>
-  {installAccount && <AiTools accountId={installAccount} onClose={() => setInstallAccount(undefined)} />}
-  {filteringServer && <SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
-    onClose={() => setFilterServer(null)} onChanged={refresh} />}
+  {installAccount && <Suspense fallback={null}><AiTools accountId={installAccount} onClose={() => setInstallAccount(undefined)} /></Suspense>}
+  {filteringServer && <Suspense fallback={null}><SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
+    onClose={() => setFilterServer(null)} onChanged={refresh} /></Suspense>}
   </div>;
 }
 
-const ProjectSessions = memo(function ProjectSessions({ project, current, filtering, stale, onOpen, onArchive }: {
-  project: ProjectGroup<ServerSession>; current: SessionTarget | null; filtering: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
+const ServerSection = memo(function ServerSection({
+  server, contentId, expanded, filtering, stale, selectedKey,
+  onToggleCollapse, onFilter, onInstall, onOpen, onNew, onEditServer,
+}: {
+  server: ServerGroup; contentId: string; expanded: boolean; filtering: boolean; stale: boolean;
+  selectedKey: string | null;
+  onToggleCollapse: (key: string) => void; onFilter: (key: string) => void; onInstall: (id: string) => void;
+  onOpen: (session: ServerSession) => void; onNew: (key: string) => void; onEditServer: (id: string) => void;
+}) {
+  const name = serverLabel(server);
+  const installable = server.accounts.filter(account => account.installableTools?.length);
+  const projects = groupProjects(server.sessions);
+  return <section aria-label={`${name} sessions`} className="server-group">
+    <div className="server-group-header">
+      <h2 className="min-w-0 flex-1">
+        <button type="button" className="server-group-toggle" aria-expanded={expanded} aria-controls={contentId}
+          aria-label={`${filtering ? 'Matching sessions on' : expanded ? 'Collapse' : 'Expand'} ${name}`}
+          title={`${[...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', ')}@${server.host}:${server.port}`}
+          disabled={filtering} onClick={() => onToggleCollapse(server.key)}>
+          <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} />
+          <ServerIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2"><span className="truncate font-semibold">{server.name}</span>
+              <span className="shrink-0 font-normal text-muted-foreground tabular-nums">{server.sessions.length}</span></span>
+            {server.gatewayName && <span className="block truncate text-[10px] text-muted-foreground">{server.gatewayName}</span>}
+          </span>
+        </button>
+      </h2>
+      {server.connections.length > 0 && <Button variant="ghost" size="icon-sm" aria-label={`Filter sessions on ${name}`} title="Session filters"
+        className={server.connections.some((c) => c.hasFilters) ? 'text-primary bg-accent' : ''} onClick={() => onFilter(server.key)}><Filter /></Button>}
+      <Button variant="ghost" size="icon-sm" aria-label={`Edit ${name}`} onClick={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 /></Button>
+      {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
+    </div>
+    <div id={contentId} hidden={!expanded}>
+      {server.connections.map((connection) => connection.error
+        ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
+        : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
+      {projects.map((project) => {
+        const projectSelected = selectedKey && project.sessions.some((s) => sessionKey(s.connectionId, s.id) === selectedKey) ? selectedKey : null;
+        return <ProjectSessions key={project.path} project={project} selectedKey={projectSelected}
+          filtering={filtering} stale={stale} onOpen={onOpen} onArchive={archiveSession} />;
+      })}
+      {!server.connections.length && installable.map(account =>
+        <Button key={account.id} variant="outline" size="sm" className="mx-4 my-2" onClick={() => onInstall(account.id)}>
+          <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
+        </Button>)}
+      {!server.connections.length && !installable.length && <p className="px-5 py-3 text-xs text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
+      {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="px-5 py-8 text-sm text-muted-foreground">{filtering ? 'No matching sessions.' : server.connections.some((c) => c.hasFilters) ? 'No visible sessions. Check your session filters.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
+      {server.connections.some((c) => c.hasMore) && <p className="px-5 py-3 text-xs text-muted-foreground">Showing the most recent sessions.</p>}
+    </div>
+  </section>;
+}, (prev, next) =>
+  prev.expanded === next.expanded && prev.filtering === next.filtering && prev.stale === next.stale &&
+  prev.selectedKey === next.selectedKey && prev.contentId === next.contentId &&
+  prev.onToggleCollapse === next.onToggleCollapse && prev.onFilter === next.onFilter &&
+  prev.onInstall === next.onInstall && prev.onOpen === next.onOpen && prev.onNew === next.onNew &&
+  prev.onEditServer === next.onEditServer && sameServerGroup(prev.server, next.server));
+
+const ProjectSessions = memo(function ProjectSessions({ project, selectedKey, filtering, stale, onOpen, onArchive }: {
+  project: ProjectGroup<ServerSession>; selectedKey: string | null; filtering: boolean; stale: boolean;
+  onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
 }) {
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const sessionsId = useId();
+  let waiting = 0, running = 0, errors = 0, hasActive = false;
+  for (const session of project.sessions) {
+    if (session.state === 'error') errors++;
+    else if (needsAttention(session)) waiting++;
+    if (session.state === 'running') running++;
+    if (!hasActive && (!isPastSession(session) || needsAttention(session))) hasActive = true;
+  }
   // Expansion applies to the whole folder, including saved sessions arriving from another tool.
-  const expanded = filtering || (expandedOverride ?? project.sessions.some((session) =>
-    !isPastSession(session) || needsAttention(session) || (current?.serverId === session.connectionId && current.threadId === session.id)));
+  const expanded = filtering || (expandedOverride ?? (hasActive || selectedKey !== null));
   const visible = expanded ? project.sessions : [];
-  const waiting = project.sessions.filter((session) => session.state !== 'error' && needsAttention(session)).length;
-  const running = project.sessions.filter((session) => session.state === 'running').length;
-  const errors = project.sessions.filter((session) => session.state === 'error').length;
   const summary = stale ? 'Status unavailable' : [waiting && `${waiting} need you`, errors && `${errors} error`, running && `${running} running`].filter(Boolean).join(' · ');
   return <div className="project-group" role="group" aria-label={`Project ${project.path || project.name}`}>
     <h3>
@@ -143,25 +211,26 @@ const ProjectSessions = memo(function ProjectSessions({ project, current, filter
       </button>
     </h3>
     <div id={sessionsId} className="project-sessions">
-      {visible.map((session) => <SessionRow key={sessionKey(session.connectionId, session.id)} session={session}
-        selected={current?.serverId === session.connectionId && current.threadId === session.id} stale={stale} onOpen={onOpen} onArchive={onArchive} />)}
+      {visible.map((session) => {
+        const key = sessionKey(session.connectionId, session.id);
+        return <SessionRow key={key} rowKey={key} session={session}
+          selected={selectedKey === key} stale={stale} onOpen={onOpen} onArchive={onArchive} />;
+      })}
     </div>
   </div>;
 }, (previous, next) => {
-  if (previous.current !== next.current || previous.filtering !== next.filtering || previous.stale !== next.stale ||
+  if (previous.selectedKey !== next.selectedKey || previous.filtering !== next.filtering || previous.stale !== next.stale ||
     previous.onOpen !== next.onOpen || previous.onArchive !== next.onArchive) return false;
   const a = previous.project, b = next.project;
-  return a.path === b.path && a.name === b.name && a.context === b.context && a.sessions.length === b.sessions.length &&
-    a.sessions.every((session, index) => {
-      // Each changed HTTP snapshot has fresh objects, including sessions in unaffected folders.
-      const other = b.sessions[index];
-      const keys = Object.keys(session) as (keyof ServerSession)[];
-      return keys.length === Object.keys(other).length && keys.every(key => Object.hasOwn(other, key) && session[key] === other[key]);
-    });
+  if (a === b) return true;
+  if (a.path !== b.path || a.name !== b.name || a.context !== b.context || a.sessions.length !== b.sessions.length) return false;
+  for (let i = 0; i < a.sessions.length; i++) if (!sameSession(a.sessions[i], b.sessions[i])) return false;
+  return true;
 });
 
-function SessionRow({ session, selected, stale, onOpen, onArchive }: {
-  session: ServerSession; selected: boolean; stale: boolean; onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
+const SessionRow = memo(function SessionRow({ rowKey, session, selected, stale, onOpen, onArchive }: {
+  rowKey: string; session: ServerSession; selected: boolean; stale: boolean;
+  onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -172,10 +241,12 @@ function SessionRow({ session, selected, stale, onOpen, onArchive }: {
   return <div className="project-session">
     <div className="session-row" data-selected={selected}>
       <SessionLink session={session} selected={selected} stale={stale} onOpen={onOpen} />
-      <SessionPinButton sessionKey={sessionKey(session.connectionId, session.id)} label={`${session.name} · ${session.toolName}`} className="h-7" />
+      <SessionPinButton sessionKey={rowKey} label={`${session.name} · ${session.toolName}`} className="h-7" />
       <Button variant="ghost" size="icon-sm" className="session-archive shrink-0 text-muted-foreground" disabled={busy}
         aria-label={`Archive ${session.name}`} title="Archive in Gate" onClick={() => void archive()}><Archive /></Button>
     </div>
     {error && <p role="alert" className="break-words px-3 pb-2 text-xs text-destructive">{error}</p>}
   </div>;
-}
+}, (prev, next) =>
+  prev.rowKey === next.rowKey && prev.selected === next.selected && prev.stale === next.stale &&
+  prev.onOpen === next.onOpen && prev.onArchive === next.onArchive && sameSession(prev.session, next.session));

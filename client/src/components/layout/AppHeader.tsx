@@ -1,10 +1,11 @@
+import { memo } from 'react';
 import { ArrowLeft, ArrowRight, PanelLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SessionAttention } from './SessionAttention';
 import { SearchGateButton, SessionTools, type SessionToolActions } from './SessionTools';
 import type { SessionTarget } from '@/lib/attention';
 
-export function AppHeader({ current, onOpen, onShowSidebar, sidebarOpen, tools, sessionTitleRef, draftServer, back, next }: {
+export const AppHeader = memo(function AppHeader({ current, onOpen, onShowSidebar, sidebarOpen, tools, sessionTitleRef, draftServer, back, next }: {
   current: SessionTarget | null; onOpen: (serverId: string, threadId: string) => void;
   onShowSidebar: () => void; sidebarOpen: boolean;
   tools: SessionToolActions;
@@ -21,4 +22,4 @@ export function AppHeader({ current, onOpen, onShowSidebar, sidebarOpen, tools, 
     <SessionAttention current={current} onOpen={onOpen} />
     {current ? <SessionTools {...tools} hideSearchWhenNarrow={Boolean(back || next)} /> : <SearchGateButton onClick={tools.onSearch} />}
   </header>;
-}
+});

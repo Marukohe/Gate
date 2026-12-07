@@ -3,7 +3,10 @@ import type { Session, SessionState } from '../../../server/src/types';
 const rank: Record<SessionState, number> = { waiting: 0, error: 0, running: 1, unknown: 2, idle: 3, saved: 3 };
 export const isPastSession = (session: Session) => session.state === 'idle' || session.state === 'saved';
 export interface ProjectGroup<T extends Session = Session> { path: string; name: string; context?: string; sessions: T[] }
+const projectsBySessions = new WeakMap<Session[], ProjectGroup[]>();
 export function groupProjects<T extends Session>(sessions: T[]): ProjectGroup<T>[] {
+  const cached = projectsBySessions.get(sessions);
+  if (cached) return cached as ProjectGroup<T>[];
   const groups = new Map<string, ProjectGroup<T>>();
   const names = new Map<string, ProjectGroup<T>[]>();
   const latest = new Map<string, number>();
@@ -36,6 +39,8 @@ export function groupProjects<T extends Session>(sessions: T[]): ProjectGroup<T>
     });
   }
   for (const group of groups.values()) group.sessions.sort((a, b) => rank[a.state] - rank[b.state] || b.updatedAt - a.updatedAt);
-  return [...groups.values()].sort((a, b) =>
+  const result = [...groups.values()].sort((a, b) =>
     rank[a.sessions[0].state] - rank[b.sessions[0].state] || latest.get(b.path)! - latest.get(a.path)! || a.path.localeCompare(b.path));
+  projectsBySessions.set(sessions, result);
+  return result;
 }

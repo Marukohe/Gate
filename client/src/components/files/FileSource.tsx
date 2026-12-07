@@ -1,8 +1,53 @@
 import { memo, type CSSProperties, type ReactNode } from 'react';
-import { createElement, PrismAsyncLight, type SyntaxHighlighterProps } from 'react-syntax-highlighter';
+import { PrismAsyncLight, type SyntaxHighlighterProps } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useUIStore } from '@/stores/ui-store';
 import { fileHighlightLanguage } from '../../../../server/src/file-language';
+
+type AstNode = Parameters<NonNullable<SyntaxHighlighterProps['renderer']>>[0]['rows'][number];
+type Stylesheet = Record<string, CSSProperties>;
+
+const styleCache = new WeakMap<Stylesheet, Map<string, CSSProperties | undefined>>();
+
+function tokenStyle(classes: readonly (string | number)[], stylesheet: Stylesheet): CSSProperties | undefined {
+  let cache = styleCache.get(stylesheet);
+  if (!cache) {
+    cache = new Map();
+    styleCache.set(stylesheet, cache);
+  }
+  const key = classes.length === 2 && classes[0] === 'token' ? String(classes[1]) : classes.join(' ');
+  if (cache.has(key)) return cache.get(key);
+  let merged: CSSProperties | undefined;
+  const names: string[] = [];
+  for (let i = 0; i < classes.length; i++) {
+    const name = String(classes[i]);
+    if (name === 'token') continue;
+    names.push(name);
+    const entry = stylesheet[name];
+    if (entry) merged = merged ? { ...merged, ...entry } : entry;
+  }
+  if (names.length > 1) {
+    for (let i = 0; i < names.length; i++) {
+      for (let j = 0; j < names.length; j++) {
+        if (i === j) continue;
+        const entry = stylesheet[`${names[i]}.${names[j]}`];
+        if (entry) merged = merged ? { ...merged, ...entry } : entry;
+      }
+    }
+  }
+  cache.set(key, merged);
+  return merged;
+}
+
+function renderSourceNode(node: AstNode, stylesheet: Stylesheet, key: number): ReactNode {
+  if (node.type === 'text') return node.value;
+  const classes = node.properties?.className;
+  const children = node.children?.map((child, index) => renderSourceNode(child, stylesheet, index));
+  if (!Array.isArray(classes) || !classes.length) return children;
+  const style = tokenStyle(classes, stylesheet);
+  const className = classes.includes('token') ? 'token' : undefined;
+  return <span key={key} className={className} style={style}>{children}</span>;
+}
 
 // One row per source line keeps the gutter aligned through wrapping and out of copied text.
 function sourceLine(content: ReactNode, index: number) {
@@ -17,8 +62,8 @@ function plainLines(text: string) {
   return lines.map((line, index) => sourceLine(index < lines.length - 1 ? `${line}\n` : line, index));
 }
 
-const renderHighlightedLines: NonNullable<SyntaxHighlighterProps['renderer']> = ({ rows, stylesheet, useInlineStyles }) =>
-  rows.map((row, index) => sourceLine(createElement({ node: row, stylesheet, useInlineStyles, key: index }), index));
+const renderHighlightedLines: NonNullable<SyntaxHighlighterProps['renderer']> = ({ rows, stylesheet }) =>
+  rows.map((row, index) => sourceLine(renderSourceNode(row, stylesheet as Stylesheet, index), index));
 
 function SourceContent({ children }: { children: ReactNode }) {
   return children;

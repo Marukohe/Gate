@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from 'radix-ui';
 import { Activity, CircleAlert, X } from 'lucide-react';
 import { useMonitorStore } from '@/stores/monitor-store';
@@ -7,11 +7,13 @@ import { needsAttention, otherSessions, type AttentionSession, type SessionTarge
 import { ToolTag } from '@/components/monitor/ToolTag';
 
 const noticeState = ({ session }: AttentionSession) => needsAttention(session) ? session.attentionReason || session.state : '';
+const pairKey = (serverId: string, threadId: string) => `${serverId}\0${threadId}`;
 
-export function SessionAttention({ current, onOpen }: {
+export const SessionAttention = memo(function SessionAttention({ current, onOpen }: {
   current: SessionTarget | null; onOpen: (serverId: string, threadId: string) => void;
 }) {
-  const { servers, error } = useMonitorStore();
+  const servers = useMonitorStore((state) => state.servers);
+  const error = useMonitorStore((state) => state.error);
   const [panel, setPanel] = useState<'waiting' | 'running' | null>(null);
   const [notices, setNotices] = useState<AttentionSession[]>([]);
   const previous = useRef(new Map<string, string>());
@@ -19,42 +21,67 @@ export function SessionAttention({ current, onOpen }: {
   // Visiting a thread consumes its notice, including navigation through Next or browser Back.
   if (lastCurrent !== current) {
     setLastCurrent(current);
-    setNotices((old) => current ? old.filter((item) => item.serverId !== current.serverId || item.threadId !== current.threadId) : []);
+    setNotices((old) => {
+      if (!old.length) return old;
+      if (!current) return [];
+      const next = old.filter((item) => item.serverId !== current.serverId || item.threadId !== current.threadId);
+      return next.length === old.length ? old : next;
+    });
   }
-  const candidates = error ? [] : otherSessions(servers, null);
-  const waiting = candidates.filter(({ session }) => needsAttention(session));
-  const running = candidates.filter(({ session }) => session.state === 'running');
+  const { waiting, running, anyDisconnected } = useMemo(() => {
+    const waiting: AttentionSession[] = [];
+    const running: AttentionSession[] = [];
+    if (!error && servers) {
+      const candidates = otherSessions(servers, null);
+      for (let i = 0; i < candidates.length; i++) {
+        const item = candidates[i];
+        if (needsAttention(item.session)) waiting.push(item);
+        if (item.session.state === 'running') running.push(item);
+      }
+    }
+    const anyDisconnected = !!servers?.some((server) => server.state !== 'connected');
+    return { waiting, running, anyDisconnected };
+  }, [servers, error]);
   useEffect(() => {
     for (const item of otherSessions(useMonitorStore.getState().servers, null)) {
-      const key = sessionKey(item.serverId, item.threadId);
+      const key = pairKey(item.serverId, item.threadId);
       if (item.session.state !== 'unknown' && !previous.current.has(key)) previous.current.set(key, noticeState(item));
     }
-    return useMonitorStore.subscribe(({ servers, error }) => {
-      if (!servers || error) { setNotices([]); return; }
+    return useMonitorStore.subscribe((state, prev) => {
+      if (state.servers === prev.servers && state.error === prev.error) return;
+      const { servers, error } = state;
+      if (!servers || error) { setNotices((old) => old.length ? [] : old); return; }
       const incoming: AttentionSession[] = [];
-      const available = new Map<string, AttentionSession>();
-      for (const item of otherSessions(servers, null)) {
+      let available: Map<string, AttentionSession> | null = null;
+      const all = otherSessions(servers, null);
+      for (let i = 0; i < all.length; i++) {
+        const item = all[i];
         if (item.session.state === 'unknown') continue;
-        const key = sessionKey(item.serverId, item.threadId);
+        const key = pairKey(item.serverId, item.threadId);
         const before = previous.current.get(key);
         const after = noticeState(item);
         previous.current.set(key, after);
         if (!current || (current.serverId === item.serverId && current.threadId === item.threadId)) continue;
-        available.set(key, item);
+        if (after) (available ??= new Map()).set(key, item);
         // First observation and reconnection establish a baseline, rather than a new alert.
         if (before !== undefined && after && before !== after) incoming.push(item);
       }
-      setNotices((old) => [...old.filter((item) => {
-        const latest = available.get(sessionKey(item.serverId, item.threadId));
-        return latest && noticeState(latest) === noticeState(item);
-      }), ...incoming].slice(-4));
+      setNotices((old) => {
+        if (!old.length && !incoming.length) return old;
+        const kept = available ? old.filter((item) => {
+          const latest = available!.get(pairKey(item.serverId, item.threadId));
+          return latest && noticeState(latest) === noticeState(item);
+        }) : [];
+        if (!incoming.length && kept.length === old.length) return old;
+        return [...kept, ...incoming].slice(-4);
+      });
     });
   }, [current]);
   const notice = error ? undefined : notices.find((item) => item.serverId !== current?.serverId || item.threadId !== current?.threadId);
-  const noticeId = notice ? `${sessionKey(notice.serverId, notice.threadId)}:${noticeState(notice)}` : '';
+  const noticeId = notice ? `${pairKey(notice.serverId, notice.threadId)}:${noticeState(notice)}` : '';
   useEffect(() => {
     if (!noticeId) return;
-    const timer = setTimeout(() => setNotices((old) => old.filter((item) => `${sessionKey(item.serverId, item.threadId)}:${noticeState(item)}` !== noticeId)), 8000);
+    const timer = setTimeout(() => setNotices((old) => old.filter((item) => `${pairKey(item.serverId, item.threadId)}:${noticeState(item)}` !== noticeId)), 8000);
     return () => clearTimeout(timer);
   }, [noticeId]);
   const open = (item: SessionTarget) => {
@@ -90,7 +117,7 @@ export function SessionAttention({ current, onOpen }: {
               </button>)}
               {!items.length && <p className="p-2 text-sm text-muted-foreground">{kind === 'waiting' ? 'No sessions need you.' : 'No sessions are running.'}</p>}
             </div>}
-            {servers?.some((server) => server.state !== 'connected') && <p className="border-t px-2 py-2 text-xs text-muted-foreground">Some tools are unavailable; their session status is unknown.</p>}
+            {anyDisconnected && <p className="border-t px-2 py-2 text-xs text-muted-foreground">Some tools are unavailable; their session status is unknown.</p>}
           </Popover.Content></Popover.Portal>
         </Popover.Root>;
       })}
@@ -102,4 +129,4 @@ export function SessionAttention({ current, onOpen }: {
       <button type="button" className="mt-2 text-xs font-semibold underline" onClick={() => open(notice)}>View session</button>
     </div>}
   </>;
-}
+});

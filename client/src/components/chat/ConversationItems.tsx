@@ -9,18 +9,21 @@ import { ShellOutput } from './ShellOutput';
 export const ConversationItems = memo(function ConversationItems({ items, toolName, shellRuns, fileEndpoint, simpleMode }: {
   items?: Item[]; toolName?: string; shellRuns: ShellRun[]; fileEndpoint: string; simpleMode: boolean;
 }) {
-  const visibleRuns = simpleMode ? [] : shellRuns;
-  const byItem = new Map<string, ShellRun[]>();
-  for (const run of visibleRuns) {
-    if (run.afterItemId === undefined) continue;
-    const runs = byItem.get(run.afterItemId);
-    if (runs) runs.push(run); else byItem.set(run.afterItemId, [run]);
+  const visibleRuns = simpleMode || !shellRuns.length ? null : shellRuns;
+  let byItem: Map<string, ShellRun[]> | null = null;
+  if (visibleRuns) {
+    byItem = new Map<string, ShellRun[]>();
+    for (const run of visibleRuns) {
+      if (run.afterItemId === undefined) continue;
+      const runs = byItem.get(run.afterItemId);
+      if (runs) runs.push(run); else byItem.set(run.afterItemId, [run]);
+    }
   }
   return <>
     <SessionFileContext value={fileEndpoint}>
       {items?.map(item => {
-        const runs = byItem.get(item.id);
-        byItem.delete(item.id);
+        const runs = byItem?.get(item.id);
+        if (runs) byItem!.delete(item.id);
         return <Fragment key={item.id}>
           {isContextSummary(item, toolName) ? <details data-message-id={item.id} className="my-3 px-4">
             <summary className="cursor-pointer py-1 text-xs text-muted-foreground hover:text-foreground">Context compacted</summary>
@@ -30,6 +33,6 @@ export const ConversationItems = memo(function ConversationItems({ items, toolNa
         </Fragment>;
       })}
     </SessionFileContext>
-    {visibleRuns.filter(run => run.afterItemId === undefined || byItem.has(run.afterItemId)).map(run => <ShellOutput key={run.id} run={run} />)}
+    {visibleRuns && visibleRuns.filter(run => run.afterItemId === undefined || byItem!.has(run.afterItemId)).map(run => <ShellOutput key={run.id} run={run} />)}
   </>;
 });

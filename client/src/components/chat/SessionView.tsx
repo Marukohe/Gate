@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
@@ -15,7 +15,6 @@ import { useEvents } from '@/hooks/use-events';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
 import { SessionMessageInput } from './MessageInput';
-import { TodoDialog } from './TodoDialog';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
@@ -25,13 +24,53 @@ import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-vie
 import { useMonitorStore } from '@/stores/monitor-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '../../../../server/src/types';
 
+const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.TodoDialog })));
+
 const simpleHistoryTarget = 12;
 const simpleHistoryPageLimit = 4;
 
 function mergeItems(old: Item[], incoming: Item[]) {
+  if (!incoming.length) return old;
+  if (!old.length) return incoming;
+  if (incoming.length === 1) {
+    const item = incoming[0];
+    const last = old.length - 1;
+    if (old[last].id === item.id) {
+      const next = old.slice();
+      next[last] = item;
+      return next;
+    }
+    const index = old.findIndex((entry) => entry.id === item.id);
+    if (index < 0) return [...old, item];
+    const next = old.slice();
+    next[index] = item;
+    return next;
+  }
   const result = new Map(old.map((item) => [item.id, item]));
   for (const item of incoming) result.set(item.id, item);
   return [...result.values()];
+}
+
+function applyDeltas(items: Item[], deltas: Map<string, string>) {
+  if (!items.length || !deltas.size) return items;
+  // Streaming almost always targets the final item.
+  if (deltas.size === 1) {
+    const [itemId, delta] = deltas.entries().next().value!;
+    const last = items.length - 1;
+    if (items[last].id === itemId) {
+      const next = items.slice();
+      next[last] = { ...items[last], text: (items[last].text + delta).slice(-200_000) };
+      return next;
+    }
+  }
+  let changed = false;
+  const next = items.map((item) => {
+    const delta = deltas.get(item.id);
+    if (delta === undefined) return item;
+    changed = true;
+    return { ...item, text: (item.text + delta).slice(-200_000) };
+  });
+  return changed ? next : items;
 }
 export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
@@ -107,6 +146,22 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const refreshing = useRef(false);
   const initialRead = useRef<Promise<void> | undefined>(undefined);
   const eventTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingDeltas = useRef(new Map<string, string>());
+  const deltaFrame = useRef(0);
+  const flushDeltas = useCallback(() => {
+    if (deltaFrame.current) {
+      cancelAnimationFrame(deltaFrame.current);
+      deltaFrame.current = 0;
+    }
+    if (!pendingDeltas.current.size) return;
+    const batch = pendingDeltas.current;
+    pendingDeltas.current = new Map();
+    setDetail((previous) => {
+      if (!previous) return previous;
+      const items = applyDeltas(previous.items, batch);
+      return items === previous.items ? previous : { ...previous, items };
+    });
+  }, []);
   const draftModel = detail?.turnId ? '' : model;
   const selectedModel = models.find((option) => option.id === (draftModel || detail?.session.model));
   const tiers = selectedModel?.serviceTiers ?? [];
@@ -158,6 +213,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (next === snapshot.current) return;
       snapshot.current = next;
       const data = next.data;
+      flushDeltas();
       setDetail((previous) => {
         const sameHistory = previous?.historyVersion === data.historyVersion;
         // HTTP can arrive after newer live output. Reconcile only items unchanged since this read began.
@@ -175,7 +231,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       });
     } catch (e) { if (alive.current && current === revision.current) { setError((e as Error).message); setOffline(true); } }
     finally { if (current === revision.current) refreshing.current = false; }
-  }, [base]);
+  }, [base, flushDeltas]);
   useEffect(() => {
     alive.current = true;
     initialRead.current = refresh();
@@ -184,6 +240,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       alive.current = false;
       refreshing.current = false;
       initialRead.current = undefined;
+      if (deltaFrame.current) { cancelAnimationFrame(deltaFrame.current); deltaFrame.current = 0; }
+      pendingDeltas.current.clear();
       clearInterval(timer); clearTimeout(eventTimer.current);
     };
   }, [refresh]);
@@ -200,10 +258,17 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     }
     if (event.serverId && event.serverId !== serverId) return;
     if (event.threadId && event.threadId !== threadId) return;
-    if (event.type === 'disconnected') { initialRead.current = undefined; setOffline(true); return; }
+    if (event.type === 'disconnected') { flushDeltas(); initialRead.current = undefined; setOffline(true); return; }
+    if (event.type === 'delta' && event.itemId) {
+      const chunk = event.delta ?? '';
+      if (!chunk) return;
+      const map = pendingDeltas.current;
+      map.set(event.itemId, (map.get(event.itemId) ?? '') + chunk);
+      if (!deltaFrame.current) deltaFrame.current = requestAnimationFrame(flushDeltas);
+      return;
+    }
+    flushDeltas();
     if (event.type === 'item' && event.item) setDetail((previous) => previous ? { ...previous, items: mergeItems(previous.items, [event.item!]) } : previous);
-    else if (event.type === 'delta') setDetail((previous) => previous ? { ...previous, items: previous.items.map((item) =>
-      item.id === event.itemId ? { ...item, text: (item.text + (event.delta ?? '')).slice(-200_000) } : item) } : previous);
     else {
       clearTimeout(eventTimer.current);
       eventTimer.current = setTimeout(() => void refresh(), 150);
@@ -240,7 +305,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         messageInput.current?.focus({ preventScroll: true });
       }
     }
-  });
+  }, [visible, busy]);
   useEffect(() => {
     const paste = (event: ClipboardEvent) => {
       if (!visible || event.defaultPrevented || !event.clipboardData || !canAttach || useSessionViewStore.getState().views[key]?.busy) return;
@@ -391,7 +456,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         </div>}
       </Popover.Content></Popover.Portal>
     </Popover.Root>, headerTarget)}
-    <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto" ref={viewport} onLoadCapture={event => {
+    <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto [contain:layout_style]" ref={viewport} onLoadCapture={event => {
       // Diagrams and images can finish sizing after the message was committed.
       const node = event.currentTarget;
       if (event.target instanceof HTMLImageElement && follow.current && visible && node.clientHeight) {
@@ -498,7 +563,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         </div>
       </form>
     </div></div>
-    {showTodos && <TodoDialog path={`${base}/todos`} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} />}
+    {showTodos && <Suspense fallback={null}><TodoDialog path={`${base}/todos`} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} /></Suspense>}
     <Dialog open={renaming} onOpenChange={(open) => { if (!savingName) setRenaming(open); }}>
       <DialogContent><DialogHeader><DialogTitle>Rename session</DialogTitle>
         <DialogDescription>{displayRename ? 'Changes the name shown in Gate.' : `Saved in ${detail?.toolName || 'the agent'} and shared with your terminal.`}</DialogDescription></DialogHeader>

@@ -1,21 +1,15 @@
 import { Popover } from 'radix-ui';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Moon, Network, PanelLeftClose, Plus, Settings, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
-import { ServerDialog } from '@/components/server/ServerDialog';
-import { GatewayDialog } from '@/components/server/GatewayDialog';
 import { AppHeader } from '@/components/layout/AppHeader';
-import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { GateUpdate } from '@/components/layout/GateUpdate';
 import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
 import { SearchGateButton, SessionTools } from '@/components/layout/SessionTools';
 import { SessionMonitor, type MonitorFilter } from '@/components/monitor/SessionMonitor';
-import { FileBrowser } from '@/components/files/FileBrowser';
-import { GitPanel } from '@/components/git/GitPanel';
 import { SessionView } from '@/components/chat/SessionView';
-import { NewConversation } from '@/components/chat/NewConversation';
-import { SchedulesDialog, type ScheduleTarget } from '@/components/chat/SchedulesDialog';
+import type { ScheduleTarget } from '@/components/chat/SchedulesDialog';
 import { useUIStore } from '@/stores/ui-store';
 import { useServerStore, type Server } from '@/stores/server-store';
 import { api, post } from '@/lib/api';
@@ -28,6 +22,13 @@ import type { TerminalTarget } from '@/components/terminal/TerminalPane';
 import type { Session } from '../../server/src/types';
 
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
+const FileBrowser = lazy(() => import('@/components/files/FileBrowser').then((m) => ({ default: m.FileBrowser })));
+const GitPanel = lazy(() => import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel })));
+const GlobalSearch = lazy(() => import('@/components/layout/GlobalSearch').then((m) => ({ default: m.GlobalSearch })));
+const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').then((m) => ({ default: m.SchedulesDialog })));
+const GatewayDialog = lazy(() => import('@/components/server/GatewayDialog').then((m) => ({ default: m.GatewayDialog })));
+const ServerDialog = lazy(() => import('@/components/server/ServerDialog').then((m) => ({ default: m.ServerDialog })));
+const NewConversation = lazy(() => import('@/components/chat/NewConversation').then((m) => ({ default: m.NewConversation })));
 
 const mobileQuery = matchMedia('(max-width: 767px)');
 const subscribeViewport = (callback: () => void) => {
@@ -92,23 +93,29 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const searchReturnFocus = useRef<HTMLElement | null>(null);
   const dark = useUIStore((s) => s.darkMode);
   const servers = useServerStore((s) => s.servers);
-  const desktops = servers.filter(s => !s.gatewayId && s.tool === 'ssh' && s.desktopSocket);
+  const desktops = useMemo(() => servers.filter(s => !s.gatewayId && s.tool === 'ssh' && s.desktopSocket), [servers]);
   const setServers = useServerStore((s) => s.setServers);
   const snapshot = useMonitorStore((state) => state.servers);
-  const nativeCwd = useSessionViewStore((state) => selected ? state.views[sessionKey(selected.serverId, selected.threadId)]?.detail?.session.cwd : undefined);
-  const cwd = nativeCwd || snapshot?.find((server) => server.id === selected?.serverId)
-    ?.sessions.find((session) => session.id === selected?.threadId)?.cwd;
+  const selectedKey = useMemo(() => selected ? sessionKey(selected.serverId, selected.threadId) : null, [selected]);
+  const nativeCwd = useSessionViewStore((state) => selectedKey ? state.views[selectedKey]?.detail?.session.cwd : undefined);
+  const cwd = useMemo(() => nativeCwd || snapshot?.find((server) => server.id === selected?.serverId)
+    ?.sessions.find((session) => session.id === selected?.threadId)?.cwd, [nativeCwd, snapshot, selected]);
   const gateways = useMonitorStore((state) => state.gateways);
   const simpleMode = useMonitorStore(state => state.simpleMode);
   const savingSimpleMode = useMonitorStore(state => state.savingSimpleMode);
   const [modeError, setModeError] = useState('');
   const monitorError = useMonitorStore((state) => state.error);
   const groups = groupServers(snapshot ?? []);
-  const draftGroup = groups.find((group) => group.key === draftKey);
-  const selectedGroup = groups.find((group) => group.connections.some((connection) => connection.id === selected?.serverId));
-  const editingGroup = groups.find((group) => [...group.accounts, ...group.connections].some((connection) => connection.id === editing?.id));
-  const pending = monitorError ? [] : otherSessions(snapshot, selected).filter(({ session }) => needsAttention(session));
-  const returnName = snapshot?.find((server) => server.id === returnTo?.serverId)?.sessions.find((session) => session.id === returnTo?.threadId)?.name ?? 'original session';
+  const draftGroup = draftKey ? groups.find((group) => group.key === draftKey) : undefined;
+  const selectedGroup = selected ? groups.find((group) => group.connections.some((connection) => connection.id === selected.serverId)) : undefined;
+  const editingGroup = editing ? groups.find((group) => [...group.accounts, ...group.connections].some((connection) => connection.id === editing.id)) : undefined;
+  const pending = useMemo(() => {
+    if (monitorError || !returnTo) return [];
+    return otherSessions(snapshot, selected).filter(({ session }) => needsAttention(session));
+  }, [monitorError, returnTo, snapshot, selected]);
+  const returnName = useMemo(() => returnTo
+    ? snapshot?.find((server) => server.id === returnTo.serverId)?.sessions.find((session) => session.id === returnTo.threadId)?.name ?? 'original session'
+    : 'original session', [returnTo, snapshot]);
   useEffect(() => {
     const poll = () => { void useMonitorStore.getState().refresh(); };
     poll(); const timer = setInterval(poll, 3000);
@@ -116,8 +123,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   }, []);
   const refresh = () => api<Server[]>('/servers').then(setServers).catch((e) => setError(e.message));
   // Installs can finish after the originating dialog has closed or on another browser.
-  const installs = snapshot?.flatMap(server => server.installableTools?.flatMap(({ job }) =>
-    job?.phase === 'done' ? [job.id] : []) ?? []).sort().join(',') ?? '';
+  const installs = useMemo(() => snapshot?.flatMap(server => server.installableTools?.flatMap(({ job }) =>
+    job?.phase === 'done' ? [job.id] : []) ?? []).sort().join(',') ?? '', [snapshot]);
   useEffect(() => {
     const controller = new AbortController();
     void api<Server[]>('/servers', { signal: controller.signal }).then(result => {
@@ -158,7 +165,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const openFromSidebar = useCallback((serverId: string, threadId: string) => {
     setReturnTo(null); open(serverId, threadId);
   }, [open]);
-  const startConversation = (key: string, directory?: string) => {
+  const startConversationRef = useRef<(key: string, directory?: string) => void>(() => {});
+  startConversationRef.current = (key: string, directory?: string) => {
     const group = groups.find((group) => group.key === key);
     const connected = group?.connections.filter((tool) => tool.state === 'connected') ?? [];
     const tool = connected.find((tool) => tool.id === selected?.serverId) ?? connected[0];
@@ -173,6 +181,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     if (draftKey !== key) history.pushState(null, '', `#new/${encodeURIComponent(key)}`);
     setView({ draft: key }); setMobileOpen(false); setWorkspacePane(null); setTerminalKey(null); setReturnTo(null);
   };
+  const startConversation = useCallback((key: string, directory?: string) => startConversationRef.current(key, directory), []);
   const sendFirstMessage = async (key: string, serverId: string, directory: string, prompt: string) => {
     const store = useSessionViewStore.getState();
     if (store.drafts[key]?.busy) return;
@@ -190,13 +199,15 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     }
   };
   const add = () => { setEditing(null); setDialog(true); };
-  const editServer = async (id: string) => {
+  const editServerRef = useRef<(id: string) => Promise<void>>(async () => {});
+  editServerRef.current = async (id: string) => {
     try {
       const server = servers.find((entry) => entry.id === id) ?? (await api<Server[]>('/servers')).find((entry) => entry.id === id);
       if (!server) throw new Error('Server settings are unavailable.');
       setEditing(server); setDialog(true);
     } catch (error) { window.alert((error as Error).message); }
   };
+  const editServer = useCallback((id: string) => { void editServerRef.current(id); }, []);
   const gatewaysChanged = (removed?: string) => {
     if (removed) setTerminals((items) => items.filter((terminal) => !terminal.serverId.startsWith(`${removed}~`)));
     if (removed && (selected?.serverId.startsWith(`${removed}~`) ||
@@ -268,7 +279,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       </div>
       <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
-        onEditServer={(id) => void editServer(id)} />
+        onEditServer={editServer} />
       <div className="sidebar-footer">
         <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
@@ -318,10 +329,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         {selected ? <SessionView key={`${selected.serverId}:${selected.threadId}`} {...selected} initialError={error} visible={!mobile || (!sidebarOpen && !rightSidebarOpen)}
           serverName={selectedGroup ? serverLabel(selectedGroup) : servers.find((s) => s.id === selected.serverId)?.name ?? 'Server'}
           headerTarget={sessionTitleTarget} onSchedule={setSchedules} />
-          : draftKey ? draftGroup ? <NewConversation key={draftKey} group={draftGroup} draft={draft}
+          : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}
             onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
-            onSend={(...args) => void sendFirstMessage(draftKey, ...args)} />
+            onSend={(...args) => void sendFirstMessage(draftKey, ...args)} /></Suspense>
             : <p role="status" className="p-6 text-sm text-muted-foreground">{snapshot ? 'Server unavailable.' : 'Connecting to your server…'}</p>
           : <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <MessageSquare className="mb-1 size-7 text-muted-foreground/50" />
@@ -339,9 +350,9 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <div className="flex-1" />
         <SessionTools {...tools} />
       </div>}
-      {selected && <FileBrowser key={`${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen && filesOpen} onClose={closeFiles} />}
-      {selected && gitOpen && <GitPanel key={`git:${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen} onClose={closeGit}
-        onStart={selectedGroup ? (path) => startConversation(selectedGroup.key, path) : undefined} />}
+      {selected && filesOpen && <Suspense fallback={null}><FileBrowser key={`${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen} onClose={closeFiles} /></Suspense>}
+      {selected && gitOpen && <Suspense fallback={null}><GitPanel key={`git:${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen} onClose={closeGit}
+        onStart={selectedGroup ? (path) => startConversation(selectedGroup.key, path) : undefined} /></Suspense>}
       <div id="session-terminals" className="terminal-stack" hidden={terminalKey === null}>
         {terminals.map((target) => <Suspense key={target.key} fallback={target.key === terminalKey && <p role="status" className="p-3 text-sm text-muted-foreground">Loading terminal…</p>}>
           <TerminalPane target={target} open={rightSidebarOpen && target.key === terminalKey} onHide={closeTerminal}
@@ -349,7 +360,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         </Suspense>)}
       </div>
     </div>
-    {showSearch && <GlobalSearch servers={snapshot} scope={selected} cwd={cwd} onClose={() => setShowSearch(false)}
+    {showSearch && <Suspense fallback={null}><GlobalSearch servers={snapshot} scope={selected} cwd={cwd} onClose={() => setShowSearch(false)}
       onRestoreFocus={() => {
         const target = searchReturnFocus.current;
         searchReturnFocus.current = null;
@@ -367,16 +378,16 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         });
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
-      }} />}
-    {showGateways && <GatewayDialog gateways={gateways} desktops={desktops}
+      }} /></Suspense>}
+    {showGateways && <Suspense fallback={null}><GatewayDialog gateways={gateways} desktops={desktops}
       onEditDesktop={account => { setShowGateways(false); setEditing(account); setDialog(true); }}
-      onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} />}
-    {schedules && <SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}
-      onOpenSession={(serverId, threadId) => { setSchedules(null); setReturnTo(null); open(serverId, threadId); }} />}
-    <ServerDialog open={dialog} onOpenChange={setDialog} editServer={editing} accounts={editingGroup?.accounts}
+      onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} /></Suspense>}
+    {schedules && <Suspense fallback={null}><SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}
+      onOpenSession={(serverId, threadId) => { setSchedules(null); setReturnTo(null); open(serverId, threadId); }} /></Suspense>}
+    {dialog && <Suspense fallback={null}><ServerDialog open={dialog} onOpenChange={setDialog} editServer={editing} accounts={editingGroup?.accounts}
       connections={editingGroup?.connections.filter((connection) => !servers.find((server) => server.id === connection.id)?.sshAccountId)}
       accountTools={servers.filter((server) => server.sshAccountId && server.sshAccountId === editing?.id)}
       onSelectConnection={(id) => setEditing(servers.find((server) => server.id === id) ?? editing)}
-      onSaved={() => { void refresh(); void useMonitorStore.getState().refresh(); }} />
+      onSaved={() => { void refresh(); void useMonitorStore.getState().refresh(); }} /></Suspense>}
   </div>;
 }
