@@ -9,13 +9,18 @@ permissions:
   packages: write
 
 jobs:
+  regression:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   standalone:
     uses: ./.github/workflows/standalone.yml
     permissions:
       contents: read
 
   publish:
-    needs: standalone
+    needs: [standalone, regression]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -33,11 +38,8 @@ jobs:
           test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
           test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
 
-      - name: Build and test
-        run: |
-          npm ci
-          npm test --workspace=server -- --run
-          npm run lint --workspace=client
+      - name: Build release package
+        run: npm ci
 
       - name: Pack and verify installation
         run: |

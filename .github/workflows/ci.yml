@@ -5,11 +5,18 @@ on:
     branches: [main]
   push:
     branches: [main]
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         node-version: [20, 22]
 
@@ -21,7 +28,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
-      - name: Install dependencies
+      - name: Install dependencies and build via prepare
         run: npm ci
 
       - name: Type check server
@@ -29,18 +36,41 @@ jobs:
         working-directory: server
 
       - name: Run server tests
-        run: npx vitest run
-        working-directory: server
-
-      - name: Build client & server
-        run: npm run build
+        run: npm test
 
       - name: Verify npm package contents
-        run: npm pack --dry-run 2>&1 | grep -E 'client/dist/index.html|server/dist/index.js|bin/gate.js'
+        run: |
+          archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")
+          tar -tzf "$RUNNER_TEMP/$archive" \
+            package/bin/gate.js package/bin/serve.js package/bin/update.js \
+            package/client/dist/index.html package/server/dist/index.js package/server/dist/mac/child.cjs
+
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint --workspace=client
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run test:core
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: core-failures
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   bun:
     # Playwright 1.59.1 supports Ubuntu 24.04 for Chromium system dependencies.
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -54,3 +84,23 @@ jobs:
       - run: npm run test:bun --workspace=server
       - run: npx playwright install --with-deps chromium
       - run: bun tools/browser-smoke.mjs
+        env:
+          GATE_SCREENSHOT_DIR: ${{ runner.temp }}/gate-smoke
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: smoke-screenshots
+          path: ${{ runner.temp }}/gate-smoke
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Stable required check for branch protection, independent of matrix names.
+  regression:
+    if: always()
+    needs: [check, core, bun]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every suite to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

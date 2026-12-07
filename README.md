@@ -178,11 +178,22 @@ npm install
 npm run dev                             # client :5173, Bun server :3030
 npm run build
 npm run test:bun --workspace=server     # server suite on Bun 1.4.5
-npm test --workspace=server -- --run    # server suite on Node
+npm test                               # fast server suite on Node
 npm run lint --workspace=client
-npx playwright install chromium
+npx playwright install chromium webkit
+npm run test:core                       # after build, Chromium and WebKit
 bun tools/browser-smoke.mjs             # build first (or npm run test:ui)
+npm run verify                          # lint, Node tests, build, core and full browser smoke
 ```
+
+Each core test starts an isolated Gate with an in-memory database and a simulated Codex RPC peer.
+Add a focused case in `tools/regression/` for changes spanning the UI and API. Run one with
+`npm run test:core -- --project=webkit -g "approval"`. Open a failed run with
+`npx playwright show-trace <path-to-trace.zip>`.
+
+PRs targeting `main`, merge queues and release tags run the regression suites.
+To block merges on failure, require the `regression` status check in the GitHub ruleset for `main`.
+CI keeps failure traces and screenshots for seven days.
 
 To build and verify a standalone Bun archive for the current OS/CPU locally:
 

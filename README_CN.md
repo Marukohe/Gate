@@ -176,11 +176,20 @@ npm install
 npm run dev                             # 前端 :5173，Bun 后端 :3030
 npm run build
 npm run test:bun --workspace=server     # 使用 Bun 1.4.5 运行后端测试
-npm test --workspace=server -- --run    # 使用 Node 运行后端测试
+npm test                               # 使用 Node 快速运行后端测试
 npm run lint --workspace=client
-npx playwright install chromium
+npx playwright install chromium webkit
+npm run test:core                       # 先构建，再跑 Chromium 和 WebKit 核心回归
 bun tools/browser-smoke.mjs             # 需先 build（或 npm run test:ui）
+npm run verify                          # 依次运行 lint、Node 测试、构建、核心回归和完整浏览器冒烟测试
 ```
+
+每条核心用例都启动独立的 Gate，使用内存数据库和模拟的 Codex RPC 对端。改动涉及前后端交互时，在
+`tools/regression/` 补充对应场景。可用 `npm run test:core -- --project=webkit -g "approval"` 单跑审批用例，
+用 `npx playwright show-trace <trace.zip 路径>` 回放失败过程。
+
+发往 `main` 的 PR、合并队列和版本标签都会触发回归测试。在 GitHub 的 `main` 分支规则中将
+`regression` 设为必需检查，即可阻止未通过测试的 PR 合并。CI 会保留失败时的跟踪文件和截图 7 天。
 
 在本地打包并校验当前系统／架构的独立 Bun 分发包：
 

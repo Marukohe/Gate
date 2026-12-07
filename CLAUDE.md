@@ -183,12 +183,17 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 npm install
 npm run dev
 npm run build
-npm test --workspace=server -- --run
+npm test
 npm run test:bun --workspace=server  # run the same suite under Bun 1.4.5
-npx playwright install chromium
+npx playwright install chromium webkit
+npm run test:core     # build first, isolated Chromium and WebKit scenarios
 npm run test:ui       # build first
 npm run lint --workspace=client
+npm run verify        # lint, Node tests, build and both browser suites
 ```
+
+For cross-layer regressions, add an independent scenario under `tools/regression/`. Exercise real Gate routes
+and check the resulting RPC calls against the isolated peer. CI aggregates all suites under `regression`.
 
 Gate is published as `@marukohe/gate` in GitHub Packages. An annotated `v<version>` tag matching `package.json` triggers
 the GitHub release workflow. Put release notes in the tag message. The workflow builds once, publishes the npm tarball,
