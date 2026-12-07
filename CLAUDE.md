@@ -106,6 +106,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   isolation from Gate's API/DOM; when the preview origin is unavailable (or Static mode is chosen), HTML falls back to
   an inert opaque sandboxed `srcDoc` iframe with restrictive CSP and an opt-in `allow-scripts` toggle. Never inject HTML into Gate's document.
   Render Mermaid fences in an opaque sandbox on demand. Display the resulting SVG only as an image, with source fallback.
+  Preview GFM tables in Markdown fences with the shared table controls. Keep fenced links and images inert and copy the original source.
   Browser-memory directory/file selection is keyed by connection and native session; abort stale reads on navigation.
   The Git pane uses the same session's SSH connection and Git worktree. List local changes and diffs, show the commit
   graph and patches, list worktrees, and create new worktrees from HEAD. A worktree opens a new draft in its directory.
