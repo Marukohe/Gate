@@ -193,6 +193,7 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
       </ul>}
       {!error && file && preview?.kind === 'text' && (showRendered && format
         ? <RenderedFile text={preview.text} kind={format} endpoint={`/api${base}/file`} directory={parent(file)}
+            previewEndpoint={`${base}/preview`} filePath={file} revision={revision}
             allowScripts={allowScripts} onAllowScripts={setAllowScripts} />
         : <FileSource filename={basename(file)} text={preview.text} wrap={wrap} />)}
       {!error && file && preview?.kind === 'image' && (imageFailed ? <p role="alert" className="p-4 text-xs text-destructive">This image could not be displayed. Refresh or download it.</p>

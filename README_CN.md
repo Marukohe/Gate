@@ -67,7 +67,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 - **在分支上开始开发**。在新对话里选好 Git 目录，点击旁边的分支名。**New branch** 在当前目录创建并切换分支，使用该目录的其他会话也会切换。**New worktree** 在独立目录创建新分支，并自动为草稿选中该目录。两种方式都从当前提交开始，保留已输入的消息。也可以直接选择已有的 Worktree。
 - **Git 面板**：点击会话顶部的分支图标，默认打开 **History**。切换到 **Changes** 可查看当前 Worktree 的已暂存、未暂存、未跟踪改动及 Diff。**Pull** 从当前分支的上游快进更新，**Push** 把当前分支推送到该上游。也可查看关联的 Worktree、从当前 HEAD 创建新分支和 Worktree，或在指定 Worktree 中打开新会话草稿。
 - **Git 历史**：打开 **History** 默认查看当前分支的历史，包括已合并的提交。切换到 **All branches** 可查看其他本地分支、远程跟踪分支和标签。蓝色轨道从 HEAD 沿第一父提交向前追溯。可加载更早的提交，也可点击提交查看 Diff。合并提交的 Diff 以第一父提交为基准。
-- **Markdown 与 HTML 预览**：`.md` 和 `.html` 文件顶部提供 **Source / Preview** 即时切换（复用已读取内容）。Markdown 共用对话渲染器并按文件目录解析相对资源；HTML 经惰性解析后默认在严格 CSP 的隔离沙箱 iframe 中以静态模式预览（禁用脚本、表单、嵌套页面与外部样式表），对包含脚本的页面提供显式 **Run scripts** 开关，可在无同源权限的隔离沙箱（`allow-scripts`）中内联本地脚本和样式运行。
+- **Markdown 与 HTML 预览**：`.md` 和 `.html` 文件顶部提供 **Source / Preview** 即时切换（复用已读取内容）。Markdown 共用对话渲染器并按文件目录解析相对资源；HTML 通过独立的跨源预览端口（默认 `PORT + 1`，反代场景可配置 `GATE_PREVIEW_ORIGIN`）以短时只读授权直接按目录提供原生态预览（含 JS/CSS/ES Module/`localStorage`，与 Gate 主站跨源隔离），同时提供 **Open tab** 与 **Static** 静态沙箱回退模式。
 - **Ghostty Web 终端**：在会话所在服务器启动交互式 SSH shell，支持跨 Gate 连接。手机端可使用输出上方的方向键。点 **Terminal links** 可打开或复制当前屏幕上的网址和最近的 OSC 8 链接。浏览器连接中断后，Gate 会保留原 shell 60 秒供重连。用 `exit` 或 **End terminal** 结束 shell。
 
 ### 定时执行（Scheduled Prompts）

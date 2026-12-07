@@ -137,6 +137,22 @@ export class Gateways {
     return socket;
   }
 
+  async readSessionFile(id: string, threadId: string, filePath: string): Promise<{ path: string; data: Buffer } | undefined> {
+    const owner = this.owner(id);
+    if (!owner) return undefined;
+    const { link, localId } = owner;
+    const url = `${link.peer.url}/api/servers/${encodeURIComponent(localId)}/sessions/${encodeURIComponent(threadId)}/file?${new URLSearchParams({ path: filePath, download: '1' })}`;
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${link.peer.token}` },
+      redirect: 'error', signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`File unavailable (${response.status})`);
+    }
+    return { path: filePath, data: Buffer.from(await response.arrayBuffer()) };
+  }
+
   async monitor() {
     const links = [...this.links.values()];
     await Promise.all(links.map((link) => {
