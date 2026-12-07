@@ -333,7 +333,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   });
   router.get(`${gitPath}/history`, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.json(await git(req.params.id, req.params.thread).history(req.query.cursor));
+    res.json(await git(req.params.id, req.params.thread).history(req.query.cursor, req.query.scope));
   });
   router.get(`${gitPath}/commit`, async (req, res) => {
     res.set('Cache-Control', 'no-store');

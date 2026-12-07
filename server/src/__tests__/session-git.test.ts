@@ -159,6 +159,10 @@ it('reads the real commit graph with local and remote branches, tags, and a firs
   const topic = git('rev-parse', 'HEAD').trim();
   git('update-ref', 'refs/remotes/origin/topic', topic);
   git('switch', 'main');
+  const current = (await session.history(undefined, 'current'))!;
+  expect(current.commits.map((commit) => commit.subject)).toEqual(['Initial']);
+  expect(current.head).toBe(current.commits[0].hash);
+  expect((await session.history(undefined, 'all'))!.commits[0].hash).toBe(topic);
   writeFileSync(join(root, 'main.txt'), 'main branch\n');
   git('add', 'main.txt'); git('commit', '-m', 'Change main');
   const main = git('rev-parse', 'HEAD').trim();
@@ -166,6 +170,7 @@ it('reads the real commit graph with local and remote branches, tags, and a firs
   git('tag', '-a', 'v1.0', '-m', 'Tag the merge');
 
   const history = await session.history();
+  expect((await session.history(undefined, 'current'))!.commits).toEqual(history!.commits);
   expect(history).toMatchObject({ root, nextCursor: null, truncated: false });
   const merge = history!.commits[0];
   expect(merge).toMatchObject({ subject: 'Merge topic', author: 'Gate 访客', parents: [main, topic] });
@@ -187,6 +192,8 @@ it('pages a stable graph and rejects an older cursor after the refs change', asy
   for (let number = 1; number <= 52; number++) git('commit', '--allow-empty', '-m', `Commit ${number}`);
   const first = (await session.history())!;
   expect(first.commits).toHaveLength(50);
+  await expect(session.history(first.nextCursor, 'current')).rejects.toThrow('Git history changed');
+  await expect(session.history(undefined, '--all')).rejects.toThrow('Invalid Git history scope');
   const second = (await session.history(first.nextCursor!))!;
   expect(second.commits.map(({ subject }) => subject)).toEqual(['Commit 2', 'Commit 1', 'Initial']);
   expect(second.nextCursor).toBeNull();
@@ -197,5 +204,8 @@ it('pages a stable graph and rejects an older cursor after the refs change', asy
 it('returns an empty graph for an unborn repository', async () => {
   const empty = join(directory, 'empty');
   execFileSync('git', ['init', '-b', 'main', empty]);
-  await expect(inDirectory(empty).history()).resolves.toEqual({ root: empty, commits: [], nextCursor: null, truncated: false });
+  await expect(inDirectory(empty).history()).resolves.toEqual({ root: empty, scope: 'all', head: null, commits: [], nextCursor: null, truncated: false });
+  git('switch', '--orphan', 'unborn');
+  await expect(session.history(undefined, 'current')).resolves.toMatchObject({ head: null, commits: [] });
+  expect((await session.history())!.commits).toHaveLength(1);
 });

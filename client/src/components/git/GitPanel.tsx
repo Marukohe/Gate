@@ -7,7 +7,7 @@ import { useGitRead } from '@/hooks/use-git-read';
 import { post } from '@/lib/api';
 import { useUIStore } from '@/stores/ui-store';
 import { CommitMetadata, GitHistory } from './GitHistory';
-import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitStatus, GitSyncAction, GitSyncResult, GitWorktrees } from '../../../../server/src/types';
+import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitHistoryScope, GitStatus, GitSyncAction, GitSyncResult, GitWorktrees } from '../../../../server/src/types';
 
 interface ChangeSelection { change: GitChange; kind: GitDiffKind }
 const tabs = [{ id: 'changes', label: 'Changes' }, { id: 'history', label: 'History' }, { id: 'worktrees', label: 'Worktrees' }] as const;
@@ -92,6 +92,7 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   const [tab, setTab] = useState<(typeof tabs)[number]['id']>('changes');
   const [selection, setSelection] = useState<ChangeSelection | null>(null);
   const [commit, setCommit] = useState<GitCommit | null>(null);
+  const [scope, setScope] = useState<GitHistoryScope>('current');
   const [revision, setRevision] = useState(0);
   const [syncing, setSyncing] = useState<GitSyncAction | null>(null);
   const [syncResult, setSyncResult] = useState<{ label: string; result?: GitSyncResult; error?: string }>();
@@ -106,7 +107,7 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   const status = useGitRead<GitStatus | null>(open ? `${base}/status` : null, revision);
   const { branch, upstream } = status.value ?? {};
   const trees = useGitRead<GitWorktrees | null>(open && tab === 'worktrees' ? `${base}/worktrees` : null, revision);
-  const history = useGitRead<HistoryPage | null>(open && tab === 'history' ? `${base}/history` : null, revision);
+  const history = useGitRead<HistoryPage | null>(open && tab === 'history' ? `${base}/history?scope=${scope}` : null, revision);
   const diff = useGitRead<GitDiff>(open && params ? `${base}/diff?${params}` : null, revision);
   const commitDiff = useGitRead<GitDiff>(open && commit ? `${base}/commit?${new URLSearchParams({ hash: commit.hash })}` : null, revision);
   const result = selection ? diff : commit ? commitDiff : tab === 'changes' ? status : tab === 'worktrees' ? trees : history;
@@ -140,7 +141,7 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
   }, [syncResult]);
   useLayoutEffect(() => {
     if (open && tab === 'history') viewport.current?.scrollTo(commit ? { top: 0, left: 0 } : historyScroll.current);
-  }, [open, commit, tab]);
+  }, [open, commit, tab, scope]);
 
   return <aside id="session-git" aria-label="Session Git" className="file-sidebar" hidden={!open} onKeyDown={(event) => {
     if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -166,11 +167,27 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
           if (tab !== id) historyScroll.current = { top: 0, left: 0 };
           setTab(id); setSelection(null); setCommit(null);
         }}>{label}</Button>)}
-      {status.value && <span className="ml-auto truncate px-1 text-xs text-muted-foreground"
+      {status.value && tab !== 'history' && <span className="ml-auto truncate px-1 text-xs text-muted-foreground"
         title={upstream ? `${branch} → ${upstream}`
           : upstream === null && branch ? `${branch} · No upstream configured` : status.value.root}>
         {upstream ?? branch ?? 'Detached HEAD'}</span>}
     </div>
+    {tab === 'history' && !commit && history.value !== null && <div className="flex min-w-0 items-center gap-2 border-b px-2 py-1.5">
+      {history.value && !history.value.scope
+        ? <span className="px-1 text-xs text-muted-foreground">All branches</span>
+        : <div role="group" aria-label="History scope" className="flex rounded-lg bg-muted p-0.5">
+          {(['current', 'all'] as const).map((id) => <Button key={id} size="sm" variant="ghost" aria-pressed={scope === id}
+            className="h-7 px-2 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+            onClick={() => {
+              historyScroll.current = { top: 0, left: 0 };
+              setScope(id);
+            }}>{id === 'all' ? 'All branches' : branch === null ? 'HEAD' : 'Current branch'}</Button>)}
+        </div>}
+      {status.value && <span className="ml-auto flex min-w-0 items-center gap-1 pr-1 text-xs font-medium" title={branch ?? 'Detached HEAD'}>
+        <GitBranch aria-hidden="true" className="size-3.5 shrink-0 text-blue-500" />
+        <span className="truncate">{branch ?? 'Detached HEAD'}</span>
+      </span>}
+    </div>}
     {syncResult && <div role={syncResult.error ? 'alert' : 'status'}
       className={`max-h-40 overflow-auto border-b px-3 py-2 text-xs ${syncResult.error ? 'text-destructive' : 'text-muted-foreground'}`}>
       <p className="break-words font-medium">{syncResult.label} {syncResult.error ? 'failed' : 'complete'}</p>

@@ -116,7 +116,8 @@ ${command}`);
     return { text: result.text, truncated: result.truncated };
   }
 
-  async history(cursor?: unknown): Promise<GitHistory | null> {
+  async history(cursor?: unknown, scope: unknown = 'all'): Promise<GitHistory | null> {
+    if (scope !== 'current' && scope !== 'all') throw new Error('Invalid Git history scope.');
     let snapshot = '';
     let offset = 0;
     if (cursor !== undefined) {
@@ -131,18 +132,19 @@ ${command}`);
     const result = await this.run(`head=$(git_root rev-parse --verify --quiet HEAD) || head=''
 branch=$(git_root symbolic-ref --quiet HEAD) || branch=''
 refs=$(git_root for-each-ref --sort=refname --format='%(objectname) %(refname)' refs/heads refs/remotes refs/tags) || exit $?
-generation=$(printf '%s\\n' "$head" "$branch" "$refs" | git_root hash-object --stdin) || exit $?
-printf '%s\\0' "$generation"
+generation=$(printf '%s\\n' '${scope}' "$head" "$branch" "$refs" | git_root hash-object --stdin) || exit $?
+printf '%s\\0' "$generation" "$head"
 [ -z ${quote(snapshot)} ] || [ "$generation" = ${quote(snapshot)} ] || exit 0
-[ -n "$head$refs" ] || exit 0
-set --
-[ -z "$head" ] || set -- "$head"
-git_root log --topo-order --branches --remotes --tags "$@" --no-patch --no-notes --no-show-signature --decorate=full \\
+[ -n "${scope === 'current' ? '$head' : '$head$refs'}" ] || exit 0
+set --${scope === 'all' ? ' --branches --remotes --tags' : ''}
+[ -z "$head" ] || set -- "$@" "$head"
+git_root log --topo-order "$@" --no-patch --no-notes --no-show-signature --decorate=full \\
   --max-count=${historyPageSize + 1} --skip=${offset} -z --format='%H%x00%P%x00%s%x00%an%x00%aI%x00%D' --`);
     if (!result) return null;
     const fields = result.text.split('\0');
     fields.pop();
     const generation = fields.shift();
+    const head = fields.shift() || null;
     if (!generation || !objectId.test(generation)) throw new Error('Git did not return a history snapshot.');
     if (snapshot && generation !== snapshot) throw new Error('Git history changed. Refresh to load the current graph.');
     const commits: GitCommit[] = [];
@@ -152,7 +154,7 @@ git_root log --topo-order --branches --remotes --tags "$@" --no-patch --no-notes
     }
     const hasMore = commits.length > historyPageSize || result.truncated;
     const page = commits.slice(0, historyPageSize);
-    return { root: result.root, commits: page, truncated: result.truncated,
+    return { root: result.root, scope, head, commits: page, truncated: result.truncated,
       nextCursor: hasMore && page.length ? `${generation}:${offset + page.length}` : null };
   }
 

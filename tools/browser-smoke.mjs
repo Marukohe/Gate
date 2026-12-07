@@ -277,7 +277,10 @@ app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', t
       const rows = truncated ? [historyCommit(gitMerge, `${gitLeft} ${gitRight}`, 'Merge feature', 'HEAD -> refs/heads/main'),
         historyCommit(gitLeft, gitInitial, 'Update main'), historyCommit(gitRight, gitInitial, 'Add feature', 'refs/remotes/origin/feature, tag: refs/tags/v1.0')]
         : [historyCommit(gitInitial, '', 'Initial commit')];
-      result = [gitSnapshot, ...rows.flat(), ''].join('\0');
+      if (truncated && command.includes('--branches --remotes --tags')) {
+        rows.unshift(historyCommit('f'.repeat(40), gitMerge, 'Unmerged Apple client', 'refs/heads/feat/apple-native'));
+      }
+      result = [gitSnapshot, gitMerge, ...rows.flat(), ''].join('\0');
     } else if (command.includes('show --no-ext-diff')) {
       assert.ok(command.includes(gitMerge));
       result = 'diff --git a/src/main.ts b/src/main.ts\n+merged\n';
@@ -1481,6 +1484,19 @@ try {
   await gitPane.getByRole('button', { name: 'History', exact: true }).click();
   const mergeCommit = gitPane.getByRole('button', { name: /^View commit .*Merge feature$/ });
   await mergeCommit.waitFor();
+  const currentScope = gitPane.getByRole('button', { name: 'Current branch', exact: true });
+  const appleCommit = gitPane.getByRole('button', { name: /Unmerged Apple client$/ });
+  assert.equal(await currentScope.getAttribute('aria-pressed'), 'true');
+  assert.equal(await appleCommit.count(), 0);
+  assert.equal(await mergeCommit.getAttribute('aria-current'), 'true');
+  await gitPane.getByRole('button', { name: 'All branches', exact: true }).click();
+  await appleCommit.waitFor();
+  for (const attr of ['cx', 'fill']) {
+    assert.notEqual(await appleCommit.locator('circle').getAttribute(attr), await mergeCommit.locator('circle').first().getAttribute(attr));
+  }
+  await currentScope.click();
+  await mergeCommit.waitFor();
+  assert.equal(await appleCommit.count(), 0);
   assert.equal(await mergeCommit.locator('[data-parent-edge]').count(), 2);
   assert.ok(await mergeCommit.getByText('HEAD', { exact: true }).isVisible());
   assert.ok(await gitPane.getByText('origin/feature', { exact: true }).isVisible());
@@ -1488,6 +1504,7 @@ try {
   await gitPane.getByRole('button', { name: 'Load older commits', exact: true }).click();
   const initialCommit = gitPane.getByRole('button', { name: /^View commit .*Initial commit$/ });
   await initialCommit.waitFor();
+  assert.ok(!gitCommands.at(-1).includes('--branches --remotes --tags'));
   await mergeCommit.click();
   await gitPane.getByText('Merge diff against its first parent', { exact: true }).waitFor();
   await gitPane.getByLabel('File content', { exact: true }).getByText('+merged', { exact: true }).waitFor();

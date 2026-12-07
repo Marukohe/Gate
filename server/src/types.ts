@@ -80,7 +80,11 @@ export type GitDiffKind = 'staged' | 'unstaged' | 'untracked';
 export interface GitDiff { text: string; truncated: boolean }
 export interface GitRef { kind: 'head' | 'branch' | 'remote' | 'tag'; name: string }
 export interface GitCommit { hash: string; parents: string[]; subject: string; author: string; date: string; refs: GitRef[] }
-export interface GitHistory { root: string; commits: GitCommit[]; nextCursor: string | null; truncated: boolean }
+export type GitHistoryScope = 'current' | 'all';
+export interface GitHistory {
+  root: string; scope: GitHistoryScope; head: string | null;
+  commits: GitCommit[]; nextCursor: string | null; truncated: boolean;
+}
 export interface GitWorktree {
   path: string; branch: string | null; head: string | null; bare: boolean; locked: boolean; prunable: boolean;
 }

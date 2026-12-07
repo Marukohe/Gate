@@ -12,9 +12,9 @@ const refStyles: Record<GitRef['kind'], string> = {
   tag: 'bg-amber-500/15 text-amber-800 dark:text-amber-200',
 };
 const rowHeight = 44;
-const laneWidth = 12;
+const laneWidth = 14;
 const laneX = (column: number) => laneWidth * (column + 0.5);
-const lineColor = (color: number) => graphColors[color % graphColors.length];
+const lineColor = (color: number) => graphColors[color === 0 ? 0 : 1 + (color - 1) % (graphColors.length - 1)];
 const dateFormat = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 function commitDate(date: string) {
@@ -51,6 +51,7 @@ function CommitGraphRow({ row, columns }: { row: ReturnType<typeof historyGraph>
     {row.outgoing.map(({ to, color }) => <path data-parent-edge="" key={to} stroke={lineColor(color)}
       d={`M ${x} ${center} C ${x} ${center + 9}, ${laneX(to)} ${center + 9}, ${laneX(to)} ${rowHeight}`} />)}
     <circle cx={x} cy={center} r="4" fill={color} className="stroke-background" />
+    {row.isHead && <circle cx={x} cy={center} r="5.5" stroke={color} />}
   </svg>;
 }
 
@@ -61,7 +62,11 @@ export function GitHistory({ initial, base, hidden, onCommit }: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
-  const graph = useMemo(() => historyGraph([initial, ...pages].flatMap((page) => page.commits)), [initial, pages]);
+  const graph = useMemo(() => {
+    const commits = [initial, ...pages].flatMap((page) => page.commits);
+    const head = initial.head ?? commits.find((commit) => commit.refs.some((ref) => ref.kind === 'head'))?.hash;
+    return historyGraph(commits, head ?? null);
+  }, [initial, pages]);
   const last = pages.at(-1) ?? initial;
   const cursor = last.nextCursor;
   useEffect(() => () => pending.current?.abort(), []);
@@ -71,7 +76,8 @@ export function GitHistory({ initial, base, hidden, onCommit }: {
     const controller = new AbortController(); pending.current = controller;
     setLoading(true); setError('');
     try {
-      const page = await api<HistoryPage | null>(`${base}/history?${new URLSearchParams({ cursor })}`, { signal: controller.signal });
+      const query = new URLSearchParams({ cursor, scope: initial.scope ?? 'all' });
+      const page = await api<HistoryPage | null>(`${base}/history?${query}`, { signal: controller.signal });
       if (!page) throw new Error('The Git working tree is no longer available.');
       if (!controller.signal.aborted) setPages((previous) => [...previous, page]);
     } catch (error) {
@@ -88,8 +94,9 @@ export function GitHistory({ initial, base, hidden, onCommit }: {
       {graph.rows.map((row) => {
         const { hash, subject, author, date, refs } = row.commit;
         const shortHash = hash.slice(0, 8);
-        return <li key={hash}>
+        return <li key={hash} className={row.isHead ? 'bg-blue-500/10' : undefined}>
           <button type="button" aria-label={`View commit ${shortHash} · ${subject || 'No subject'}`} onClick={() => onCommit(row.commit)}
+            aria-current={row.isHead ? 'true' : undefined}
             title={`${subject || 'No subject'}\n${author} · ${commitDate(date)} · ${hash}${refs.length ? '\n' + refs.map((ref) => ref.name).join(', ') : ''}`}
             className="flex w-full items-center gap-2 px-2 text-left outline-none hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
             <CommitGraphRow row={row} columns={graph.columns} />
