@@ -1,17 +1,54 @@
 import { create } from 'zustand';
-import { api, readSnapshot, type Snapshot } from '@/lib/api';
+import { api, post, readSnapshot, type Snapshot } from '@/lib/api';
+import { readStoredKeys, toggleStoredKey } from './ui-store';
 import type { GatewayStatus, MonitorServer } from '../../../server/src/types';
+
+const legacyPins = 'gate-pinned-sessions';
+type Pins = { pinnedSessions: string[] };
+type Monitor = { servers: MonitorServer[]; gateways?: GatewayStatus[]; simpleMode?: boolean; pinnedSessions?: string[] };
 
 export const useMonitorStore = create<{
   servers: MonitorServer[] | null; gateways: GatewayStatus[]; error: string;
   simpleMode: boolean; savingSimpleMode: boolean;
   saveSimpleMode: (enabled: boolean) => Promise<void>;
+  pinnedSessions: string[]; savingPins: boolean; pinError: string;
+  toggleSessionPin: (key: string) => Promise<void>;
   refresh: () => Promise<void>; reset: () => void;
 }>((set, get) => {
   let pending: Promise<void> | undefined;
-  let snapshot: Snapshot<{ servers: MonitorServer[]; gateways?: GatewayStatus[]; simpleMode?: boolean }> | undefined;
+  let snapshot: Snapshot<Monitor> | undefined;
+  let sharedPins = false;
+  let pinRevision = 0;
   return {
     servers: null, gateways: [], error: '', simpleMode: false, savingSimpleMode: false,
+    pinnedSessions: [], savingPins: false, pinError: '',
+    toggleSessionPin: async (key) => {
+      const { servers, pinnedSessions, savingPins } = get();
+      if (!servers || savingPins) return;
+      if (!sharedPins) {
+        // An older Gate may still serve a cached client during an upgrade.
+        set({ pinnedSessions: toggleStoredKey(legacyPins, pinnedSessions, key) });
+        return;
+      }
+      const pinned = !pinnedSessions.includes(key);
+      const revision = ++pinRevision;
+      set({ savingPins: true, pinError: '', pinnedSessions: pinned ? [key, ...pinnedSessions] : pinnedSessions.filter(item => item !== key) });
+      try {
+        const saved = await api<Pins>('/preferences/pins', { method: 'PUT', body: JSON.stringify({ key, pinned }) });
+        if (pinRevision === revision) set({ pinnedSessions: saved.pinnedSessions });
+      } catch (error) {
+        if (pinRevision === revision) {
+          set({ pinnedSessions });
+          window.alert(`Could not save pinned sessions. ${(error as Error).message}`);
+        }
+      } finally {
+        if (pinRevision === revision) {
+          pinRevision++;
+          snapshot = undefined;
+          set({ savingPins: false });
+        }
+      }
+    },
     saveSimpleMode: async (enabled) => {
       if (get().savingSimpleMode) return;
       set({ savingSimpleMode: true });
@@ -27,11 +64,31 @@ export const useMonitorStore = create<{
     },
     refresh: () => {
       if (pending) return pending;
+      const revision = pinRevision;
       const request = readSnapshot('/monitor', snapshot)
-        .then((next) => {
+        .then(async (next) => {
           if (pending !== request || (next === snapshot && !get().error)) return;
-          snapshot = next;
-          set({ servers: next.data.servers, gateways: next.data.gateways ?? [], simpleMode: next.data.simpleMode ?? false, error: '' });
+          const { servers, gateways, simpleMode, pinnedSessions } = next.data;
+          sharedPins = pinnedSessions !== undefined;
+          let pins = pinnedSessions;
+          let pinError = '';
+          const keys = readStoredKeys(legacyPins);
+          if (sharedPins && keys.length && revision === pinRevision && !get().savingPins) {
+            try {
+              pins = (await post<Pins>('/preferences/pins/import', { keys })).pinnedSessions;
+              if (pending === request && JSON.stringify(readStoredKeys(legacyPins)) === JSON.stringify(keys)) {
+                localStorage.removeItem(legacyPins);
+              }
+            } catch {
+              pinError = 'Could not sync browser pins. Retrying…';
+            }
+          }
+          if (pending !== request) return;
+          // A poll started before a pin write must not undo it or cache stale pins.
+          const applyPins = revision === pinRevision && !get().savingPins;
+          snapshot = applyPins && !(sharedPins && keys.length) ? next : undefined;
+          set({ servers, gateways: gateways ?? [], simpleMode: simpleMode ?? false, error: '',
+            ...(applyPins ? { pinnedSessions: pins ?? keys, pinError } : {}) });
         })
         .catch((error: Error) => { if (pending === request) set({ error: error.message }); })
         .finally(() => { if (pending === request) pending = undefined; });
@@ -41,7 +98,9 @@ export const useMonitorStore = create<{
     reset: () => {
       pending = undefined;
       snapshot = undefined;
-      set({ servers: null, gateways: [], error: '', simpleMode: false });
+      pinRevision++;
+      sharedPins = false;
+      set({ servers: null, gateways: [], error: '', simpleMode: false, pinnedSessions: [], savingPins: false, pinError: '' });
     },
   };
 });

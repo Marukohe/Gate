@@ -2554,6 +2554,23 @@ try {
   assert.ok(shortcutBounds && shortcutBounds.height <= 66, 'Two pinned sessions fit within two compact rows');
   const pinnedAgy = pinned.getByRole('button', { name: 'Shared conversation Running · Antigravity · Development', exact: true });
   await pinnedAgy.waitFor();
+  const pinBrowser = await browser.newContext();
+  try {
+    const url = new URL(page.url());
+    await pinBrowser.request.post(new URL('/api/auth', url).href, { data: { token: accessToken } });
+    const other = await pinBrowser.newPage();
+    await other.addInitScript(key => localStorage.setItem('gate-pinned-sessions', JSON.stringify([key])),
+      JSON.stringify([server.id, shared.id]));
+    await other.goto(url.href);
+    const otherPins = other.getByRole('region', { name: 'Pinned sessions' });
+    await otherPins.getByRole('button', { name: /^Unpin compiler/ }).waitFor();
+    assert.equal(await other.evaluate(() => localStorage.getItem('gate-pinned-sessions')), null);
+    const migrated = pinned.getByRole('button', { name: /^Unpin Shared conversation · Codex/ });
+    await migrated.waitFor();
+    await otherPins.getByRole('button', { name: /^Unpin Shared conversation · Codex/ }).click();
+    await migrated.waitFor({ state: 'detached' });
+    await pinnedAgy.waitFor();
+  } finally { await pinBrowser.close(); }
   await sharedCard.getByRole('button', { name: 'Collapse Development', exact: true }).click();
   await page.reload(); await showSidebar();
   await expandServer.waitFor();

@@ -20,6 +20,14 @@ function text(value: unknown, name: string, max = 200_000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`);
   return value.trim();
 }
+function isSessionKey(key: unknown): key is string {
+  if (typeof key !== 'string' || key.length > 8192) return false;
+  try {
+    const parts: unknown = JSON.parse(key);
+    return Array.isArray(parts) && parts.length === 2 && parts.every(part =>
+      typeof part === 'string' && part.length > 0 && !part.includes('\0')) && JSON.stringify(parts) === key;
+  } catch { return false; }
+}
 function filePath(value: unknown): string {
   // Preserve whitespace in filenames; SFTP paths are not shell commands.
   if (typeof value !== 'string' || !value || value.length > 4096 || /[\0\r\n]/.test(value)) throw new Error('Invalid file path');
@@ -61,6 +69,18 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'Provide a boolean for simple mode.' });
     db.setSimpleMode(enabled);
     res.json({ simpleMode: enabled });
+  });
+  router.put('/preferences/pins', (req, res) => {
+    const { key, pinned } = req.body ?? {};
+    if (!isSessionKey(key) || typeof pinned !== 'boolean') return res.status(400).json({ error: 'Invalid session pin.' });
+    db.setSessionPin(key, pinned);
+    res.json({ pinnedSessions: db.pinnedSessions() });
+  });
+  router.post('/preferences/pins/import', (req, res) => {
+    const keys: unknown = req.body?.keys;
+    if (!Array.isArray(keys)) return res.status(400).json({ error: 'Invalid pinned sessions.' });
+    db.importSessionPins(keys.filter(isSessionKey));
+    res.json({ pinnedSessions: db.pinnedSessions() });
   });
   router.get('/servers/:id/sessions/:thread/todos', (req, res) => {
     const { id, thread } = req.params;
@@ -235,7 +255,8 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
         hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0 };
     })];
     const remote = req.query.local === '1' ? undefined : await gateways?.monitor();
-    res.json({ servers: [...local, ...remote?.servers ?? []], gateways: remote?.gateways ?? [], simpleMode: db.simpleMode() });
+    res.json({ servers: [...local, ...remote?.servers ?? []], gateways: remote?.gateways ?? [], simpleMode: db.simpleMode(),
+      pinnedSessions: req.query.local === '1' ? undefined : db.pinnedSessions() });
   });
   router.use('/servers/:id/visibility', (req, res, next) => {
     if (!db.getServer(req.params.id)) return res.status(404).json({ error: 'Server not found' });

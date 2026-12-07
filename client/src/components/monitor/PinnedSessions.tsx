@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import type { SessionTarget } from '@/lib/attention';
 import { serverLabel, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { sessionKey } from '@/stores/session-view-store';
-import { useUIStore } from '@/stores/ui-store';
+import { useMonitorStore } from '@/stores/monitor-store';
 import { SessionLink } from './SessionLink';
 import { SessionPinButton } from './SessionPinButton';
 import { ToolTag } from './ToolTag';
@@ -23,8 +23,8 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
   groups: ServerGroup[]; visibleGroups: ServerGroup[]; current: SessionTarget | null; stale: boolean;
   onOpen: (session: ServerSession) => void;
 }) {
-  const pinned = useUIStore((state) => state.pinnedSessions);
-  const togglePin = useUIStore((state) => state.toggleSessionPin);
+  const pinned = useMonitorStore((state) => state.pinnedSessions);
+  const pinError = useMonitorStore((state) => state.pinError);
   const trigger = useRef<HTMLButtonElement>(null);
   const visible = pinned.length ? new Map(sessionChoices(visibleGroups).map((choice) => [choice.key, choice])) : null;
   const shortcuts = pinned.flatMap((key) => visible?.get(key) ?? []);
@@ -43,9 +43,10 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
           <DialogTitle>Pin sessions</DialogTitle>
           <DialogDescription className="sr-only">Choose which sessions appear at the top of the sidebar.</DialogDescription>
         </DialogHeader>
-        <PinChoices groups={groups} pinned={pinned} onToggle={togglePin} />
+        <PinChoices groups={groups} pinned={pinned} />
       </DialogContent>
     </Dialog>
+    {pinError && <p role="alert" className="px-2 text-xs text-destructive">{pinError}</p>}
     {shortcuts.length > 0 && <div className="mt-1 rounded-lg border bg-card p-1">
       <ul aria-label="Pinned shortcuts" className="pinned-shortcuts divide-y overflow-y-auto overscroll-contain">
         {shortcuts.map(({ key, session, source }) => {
@@ -61,9 +62,9 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
   </section>;
 }
 
-function PinChoices({ groups, pinned, onToggle }: {
-  groups: ServerGroup[]; pinned: string[]; onToggle: (key: string) => void;
-}) {
+function PinChoices({ groups, pinned }: { groups: ServerGroup[]; pinned: string[] }) {
+  const saving = useMonitorStore((state) => state.savingPins);
+  const togglePin = useMonitorStore((state) => state.toggleSessionPin);
   const [query, setQuery] = useState('');
   const search = query.trim().toLowerCase();
   const choices = sessionChoices(groups).filter(({ session, source }) =>
@@ -73,7 +74,7 @@ function PinChoices({ groups, pinned, onToggle }: {
     <ul className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto rounded-lg border">
       {choices.map(({ key, session, source }) => <li key={key}>
         <label className="flex min-h-11 cursor-pointer items-center gap-2.5 px-2.5 py-1.5 hover:bg-accent">
-          <Checkbox className="mt-0.5 self-start" checked={pinned.includes(key)} onChange={() => onToggle(key)} />
+          <Checkbox className="mt-0.5 self-start" checked={pinned.includes(key)} disabled={saving} onChange={() => void togglePin(key)} />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm">{session.name}</span>
             <span className="block truncate text-xs text-muted-foreground" title={session.cwd}>{source} · {session.cwd}</span>

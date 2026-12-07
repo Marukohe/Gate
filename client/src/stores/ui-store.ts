@@ -24,7 +24,7 @@ function readSidebarWidths(): SidebarWidths {
     return { sessions: sidebarLimits.sessions.default, files: sidebarLimits.files.default };
   }
 }
-function readStoredKeys(storageKey: string): string[] {
+export function readStoredKeys(storageKey: string): string[] {
   try {
     const keys: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
     return Array.isArray(keys) ? keys.filter((key) => typeof key === 'string') : [];
@@ -32,7 +32,7 @@ function readStoredKeys(storageKey: string): string[] {
     return [];
   }
 }
-function toggleStoredKey(storageKey: string, keys: string[], key: string) {
+export function toggleStoredKey(storageKey: string, keys: string[], key: string) {
   const next = keys.includes(key) ? keys.filter((value) => value !== key) : [key, ...keys];
   localStorage.setItem(storageKey, JSON.stringify(next));
   return next;
@@ -41,7 +41,6 @@ export const useUIStore = create<{
   theme: Theme; darkMode: boolean; setTheme: (theme: Theme) => void;
   sidebarOpen: boolean; setSidebarOpen: (open: boolean) => void;
   collapsedServers: string[]; toggleServerCollapsed: (serverKey: string) => void;
-  pinnedSessions: string[]; toggleSessionPin: (sessionKey: string) => void;
   fileWrap: boolean; toggleFileWrap: () => void;
   sidebarWidths: SidebarWidths; setSidebarWidths: (widths: SidebarWidths) => void;
   saveSidebarWidths: () => void;
@@ -63,10 +62,6 @@ export const useUIStore = create<{
   collapsedServers: readStoredKeys('gate-collapsed-servers'),
   toggleServerCollapsed: (key) => set(({ collapsedServers }) => ({
     collapsedServers: toggleStoredKey('gate-collapsed-servers', collapsedServers, key),
-  })),
-  pinnedSessions: readStoredKeys('gate-pinned-sessions'),
-  toggleSessionPin: (key) => set(({ pinnedSessions }) => ({
-    pinnedSessions: toggleStoredKey('gate-pinned-sessions', pinnedSessions, key),
   })),
   theme: initialTheme,
   darkMode: isDark(initialTheme),

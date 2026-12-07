@@ -5,7 +5,7 @@
   Tool connections are not separate displayed servers. Group by SSH host/port and tag sessions with their tool;
   preserve connection-plus-native-ID identity for navigation, drafts and archives even when native IDs collide.
   Pin shortcuts use the same identity. Resolve pins from visible monitor sessions to respect archives and filters.
-  Keep the picker, row, and conversation pin actions on one browser preference.
+  Share picker, row, and conversation pins per Gate. Merge browser pins only after sign-in and respect explicit unpins.
   Keep row actions visible across pointer types. Verify opacity with the pointer and keyboard focus outside the row.
   Keep pinned rows to one line and cap list height so shortcuts leave room for the server list.
   Namespace peer connection IDs before merging snapshots and relaying events. Qualify server grouping by gateway,

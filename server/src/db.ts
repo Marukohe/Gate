@@ -31,6 +31,18 @@ export function createDb(file: string) {
   const readSimpleMode = db.prepare('SELECT simpleMode FROM gate_preferences WHERE singleton = 1');
   const saveSimpleMode = db.prepare(`INSERT INTO gate_preferences (singleton, simpleMode) VALUES (1, ?)
     ON CONFLICT(singleton) DO UPDATE SET simpleMode = excluded.simpleMode`);
+  // Keep unpins so a later import from another browser cannot bring them back.
+  db.exec(`CREATE TABLE IF NOT EXISTS session_pins (
+    position INTEGER PRIMARY KEY, sessionKey TEXT NOT NULL UNIQUE,
+    pinned INTEGER NOT NULL CHECK (pinned IN (0, 1))
+  )`);
+  const readPins = db.prepare('SELECT sessionKey FROM session_pins WHERE pinned = 1 ORDER BY position DESC');
+  const savePin = db.prepare(`INSERT INTO session_pins (sessionKey, pinned) VALUES (?, ?)
+    ON CONFLICT(sessionKey) DO UPDATE SET pinned = excluded.pinned, position = excluded.position
+    WHERE pinned <> excluded.pinned`);
+  // Append unseen browser pins in their original order, behind existing Gate pins.
+  const importPin = db.prepare(`INSERT OR IGNORE INTO session_pins (position, sessionKey, pinned)
+    VALUES ((SELECT COALESCE(MIN(position), 0) - 1 FROM session_pins), ?, 1)`);
   const schema = `CREATE TABLE IF NOT EXISTS servers (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER DEFAULT 22,
     username TEXT NOT NULL, authType TEXT NOT NULL, password TEXT, privateKeyPath TEXT,
@@ -113,6 +125,13 @@ export function createDb(file: string) {
     instanceId,
     simpleMode: () => (readSimpleMode.get() as { simpleMode: number } | undefined)?.simpleMode === 1,
     setSimpleMode: (enabled: boolean) => { saveSimpleMode.run(Number(enabled)); },
+    pinnedSessions: () => (readPins.all() as { sessionKey: string }[]).map(row => row.sessionKey),
+    setSessionPin: (key: string, pinned: boolean) => { savePin.run(key, Number(pinned)); },
+    importSessionPins(keys: string[]) {
+      db.transaction(() => {
+        for (const key of keys) importPin.run(key);
+      })();
+    },
     todos: createTodoStore(db),
     schedules: {
       list: () => db.prepare('SELECT * FROM scheduled_prompts ORDER BY nextRunAt IS NULL, nextRunAt, rowid DESC').all() as ScheduledPrompt[],

@@ -359,6 +359,25 @@ it('exposes the same simple mode preference on monitor snapshots for all browser
   expect(await (await send(preference, { enabled: false }, 'PUT')).json()).toEqual({ simpleMode: false });
 });
 
+it('merges browser pins without reviving unpins or overwriting other connections', async () => {
+  codex.monitor.mockReturnValue({ servers: [] });
+  const path = '/preferences/pins';
+  const first = JSON.stringify(['local', 'thread']);
+  const second = JSON.stringify(['peer~local', 'thread']);
+  const third = JSON.stringify(['other', 'thread']);
+  const change = async (key: string, pinned: boolean) => (await send(path, { key, pinned }, 'PUT')).json();
+  const migrate = async (keys: string[]) => (await send(path + '/import', { keys })).json();
+  expect(await migrate([first, second, first, 'bad'])).toEqual({ pinnedSessions: [first, second] });
+  expect(await change(first, false)).toEqual({ pinnedSessions: [second] });
+  expect(await migrate([first, third, second])).toEqual({ pinnedSessions: [second, third] });
+  expect(await change(first, true)).toEqual({ pinnedSessions: [first, second, third] });
+  expect(await change(second, true)).toEqual({ pinnedSessions: [first, second, third] });
+  expect((await send(path, { key: 'invalid', pinned: true }, 'PUT')).status).toBe(400);
+  expect((await send(path, { key: first, pinned: 'false' }, 'PUT')).status).toBe(400);
+  expect(await (await fetch(origin + '/monitor')).json()).toMatchObject({ pinnedSessions: [first, second, third] });
+  expect(await (await fetch(origin + '/monitor?local=1')).json()).not.toHaveProperty('pinnedSessions');
+});
+
 it('serves inert text with line anchors, images, downloads, and readable file errors', async () => {
   const path = '/servers/remote/sessions/native/file?path=src%2Ffile.ts';
   codex.file.mockResolvedValue({ path: '/remote/src/file.ts', data: Buffer.from('/*\n<script>window.bad = true</script>\n*/\nexport const x = 1;\n') });
