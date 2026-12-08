@@ -86,17 +86,34 @@ async function identify(ssh: Client, socket: string, token: string, release: str
   return { socket, token, instanceId: gate.instanceId, release };
 }
 
-// Reuse a running Gate, otherwise install the parent's build when it is missing and start it detached from SSH.
+// A running account Gate is restarted for a new build only while no conversation is running or waiting.
+async function busy(ssh: Client, socket: string, token: string) {
+  const { servers } = await socketJson<{ servers: { sessions?: { state?: string }[] }[] }>(ssh, socket, token, '/api/monitor', 15_000);
+  return servers.some((server) => server.sessions?.some((session) => session.state === 'running' || session.state === 'waiting'));
+}
+
+async function stop(ssh: Client, root: string, socket: string) {
+  await execRemote(ssh, `pid=$(cat ${quote(root + '/gate.pid')} 2>/dev/null) || exit 0
+case "$pid" in ''|*[!0-9]*) exit 0 ;; esac
+kill "$pid" 2>/dev/null || exit 0
+for attempt in $(seq 1 40); do [ -S ${quote(socket)} ] || exit 0; sleep 0.25; done
+echo 'The previous account Gate did not stop.' >&2; exit 1`, 20_000);
+}
+
+// Reuse a running Gate on the parent's build, otherwise install that build when it is missing and start it
+// detached from SSH. An older running build keeps serving until it is idle.
 export async function deployAccountGate(ssh: Client, options: { cacheDir?: string; known?: Pick<AccountGate, 'token'> } = {}) {
   const target = await accountTarget(ssh);
   const { root, socket, data } = await accountPaths(ssh);
-  if (options.known) {
-    const running = await execRemote(ssh, `cat ${quote(posix.join(root, 'release'))} 2>/dev/null || true`);
-    const current = await identify(ssh, socket, options.known.token, running).catch(() => undefined);
-    if (current) return current;
-  }
   const archive = await standaloneArchive(target, options.cacheDir ?? join(homedir(), '.gate/cache/standalone'));
   const release = archive.sha256.slice(0, 16);
+  const running = await execRemote(ssh, `cat ${quote(posix.join(root, 'release'))} 2>/dev/null || true`);
+  const saved = options.known?.token || await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
+  const current = saved ? await identify(ssh, socket, saved, running).catch(() => undefined) : undefined;
+  if (current) {
+    if (running === release || await busy(ssh, socket, saved).catch(() => true)) return current;
+    await stop(ssh, root, socket);
+  }
   const directory = posix.join(root, 'releases', release);
   const upload = posix.join(root, `upload.${randomUUID()}.tar.gz`);
   await execRemote(ssh, `umask 077 && mkdir -p ${quote(root + '/releases')} ${quote(data)} && chmod 700 ${quote(root)}`);
@@ -123,6 +140,7 @@ cat > ${quote(start + '.new')} <<'GATE_START'
 #!/bin/sh
 umask 077
 cd "$HOME" || exit 1
+echo $$ > ${quote(root + '/gate.pid')}
 release=$(cat ${quote(root + '/release')})
 exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=1 GATE_PREVIEW_PORT=off \\
   ${quote(root + '/releases/')}"$release/runtime" ${quote(root + '/releases/')}"$release/server/dist/index.js" >>${quote(root + '/gate.log')} 2>&1

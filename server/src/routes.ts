@@ -16,6 +16,7 @@ import { desktopVersion, updateDesktop } from './mac/update.js';
 import { ToolManager } from './agents/installer.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
+import type { AccountGates } from './account/manager.js';
 import { nextScheduledRun } from './schedule-timing.js';
 import { readHandoff } from './handoff.js';
 
@@ -55,9 +56,10 @@ function scheduleSettings(body: Record<string, unknown>): ScheduleSettings {
   }
   return { cwd, prompt, time, timeZone, weekday };
 }
-export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways, deploy = deployDesktop, updateMac = updateDesktop, manager = new ToolManager(db, agents)) {
+export function routes(db: Database, agents: AgentService, hosts = sshHosts, discover = discoverTools, gateways?: Gateways, deploy = deployDesktop, updateMac = updateDesktop, manager = new ToolManager(db, agents),
+  accounts?: Pick<AccountGates, 'status' | 'version'>) {
   const router = Router();
-  const sync = () => agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
+  const sync = () => agents.sync(db.agentServers());
   sync();
   router.get('/servers/:id/ai-tools', async (req, res) => res.json(await manager.inventory(req.params.id, req.query.setup === '1')));
   router.post('/servers/:id/ai-tools/:tool', (req, res) => {
@@ -273,14 +275,16 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const remote = isLocal ? undefined : await gateways?.monitor();
     const remoteRev = isLocal ? 0 : (gateways ? gateways.monitorVersion() : 0);
     const versionKey = agentRev !== undefined
-      ? `${db.monitorVersion()}:${agentRev}:${manager.version()}:${remoteRev}` : undefined;
+      ? `${db.monitorVersion()}:${agentRev}:${manager.version()}:${remoteRev}:${accounts?.version() ?? 0}` : undefined;
     let entry = monitorCache.get(cacheKey);
     if (!entry || !versionKey || entry.versionKey !== versionKey) {
       const snapshot = agents.monitor();
-      const accounts = db.monitorAccounts().map(account => ({ ...account, installableTools: manager.catalog(account.id), tool: 'ssh', state: 'connected', sessions: [], hasMore: false }));
-      const local = [...accounts, ...snapshot.servers.map((server) => {
+      const accountRows = db.monitorAccounts().map(account => ({ ...account, installableTools: manager.catalog(account.id), tool: 'ssh', state: 'connected', sessions: [], hasMore: false,
+        ...accounts?.status(account.id) }));
+      const local = [...accountRows, ...snapshot.servers.map((server) => {
         const { settings: visibility, archivedIds } = db.cachedVisibility(server.id);
-        const names = agents.supportsNativeRename(server.id) ? undefined : db.sessionDisplayNames(server.id);
+        // A saved Gate name stays in effect until the session is renamed natively, including after a tool gains rename.
+        const names = db.sessionDisplayNames(server.id);
         const visible = visibleSessions(server.sessions, visibility, archivedIds);
         const sessions = names?.size ? visible.map((session) => {
           const name = names.get(session.id);
@@ -339,11 +343,11 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
     const detail = await agents.detail(id, thread, cursor);
     let payload: unknown = detail;
+    const name = db.sessionDisplayName(id, thread);
     if (!agents.supportsNativeRename(id)) {
-      const name = db.sessionDisplayName(id, thread);
       payload = { ...detail, renameScope: 'display',
         ...(name === undefined ? {} : { nativeName: detail.session.name, session: { ...detail.session, name } }) };
-    }
+    } else if (name !== undefined) payload = { ...detail, session: { ...detail.session, name } };
     const json = JSON.stringify(payload);
     sendCachedJson(req, res, { json, etag: fastEtag(json) });
   });
@@ -437,8 +441,13 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   });
   router.post('/servers/:id/sessions/:thread/rename', async (req, res) => {
     const { id, thread } = req.params;
-    if (agents.supportsNativeRename(id)) await agents.rename(id, thread, text(req.body.name, 'session name', 1000));
-    else {
+    if (agents.supportsNativeRename(id)) {
+      await agents.rename(id, thread, text(req.body.name, 'session name', 1000));
+      if (db.sessionDisplayName(id, thread) !== undefined) {
+        db.setSessionDisplayName(id, thread, null);
+        agents.emit('event', { serverId: id, threadId: thread, type: 'changed' } satisfies ServerEvent);
+      }
+    } else {
       const name = req.body.name === null ? null : text(req.body.name, 'session name', 1000);
       // Resolve the original session before writing a display preference.
       await agents.workingDirectory(id, thread);
@@ -449,7 +458,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   });
   router.get('/servers/:id/sessions/:thread/handoff', async (req, res) => {
     const { id, thread } = req.params;
-    const name = agents.supportsNativeRename(id) ? undefined : db.sessionDisplayName(id, thread);
+    const name = db.sessionDisplayName(id, thread);
     res.set('Cache-Control', 'no-store');
     res.json(await readHandoff(async cursor => {
       const detail = await agents.detail(id, thread, cursor);
@@ -459,8 +468,8 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   router.post('/servers/:id/sessions/:thread/fork', async (req, res) => {
     const { id, thread } = req.params;
     const session = await agents.fork(id, thread);
-    // Display names belong to Gate for tools without native rename; carry them to the copy.
-    const name = agents.supportsNativeRename(id) ? undefined : db.sessionDisplayName(id, thread);
+    // Gate display names are not native; carry them to the copy.
+    const name = db.sessionDisplayName(id, thread);
     if (name) { db.setSessionDisplayName(id, session.id, name); session.name = name; }
     res.status(201).json({ session });
   });

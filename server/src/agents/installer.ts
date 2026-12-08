@@ -254,7 +254,7 @@ export class ToolManager {
       }
       if (!idle()) throw new Error();
       this.db.attachInstalledTool(account, tool.id, resolved.binary.file, previous);
-      this.agents.sync(this.db.listServers().filter(s => s.tool !== 'ssh'));
+      this.agents.sync(this.db.agentServers());
     } finally { ssh.end(); }
   }
 }

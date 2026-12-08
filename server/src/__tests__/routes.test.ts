@@ -68,7 +68,8 @@ it('finds both tools from one SSH account and keeps a matching legacy connection
   const agy = db.listServers().find((server) => server.tool === 'agy')!;
   expect(agy).toMatchObject({ sshAccountId: account.id, executablePath: 'agy' });
   expect(db.getVisibility(legacy.id).archivedSessions[0].id).toBe('native');
-  expect(codex.sync.mock.lastCall?.[0].map((server: { tool: string }) => server.tool).sort()).toEqual(['agy', 'codex']);
+  // SSH accounts are served by their account Gates; this Gate runs no tools for them.
+  expect(codex.sync.mock.lastCall?.[0]).toEqual([]);
   expect((await send('/ssh/accounts', fields)).status).toBe(400);
   expect((await send(`/ssh/accounts/${account.id}`, { ...fields, name: 'New name', password: '', executables: { agy: '/custom/agy' } }, 'PUT')).status).toBe(200);
   expect(db.getServer(agy.id)).toMatchObject({ name: 'New name', executablePath: '/custom/agy', password: 'fixture-secret' });
@@ -129,6 +130,22 @@ it('saves and clears a Gate display name on the owning connection without changi
   expect((await send(path + '/rename', { name: null })).status).toBe(200);
   expect(db.sessionDisplayName(agy.id, session.id)).toBeUndefined();
   expect(await (await fetch(origin + path)).json()).toMatchObject({ renameScope: 'display', session });
+});
+
+it('keeps a saved Gate name after a tool gains native rename until the session is renamed natively', async () => {
+  const claude = db.createServer({ name: 'Dev', host: 'localhost', username: 'test', authType: 'password', port: 22, tool: 'claude' });
+  const session = { id: 'native', name: 'Native title', cwd: '/repo', state: 'saved' };
+  codex.monitor.mockReturnValue({ servers: [{ id: claude.id, sessions: [session] }] });
+  codex.detail.mockResolvedValue({ session, items: [], requests: [], capabilities: { rename: true } });
+  db.setSessionDisplayName(claude.id, session.id, 'Saved before');
+  const path = `/servers/${claude.id}/sessions/${session.id}`;
+  const detail = await (await fetch(origin + path)).json();
+  expect(detail).toMatchObject({ session: { name: 'Saved before' } });
+  expect(detail.renameScope).toBeUndefined();
+  expect((await (await fetch(origin + '/monitor')).json()).servers.at(-1).sessions[0].name).toBe('Saved before');
+  expect((await send(path + '/rename', { name: 'New native' })).status).toBe(200);
+  expect(codex.rename).toHaveBeenCalledWith(claude.id, session.id, 'New native');
+  expect(db.sessionDisplayName(claude.id, session.id)).toBeUndefined();
 });
 
 it('forks a session and builds its handoff with Gate display names', async () => {

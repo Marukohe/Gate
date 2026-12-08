@@ -28,7 +28,7 @@ export function startToolDiscovery(db: Database, agents: Pick<AgentService, 'too
         if (stopped || !detected) return;
         const executables = new Map(tools.filter((tool) => detected.includes(tool.id)).map((tool) => [tool.id, tool.executable]));
         if (db.completeSshDiscovery(account, executables)) {
-          agents.sync(db.listServers().filter((server) => server.tool !== 'ssh'));
+          agents.sync(db.agentServers());
         }
       }));
     } catch (error) {

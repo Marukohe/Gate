@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openSqlite } from './sqlite.js';
 import { createAccountGateStore } from './account/store.js';
+import { adoptAccount, exportAccount, finishAdoption, type AdoptionBundle } from './account/adoption.js';
 import { createTodoStore } from './todo-store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
 export type { Server } from './types.js';
@@ -223,6 +224,23 @@ export function createDb(file: string) {
     },
     todos: createTodoStore(db),
     accountGates: createAccountGateStore(db),
+    // A Gate runs native tools only for its own local account; each SSH account is served by its account Gate.
+    agentServers() {
+      const servers = store.listServers();
+      const local = new Set(servers.filter((server) => server.tool === 'ssh' && server.authType === 'local').map((server) => server.id));
+      return servers.filter((server) => server.tool !== 'ssh' && !!server.sshAccountId && local.has(server.sshAccountId));
+    },
+    exportAccount: (accountId: string) => exportAccount(db, accountId),
+    adoptAccount(bundle: AdoptionBundle) {
+      const account = store.listServers().find((server) => server.tool === 'ssh' && server.authType === 'local');
+      if (!account) throw new Error('This Gate does not host an SSH account.');
+      adoptAccount(db, account, bundle);
+      invalidateServers();
+    },
+    finishAdoption(accountId: string, ids: string[]) {
+      finishAdoption(db, ids);
+      store.accountGates.markAdopted(accountId);
+    },
     schedules: {
       list: () => selectSchedules.all() as ScheduledPrompt[],
       get: (serverId: string, id: string) => selectScheduleById.get(serverId, id) as ScheduledPrompt | null ?? undefined,
