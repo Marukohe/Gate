@@ -14,6 +14,13 @@ import { socketJson } from './remote.js';
 import { version } from '../../../package.json';
 
 export const accountProtocol = 1;
+// Releases before this version cannot run as an account Gate; an old build would ignore GATE_SOCKET and listen on TCP.
+export const firstAccountRelease = '1.10.0';
+const newer = (a: string, b: string) => {
+  const [x, y] = [a, b].map((value) => value.split('.').map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
 export class AccountGateUnsupported extends Error {}
 export interface AccountGate { socket: string; token: string; instanceId: string; release: string }
 type Archive = { file: string; sha256: string };
@@ -38,6 +45,9 @@ export async function standaloneArchive(target: string, cacheDir: string, signal
   const local = [process.env.GATE_STANDALONE_DIR, fileURLToPath(new URL('../../../dist/standalone/', import.meta.url))]
     .filter((dir): dir is string => !!dir).map((dir) => join(dir, name)).find((file) => existsSync(file));
   if (local) return { file: local, sha256: await sha256(local) };
+  if (newer(firstAccountRelease, version)) {
+    throw new Error(`Gate ${version} has no release build that runs as an account Gate. Build one with python3 packaging/build.py dist/standalone --targets ${target}.`);
+  }
   const directory = join(cacheDir, version);
   const file = join(directory, name);
   const base = (process.env.GATE_RELEASE_BASE || 'https://github.com/Marukohe/Gate/releases/download/v' + version).replace(/\/$/, '');
@@ -184,7 +194,15 @@ else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
     await new Promise((resolve) => setTimeout(resolve, 250));
     token ||= await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
     if (!token) continue;
-    try { return await identify(ssh, socket, token, release); } catch (error) { failure = error as Error; }
+    let started: AccountGate | undefined;
+    try { started = await identify(ssh, socket, token, release); } catch (error) { failure = error as Error; }
+    if (started) {
+      // Keep the release that was running before as a rollback point and remove older ones.
+      await execRemote(ssh, `cd ${quote(root + '/releases')} && for entry in *; do
+  case "$entry" in ${quote(release)}|${quote(running || release)}) ;; unpack.*) ;; *) rm -rf -- "$entry" ;; esac
+done`).catch(() => {});
+      return started;
+    }
   }
   const log = await execRemote(ssh, `tail -n 5 ${quote(root + '/gate.log')} 2>/dev/null || true`).catch(() => '');
   throw new Error(`The account Gate did not start. ${log || failure?.message || ''}`.trim());
