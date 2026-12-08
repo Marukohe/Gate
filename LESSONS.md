@@ -116,6 +116,7 @@
   when the package registry lags, since older releases may fail to read a newer session database.
   Claude Code and Qoder use their SDKs on the account Gate. Point the SDK at the installed CLI; the bundled binary is
   hundreds of MB. Use native message UUIDs as item IDs and check live items against a history reload.
+  Agents run the user's commands, so launch them with the interactive login PATH (nvm often lives only there).
   Qoder needs its CLI path on the query options, user messages without an empty session_id, and the live model catalog.
   For Pi, use the SDK catalog and the native session file identity. Check for external edits before resuming writes.
   Prompt acknowledgement and `agent_end` can precede retries or queued work. Use `agent_settled` to advance a todo.

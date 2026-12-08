@@ -20,6 +20,7 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   detached process; macOS uses a per-user LaunchAgent in the signed-in desktop session for keychain access.
   Unsupported systems stay visible with an error; there is no direct SSH fallback. Reuse a running account Gate, move
   it to the parent's build only while none of its conversations is running or waiting, and keep one previous release.
+  Check each account Gate's build once per parent start and retry every ten minutes while it is busy.
   Never fall back to a release older than the first one that runs as an account Gate.
 - Profiles for the same host, port and username share one account Gate. The oldest profile deploys it. The first
   setup adopts every profile's connections with their IDs, executables and ID-keyed data (directory rules, archives,
@@ -97,7 +98,8 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   OpenCode presents native permission choices. Only Gate-initiated turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
 - Claude Code and Qoder CLI share the SDK backend in `agents/sdk/`. It lists sessions and reads history through the SDK
-  on the account Gate, launches the installed CLI (never an SDK-bundled binary) and keeps one native process per active
+  on the account Gate, launches the installed CLI (never an SDK-bundled binary) with the interactive login shell PATH
+  so its shell tools match the user's terminal, and keeps one native process per active
   conversation between turns, closing it after ten idle minutes. Item IDs come from native message UUIDs, so live output
   matches a history reload. New sessions get a Gate-chosen ID and start on the first prompt. Claude Code allows each
   tool call once (never saved rules) and leaves plan approval to the user; Qoder CLI presents its native choices.

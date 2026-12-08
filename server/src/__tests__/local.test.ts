@@ -90,3 +90,10 @@ describe('local client', () => {
     } finally { client.end(); }
   });
 });
+
+describe('tool PATH', () => {
+  it('merges PATH lists without duplicates or empty entries', async () => {
+    const { mergePath } = await import('../agents/executable.js');
+    expect(mergePath('/a:/b', undefined, '/b::/c', '')).toBe('/a:/b:/c');
+  });
+});

@@ -10,7 +10,7 @@ import { AccountGateUnsupported, deployAccountGate, retireDesktopChild, type Acc
 import type { AccountGateRecord } from './store.js';
 import { AccountTunnel } from './tunnel.js';
 
-type Entry = { tunnel: AccountTunnel; record: AccountGateRecord; recovering?: Promise<void>; recoveredAt: number };
+type Entry = { tunnel: AccountTunnel; record: AccountGateRecord; recovering?: Promise<void>; recoveredAt: number; nextUpdate: number };
 export type AccountStatus = { state: 'connecting' | 'error'; error?: string };
 type Setup = { running?: Promise<void>; nextAttempt: number; failures: number; status: AccountStatus };
 
@@ -56,7 +56,10 @@ export class AccountGates {
       const account = group[0];
       const records = group.map(({ id }) => this.db.accountGates.get(id));
       if (records.every((record) => record?.adopted)) {
-        if (!this.entries.has(account.id)) void this.open(records[0]!).catch(() => {});
+        const entry = this.entries.get(account.id);
+        if (!entry) void this.open(records[0]!).catch(() => {});
+        // Bring the account Gate to this Gate's build once per start, retrying while its conversations are busy.
+        else if (!entry.recovering && Date.now() >= entry.nextUpdate) this.refresh(account.id, entry, 'update');
         continue;
       }
       let setup = this.setups.get(account.id);
@@ -89,7 +92,7 @@ export class AccountGates {
       const tunnel = new AccountTunnel(() => connectWithin(this.account(record.accountId), 20_000),
         () => this.entries.get(record.accountId)?.record.socket ?? record.socket,
         () => this.recover(record.accountId));
-      entry = { tunnel, record, recoveredAt: 0 };
+      entry = { tunnel, record, recoveredAt: 0, nextUpdate: 0 };
       this.entries.set(record.accountId, entry);
     }
     entry.record = record;
@@ -111,8 +114,8 @@ export class AccountGates {
     try { return await deployAccountGate(ssh, { cacheDir: this.cacheDir, known }); } finally { ssh.end(); }
   }
 
-  private save(accountId: string, gate: AccountGate) {
-    this.db.accountGates.save({ accountId, ...gate });
+  private save(accountId: string, { socket, token, instanceId, release }: AccountGate) {
+    this.db.accountGates.save({ accountId, socket, token, instanceId, release });
     return this.db.accountGates.get(accountId)!;
   }
 
@@ -146,16 +149,25 @@ export class AccountGates {
     const entry = this.entries.get(accountId);
     if (!entry || entry.recovering || Date.now() - entry.recoveredAt < 60_000) return;
     entry.recoveredAt = Date.now();
+    this.refresh(accountId, entry, 'restart');
+  }
+
+  private refresh(accountId: string, entry: Entry, reason: 'restart' | 'update') {
+    entry.nextUpdate = Number.POSITIVE_INFINITY;
     entry.recovering = (async () => {
       const gate = await this.deploy(accountId, entry.record);
       if (this.entries.get(accountId) !== entry) return;
-      const changed = gate.token !== entry.record.token || gate.instanceId !== entry.record.instanceId || gate.socket !== entry.record.socket;
+      if (gate.outdated) entry.nextUpdate = Date.now() + 10 * 60_000;
+      const changed = gate.token !== entry.record.token || gate.instanceId !== entry.record.instanceId ||
+        gate.socket !== entry.record.socket || gate.release !== entry.record.release;
       const record = this.save(accountId, gate);
       entry.record = record;
       // Keep healthy channels; only a restarted account Gate invalidates them.
       if (changed) { entry.tunnel.reset(); await this.open(record); }
-    })().catch((error: Error) => console.error('Could not restart the account Gate.', error.message))
-      .finally(() => { entry.recovering = undefined; });
+    })().catch((error: Error) => {
+      if (reason === 'update') entry.nextUpdate = Date.now() + 10 * 60_000;
+      console.error(`Could not ${reason} the account Gate.`, error.message);
+    }).finally(() => { entry.recovering = undefined; });
   }
 
   private detach(accountId: string) {

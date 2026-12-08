@@ -37,6 +37,17 @@ async function lookup(ssh: Client, names: string[], interactive: boolean, defaul
   return result;
 }
 
+// Agents run user commands through their own shell tools, so give them the PATH of an interactive login shell
+// (where version managers such as nvm usually initialize), like the Gate terminal. Falls back to the login PATH.
+export async function interactivePath(ssh: Client) {
+  const output = await execRemote(ssh, shell(`printf '\\0gate-path:%s\\0' "$PATH"`, true), 5_000).catch(() => '');
+  return output.split('\0').find((record) => record.startsWith('gate-path:'))?.slice('gate-path:'.length);
+}
+
+export function mergePath(...paths: (string | undefined)[]) {
+  return [...new Set(paths.filter((path): path is string => !!path).flatMap((path) => path.split(':')).filter(Boolean))].join(':');
+}
+
 export async function resolveTools(ssh: Client, names: string[]) {
   if (!names.length) return new Map<string, Executable>();
   const defaults = new Map<string, Executable>();

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Client } from 'ssh2';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
-import { resolveTool, toolCommand, type Executable } from '../executable.js';
+import { interactivePath, mergePath, resolveTool, toolCommand, type Executable } from '../executable.js';
 import { imageInputs } from '../../images.js';
 import { toolEnvironment } from '../../local.js';
 import { listRemoteDirectory, listRemoteFolders, readRemoteFile, sessionFilePath } from '../../session-files.js';
@@ -104,7 +104,10 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     if (!entry.executable) {
       const configured = entry.settings.executablePath || this.flavor.tool.executable;
       const legacy = this.flavor.legacyExecutables?.includes(configured.split('/').at(-1) ?? '');
-      const pending = this.withLocal(entry, (client) => resolveTool(client, legacy ? this.flavor.tool.executable : configured));
+      const pending = this.withLocal(entry, async (client) => {
+        const executable = await resolveTool(client, legacy ? this.flavor.tool.executable : configured);
+        return { ...executable, path: mergePath(executable.path, await interactivePath(client)) };
+      });
       entry.executable = pending;
       pending.catch(() => { if (entry.executable === pending) entry.executable = undefined; });
     }
@@ -112,7 +115,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   }
   private async launch(entry: Entry) {
     const [sdk, executable] = await Promise.all([this.module(), this.executable(entry)]);
-    const env = toolEnvironment({ PATH: `${executable.file.slice(0, executable.file.lastIndexOf('/'))}:${executable.path}` });
+    const env = toolEnvironment({ PATH: mergePath(executable.file.slice(0, executable.file.lastIndexOf('/')), executable.path) });
     return { sdk, options: this.flavor.options(sdk, executable, env) };
   }
 

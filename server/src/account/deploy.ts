@@ -22,7 +22,9 @@ const newer = (a: string, b: string) => {
   return false;
 };
 export class AccountGateUnsupported extends Error {}
-export interface AccountGate { socket: string; token: string; instanceId: string; release: string }
+export interface AccountGate { socket: string; token: string; instanceId: string; release: string;
+  // Set when an older build kept running because a conversation on it was busy.
+  outdated?: boolean }
 type Archive = { file: string; sha256: string };
 
 const targets: Record<string, Record<string, string>> = {
@@ -127,7 +129,8 @@ export async function deployAccountGate(ssh: Client, options: { cacheDir?: strin
   const saved = options.known?.token || await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
   const current = saved ? await identify(ssh, socket, saved, running).catch(() => undefined) : undefined;
   if (current) {
-    if (running === release || await busy(ssh, socket, saved).catch(() => true)) return current;
+    if (running === release) return current;
+    if (await busy(ssh, socket, saved).catch(() => true)) return { ...current, outdated: true };
     // launchd restarts the agent itself; it picks up the new release below.
     if (!mac) await stop(ssh, root, socket);
   }
