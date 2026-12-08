@@ -8,7 +8,7 @@
     "start": "bun dist/index.js",
     "test": "vitest",
     "build:mac": "esbuild src/mac/child.ts --bundle --platform=node --target=node20 --format=cjs --external:ssh2 --external:refractor/* --outfile=dist/mac/child.cjs",
-    "build:qoder": "esbuild scripts/qoder-session-directory.mjs --bundle --minify --platform=node --target=node18 --format=esm --banner:js=\"/* Qoder Agent SDK Copyright (c) 2026 Qoder. https://qoder.com/product-service */\" --outfile=dist/qoder/session-directory.mjs",
+    "build:qoder": "esbuild src/agents/qoder/session-directory.ts --bundle --minify --platform=node --target=node18 --format=esm --banner:js=\"/* Qoder Agent SDK Copyright (c) 2026 Qoder. https://qoder.com/product-service */\" --outfile=dist/qoder/session-directory.mjs",
     "predev": "npm run build:mac && npm run build:qoder",
     "test:bun": "bun run --bun vitest run"
   },
