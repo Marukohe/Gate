@@ -50,25 +50,23 @@ test('show a sent message before acknowledgement and reconcile a late echo in si
   await page.request.put(gate.origin + '/api/preferences/simple-mode', { data: { enabled: true } });
   await page.reload();
   await expect(page.getByText('Existing history')).toBeVisible();
+  await expect(page.locator('[data-simple-mode="true"]')).toBeVisible();
   const { native } = gate;
   const messages = page.locator('[data-speaker]');
   const echo = id => native.peer.emit('event', { method: 'item/completed', params: {
     threadId: 'native', item: { id, type: 'userMessage', content: [{ type: 'text', text: 'Continue' }] },
   } });
   let release;
-  const held = new Promise(resolve => { release = resolve; });
-  await page.route('**/sessions/native/input', async route => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  }, { times: 1 });
+  native.startAcknowledgement = new Promise(resolve => { release = resolve; });
   try {
     await send(page, 'Continue');
     await expect.poll(() => native.writes.length).toBe(1);
+    native.peer.emit('event', { method: 'turn/started', params: { threadId: 'native', turn: native.turns[0] } });
+    await expect(page.getByLabel('AI is working')).toBeVisible();
     await expect(messages).toHaveText(['Existing history', 'Continue']);
     await expect(page.getByLabel('Message', { exact: true })).toHaveValue('');
   } finally { release(); }
-  await expect(page.getByLabel('AI is working')).toBeVisible();
+  await expect(page.getByLabel('Message', { exact: true })).toBeEnabled();
   native.peer.emit('event', { method: 'item/started', params: {
     threadId: 'native', item: { id: 'reply', type: 'agentMessage', text: 'Running checks' },
   } });

@@ -22,6 +22,7 @@ class NativeSession {
     status: { type: 'idle' }, canAcceptDirectInput: true };
   turns = [];
   disconnectOnStart = false;
+  startAcknowledgement;
 
   connect() {
     this.peer = Object.assign(new EventEmitter(), {
@@ -51,7 +52,7 @@ class NativeSession {
           this.peer.emit('disconnected');
           throw new Error('Lost acknowledgement');
         }
-        return { turn: this.turns[0] };
+        return this.startAcknowledgement?.then(() => ({ turn: this.turns[0] })) ?? { turn: this.turns[0] };
       case 'turn/steer': return { turnId: this.turns[0].id };
       case 'turn/interrupt':
         this.thread.status = { type: 'idle' };
