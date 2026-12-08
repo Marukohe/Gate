@@ -14,7 +14,7 @@ const codex = { defaultToolId: 'codex', tools: () => [
   { id: 'agy', name: 'Antigravity', executable: 'agy', description: '' },
 ], sync: vi.fn(), monitor: vi.fn(), detail: vi.fn(), workingDirectory: vi.fn(), create: vi.fn(), input: vi.fn(),
   supportsNativeRename: vi.fn(), supportsTodos: vi.fn(), rename: vi.fn(), emit: vi.fn(), models: vi.fn(), file: vi.fn(),
-  directory: vi.fn(), folders: vi.fn(), shell: vi.fn() };
+  directory: vi.fn(), folders: vi.fn(), shell: vi.fn(), fork: vi.fn() };
 const hosts = { list: vi.fn(), resolve: vi.fn() };
 const discover = vi.fn();
 beforeEach(async () => {
@@ -129,6 +129,25 @@ it('saves and clears a Gate display name on the owning connection without changi
   expect((await send(path + '/rename', { name: null })).status).toBe(200);
   expect(db.sessionDisplayName(agy.id, session.id)).toBeUndefined();
   expect(await (await fetch(origin + path)).json()).toMatchObject({ renameScope: 'display', session });
+});
+
+it('forks a session and builds its handoff with Gate display names', async () => {
+  const agy = db.createServer({ name: 'Dev', host: 'localhost', username: 'test', authType: 'password', port: 22, tool: 'agy' });
+  codex.supportsNativeRename.mockReturnValue(false);
+  db.setSessionDisplayName(agy.id, 'native', 'Gate title');
+  const session = { id: 'native', name: 'Original title', cwd: '/repo', state: 'saved' };
+  codex.detail.mockResolvedValue({ session, items: [{ id: '1', kind: 'user', text: 'Task' }], nextCursor: null, requests: [], toolName: 'Antigravity' });
+  const handoff = await (await fetch(origin + `/servers/${agy.id}/sessions/native/handoff`)).json();
+  expect(handoff).toEqual({ truncated: false, text: '<context source="Gate title" tool="Antigravity" cwd="/repo">\nUser:\nTask\n</context>' });
+
+  codex.fork.mockResolvedValue({ id: 'copy', name: 'Original title', cwd: '/repo', state: 'idle' });
+  const response = await send(`/servers/${agy.id}/sessions/native/fork`, {});
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ session: { id: 'copy', name: 'Gate title' } });
+  expect(codex.fork).toHaveBeenCalledWith(agy.id, 'native');
+  expect(db.sessionDisplayName(agy.id, 'copy')).toBe('Gate title');
+  codex.fork.mockRejectedValueOnce(new Error('This tool cannot fork conversations.'));
+  expect(await (await send(`/servers/${agy.id}/sessions/native/fork`, {})).json()).toEqual({ error: 'This tool cannot fork conversations.' });
 });
 
 it('validates an entire todo batch before saving it in order and accepts single-task clients', async () => {

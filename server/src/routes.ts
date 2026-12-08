@@ -17,6 +17,7 @@ import { ToolManager } from './agents/installer.js';
 import { discoverTools } from './agents/discovery.js';
 import type { Gateways } from './gateways.js';
 import { nextScheduledRun } from './schedule-timing.js';
+import { readHandoff } from './handoff.js';
 
 function text(value: unknown, name: string, max = 200_000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`);
@@ -445,6 +446,15 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
       agents.emit('event', { serverId: id, threadId: thread, type: 'changed' } satisfies ServerEvent);
     }
     res.json({ renamed: true });
+  });
+  router.get('/servers/:id/sessions/:thread/handoff', async (req, res) => {
+    const { id, thread } = req.params;
+    const name = agents.supportsNativeRename(id) ? undefined : db.sessionDisplayName(id, thread);
+    res.set('Cache-Control', 'no-store');
+    res.json(await readHandoff(async cursor => {
+      const detail = await agents.detail(id, thread, cursor);
+      return name ? { ...detail, session: { ...detail.session, name } } : detail;
+    }));
   });
   router.post('/servers/:id/sessions/:thread/fork', async (req, res) => {
     const { id, thread } = req.params;
