@@ -1,0 +1,145 @@
+// Deploy and start a Gate for one SSH account. The parent uploads a verified standalone build,
+// so the remote host needs neither internet access nor a JavaScript runtime.
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { mkdir, rename, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, posix } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+import type { Client } from 'ssh2';
+import { execRemote, quote } from '../ssh.js';
+import { socketJson } from './remote.js';
+import { version } from '../../../package.json';
+
+export const accountProtocol = 1;
+export class AccountGateUnsupported extends Error {}
+export interface AccountGate { socket: string; token: string; instanceId: string; release: string }
+type Archive = { file: string; sha256: string };
+
+const targets: Record<string, Record<string, string>> = {
+  Linux: { x86_64: 'linux-x64', amd64: 'linux-x64', aarch64: 'linux-arm64', arm64: 'linux-arm64' },
+};
+
+async function sha256(file: string) {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(file), hash);
+  return hash.digest('hex');
+}
+
+// Prefer a build next to this Gate (source checkouts and offline installs), then the matching release asset.
+export async function standaloneArchive(target: string, cacheDir: string, signal?: AbortSignal): Promise<Archive> {
+  const name = `gate-bun-${target}.tar.gz`;
+  const local = [process.env.GATE_STANDALONE_DIR, fileURLToPath(new URL('../../../dist/standalone/', import.meta.url))]
+    .filter((dir): dir is string => !!dir).map((dir) => join(dir, name)).find((file) => existsSync(file));
+  if (local) return { file: local, sha256: await sha256(local) };
+  const directory = join(cacheDir, version);
+  const file = join(directory, name);
+  const base = (process.env.GATE_RELEASE_BASE || 'https://github.com/Marukohe/Gate/releases/download/v' + version).replace(/\/$/, '');
+  const metadata = await fetch(`${base}/gate-bun-${target}.json`, { signal: signal ?? AbortSignal.timeout(15_000) });
+  if (!metadata.ok) throw new Error(`Gate ${version} has no ${target} build to deploy (HTTP ${metadata.status}).`);
+  const expected = String((await metadata.json() as { sha256?: unknown }).sha256);
+  if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error('Invalid Gate release metadata.');
+  if (existsSync(file) && await sha256(file) === expected) return { file, sha256: expected };
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const partial = `${file}.${randomUUID()}`;
+  try {
+    const response = await fetch(`${base}/${name}`, { signal: signal ?? AbortSignal.timeout(300_000) });
+    if (!response.ok || !response.body) throw new Error(`Could not download Gate for ${target} (HTTP ${response.status}).`);
+    await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(partial, { mode: 0o600 }));
+    if (await sha256(partial) !== expected) throw new Error('The downloaded Gate build failed checksum verification.');
+    await rename(partial, file);
+  } finally { await rm(partial, { force: true }); }
+  return { file, sha256: expected };
+}
+
+function uploadFile(ssh: Client, local: string, remote: string) {
+  return new Promise<void>((resolve, reject) => {
+    ssh.sftp((error, sftp) => {
+      if (error) { reject(error); return; }
+      const done = (failure?: Error) => { sftp.end(); if (failure) reject(failure); else resolve(); };
+      pipeline(createReadStream(local), sftp.createWriteStream(remote, { mode: 0o600, flags: 'wx' })).then(() => done(), done);
+    });
+  });
+}
+
+export async function accountTarget(ssh: Client) {
+  const [system, machine] = (await execRemote(ssh, 'uname -s; uname -m')).split('\n').map((line) => line.trim());
+  const target = targets[system]?.[machine];
+  if (!target) throw new AccountGateUnsupported(`Gate cannot run on ${system} ${machine}. Supported systems: Linux x64 and arm64.`);
+  return target;
+}
+
+export async function accountPaths(ssh: Client) {
+  const home = await execRemote(ssh, 'printf %s "$HOME"');
+  if (!posix.isAbsolute(home) || /[\r\n\0]/.test(home)) throw new Error('Invalid remote home directory.');
+  const root = posix.join(home, '.gate/account-v1');
+  const socket = posix.join(root, 'gate.sock');
+  if (Buffer.byteLength(socket) >= 104) throw new Error('The remote home path is too long for a Gate socket.');
+  return { root, socket, data: posix.join(root, 'data') };
+}
+
+async function identify(ssh: Client, socket: string, token: string, release: string): Promise<AccountGate> {
+  const gate = await socketJson<{ protocol?: number; instanceId?: string }>(ssh, socket, token, '/api/gate');
+  if (gate?.protocol !== accountProtocol || typeof gate.instanceId !== 'string') throw new Error('The account Gate did not identify itself.');
+  return { socket, token, instanceId: gate.instanceId, release };
+}
+
+// Reuse a running Gate, otherwise install the parent's build when it is missing and start it detached from SSH.
+export async function deployAccountGate(ssh: Client, options: { cacheDir?: string; known?: Pick<AccountGate, 'token'> } = {}) {
+  const target = await accountTarget(ssh);
+  const { root, socket, data } = await accountPaths(ssh);
+  if (options.known) {
+    const running = await execRemote(ssh, `cat ${quote(posix.join(root, 'release'))} 2>/dev/null || true`);
+    const current = await identify(ssh, socket, options.known.token, running).catch(() => undefined);
+    if (current) return current;
+  }
+  const archive = await standaloneArchive(target, options.cacheDir ?? join(homedir(), '.gate/cache/standalone'));
+  const release = archive.sha256.slice(0, 16);
+  const directory = posix.join(root, 'releases', release);
+  const upload = posix.join(root, `upload.${randomUUID()}.tar.gz`);
+  await execRemote(ssh, `umask 077 && mkdir -p ${quote(root + '/releases')} ${quote(data)} && chmod 700 ${quote(root)}`);
+  try {
+    if (await execRemote(ssh, `test -x ${quote(directory + '/runtime')} && echo ok || true`) !== 'ok') {
+      await uploadFile(ssh, archive.file, upload);
+      await execRemote(ssh, `set -eu
+umask 077
+actual=$( (sha256sum ${quote(upload)} 2>/dev/null || shasum -a 256 ${quote(upload)}) | cut -d' ' -f1)
+[ "$actual" = ${quote(archive.sha256)} ] || { echo 'The uploaded Gate build failed checksum verification.' >&2; exit 1; }
+tmp=$(mktemp -d ${quote(root + '/releases/unpack.XXXXXX')})
+trap 'rm -rf "$tmp"' EXIT
+tar -xzf ${quote(upload)} -C "$tmp"
+"$tmp/runtime" --version >/dev/null
+mv "$tmp" ${quote(directory)}
+trap - EXIT`, 120_000);
+    }
+  } finally { await execRemote(ssh, `rm -f ${quote(upload)}`).catch(() => {}); }
+  const start = posix.join(root, 'start.sh');
+  // The release file records what the running process uses; the parent restarts it for updates.
+  await execRemote(ssh, `set -eu
+umask 077
+cat > ${quote(start + '.new')} <<'GATE_START'
+#!/bin/sh
+umask 077
+cd "$HOME" || exit 1
+release=$(cat ${quote(root + '/release')})
+exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=1 GATE_PREVIEW_PORT=off \\
+  ${quote(root + '/releases/')}"$release/runtime" ${quote(root + '/releases/')}"$release/server/dist/index.js" >>${quote(root + '/gate.log')} 2>&1
+GATE_START
+chmod 700 ${quote(start + '.new')}
+mv ${quote(start + '.new')} ${quote(start)}
+printf %s ${quote(release)} > ${quote(root + '/release')}
+setsid -f ${quote(start)} </dev/null >/dev/null 2>&1`);
+  let token = '';
+  let failure: Error | undefined;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    token ||= await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
+    if (!token) continue;
+    try { return await identify(ssh, socket, token, release); } catch (error) { failure = error as Error; }
+  }
+  const log = await execRemote(ssh, `tail -n 5 ${quote(root + '/gate.log')} 2>/dev/null || true`).catch(() => '');
+  throw new Error(`The account Gate did not start. ${log || failure?.message || ''}`.trim());
+}
+
