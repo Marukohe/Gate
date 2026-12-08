@@ -83,6 +83,11 @@ export class AgentService extends EventEmitter implements AgentBackend {
       [...this.registrations.values()].some(({ backend }) => backend.hasActiveWork?.());
   }
   detail(id: string, session: string, cursor?: string) { return this.backend(id).detail(id, session, cursor); }
+  async recoverSession(id: string, session: string, cwd: string) {
+    const backend = this.backend(id);
+    if (!backend.recoverSession) throw new Error('This tool does not support selecting a session directory.');
+    await backend.recoverSession(id, session, cwd);
+  }
   workingDirectory(id: string, session: string) { return this.backend(id).workingDirectory(id, session); }
   create(id: string, cwd: string) { return this.backend(id).create(id, cwd); }
   models(id: string, session?: string) { return this.backend(id).models(id, session); }

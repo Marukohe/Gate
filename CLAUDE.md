@@ -78,6 +78,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Antigravity's adapter keeps its own auto-approval policy and launch flags.
   OpenCode, Claude Code, and Qoder CLI present native permission choices. Only Gate-initiated ACP turns have known live state.
+  Qoder can list conversations without their working directory. Remember confirmed directories per connection and
+  native session ID. Let the user select the original folder if Qoder cannot open the saved session.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
 - Pi discovers saved sessions through the installed Pi SDK and opens their original files and cwd through native RPC.
   Track Pi completion with `agent_settled`. Check the native file stamp before writing through an idle RPC process.

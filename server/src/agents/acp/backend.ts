@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { AcpConnector, AcpMessage, AcpRpc } from './connection.js';
-import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
+import { SessionDirectoryRequired, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -16,6 +16,7 @@ type Cache = { items: Item[]; index: Map<string, number>; version: string; confi
   replaying: boolean; sequence: number; lastMessage?: string; skipUserEcho: boolean; dirty: boolean; usage?: SessionUsage };
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: AcpRpc; connecting?: Promise<AcpRpc>;
   sessions: Session[]; cache: Map<string, Cache>; loading: Map<string, Promise<Cache>>; requests: Map<string, { request: Request; message: AcpMessage }>;
+  missingDirectories: Set<string>;
   finishedTurns: Map<string, { sessionId: string; progress: TurnProgress }>;
   projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string };
 
@@ -23,7 +24,14 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
   private rev = 1;
   constructor(private readonly tool: Pick<ToolDefinition, 'name' | 'id' | 'executable'>, private readonly connector: AcpConnector,
-    private readonly behavior: { autoApprove?: boolean; historyNote?: string; promptError?: (message: string) => string | undefined } = {}) { super(); }
+    private readonly behavior: {
+      autoApprove?: boolean; historyNote?: string; promptError?: (message: string) => string | undefined;
+      directoryRecovery?: {
+        directory(serverId: string, sessionId: string): string | undefined;
+        remember(serverId: string, sessionId: string, cwd: string): void;
+        isDirectoryError(error: unknown): boolean;
+      };
+    } = {}) { super(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {
     if (!item) this.rev++;
     this.emit('event', { serverId: entry.settings.id, threadId, type: item ? 'item' : 'changed', ...(item ? { item } : {}) } satisfies ServerEvent);
@@ -34,10 +42,14 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.controller.abort(); entry.rpc?.close(); this.entries.delete(id); }
     for (const settings of servers) {
       const signature = connectionKey(settings, settings.executablePath || this.tool.executable); const old = this.entries.get(settings.id);
-      if (old?.signature === signature) { old.settings = settings; continue; }
+      if (old?.signature === signature) {
+        if (old.settings.defaultWorkingDir !== settings.defaultWorkingDir) old.missingDirectories.clear();
+        old.settings = settings;
+        continue;
+      }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], cache: new Map(), loading: new Map(),
-        requests: new Map(), finishedTurns: new Map(), projects: new Map(), projectsAt: 0, checkedAt: 0, hasMore: false });
+        requests: new Map(), missingDirectories: new Set(), finishedTurns: new Map(), projects: new Map(), projectsAt: 0, checkedAt: 0, hasMore: false });
     }
   }
   signedIn(id: string) {
@@ -62,7 +74,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       rpc.on('event', (message: AcpMessage) => this.event(entry, rpc, message));
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
-        entry.rpc = undefined; entry.cache.clear(); entry.loading.clear(); entry.requests.clear();
+        entry.rpc = undefined; entry.cache.clear(); entry.loading.clear(); entry.requests.clear(); entry.missingDirectories.clear();
         entry.error = `Disconnected from ${this.tool.name}. Check the session before sending again.`;
         entry.sessions = entry.sessions.map((session) => ({ ...session, state: 'unknown' }));
         this.rev++;
@@ -180,7 +192,12 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
           if (cursor && seen.has(cursor)) throw new Error('ACP returned a repeated session cursor');
           if (cursor) seen.add(cursor);
         } while (cursor && records.length < 100);
-        const directories = [...new Set([...records.slice(0, 100).map((record) => record.cwd),
+        const listed = records.slice(0, 100).map(record => ({
+          record,
+          cwd: this.behavior.directoryRecovery?.directory(id, record.sessionId)
+            ?? (typeof record.cwd === 'string' && record.cwd.startsWith('/') ? record.cwd : undefined),
+        }));
+        const directories = [...new Set([...listed.map(({ cwd }) => cwd),
           ...entry.sessions.filter((session) => entry.cache.has(session.id)).map((session) => session.cwd)]
           .filter((cwd): cwd is string => typeof cwd === 'string' && cwd.startsWith('/') && !cwd.includes('\0')))];
         if (Date.now() - entry.projectsAt > 60_000 || directories.some((cwd) => !entry.projects.has(cwd))) {
@@ -189,10 +206,11 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         }
         if (entry.rpc !== rpc) throw new Error('ACP disconnected during refresh');
         // Merge live state after SSH metadata finishes; permissions and turns may change while it is in flight.
-        const sessions = records.slice(0, 100).map((record): Session => {
+        const sessions = listed.map(({ record, cwd: listedCwd }): Session => {
           const old = entry.sessions.find((session) => session.id === record.sessionId); const cache = entry.cache.get(record.sessionId);
           const updatedAt = time(record.updatedAt);
-          const cwd = typeof record.cwd === 'string' && record.cwd.startsWith('/') ? record.cwd : old?.cwd ?? '';
+          const cwd = listedCwd ?? old?.cwd ?? '';
+          if (cwd && cwd !== old?.cwd) entry.missingDirectories.delete(record.sessionId);
           if (cache && old && updatedAt > old.updatedAt && !cache.turnId && old.state !== 'error') cache.dirty = true;
           return { ...old, id: record.sessionId, cwd, name: record.title || old?.name || cwd.split('/').filter(Boolean).at(-1) || 'Session',
             preview: '', updatedAt: updatedAt || old?.updatedAt || Date.now(), state: cache?.turnId ? old?.state ?? 'running'
@@ -221,22 +239,56 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     }) };
   }
   private fresh(): Cache { return { items: [], index: new Map(), version: randomUUID(), config: [], legacyModels: null, turnId: null, replaying: true, sequence: 0, skipUserEcho: false, dirty: false }; }
-  private async load(entry: Entry, id: string): Promise<Cache> {
+  private async load(entry: Entry, id: string, chosenDirectory?: string): Promise<Cache> {
     if (entry.loading.has(id)) return entry.loading.get(id)!;
     const cached = entry.cache.get(id); if (cached && !cached.dirty) return cached;
     const pending = (async () => {
       const rpc = await this.connection(entry);
       if (!entry.sessions.some((session) => session.id === id)) await this.refresh(entry.settings.id);
-      const session = this.session(entry, id); const cache = this.fresh(); entry.cache.set(id, cache);
+      const session = this.session(entry, id);
+      const recovery = this.behavior.directoryRecovery;
+      const directoryRequired = () => new SessionDirectoryRequired(`${this.tool.name} needs the original project folder to open this conversation.`);
+      if (!chosenDirectory && entry.missingDirectories.has(id)) throw directoryRequired();
+      let cwd = chosenDirectory ?? session.cwd;
+      if (!cwd && recovery) {
+        const preferred = entry.settings.defaultWorkingDir;
+        if (preferred?.startsWith('/')) {
+          const listed = await rpc.request('session/list', { cwd: preferred }).catch(() => undefined);
+          if (listed?.sessions?.some((record: any) => record.sessionId === id)) cwd = preferred;
+        }
+        if (!cwd) cwd = await rpc.listFolders('.').then(result => result.path, () => '');
+      }
+      const cache = this.fresh(); entry.cache.set(id, cache);
       try {
-        const result = await rpc.request('session/load', { sessionId: id, cwd: session.cwd, mcpServers: [] });
+        const result = await rpc.request('session/load', { sessionId: id, cwd, mcpServers: [] });
         if (entry.rpc !== rpc) throw new Error('ACP disconnected during history load');
         this.configure(entry, id, result); this.session(entry, id).state = 'saved'; this.rev++;
+        if (recovery && cwd) {
+          recovery.remember(entry.settings.id, id, cwd);
+          const current = this.session(entry, id);
+          current.cwd = cwd;
+          current.projectPath = entry.projects.get(cwd) || cwd;
+          entry.missingDirectories.delete(id);
+        }
         cache.replaying = false; cache.lastMessage = undefined; return cache;
-      } catch (error) { if (entry.cache.get(id) === cache) entry.cache.delete(id); throw error; }
+      } catch (error) {
+        if (entry.cache.get(id) === cache) entry.cache.delete(id);
+        if (entry.rpc === rpc && recovery?.isDirectoryError(error)) {
+          entry.missingDirectories.add(id);
+          if (chosenDirectory) throw new SessionDirectoryRequired(`${this.tool.name} could not find this conversation in the selected folder. Choose its original project folder.`);
+          throw directoryRequired();
+        }
+        throw error;
+      }
     })();
     entry.loading.set(id, pending);
     try { return await pending; } finally { if (entry.loading.get(id) === pending) entry.loading.delete(id); }
+  }
+  async recoverSession(serverId: string, id: string, cwd: string) {
+    if (!this.behavior.directoryRecovery) throw new Error('This tool does not support selecting a session directory.');
+    const entry = this.entry(serverId);
+    await entry.loading.get(id)?.catch(() => {});
+    await this.load(entry, id, cwd);
   }
   async detail(serverId: string, id: string, cursor?: string): Promise<SessionDetail> {
     const entry = this.entry(serverId); const cache = await this.load(entry, id);
@@ -253,6 +305,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
   async create(serverId: string, cwd: string) {
     const entry = this.entry(serverId); const rpc = await this.connection(entry);
     const result = await rpc.request('session/new', { cwd, mcpServers: [] });
+    this.behavior.directoryRecovery?.remember(serverId, result.sessionId, cwd);
     const session: Session = { id: result.sessionId, name: cwd.split('/').at(-1) || 'New session', cwd, preview: '', updatedAt: Date.now(), state: 'idle', canInput: true };
     entry.sessions.unshift(session); const cache = this.fresh(); cache.replaying = false; entry.cache.set(session.id, cache);
     this.configure(entry, session.id, result); this.rev++; return session;

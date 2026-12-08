@@ -346,6 +346,12 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const json = JSON.stringify(payload);
     sendCachedJson(req, res, { json, etag: fastEtag(json) });
   });
+  router.post('/servers/:id/sessions/:thread/recover', async (req, res) => {
+    const cwd = filePath(req.body.cwd);
+    if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
+    await agents.recoverSession(req.params.id, req.params.thread, cwd);
+    res.sendStatus(204);
+  });
   router.get('/servers/:id/sessions/:thread/files', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await agents.directory(req.params.id, req.params.thread, req.query.path === undefined ? '.' : filePath(req.query.path)));

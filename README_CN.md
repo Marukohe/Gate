@@ -161,7 +161,7 @@ Claude Code 还需要 npm 包 `claude-agent-acp`，Gate 只补装缺少的组件
 - 支持 `codex app-server daemon` 的 **Codex CLI**（已验证 `0.171.0`）。SSH 服务器需允许 Unix socket 转发，无需公开 Codex 端口。
 - **[支持 ACP 的 Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)**（已验证 `agy 1.5.16`）。用同一 SSH 账号运行 `agy acp --login`。如果 macOS 本地登录后 ACP 仍提示登录，[检查 SSH 会话能否访问登录钥匙串](https://antigravity.google/docs/cli/troubleshooting/)。
 - **[支持 ACP 会话列表和加载的 OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（已验证 `1.1.51` 和 `1.19.6`）。在该服务器配置模型提供商或运行 `opencode auth login` 登录。
-- **[支持 ACP 的 Qoder CLI](https://docs.qoder.com/cli/acp)**（使用 `1.1.107` 验证连接、会话列表和创建）。在目标 SSH 账号下运行 `qodercli login` 登录。Qoder 因额度或套餐拒绝推理时，Gate 会在对话中提示。
+- **[支持 ACP 的 Qoder CLI](https://docs.qoder.com/cli/acp)**（已验证 `1.1.107`）。在目标 SSH 账号下运行 `qodercli login` 登录。若旧会话缺少目录，点击 **Choose folder** 选择原来的项目目录。Qoder 成功打开该会话后，Gate 会记住它的目录。Qoder 因额度或套餐拒绝推理时，Gate 会在对话中提示。
 - **[Claude Code ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)**（已验证 `0.113.0`）。在目标 SSH 账号下运行 `claude auth login` 登录，并用 Node.js 22+ 执行 `npm install -g @agentclientprotocol/claude-agent-acp`。
 - **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（已验证 `1.7.0`）。在 SSH 服务器上配置模型提供商。请等原终端的工作结束后再从 Gate 继续同一会话。
 

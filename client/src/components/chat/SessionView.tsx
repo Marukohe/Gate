@@ -8,12 +8,13 @@ import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { SessionPinButton } from '@/components/monitor/SessionPinButton';
-import { api, post, readSnapshot, type Snapshot } from '@/lib/api';
+import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '../../../../server/src/images';
 import { useEvents } from '@/hooks/use-events';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
+import { FolderPicker } from './FolderPicker';
 import { SessionMessageInput } from './MessageInput';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
@@ -99,6 +100,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
   const [error, setError] = useState(initialError);
   const [offline, setOffline] = useState(!!saved.detail);
+  const [directoryError, setDirectoryError] = useState('');
   const timeline = useMemo(() => reconcileMessages(detail?.items ?? [], pending), [detail?.items, pending]);
   const visibleItems = useMemo(() => simpleMode && detail ? simpleMessages({ ...detail, items: timeline.items }) : timeline.items,
     [detail, timeline, simpleMode]);
@@ -191,7 +193,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const selectedEffort = efforts.some((option) => option.id === effort) ? effort : '';
   const defaultEffort = draftModel ? selectedModel?.defaultEffort : detail?.session.effort;
   const effortOverride = selectedEffort || (model && efforts.some((option) => option.id === defaultEffort) ? defaultEffort : undefined);
+  const modelsReady = !!detail && !offline;
   useEffect(() => {
+    if (!modelsReady) return;
     const controller = new AbortController();
     setLoadingModels(true); setModelError('');
     void api<{ models: ModelOption[] }>(`/servers/${encodeURIComponent(serverId)}/models?session=${encodeURIComponent(threadId)}`, { signal: controller.signal })
@@ -199,7 +203,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       .catch((e: Error) => { if (!controller.signal.aborted) setModelError(e.message); })
       .finally(() => { if (!controller.signal.aborted) setLoadingModels(false); });
     return () => controller.abort();
-  }, [serverId, threadId, modelRevision]);
+  }, [serverId, threadId, modelRevision, modelsReady]);
   // ACP effort choices belong to the active native model, so those tools switch immediately instead of on send.
   const switchesModel = !!capabilities?.selectModel;
   const setModel = (next: string) => {
@@ -221,6 +225,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       const next = await readSnapshot(base, snapshot.current);
       if (!alive.current || current !== revision.current) return;
       setOffline(false);
+      setDirectoryError('');
       // An unchanged HTTP page has nothing to merge, even if newer WebSocket items are already visible.
       if (next === snapshot.current) return;
       snapshot.current = next;
@@ -241,9 +246,27 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         return { ...data, items: mergeItems(sameHistory ? previous?.items ?? [] : [], items),
           nextCursor: previous && sameHistory ? previous.nextCursor : data.nextCursor };
       });
-    } catch (e) { if (alive.current && current === revision.current) { setError((e as Error).message); setOffline(true); } }
+    } catch (e) {
+      if (alive.current && current === revision.current) {
+        if (e instanceof ApiError && e.status === 409) setDirectoryError(previous => previous || e.message);
+        else setError((e as Error).message);
+        setOffline(true);
+      }
+    }
     finally { if (current === revision.current) refreshing.current = false; }
   }, [base, flushDeltas]);
+  async function recoverSession(cwd: string) {
+    setBusy(true);
+    try {
+      await post(`${base}/recover`, { cwd });
+      if (alive.current) { setError(''); await refresh(); }
+    } catch (e) {
+      if (alive.current) {
+        if (e instanceof ApiError && e.status === 409) setDirectoryError(e.message);
+        else setError((e as Error).message);
+      }
+    } finally { setBusy(false); }
+  }
   useEffect(() => {
     alive.current = true;
     initialRead.current = refresh();
@@ -520,8 +543,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       }} />)}
       {error && <div role="alert" className="flex items-start gap-2 text-sm text-destructive"><p className="min-w-0 flex-1 break-words">{error}</p>
         <button className="shrink-0 text-xs underline" onClick={() => setError('')}>Dismiss</button></div>}
+      {directoryError && <div className="space-y-2">
+        <p role="alert" className="text-sm text-destructive">{directoryError}</p>
+        <FolderPicker serverId={serverId} path={detail?.session.cwd ?? ''} recent={[]} disabled={busy}
+          onSelect={cwd => void recoverSession(cwd)} />
+      </div>}
       {detail && !detail.session.canInput && <p className="text-sm text-muted-foreground">Continue this child session through its parent conversation.</p>}
-      {isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
+      {directoryError ? null : isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <div className="flex min-w-0 max-w-full items-center gap-2">
@@ -554,7 +582,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           </Popover.Root> : effortPicker}
           {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
         </div>
-        {modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
+        {modelsReady && modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
           : runningInputBlocked ? <span>Wait for this turn to finish, or stop it to send another message.</span>
             : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort || speedOverride ? <span>Applies to your next message</span> : null}
       </div>}

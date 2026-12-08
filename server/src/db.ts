@@ -100,6 +100,11 @@ export function createDb(file: string) {
     sessionId TEXT NOT NULL, name TEXT NOT NULL,
     PRIMARY KEY (serverId, sessionId)
   );
+  CREATE TABLE IF NOT EXISTS qoder_session_directories (
+    serverId TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    sessionId TEXT NOT NULL, cwd TEXT NOT NULL,
+    PRIMARY KEY (serverId, sessionId)
+  );
   CREATE TABLE IF NOT EXISTS ssh_discovery_pending (
     accountId TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE
   );
@@ -115,6 +120,9 @@ export function createDb(file: string) {
   const scheduleColumns = db.prepare('PRAGMA table_info(scheduled_prompts)').all() as { name: string }[];
   if (!scheduleColumns.some(({ name }) => name === 'sessionId')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN sessionId TEXT');
   if (!scheduleColumns.some(({ name }) => name === 'intervalSeconds')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN intervalSeconds INTEGER');
+  const qoderDirectory = db.prepare('SELECT cwd FROM qoder_session_directories WHERE serverId = ? AND sessionId = ?');
+  const saveQoderDirectory = db.prepare(`INSERT INTO qoder_session_directories (serverId, sessionId, cwd) VALUES (?, ?, ?)
+    ON CONFLICT (serverId, sessionId) DO UPDATE SET cwd = excluded.cwd WHERE cwd <> excluded.cwd`);
   const monitorAccounts = db.prepare("SELECT id, name, host, port, username, createdAt FROM servers WHERE tool = 'ssh' ORDER BY createdAt DESC, rowid DESC");
   const visibilityAccount = db.prepare('SELECT sshAccountId FROM servers WHERE id = ?');
   const directoryRules = db.prepare(`SELECT excludedDirectories FROM monitor_preferences
@@ -189,6 +197,12 @@ export function createDb(file: string) {
   };
 
   const store = {
+    qoderSessionDirectory(serverId: string, sessionId: string) {
+      return (qoderDirectory.get(serverId, sessionId) as { cwd: string } | undefined)?.cwd;
+    },
+    rememberQoderSessionDirectory(serverId: string, sessionId: string, cwd: string) {
+      saveQoderDirectory.run(serverId, sessionId, cwd);
+    },
     instanceId,
     monitorVersion: () => monitorRev,
     simpleMode: () => {

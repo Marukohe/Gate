@@ -1,6 +1,7 @@
 import { AcpBackend } from '../acp/backend.js';
 import { connectAcp, type AcpConnector } from '../acp/connection.js';
 import type { AgentAdapter } from '../backend.js';
+import type { Database } from '../../db.js';
 
 const tool = {
   id: 'qoder', name: 'Qoder CLI', executable: 'qodercli',
@@ -16,12 +17,21 @@ function promptError(message: string) {
   }
 }
 
-export function createQoderBackend(connector: AcpConnector = connectQoder) {
-  return new AcpBackend(tool, connector, { promptError });
+type SessionDirectories = Pick<Database, 'qoderSessionDirectory' | 'rememberQoderSessionDirectory'>;
+
+export function createQoderBackend(connector: AcpConnector = connectQoder, directories?: SessionDirectories) {
+  return new AcpBackend(tool, connector, {
+    promptError,
+    directoryRecovery: {
+      directory: (serverId, id) => directories?.qoderSessionDirectory(serverId, id),
+      remember: (serverId, id, cwd) => directories?.rememberQoderSessionDirectory(serverId, id, cwd),
+      isDirectoryError: error => error instanceof Error && /Invalid session identifier/i.test(error.message),
+    },
+  });
 }
 
 export const qoderAdapter: AgentAdapter = {
-  tool, createBackend: createQoderBackend,
+  tool, createBackend: () => createQoderBackend(),
   installer: {
     source: 'Qoder', login: ['login'], npm: '@qoder-ai/qodercli',
     script: { url: 'https://qoder.com/install', shell: 'bash', update: ['update'] },

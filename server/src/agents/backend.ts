@@ -4,6 +4,8 @@ import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Serve
 export type ShellTarget = string | { cwd: string };
 export type TurnProgress = { status: 'running' | 'done' | 'failed'; error?: string };
 
+export class SessionDirectoryRequired extends Error {}
+
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
   readonly supportsServiceTier?: boolean;
@@ -14,6 +16,7 @@ export interface AgentBackend {
   monitor(): { servers: MonitorServer[] };
   monitorVersion?(): number | undefined;
   detail(serverId: string, sessionId: string, cursor?: string): Promise<SessionDetail>;
+  recoverSession?(serverId: string, sessionId: string, cwd: string): Promise<void>;
   workingDirectory(serverId: string, sessionId: string): Promise<string>;
   create(serverId: string, cwd: string): Promise<Session>;
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;

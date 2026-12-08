@@ -1,5 +1,8 @@
 import { Duplex } from 'node:stream';
+import { EventEmitter } from 'node:events';
 import { expect, it } from 'vitest';
+import { createDb } from '../../../db.js';
+import { SessionDirectoryRequired } from '../../backend.js';
 import { AcpRpc, initializeAcp, type AcpMessage } from '../../acp/rpc.js';
 import { createQoderBackend, qoderAdapter } from '../index.js';
 
@@ -53,4 +56,43 @@ it('keeps the Qoder connection usable when account credits block a prompt', asyn
     expect(methods.filter(method => method === 'session/prompt')).toHaveLength(1);
     expect(qoderAdapter.installer?.optionalLogin?.signedIn('{"logged_in":true}')).toBe(true);
   } finally { backend.close(); }
+});
+
+it('reopens a Qoder session with missing cwd and remembers the working folder across restarts', async () => {
+  const db = createDb(':memory:');
+  const server = db.createServer({ name: 'Dev', host: 'localhost', port: 22, username: 'me',
+    authType: 'privateKey', tool: 'qoder' });
+  const attempts: string[] = [];
+  const rpc = Object.assign(new EventEmitter(), {
+    close() {}, capabilities: {}, projectPaths: async (paths: string[]) => paths,
+    listFolders: async () => ({ path: '/home/me', folders: [], truncated: false }),
+    async request(method: string, params: { cwd?: string; sessionId?: string }) {
+      if (method === 'session/list') return { sessions: [{ sessionId: 'saved', cwd: '' }] };
+      if (method !== 'session/load') throw new Error('Unexpected RPC: ' + method);
+      attempts.push(params.cwd!);
+      if (params.cwd !== '/repo') throw new Error('Invalid session identifier "saved".');
+      rpc.emit('event', { method: 'session/update', params: { sessionId: 'saved',
+        update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Original prompt' } } } });
+      return { models: { currentModelId: 'flash', availableModels: [{ modelId: 'flash', name: 'Flash' }] } };
+    },
+  });
+  const connect = async () => rpc as unknown as AcpRpc;
+  let backend = createQoderBackend(connect, db);
+  try {
+    backend.sync([server]);
+    await expect(backend.detail(server.id, 'saved')).rejects.toBeInstanceOf(SessionDirectoryRequired);
+    await expect(backend.models(server.id, 'saved')).rejects.toBeInstanceOf(SessionDirectoryRequired);
+    expect(attempts).toEqual(['/home/me']);
+    await expect(backend.recoverSession(server.id, 'saved', '/wrong')).rejects.toThrow('selected folder');
+    expect(db.qoderSessionDirectory(server.id, 'saved')).toBeUndefined();
+    await backend.recoverSession(server.id, 'saved', '/repo');
+    expect((await backend.detail(server.id, 'saved')).items.map(item => item.text)).toEqual(['Original prompt']);
+    expect((await backend.models(server.id, 'saved'))[0].id).toBe('flash');
+    backend.close();
+
+    backend = createQoderBackend(connect, db);
+    backend.sync([server]);
+    expect((await backend.detail(server.id, 'saved')).session.cwd).toBe('/repo');
+    expect(attempts).toEqual(['/home/me', '/wrong', '/repo', '/repo']);
+  } finally { backend.close(); db.close(); }
 });
