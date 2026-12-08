@@ -5,7 +5,7 @@ import { Router, type RequestHandler } from 'express';
 import { WebSocket } from 'ws';
 import { validToken } from './auth.js';
 import type { Database, GatewayConnection } from './db.js';
-import type { Gateway, GatewayStatus, GateUpdateStatus, MonitorServer, PublicServer, ScheduledPrompt, ServerEvent } from './types.js';
+import type { Gateway, GatewayStatus, GateUpdateStatus, MonitorServer, PublicServer, ScheduledPrompt, Server, ServerEvent } from './types.js';
 
 const protocol = 1;
 const publicGateway = ({ id, name, url }: GatewayConnection): Gateway => ({ id, name, url });
@@ -45,6 +45,9 @@ async function peerJson<T>(peer: Pick<GatewayConnection, 'url' | 'token'>, path:
 
 interface Link {
   peer: GatewayConnection;
+  // An account Gate runs this Gate's own connections for one SSH account. Its IDs stay unqualified and its
+  // servers display the parent's SSH account, so existing connection IDs, drafts and preferences carry over.
+  account?: () => Server | undefined;
   socket?: WebSocket;
   terminals: Set<WebSocket>;
   retry?: NodeJS.Timeout;
@@ -53,6 +56,13 @@ interface Link {
   snapshot: MonitorServer[];
   settings: PublicServer[];
   error?: string;
+}
+
+const linkId = (link: Link, id: string) => link.account ? id : qualified(link.peer, id);
+function asAccount<T extends { name: string; host: string; port?: number; username: string; sshAccountId?: string }>(link: Link, server: T): T {
+  const account = link.account?.();
+  if (!account) return server;
+  return { ...server, name: account.name, host: account.host, port: account.port, username: account.username, sshAccountId: account.id };
 }
 
 export class Gateways {
@@ -64,8 +74,8 @@ export class Gateways {
 
   monitorVersion() { return this.rev; }
 
-  private connect(peer: GatewayConnection) {
-    const link: Link = { peer, snapshot: [], settings: [], terminals: new Set() };
+  private connect(peer: GatewayConnection, account?: Link['account']) {
+    const link: Link = { peer, account, snapshot: [], settings: [], terminals: new Set() };
     this.links.set(peer.id, link);
     this.rev++;
     this.openSocket(link);
@@ -80,7 +90,7 @@ export class Gateways {
     });
     link.socket = socket;
     socket.on('open', () => {
-      for (const server of link.snapshot) this.publish({ type: 'changed', serverId: qualified(link.peer, server.id) });
+      for (const server of link.snapshot) this.publish({ type: 'changed', serverId: linkId(link, server.id) });
     });
     socket.on('message', (data) => {
       if (this.links.get(link.peer.id) !== link) return;
@@ -88,14 +98,14 @@ export class Gateways {
         const event = JSON.parse(data.toString()) as ServerEvent;
         if (typeof event.serverId === 'string' && identifier.test(event.serverId) &&
           ['changed', 'disconnected', 'item', 'delta'].includes(event.type)) {
-          this.publish({ ...event, serverId: qualified(link.peer, event.serverId) });
+          this.publish({ ...event, serverId: linkId(link, event.serverId) });
         }
       } catch { /* Invalid frames never affect local sessions. */ }
     });
     socket.on('error', () => socket.terminate());
     socket.on('close', () => {
       if (this.links.get(link.peer.id) !== link) return;
-      for (const server of link.snapshot) this.publish({ type: 'disconnected', serverId: qualified(link.peer, server.id) });
+      for (const server of link.snapshot) this.publish({ type: 'disconnected', serverId: linkId(link, server.id) });
       link.retry = setTimeout(() => this.openSocket(link), 3_000);
       link.retry.unref();
     });
@@ -113,12 +123,26 @@ export class Gateways {
 
   close() { for (const id of this.links.keys()) this.disconnect(id); }
 
+  attachAccount(peer: GatewayConnection, account: () => Server | undefined) {
+    this.disconnect(peer.id);
+    this.connect(peer, account);
+  }
+  detachAccount(id: string) { if (this.links.get(id)?.account) this.disconnect(id); }
+  private peers() { return [...this.links.values()].filter((link) => !link.account); }
+
   private owner(id: string) {
     const delimiter = id.indexOf('~');
-    if (delimiter < 0) return;
+    if (delimiter < 0) {
+      for (const link of this.links.values()) {
+        if (link.account && (link.snapshot.some((server) => server.id === id) || link.settings.some((server) => server.id === id))) {
+          return { link, localId: id };
+        }
+      }
+      return;
+    }
     const link = this.links.get(id.slice(0, delimiter));
     const localId = id.slice(delimiter + 1);
-    if (!link || !identifier.test(localId)) throw new Error('Gate connection not found.');
+    if (!link || link.account || !identifier.test(localId)) throw new Error('Gate connection not found.');
     return { link, localId };
   }
 
@@ -189,11 +213,20 @@ export class Gateways {
       return link.monitor;
     }));
     const current = links.filter((link) => this.links.get(link.peer.id) === link);
-    const gateways: GatewayStatus[] = current.map(({ peer, error }) => ({ ...publicGateway(peer), error }));
-    const servers: MonitorServer[] = current.flatMap(({ snapshot, peer, error }) => snapshot.map((server) => ({
-      ...server, id: qualified(peer, server.id), gatewayId: peer.id, gatewayName: peer.name,
-      ...(error ? { state: 'error' as const, error: undefined } : {}),
-    })));
+    const gateways: GatewayStatus[] = current.filter((link) => !link.account).map(({ peer, error }) => ({ ...publicGateway(peer), error }));
+    const servers: MonitorServer[] = current.flatMap((link) => {
+      const { snapshot, peer, error } = link;
+      if (link.account) {
+        // The account Gate's own local account row is replaced by the parent's SSH account.
+        return snapshot.filter((server) => server.tool !== 'ssh').map((server) => asAccount(link, {
+          ...server, ...(error ? { state: 'error' as const, error: `${peer.name}: ${error}` } : {}),
+        }));
+      }
+      return snapshot.map((server) => ({
+        ...server, id: qualified(peer, server.id), gatewayId: peer.id, gatewayName: peer.name,
+        ...(error ? { state: 'error' as const, error: undefined } : {}),
+      }));
+    });
     return { servers, gateways };
   }
 
@@ -205,29 +238,34 @@ export class Gateways {
         if (Array.isArray(servers)) link.settings = servers.filter((server) => typeof server?.id === 'string' && identifier.test(server.id));
       } catch { /* Preserve settings while the peer is unavailable. */ }
     }));
-    return links.filter((link) => this.links.get(link.peer.id) === link).flatMap(({ settings, peer }) =>
-      settings.map((server) => ({ ...server, id: qualified(peer, server.id), gatewayId: peer.id,
-        sshAccountId: server.sshAccountId ? qualified(peer, server.sshAccountId) : undefined })));
+    return links.filter((link) => this.links.get(link.peer.id) === link).flatMap((link) => {
+      const { settings, peer } = link;
+      if (link.account) return settings.filter((server) => server.tool !== 'ssh').map((server) => asAccount(link, server));
+      return settings.map((server) => ({ ...server, id: qualified(peer, server.id), gatewayId: peer.id,
+        sshAccountId: server.sshAccountId ? qualified(peer, server.sshAccountId) : undefined }));
+    });
   }
 
   async schedules() {
-    const responses = await Promise.all([...this.links.values()].map(async ({ peer }) => {
+    const responses = await Promise.all([...this.links.values()].map(async (link) => {
+      const { peer } = link;
       try {
         const { schedules } = await peerJson<{ schedules: ScheduledPrompt[] }>(peer, '/api/schedules?local=1');
-        return { peer, schedules: schedules.filter((schedule) => identifier.test(schedule.serverId)) };
-      } catch { return { peer }; }
+        return { link, peer, schedules: schedules.filter((schedule) => identifier.test(schedule.serverId)) };
+      } catch { return { link, peer }; }
     }));
     const current = responses.filter(({ peer }) => this.links.get(peer.id)?.peer === peer);
     return {
-      schedules: current.flatMap(({ peer, schedules }) => schedules?.map((schedule) => ({
-        ...schedule, serverId: qualified(peer, schedule.serverId),
+      schedules: current.flatMap(({ link, schedules }) => schedules?.map((schedule) => ({
+        ...schedule, serverId: linkId(link, schedule.serverId),
       })) ?? []),
       unavailable: current.filter(({ schedules }) => !schedules).map(({ peer }) => peer.name),
     };
   }
 
   private async save(body: Record<string, unknown>, id?: string) {
-    const current = id ? this.links.get(id)?.peer : undefined;
+    const existing = id ? this.links.get(id) : undefined;
+    const current = existing?.account ? undefined : existing?.peer;
     if (id && !current) throw new Error('Gate connection not found.');
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!name || name.length > 80) throw new Error('Enter a name of up to 80 characters.');
@@ -297,7 +335,8 @@ export class Gateways {
   }
 
   private update: RequestHandler = async (req, res) => {
-    const peer = this.links.get(String(req.params.id))?.peer;
+    const link = this.links.get(String(req.params.id));
+    const peer = link?.account ? undefined : link?.peer;
     if (!peer) { res.status(404).json({ error: 'Gate connection not found.' }); return; }
     const write = req.method === 'POST';
     const action = req.body?.action;
@@ -335,12 +374,13 @@ export class Gateways {
   router() {
     const router = Router();
     router.get('/gate', (_req, res) => res.json({ protocol, instanceId: this.db.instanceId }));
-    router.get('/gateways', (_req, res) => res.json([...this.links.values()].map(({ peer }) => publicGateway(peer))));
+    router.get('/gateways', (_req, res) => res.json(this.peers().map(({ peer }) => publicGateway(peer))));
     router.get('/gateways/:id/update', this.update);
     router.post('/gateways/:id/update', this.update);
     router.post('/gateways', async (req, res) => res.status(201).json(await this.save(req.body ?? {})));
     router.put('/gateways/:id', async (req, res) => res.json(await this.save(req.body ?? {}, req.params.id)));
     router.delete('/gateways/:id', (req, res) => {
+      if (this.links.get(req.params.id)?.account) { res.status(404).json({ error: 'Gate connection not found.' }); return; }
       this.db.deleteGateway(req.params.id);
       this.disconnect(req.params.id);
       res.sendStatus(204);

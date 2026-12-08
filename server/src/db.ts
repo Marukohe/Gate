@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { openSqlite } from './sqlite.js';
+import { createAccountGateStore } from './account/store.js';
 import { createTodoStore } from './todo-store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
 export type { Server } from './types.js';
@@ -230,6 +231,7 @@ export function createDb(file: string) {
       monitorRev++;
     },
     todos: createTodoStore(db),
+    accountGates: createAccountGateStore(db),
     schedules: {
       list: () => selectSchedules.all() as ScheduledPrompt[],
       get: (serverId: string, id: string) => selectScheduleById.get(serverId, id) as ScheduledPrompt | null ?? undefined,

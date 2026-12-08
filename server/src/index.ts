@@ -21,6 +21,7 @@ import { createUpdateControl } from './update.js';
 import { startToolDiscovery } from './agents/discovery.js';
 import { createHtmlPreviewServer } from './html-preview-server.js';
 import { removeStaleSocket } from './account/socket.js';
+import { AccountGates, accountCacheDir } from './account/manager.js';
 
 const app = express();
 const dataDir = process.env.GATE_DATA_DIR || path.join(os.homedir(), '.gate');
@@ -54,6 +55,8 @@ const broadcast = (event: object, relayed = false) => {
 };
 agents.on('event', broadcast);
 const gateways = new Gateways(db, (event) => broadcast(event, true));
+const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
+accountGates.start();
 const manager = new ToolManager(db, agents);
 const terminals = new Terminals(db, agents, gateways, manager);
 const updates = createUpdateControl(() => manager.busy || terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy);
@@ -84,6 +87,7 @@ const htmlPreviewServer = previewEnabled ? createHtmlPreviewServer(
 // Match both local and relayed reads before either router writes the response.
 app.get(['/api/monitor', '/api/servers/:id/sessions/:thread'], compression({ level: 1, threshold: '4kb' }));
 if (htmlPreviewServer) app.use('/api', htmlPreviewServer.router);
+app.use('/api', accountGates.router());
 app.use('/api', gateways.router());
 app.use('/api', routes(db, agents, undefined, undefined, gateways, undefined, undefined, manager));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
@@ -141,7 +145,7 @@ function shutdown() {
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
   clearInterval(heartbeat); clearInterval(terminalHeartbeat);
   htmlPreviewServer?.close();
-  terminals.close(); gateways.close(); agents.close(); db.close();
+  terminals.close(); accountGates.close(); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {
     for (const client of hub.clients) client.terminate();
     hub.close();
