@@ -446,6 +446,14 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     }
     res.json({ renamed: true });
   });
+  router.post('/servers/:id/sessions/:thread/fork', async (req, res) => {
+    const { id, thread } = req.params;
+    const session = await agents.fork(id, thread);
+    // Display names belong to Gate for tools without native rename; carry them to the copy.
+    const name = agents.supportsNativeRename(id) ? undefined : db.sessionDisplayName(id, thread);
+    if (name) { db.setSessionDisplayName(id, session.id, name); session.name = name; }
+    res.status(201).json({ session });
+  });
   router.post('/servers/:id/sessions/:thread/interrupt', async (req, res) => {
     res.json(await agents.interrupt(req.params.id, req.params.thread, text(req.body.turnId, 'turn ID', 200)));
   });

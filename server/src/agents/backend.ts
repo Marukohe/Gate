@@ -19,6 +19,8 @@ export interface AgentBackend {
   recoverSession?(serverId: string, sessionId: string, cwd: string): Promise<void>;
   workingDirectory(serverId: string, sessionId: string): Promise<string>;
   create(serverId: string, cwd: string): Promise<Session>;
+  // Copies a native conversation into a new native session. The source session is left unchanged.
+  fork?(serverId: string, sessionId: string): Promise<Session>;
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   // Switch the native model now when its other settings depend on the active model.
   selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;

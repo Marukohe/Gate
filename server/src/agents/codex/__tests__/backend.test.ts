@@ -328,3 +328,16 @@ it('browses directories using the native cwd and existing SSH connection without
   expect(peer.request.mock.calls.every(([method]) => method === 'thread/read')).toBe(true);
   expect(peer.shell).not.toHaveBeenCalled();
 });
+
+it('forks through native thread/fork without starting a turn and lists the copy first', async () => {
+  const forked = { ...native, id: 'copy', forkedFromId: 'native', status: { type: 'idle' } };
+  const request = peer.request.getMockImplementation()!;
+  peer.request.mockImplementation(async (method: string, params?: any) => method === 'thread/fork' ? { thread: forked, model: 'gpt-5', reasoningEffort: 'high' } : request(method, params));
+  await service.refresh(server.id);
+  const session = await service.fork(server.id, 'native');
+  expect(session).toMatchObject({ id: 'copy', cwd: '/repo', name: 'Work' });
+  expect(peer.request).toHaveBeenCalledWith('thread/fork', { threadId: 'native', excludeTurns: true });
+  expect(service.monitor().servers[0].sessions.map(item => item.id)).toEqual(['copy', 'native']);
+  expect((await service.detail(server.id, 'native')).capabilities?.fork).toBe(true);
+  expect(peer.request.mock.calls.some(([method]) => method === 'turn/start' || method === 'turn/steer')).toBe(false);
+});

@@ -305,7 +305,7 @@ export class PiBackend extends EventEmitter implements AgentBackend {
     const end = cursor ? Math.min(Number(cursor), items.length) : items.length; const start = Math.max(0, end - 50);
     return { session: this.snapshot(record), items: items.slice(start, end), nextCursor: start ? String(start) : null,
       turnId: worker.turn, requests: this.activeRequests(worker), historyVersion: worker.timeline.version, toolName: 'Pi', statusNote,
-      capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true }, usage: worker.usage };
+      capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true }, usage: worker.usage };
   }
 
   async create(serverId: string, cwd: string) {
@@ -320,6 +320,29 @@ export class PiBackend extends EventEmitter implements AgentBackend {
       const session: Session = { id, name: posix.basename(cwd) || 'Pi session', cwd, preview: '', updatedAt: Date.now(), state: 'idle', canInput: true };
       const record = { session, path }; this.setState(record, state);
       this.bind(entry, record, rpc); entry.records.set(id, record); this.publish(entry, id);
+      return session;
+    } catch (error) { rpc.close(); throw error; }
+  }
+
+  // A separate RPC process opens the saved source file and clones its active branch, then keeps serving the clone.
+  async fork(serverId: string, id: string) {
+    const entry = this.entry(serverId); const source = await this.record(entry, id); const connection = await this.connection(entry);
+    const rpc = await connection.open(source.session.cwd, source.path);
+    try {
+      const opened = await rpc.request<State>('get_state');
+      if (opened.sessionFile !== source.path) throw new Error('Pi did not open the requested saved session.');
+      const result = await rpc.request<{ cancelled?: boolean }>('clone');
+      if (result?.cancelled) throw new Error('A Pi extension cancelled the fork.');
+      const state = await rpc.request<State>('get_state');
+      const path = state.sessionFile;
+      if (!path?.startsWith('/') || /[\0\r\n]/.test(path) || path === source.path || entry.connection !== connection) throw new Error('Pi did not create a forked session.');
+      const forkId = idFor(path);
+      const session: Session = { id: forkId, name: source.session.name, cwd: source.session.cwd, preview: source.session.preview,
+        updatedAt: Date.now(), state: 'idle', canInput: true };
+      const record = { session, path }; this.setState(record, state);
+      const worker = this.bind(entry, record, rpc); entry.records.set(forkId, record);
+      worker.timeline.load((await rpc.request('get_messages')).messages); worker.stamp = await connection.stamp(path);
+      this.publish(entry, forkId);
       return session;
     } catch (error) { rpc.close(); throw error; }
   }

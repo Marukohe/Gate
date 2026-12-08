@@ -82,3 +82,23 @@ it('allows tool calls once without saving native rules and leaves plan approval 
   expect(detail.session.state).toBe('waiting');
   resolvePrompt({ stopReason: 'end_turn' });
 });
+
+it('forks a native conversation through ACP and loads the copy on first open', async () => {
+  expect((await backend.detail(server.id, 'native')).capabilities?.fork).toBe(false);
+  await expect(backend.fork(server.id, 'native')).rejects.toThrow('does not support forking');
+  (peer as any).capabilities.sessionCapabilities = { fork: {} };
+  const request = peer.request.getMockImplementation()!;
+  peer.request.mockImplementation(async (method: string, params: any) => method === 'session/fork' ? { sessionId: 'copy', configOptions: config('opus') } : request(method, params));
+
+  peer.emit('event', { method: 'session/update', params: { sessionId: 'native', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Earlier question' } } } });
+  const session = await backend.fork(server.id, 'native');
+  expect(peer.request).toHaveBeenCalledWith('session/fork', { sessionId: 'native', cwd: '/repo', mcpServers: [] }, 120_000);
+  expect(session).toMatchObject({ id: 'copy', name: 'Existing', cwd: '/repo', state: 'idle' });
+  expect(backend.monitor().servers[0].sessions.map(item => item.id)).toEqual(['copy', 'native']);
+  const copy = await backend.detail(server.id, 'copy');
+  // Agents keep the fork open; loading it again can fail natively.
+  expect(peer.request).not.toHaveBeenCalledWith('session/load', expect.objectContaining({ sessionId: 'copy' }));
+  expect(copy.items.map(item => item.text)).toEqual(['Earlier question']);
+  expect(copy).toMatchObject({ session: { model: 'opus' }, capabilities: { fork: true } });
+  expect(peer.request.mock.calls.some(([method]) => method === 'session/prompt')).toBe(false);
+});

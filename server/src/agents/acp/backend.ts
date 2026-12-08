@@ -309,7 +309,8 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       historyVersion: cache.version, toolName: this.tool.name,
       statusNote: this.behavior.historyNote ? `${statusNote} ${this.behavior.historyNote}` : statusNote,
       capabilities: { rename: false, images: !!entry.rpc?.capabilities.promptCapabilities?.image, steer: false,
-        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), selectModel: true, interrupt: true, usage: true, todos: true },
+        models: cache.config.some((c) => c.category === 'model') || !!cache.legacyModels, effort: cache.config.some((c) => c.category === 'thought_level'), selectModel: true, interrupt: true, usage: true, todos: true,
+        fork: !!entry.rpc?.capabilities.sessionCapabilities?.fork },
       usage: cache.usage };
   }
   async create(serverId: string, cwd: string) {
@@ -319,6 +320,26 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     const session: Session = { id: result.sessionId, name: cwd.split('/').at(-1) || 'New session', cwd, preview: '', updatedAt: Date.now(), state: 'idle', canInput: true };
     entry.sessions.unshift(session); const cache = this.fresh(); cache.replaying = false; entry.cache.set(session.id, cache);
     this.configure(entry, session.id, result); this.rev++; return session;
+  }
+  async fork(serverId: string, id: string) {
+    const entry = this.entry(serverId); const rpc = await this.connection(entry);
+    if (!rpc.capabilities.sessionCapabilities?.fork) throw new Error(`${this.tool.name} does not support forking conversations.`);
+    const history = await this.load(entry, id);
+    const source = this.session(entry, id); const cwd = source.cwd;
+    if (!cwd) throw new Error(`${this.tool.name} did not report this conversation's working directory.`);
+    const result = await rpc.request('session/fork', { sessionId: id, cwd, mcpServers: [] }, 120_000);
+    if (entry.rpc !== rpc) throw new Error('ACP disconnected while forking. Check the session list before trying again.');
+    if (typeof result?.sessionId !== 'string' || !result.sessionId) throw new Error(`${this.tool.name} did not return the forked session.`);
+    this.behavior.directoryRecovery?.remember(serverId, result.sessionId, cwd);
+    // The fork is already open in this agent process, and some agents reject session/load for it.
+    // It holds the same native history, so show the source's loaded items until the next native replay.
+    const cache = this.fresh(); cache.replaying = false;
+    cache.items = history.items.map(item => ({ ...item })); cache.index = new Map(history.index); cache.sequence = history.sequence;
+    entry.cache.set(result.sessionId, cache);
+    const session: Session = { id: result.sessionId, name: source.name, cwd, preview: source.preview, updatedAt: Date.now(), state: 'idle', canInput: true };
+    entry.sessions = [session, ...entry.sessions.filter(item => item.id !== session.id)];
+    this.configure(entry, session.id, result); this.rev++;
+    return session;
   }
   async models(serverId: string, id?: string): Promise<ModelOption[]> {
     if (!id) return [];

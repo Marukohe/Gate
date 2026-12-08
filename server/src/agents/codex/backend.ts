@@ -227,7 +227,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     return { session: withQuestion({ ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) }, entry.questions.get(threadId)), items,
-      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true },
+      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true },
       usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: latest?.status === 'inProgress' ? latest.id : null,
       requests: [...entry.requests.values()].map((v) => v.request).filter((r) => r.threadId === threadId) };
@@ -267,6 +267,17 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (!entry.settingsByThread.has(session.id)) this.rememberSettings(entry, session.id, result);
     entry.subscriptions.set(session.id, Promise.resolve());
     entry.sessions.unshift(session);
+    this.rev++;
+    return session;
+  }
+  async fork(serverId: string, threadId: string) {
+    const entry = this.entry(serverId);
+    const rpc = await this.connection(entry);
+    const result = await rpc.request('thread/fork', { threadId, excludeTurns: true });
+    const session = sessionFromThread(result.thread);
+    if (!entry.settingsByThread.has(session.id)) this.rememberSettings(entry, session.id, result);
+    entry.subscriptions.set(session.id, Promise.resolve());
+    entry.sessions = [session, ...entry.sessions.filter(item => item.id !== session.id)];
     this.rev++;
     return session;
   }

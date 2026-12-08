@@ -176,6 +176,11 @@ export class AgentService extends EventEmitter implements AgentBackend {
     if (detail.turnId || detail.requests.length || state === 'running' || state === 'waiting') return 'busy';
     return state === 'unknown' || !canInput ? 'unavailable' : 'ready';
   }
+  async fork(id: string, session: string) {
+    const backend = this.backend(id);
+    if (!backend.fork) throw new Error('This tool cannot fork conversations.');
+    return backend.fork(id, session);
+  }
   supportsNativeRename(id: string) { return !!this.backend(id).rename; }
   async rename(id: string, session: string, name: string) {
     const backend = this.backend(id);

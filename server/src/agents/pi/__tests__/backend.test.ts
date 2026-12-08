@@ -74,3 +74,37 @@ it('continues the same native file, waits for settle and reloads an externally c
     expect(second.request).toHaveBeenCalledWith('prompt', { message: 'Continue after the terminal', images: [] });
   } finally { backend.close(); }
 });
+
+it('forks by cloning the saved file in a separate RPC process that then serves the copy', async () => {
+  const file = '/home/dev/.pi/agent/sessions/work/native.jsonl';
+  const copy = '/home/dev/.pi/agent/sessions/work/copy.jsonl';
+  const server: Server = { id: 'server', tool: 'pi', name: 'Dev', host: 'localhost', port: 22, username: 'dev', authType: 'privateKey', createdAt: 1 };
+  let current = file;
+  const rpc = Object.assign(new EventEmitter(), { close: vi.fn(), send: vi.fn(async () => {}),
+    request: vi.fn(async (method: string) => {
+      if (method === 'get_state') return { sessionFile: current, sessionName: 'Native Pi session' };
+      if (method === 'clone') { current = copy; return { cancelled: false }; }
+      if (method === 'get_messages') return { messages: [{ role: 'user', content: 'Terminal message' }] };
+      if (method === 'get_session_stats') return { tokens: { total: 10 } };
+      throw new Error(`Unexpected Pi method ${method}`);
+    }) });
+  const connection = Object.assign(new EventEmitter(), {
+    list: async () => ({ sessions: [{ path: file, cwd: '/work', name: 'Native Pi session', preview: 'Terminal message', updatedAt: 1 }], hasMore: false }),
+    projectPaths: async (paths: string[]) => paths, stamp: async () => '1:200', open: vi.fn(async () => rpc), close: vi.fn(),
+  });
+  const backend = new PiBackend(async () => connection as unknown as PiConnection);
+  backend.sync([server]);
+  try {
+    await backend.refresh(server.id);
+    const [{ id }] = backend.monitor().servers[0].sessions;
+    const session = await backend.fork(server.id, id);
+    expect(connection.open).toHaveBeenCalledExactlyOnceWith('/work', file);
+    expect(session).toMatchObject({ name: 'Native Pi session', cwd: '/work', state: 'idle' });
+    expect(session.id).not.toBe(id);
+    const detail = await backend.detail(server.id, session.id);
+    expect(detail.items[0].text).toBe('Terminal message');
+    expect(detail.capabilities?.fork).toBe(true);
+    expect(connection.open).toHaveBeenCalledOnce();
+    expect(rpc.request.mock.calls.map(([method]) => method)).not.toContain('prompt');
+  } finally { backend.close(); }
+});
