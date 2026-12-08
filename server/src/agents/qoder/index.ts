@@ -2,6 +2,7 @@ import { AcpBackend } from '../acp/backend.js';
 import { connectAcp, type AcpConnector } from '../acp/connection.js';
 import type { AgentAdapter } from '../backend.js';
 import type { Database } from '../../db.js';
+import { lookupQoderDirectory } from './directory.js';
 
 const tool = {
   id: 'qoder', name: 'Qoder CLI', executable: 'qodercli',
@@ -24,6 +25,7 @@ export function createQoderBackend(connector: AcpConnector = connectQoder, direc
     promptError,
     directoryRecovery: {
       directory: (serverId, id) => directories?.qoderSessionDirectory(serverId, id),
+      lookup: lookupQoderDirectory,
       remember: (serverId, id, cwd) => directories?.rememberQoderSessionDirectory(serverId, id, cwd),
       isDirectoryError: error => error instanceof Error && /Invalid session identifier/i.test(error.message),
     },

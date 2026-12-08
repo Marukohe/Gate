@@ -163,7 +163,7 @@ You can close the dialog during installation. Open **AI tools** again to check p
 - **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
 - **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` under the same SSH account. On macOS, if ACP asks you to sign in after a successful local login, [check whether SSH can access the login keychain](https://antigravity.google/docs/cli/troubleshooting/).
 - **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server.
-- **[Qoder CLI with ACP](https://docs.qoder.com/cli/acp)** (tested with `1.1.107`). Sign in with `qodercli login` on the SSH account. If Qoder lists an older chat without its directory, select its original project with **Choose folder**. Gate remembers the directory after Qoder opens that same chat. Gate shows a turn error if Qoder rejects a prompt due to credits or plan access.
+- **[Qoder CLI with ACP](https://docs.qoder.com/cli/acp)** (tested with `1.1.107`). Sign in with `qodercli login` on the SSH account. If ACP omits a saved chat's directory, Gate queries the official Qoder SDK on that SSH account using Node.js 18+ or Bun. Gate ships the SDK lookup. If the lookup cannot find a valid directory, select the original project with **Choose folder**. Gate remembers the directory after Qoder opens the chat.
 - **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`.
 - **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Finish work in the original Pi terminal before continuing its session in Gate.
 
@@ -178,7 +178,7 @@ You can close the dialog during installation. Open **AI tools** again to check p
 Source development uses **Bun 1.4.5** for the Gate server (with Node.js 20+ compatibility verified in CI).
 
 ```bash
-npm install
+QODER_SKIP_DOWNLOAD=1 npm install
 npm run dev                             # client :5173, Bun server :3030
 npm run build
 npm run test:bun --workspace=server     # server suite on Bun 1.4.5
@@ -202,7 +202,7 @@ CI keeps failure traces and screenshots for seven days.
 To build and verify a standalone Bun archive for the current OS/CPU locally:
 
 ```bash
-npm ci && npm run build
+QODER_SKIP_DOWNLOAD=1 npm ci && npm run build
 python3 packaging/build.py dist/standalone
 python3 packaging/check.py dist/standalone/*.tar.gz
 ```

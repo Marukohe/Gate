@@ -12,6 +12,9 @@ on:
 permissions:
   contents: read
 
+env:
+  QODER_SKIP_DOWNLOAD: '1'
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -44,7 +47,8 @@ jobs:
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
           tar -tzf "$RUNNER_TEMP/marukohe-gate-$version.tgz" \
             package/bin/gate.js package/bin/serve.js package/bin/update.js \
-            package/client/dist/index.html package/server/dist/index.js package/server/dist/mac/child.cjs
+            package/client/dist/index.html package/server/dist/index.js package/server/dist/mac/child.cjs \
+            package/server/dist/qoder/session-directory.mjs
 
   core:
     runs-on: ubuntu-24.04

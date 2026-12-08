@@ -28,6 +28,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       autoApprove?: boolean; historyNote?: string; promptError?: (message: string) => string | undefined;
       directoryRecovery?: {
         directory(serverId: string, sessionId: string): string | undefined;
+        lookup?(rpc: AcpRpc, sessionId: string): Promise<string | undefined>;
         remember(serverId: string, sessionId: string, cwd: string): void;
         isDirectoryError(error: unknown): boolean;
       };
@@ -251,8 +252,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       if (!chosenDirectory && entry.missingDirectories.has(id)) throw directoryRequired();
       let cwd = chosenDirectory ?? session.cwd;
       if (!cwd && recovery) {
+        cwd = await recovery.lookup?.(rpc, id).catch(() => undefined) ?? '';
         const preferred = entry.settings.defaultWorkingDir;
-        if (preferred?.startsWith('/')) {
+        if (!cwd && preferred?.startsWith('/')) {
           const listed = await rpc.request('session/list', { cwd: preferred }).catch(() => undefined);
           if (listed?.sessions?.some((record: any) => record.sessionId === id)) cwd = preferred;
         }

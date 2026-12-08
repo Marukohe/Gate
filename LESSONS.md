@@ -110,8 +110,8 @@
   ACP session list/load provides history, not other clients' live status or takeover. Keep protocols inside adapters,
   derive controls from capabilities, preserve native approval options, and replace replayed history when IDs are unstable.
   Share ACP transport and session handling across tools. Keep approval policy, launch flags and quota queries tool-specific.
-  Qoder can report an empty cwd for a saved session. Try the configured folder when its scoped native list contains
-  that ID. Offer the original folder picker after an invalid identifier and remember the folder only after a successful load.
+  Qoder can report an empty cwd for a saved session. Read it through the official SDK on the owning SSH account.
+  Reject transcript storage paths and remember the directory only after a successful native load.
   Probe CLI versions with the same runtime PATH as launch. Accept a leading v and keep newer local versions
   when the package registry lags, since older releases may fail to read a newer session database.
   Claude Code uses the upstream ACP bridge on the SSH account. Verify its native catalog and history independently of authentication for new turns.
