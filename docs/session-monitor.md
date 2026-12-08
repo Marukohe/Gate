@@ -176,6 +176,15 @@ Paths covered by a parent rule are omitted from the available list.
 Saved parent rules cover existing and future descendants without enumerating individual child paths. Hidden or no-longer-discovered paths remain selectable
 so they can be unblocked. Checking a parent covers its descendants. The dialog saves these rules and restores archives. Restoring a session does not override directory rules.
 
+Session details offer **Fork** when the session reports the `fork` capability. Codex calls `thread/fork`. ACP agents
+call `session/fork` when `sessionCapabilities.fork` is declared. Pi opens the saved file in a separate RPC process and
+runs `clone`, then serves the copy from that process. ACP agents keep the fork open, and Qoder rejects `session/load`
+for it. Gate therefore shows the source's loaded items for an ACP fork until the next native replay.
+**Continue in new task** reads `GET /servers/:id/sessions/:thread/handoff`. That route pages through native history
+(at most 40 pages) and returns a `<context>` excerpt: the opening request, then recent messages up to 24k characters,
+with one line per tool call. Gate prefills it into the server group's draft in the source cwd; the user can edit it and
+choose another tool. Neither action writes to the source session, and peers forward both routes to the owning Gate.
+
 Native tools remain the source of conversation history; there is no second Gate message store.
 When upgrading an older Gate database, legacy tables and their server references are preserved as inactive archives.
 

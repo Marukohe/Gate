@@ -136,6 +136,11 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Collapse Claude Code context summaries in full view and exclude them from simple-mode display and history counts.
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.
   Keep the history control stable during loading, with a delayed progress indicator in reserved space.
+- Session details offer Fork when the session reports the capability. Codex uses `thread/fork`, ACP uses `session/fork`
+  when declared, and Pi runs RPC `clone` in a separate process for the saved file. Open the copy with return navigation.
+  ACP forks stay open in the agent; reuse the source's loaded items instead of calling `session/load`.
+  Continue in new task reads a bounded, deterministic excerpt from native history pages on the owning Gate. It prefills
+  that server group's draft in the source cwd. Gate never stores the excerpt or writes to the source session.
 - Codex session renaming uses native `thread/name/set`; names belong to Codex and are shared with terminal clients.
 - Codex model and reasoning pickers read native `model/list`, including supported/default efforts, and pass optional `model`/`effort`
   to `turn/start`. `turn/steer` cannot change either setting. Current values come from native thread metadata.
@@ -167,6 +172,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.
 - `server/src/session-files.ts`: bounded SFTP directory/file reads, inert text previews with line anchors, images, and downloads.
+- `server/src/handoff.ts`: bounded conversation excerpts for Continue in new task.
 - `server/src/session-git.ts`: session-scoped Git status, history, diffs, and worktrees over the existing SSH command path.
 - `server/src/terminal/session.ts` and `client/src/components/terminal/TerminalPane.tsx`: SSH PTY bridge and browser renderer.
 - `server/src/types.ts`: shared browser/server response types.

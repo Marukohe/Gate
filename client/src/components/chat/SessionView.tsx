@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, ChevronDown, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, FileInput, GitFork, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
@@ -73,10 +73,13 @@ function applyDeltas(items: Item[], deltas: Map<string, string>) {
   });
   return changed ? next : items;
 }
-export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule }: {
+export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
   onSchedule: (target: ScheduleTarget) => void;
+  // Both resolve after navigating away; a rejection keeps this conversation open with the error.
+  onFork: () => Promise<void>;
+  onContinue: (cwd: string) => Promise<void>;
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
@@ -129,6 +132,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [savingName, setSavingName] = useState(false);
   const [renameError, setRenameError] = useState('');
   const [showDetails, setShowDetails] = useState(false);
+  const [handoff, setHandoff] = useState<{ busy?: 'fork' | 'continue'; error?: string }>({});
+  const startHandoff = async (kind: 'fork' | 'continue', run: () => Promise<void>) => {
+    if (handoff.busy) return;
+    setHandoff({ busy: kind });
+    try { await run(); setHandoff({}); setShowDetails(false); }
+    catch (error) { setHandoff({ error: (error as Error).message }); }
+  };
   const [showTodos, setShowTodos] = useState(false);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelError, setModelError] = useState('');
@@ -494,6 +504,17 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <div><dt className="text-muted-foreground">Status</dt><dd className="mt-1">{offline ? 'Reconnecting…' : detail ? labels[detail.session.state] : 'Loading…'}</dd></div></dl>
         {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
         {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
+        <div className="flex flex-wrap gap-2 border-t pt-3">
+          {capabilities?.fork && <Button variant="ghost" size="sm" disabled={!detail || offline || !!detail.turnId || !!handoff.busy}
+            title={detail?.turnId ? 'Fork after this turn finishes' : 'Copy this native conversation into a new session'}
+            onClick={() => void startHandoff('fork', onFork)}>
+            {handoff.busy === 'fork' ? <LoaderCircle className="motion-safe:animate-spin" /> : <GitFork />}Fork</Button>}
+          <Button variant="ghost" size="sm" disabled={!detail || offline || !!handoff.busy}
+            title="Start a new task with an editable excerpt of this conversation"
+            onClick={() => void startHandoff('continue', () => onContinue(detail!.session.cwd))}>
+            {handoff.busy === 'continue' ? <LoaderCircle className="motion-safe:animate-spin" /> : <FileInput />}Continue in new task</Button>
+        </div>
+        {handoff.error && <p role="alert" className="break-words text-xs text-destructive">{handoff.error}</p>}
         {(capabilities?.todos || canRename) && <div className="flex flex-wrap gap-2 border-t pt-3">
           {capabilities?.todos && <Button variant="ghost" size="sm" onClick={() => { setShowDetails(false); setShowTodos(true); }}>
             <ListTodo />Todo list</Button>}

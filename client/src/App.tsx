@@ -199,6 +199,23 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       store.updateDraft(key, { busy: false, sending: undefined, text: prompt, error: (error as Error).message });
     }
   };
+  const sessionPath = (serverId: string, threadId: string) => `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
+  const forkConversation = async (serverId: string, threadId: string) => {
+    const { session } = await post<{ session: Session }>(`${sessionPath(serverId, threadId)}/fork`, {});
+    void useMonitorStore.getState().refresh();
+    setReturnTo({ serverId, threadId }); open(serverId, session.id);
+  };
+  // Prefill the server group's draft with an editable excerpt; the native session starts on the first send.
+  const continueConversation = async (serverId: string, threadId: string, directory: string) => {
+    const group = groups.find((group) => group.connections.some((connection) => connection.id === serverId));
+    if (!group) throw new Error('Server unavailable.');
+    if (useSessionViewStore.getState().drafts[group.key]?.busy) throw new Error('Wait for the current draft to finish sending.');
+    const { text } = await api<{ text: string; truncated: boolean }>(`${sessionPath(serverId, threadId)}/handoff`);
+    startConversationRef.current(group.key, directory || undefined);
+    const store = useSessionViewStore.getState();
+    const existing = store.drafts[group.key]?.text?.trim();
+    store.updateDraft(group.key, { text: `${text}\n\n${existing ? `${existing}\n` : ''}` });
+  };
   const add = () => { setEditing(null); setDialog(true); };
   const editServerRef = useRef<(id: string) => Promise<void>>(async () => {});
   editServerRef.current = async (id: string) => {
@@ -328,7 +345,9 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <div className="min-h-0 flex-1">
         {selected ? <SessionView key={`${selected.serverId}:${selected.threadId}`} {...selected} initialError={error} visible={!mobile || (!sidebarOpen && !rightSidebarOpen)}
           serverName={selectedGroup ? serverLabel(selectedGroup) : servers.find((s) => s.id === selected.serverId)?.name ?? 'Server'}
-          headerTarget={sessionTitleTarget} onSchedule={setSchedules} />
+          headerTarget={sessionTitleTarget} onSchedule={setSchedules}
+          onFork={() => forkConversation(selected.serverId, selected.threadId)}
+          onContinue={(directory) => continueConversation(selected.serverId, selected.threadId, directory)} />
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}
             onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
