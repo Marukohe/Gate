@@ -152,6 +152,10 @@ const ServerSection = memo(function ServerSection({
       {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
     </div>
     <div id={contentId} hidden={!expanded}>
+      {/* Each SSH account is served by a Gate deployed on it; show its setup state until that Gate answers. */}
+      {server.accounts.map((account) => account.error
+        ? <p key={account.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{account.username} · {account.error}</p>
+        : account.state === 'connecting' ? <p key={account.id} className="px-5 py-3 text-xs text-muted-foreground">Setting up Gate for {account.username}…</p> : null)}
       {server.connections.map((connection) => connection.error
         ? <p key={connection.id} role="alert" className="break-words border-b px-5 py-3 text-xs text-destructive">{toolName(connection)} · {connection.error}</p>
         : connection.state === 'connecting' ? <p key={connection.id} className="px-5 py-3 text-xs text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Router } from 'express';
 import type { Database } from '../db.js';
 import type { Gateways } from '../gateways.js';
+import type { Server } from '../types.js';
 import { connectSsh } from '../ssh.js';
 import { AccountGateUnsupported, deployAccountGate, type AccountGate } from './deploy.js';
 import type { AccountGateRecord } from './store.js';
@@ -25,23 +26,39 @@ export class AccountGates {
   version() { return this.rev; }
 
   start() {
-    for (const record of this.db.accountGates.list()) {
-      if (record.adopted) void this.open(record).catch((error: Error) => console.error('Could not open account Gate tunnel.', error.message));
-    }
     this.reconcile();
     this.timer = setInterval(() => this.reconcile(), 5_000);
     this.timer.unref();
   }
 
+  // Profiles for the same SSH user and endpoint reach the same machine account, so they share one account Gate.
+  // The oldest profile deploys it and is the only one joined as a peer.
+  private groups() {
+    const accounts = this.db.listServers().filter((server) => server.tool === 'ssh' && server.authType !== 'local')
+      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    const groups = new Map<string, Server[]>();
+    for (const account of accounts) {
+      const key = JSON.stringify([account.host.trim().toLowerCase(), account.port ?? 22, account.username]);
+      groups.set(key, [...groups.get(key) ?? [], account]);
+    }
+    return [...groups.values()];
+  }
+
   // Accounts without an adopted Gate are set up in the background, with backoff after failures.
   private reconcile() {
     if (this.closed) return;
-    const accounts = this.db.listServers().filter((server) => server.tool === 'ssh' && server.authType !== 'local');
-    const ids = new Set(accounts.map(({ id }) => id));
+    const groups = this.groups();
+    this.primaries = new Map(groups.flatMap((group) => group.map((account) => [account.id, group[0].id] as const)));
+    const ids = new Set(groups.map((group) => group[0].id));
     for (const id of [...this.entries.keys()]) if (!ids.has(id)) this.detach(id);
     for (const id of [...this.setups.keys()]) if (!ids.has(id)) this.setups.delete(id);
-    for (const account of accounts) {
-      if (this.db.accountGates.get(account.id)?.adopted) continue;
+    for (const group of groups) {
+      const account = group[0];
+      const records = group.map(({ id }) => this.db.accountGates.get(id));
+      if (records.every((record) => record?.adopted)) {
+        if (!this.entries.has(account.id)) void this.open(records[0]!).catch(() => {});
+        continue;
+      }
       let setup = this.setups.get(account.id);
       if (!setup) { setup = { nextAttempt: 0, failures: 0, status: { state: 'connecting' } }; this.setups.set(account.id, setup); this.changed(); }
       if (setup.running || Date.now() < setup.nextAttempt) continue;
@@ -51,13 +68,14 @@ export class AccountGates {
       }, (error: Error) => {
         current.failures++;
         // An unsupported system will not change on its own; check it again only occasionally.
-        current.nextAttempt = Date.now() + (error instanceof AccountGateUnsupported ? 30 * 60_000 : Math.min(30 * 60_000, 15_000 * 2 ** setup.failures));
+        current.nextAttempt = Date.now() + (error instanceof AccountGateUnsupported ? 30 * 60_000 : Math.min(30 * 60_000, 15_000 * 2 ** current.failures));
         current.status = { state: 'error', error: error.message };
       }).finally(() => { current.running = undefined; this.changed(); });
     }
   }
 
-  status(accountId: string): AccountStatus | undefined { return this.setups.get(accountId)?.status; }
+  private primaries = new Map<string, string>();
+  status(accountId: string): AccountStatus | undefined { return this.setups.get(this.primaries.get(accountId) ?? accountId)?.status; }
 
   private account(id: string) {
     const account = this.db.getServer(id);
@@ -94,20 +112,25 @@ export class AccountGates {
     return this.db.accountGates.get(accountId)!;
   }
 
-  // Deploy the account Gate, hand it this account's connections and their data, then stop running them here.
+  // Deploy the account Gate, hand it the connections of every profile for this SSH user and their data,
+  // then stop running them here.
   private async migrate(accountId: string) {
     const record = this.save(accountId, await this.deploy(accountId, this.db.accountGates.get(accountId)));
     const url = await this.open(record);
-    const bundle = this.db.exportAccount(accountId);
-    const response = await fetch(`${url}/api/account/adopt`, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000),
-      headers: { Authorization: `Bearer ${record.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(bundle),
-    });
-    if (!response.ok) {
-      const message = await response.json().then((body: { error?: string }) => body?.error, () => undefined);
-      throw new Error(`The account Gate did not accept this account's connections${message ? `: ${message}` : '.'}`);
+    const group = this.groups().find((accounts) => accounts[0].id === accountId) ?? [this.account(accountId)];
+    for (const account of group) {
+      const bundle = this.db.exportAccount(account.id);
+      const response = await fetch(`${url}/api/account/adopt`, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000),
+        headers: { Authorization: `Bearer ${record.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(bundle),
+      });
+      if (!response.ok) {
+        const message = await response.json().then((body: { error?: string }) => body?.error, () => undefined);
+        throw new Error(`The account Gate did not accept this account's connections${message ? `: ${message}` : '.'}`);
+      }
+      if (account.id !== accountId) this.db.accountGates.save({ ...record, accountId: account.id });
+      this.db.finishAdoption(account.id, bundle.connections.map(({ id }) => id));
     }
-    this.db.finishAdoption(accountId, bundle.connections.map(({ id }) => id));
   }
 
   // A failed forward usually means the SSH connection dropped or the account Gate stopped. Restart it at most
@@ -139,7 +162,8 @@ export class AccountGates {
     const router = Router();
     // Retry setup now instead of waiting for the backoff.
     router.post('/ssh/accounts/:id/account-gate', (req, res) => {
-      const setup = this.setups.get(this.account(req.params.id).id);
+      const id = this.account(req.params.id).id;
+      const setup = this.setups.get(this.primaries.get(id) ?? id);
       if (setup && !setup.running) { setup.nextAttempt = 0; setup.status = { state: 'connecting' }; this.reconcile(); }
       res.status(202).json({ status: this.status(req.params.id) ?? null });
     });
