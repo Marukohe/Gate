@@ -20,6 +20,7 @@ import { createTodoRunner } from './todos.js';
 import { createUpdateControl } from './update.js';
 import { startToolDiscovery } from './agents/discovery.js';
 import { createHtmlPreviewServer } from './html-preview-server.js';
+import { removeStaleSocket } from './account/socket.js';
 
 const app = express();
 const dataDir = process.env.GATE_DATA_DIR || path.join(os.homedir(), '.gate');
@@ -31,6 +32,9 @@ for (const file of [databaseFile, databaseFile + '-wal', databaseFile + '-shm'])
   if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
 }
 db.migrateSshAccounts();
+// An account Gate listens only on a user-private Unix socket that its parent Gate reaches over SSH.
+const socketPath = process.env.GATE_SOCKET;
+if (process.env.GATE_ACCOUNT === '1') db.ensureLocalAccount(os.hostname(), os.userInfo().username);
 const access = gateAuth(token, db.instanceId);
 app.use('/api', access.router);
 app.use(express.json({ limit: INPUT_BODY_LIMIT }));
@@ -71,7 +75,7 @@ const port = Number(process.env.PORT) || 3030;
 const host = process.env.HOST || '0.0.0.0';
 const previewPortRaw = process.env.GATE_PREVIEW_PORT;
 const previewPort = previewPortRaw === undefined ? port + 1 : previewPortRaw === 'off' ? -1 : Number(previewPortRaw);
-const previewEnabled = Number.isInteger(previewPort) && previewPort >= 0 && previewPort <= 65535;
+const previewEnabled = !socketPath && Number.isInteger(previewPort) && previewPort >= 0 && previewPort <= 65535;
 const htmlPreviewServer = previewEnabled ? createHtmlPreviewServer(
   async (serverId, threadId, filePath) => (await gateways.readSessionFile(serverId, threadId, filePath)) ?? agents.file(serverId, threadId, filePath),
   { host, preferredPort: previewPort, configuredOrigin: process.env.GATE_PREVIEW_ORIGIN },
@@ -119,11 +123,16 @@ const checkTasks = () => {
 };
 const scheduleTimer = setInterval(checkTasks, 1_000);
 const stopToolDiscovery = startToolDiscovery(db, agents);
-http.listen(port, host, () => {
-  console.log(`Gate running on http://${host}:${port}\nAccess token: ${source}`);
+const started = () => {
+  console.log(`Gate running on ${socketPath ?? `http://${host}:${port}`}\nAccess token: ${source}`);
   updates.ready();
   checkTasks();
-});
+};
+if (socketPath) {
+  await removeStaleSocket(socketPath);
+  const umask = process.umask(0o077);
+  http.listen(socketPath, () => { process.umask(umask); fs.chmodSync(socketPath, 0o600); started(); });
+} else http.listen(port, host, started);
 let closing = false;
 function shutdown() {
   if (closing) return;

@@ -154,3 +154,19 @@ it('probes saved SSH accounts again when a tool is added to the registry', () =>
     });
   } finally { db.close(); }
 });
+
+it('creates one local account for an account Gate and queues its tool discovery', async () => {
+  const db = createDb(':memory:');
+  try {
+    const account = db.ensureLocalAccount('host', 'me');
+    expect(account).toMatchObject({ tool: 'ssh', authType: 'local', host: 'localhost', username: 'me' });
+    expect(db.ensureLocalAccount('renamed', 'me').id).toBe(account.id);
+    expect(db.pendingSshDiscovery().map(({ id }) => id)).toEqual([account.id]);
+    const synced = vi.fn();
+    const stop = startToolDiscovery(db, { tools: () => [{ id: 'codex', name: 'Codex', executable: 'codex', description: '' }], sync: synced },
+      async (settings) => { expect(settings.authType).toBe('local'); return ['codex']; });
+    await vi.waitFor(() => expect(synced).toHaveBeenCalled());
+    stop();
+    expect(db.listServers().find((server) => server.tool === 'codex')).toMatchObject({ authType: 'local', sshAccountId: account.id });
+  } finally { db.close(); }
+});

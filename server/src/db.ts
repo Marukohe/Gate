@@ -381,6 +381,16 @@ export function createDb(file: string) {
         }
       }).immediate();
     },
+    // An account Gate hosts its own user's tools. Create that local account once and let discovery add the tools.
+    ensureLocalAccount(name: string, username: string) {
+      return db.transaction(() => {
+        const existing = store.listServers().find((server) => server.tool === 'ssh' && server.authType === 'local');
+        if (existing) return existing;
+        const account = store.createServer({ name, host: 'localhost', port: 0, username, authType: 'local', tool: 'ssh' });
+        queueDiscovery.run(account.id);
+        return account;
+      }).immediate();
+    },
     pendingSshDiscovery: () => db.prepare('SELECT servers.* FROM ssh_discovery_pending JOIN servers ON servers.id = accountId')
       .all() as Server[],
     queueNewToolDiscovery(toolIds: readonly string[]) {
