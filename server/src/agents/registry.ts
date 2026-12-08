@@ -3,9 +3,10 @@ import { claudeAdapter } from './claude/index.js';
 import { codexAdapter } from './codex/index.js';
 import { openCodeAdapter } from './opencode/index.js';
 import { piAdapter } from './pi/index.js';
+import { qoderAdapter } from './qoder/index.js';
 import { AgentService } from './service.js';
 
 export function createAgentService() {
   // An explicit default preserves older server records that have no tool ID.
-  return new AgentService([codexAdapter, antigravityAdapter, openCodeAdapter, piAdapter, claudeAdapter], codexAdapter.tool.id);
+  return new AgentService([codexAdapter, antigravityAdapter, openCodeAdapter, piAdapter, claudeAdapter, qoderAdapter], codexAdapter.tool.id);
 }

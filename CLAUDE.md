@@ -1,7 +1,7 @@
 # Gate
 
 Gate is a simple Server → repository groups → native sessions panel. Keep it simple.
-Codex uses its native shared app-server daemon through SSH Unix socket forwarding. Antigravity (agy), OpenCode, and Claude Code
+Codex uses its native shared app-server daemon through SSH Unix socket forwarding. Antigravity (agy), OpenCode, Claude Code, and Qoder CLI
 use persistent ACP stdio connections over SSH. Pi uses persistent native RPC processes for opened sessions over SSH.
 Add tools through the backend contract and registration, not protocol branches in the UI.
 Do not add project workflows, a Gate remote runtime, transcript scanners, hook observers, or per-message CLI execution.
@@ -77,7 +77,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   turn until the user removes that task.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Antigravity's adapter keeps its own auto-approval policy and launch flags.
-  OpenCode and Claude Code present native permission choices. Only Gate-initiated ACP turns have known live state.
+  OpenCode, Claude Code, and Qoder CLI present native permission choices. Only Gate-initiated ACP turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
 - Pi discovers saved sessions through the installed Pi SDK and opens their original files and cwd through native RPC.
   Track Pi completion with `agent_settled`. Check the native file stamp before writing through an idle RPC process.

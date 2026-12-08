@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-Gate is a browser panel for monitoring and continuing **Codex**, **Claude Code**, **Google Antigravity CLI (`agy`)**, **OpenCode**, and **Pi** sessions across SSH servers. It includes an SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
+Gate is a browser panel for monitoring and continuing **Codex**, **Claude Code**, **Google Antigravity CLI (`agy`)**, **OpenCode**, **Pi**, and **Qoder CLI** sessions across SSH servers. It includes an SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
 
 No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or per-message CLI process: each tool owns its native sessions and history while Gate speaks to it directly over SSH.
 
@@ -97,6 +97,7 @@ Each SSH account can connect to every supported tool installed on that server. P
 | **Codex** | Shared native `codex app-server` daemon via SSH Unix socket forwarding | Shares live terminal sessions, supports mid-turn steering, native rename, interactive approvals/questions, and native usage/rate limits. Closing Gate leaves Codex running. |
 | **Antigravity (`agy`)** | Persistent `agy acp --dangerously-skip-permissions` stdio stream over SSH | Lists/loads native conversations, auto-approves tool permissions, tracks ACP session usage + CLI `/usage` model-group quotas, and supports Gate display renaming. Live state covers work started through Gate; disconnecting may interrupt that work without affecting other terminal processes. |
 | **OpenCode** | Persistent `opencode acp` stdio stream over SSH | Lists and loads native conversations, starts and streams turns, supports native permission choices and cancellation, and shows models and usage reported by OpenCode. Live state covers turns started through Gate. |
+| **Qoder CLI** | Persistent `qodercli --acp` stdio stream over SSH | Lists and loads native conversations, creates sessions, and uses Qoder's native permissions and models. Sending a prompt requires a Qoder account with access to inference. |
 | **Claude Code** | Persistent `claude-agent-acp` stdio stream over SSH | Lists saved Claude Code conversations, loads native history, and starts and continues sessions with streaming, permission choices, cancellation, model and effort selection, and image input. Live state covers turns started through Gate. |
 | **Pi** | Persistent `pi --mode rpc` process for each opened session over SSH | Discovers the account's saved sessions through the Pi SDK. Continue the active history, stream replies and tool output, steer or stop Gate-started turns, rename natively, and resolve confirm/select dialogs. |
 
@@ -162,6 +163,7 @@ You can close the dialog during installation. Open **AI tools** again to check p
 - **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
 - **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` under the same SSH account. On macOS, if ACP asks you to sign in after a successful local login, [check whether SSH can access the login keychain](https://antigravity.google/docs/cli/troubleshooting/).
 - **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server.
+- **[Qoder CLI with ACP](https://docs.qoder.com/cli/acp)** (connection, session listing and creation tested with `1.1.107`). Sign in with `qodercli login` on the SSH account. Gate shows a turn error if Qoder rejects a prompt due to credits or plan access.
 - **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`.
 - **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Finish work in the original Pi terminal before continuing its session in Gate.
 

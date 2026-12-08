@@ -29,6 +29,7 @@ it('runs each vendor script in its recommended shell without changing the destin
       ['opencode', 'bash https://opencode.ai/v2/install'],
       ['pi', 'sh https://pi.dev/install.sh'],
       ['claude', 'bash https://claude.ai/install.sh'],
+      ['qoder', 'bash https://qoder.com/install'],
     ]);
     for (const { tool, installer } of agents.adapters) {
       if (!installer) continue;

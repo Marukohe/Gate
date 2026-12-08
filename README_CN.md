@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监控和继续 **Codex**、**Claude Code**、**Google Antigravity CLI（`agy`）**、**OpenCode** 和 **Pi** 会话。内置 SFTP 文件浏览器、Ghostty SSH 终端、账号配额查看、定时执行以及多 Gate 聚合能力。
+Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监控和继续 **Codex**、**Claude Code**、**Google Antigravity CLI（`agy`）**、**OpenCode**、**Pi** 和 **Qoder CLI** 会话。内置 SFTP 文件浏览器、Ghostty SSH 终端、账号配额查看、定时执行以及多 Gate 聚合能力。
 
 无需在远端安装 Gate 运行时，没有任务编排、hook 观察器、会话文件扫描或逐轮启动 CLI：各工具原生管理自己的会话与历史，Gate 通过 SSH 直接与它们通信。
 
@@ -95,6 +95,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 | **Codex** | 通过 SSH Unix socket 转发连接原生 `codex app-server` 共享后台 | 与终端共享实时会话，支持运行中补充指令（steer）、原生重命名、审批与提问、原生 token 与额度统计。关闭 Gate 不影响 Codex 运行。 |
 | **Antigravity（`agy`）** | 通过 SSH 保持一个 `agy acp --dangerously-skip-permissions` 常驻进程 | 列出与加载原生历史，自动允许工具权限，提供 ACP 会话用量与 CLI `/usage` 模型组配额，支持 Gate 内重命名。实时状态覆盖由 Gate 发起的轮次；断开可能中断这些轮次，不影响其他终端进程。 |
 | **OpenCode** | 通过 SSH 保持一个 `opencode acp` 常驻进程 | 加载原生历史，创建会话并流式接收回复，支持原生权限审批、停止轮次，以及 OpenCode 报告的模型和会话用量。实时状态覆盖由 Gate 发起的轮次。 |
+| **Qoder CLI** | 通过 SSH 保持一个 `qodercli --acp` 常驻进程 | 列出和加载原生会话、创建新会话，并沿用 Qoder 的权限审批及模型选项。发送消息需要 Qoder 账号具备推理权限。 |
 | **Claude Code** | 通过 SSH 保持一个 `claude-agent-acp` 常驻进程 | 列出、加载并继续原生会话，支持新建、流式对话、权限审批、停止轮次、选择模型和推理强度及图片输入。实时状态覆盖由 Gate 发起的轮次。 |
 | **Pi** | 通过 SSH 为打开的会话保持 `pi --mode rpc` 进程 | 通过 Pi SDK 发现账号下已保存的会话。支持续聊、流式回复和工具输出、原生重命名、确认与选择对话框，以及调整或停止 Gate 发起的轮次。 |
 
@@ -160,6 +161,7 @@ Claude Code 还需要 npm 包 `claude-agent-acp`，Gate 只补装缺少的组件
 - 支持 `codex app-server daemon` 的 **Codex CLI**（已验证 `0.171.0`）。SSH 服务器需允许 Unix socket 转发，无需公开 Codex 端口。
 - **[支持 ACP 的 Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)**（已验证 `agy 1.5.16`）。用同一 SSH 账号运行 `agy acp --login`。如果 macOS 本地登录后 ACP 仍提示登录，[检查 SSH 会话能否访问登录钥匙串](https://antigravity.google/docs/cli/troubleshooting/)。
 - **[支持 ACP 会话列表和加载的 OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（已验证 `1.1.51` 和 `1.19.6`）。在该服务器配置模型提供商或运行 `opencode auth login` 登录。
+- **[支持 ACP 的 Qoder CLI](https://docs.qoder.com/cli/acp)**（使用 `1.1.107` 验证连接、会话列表和创建）。在目标 SSH 账号下运行 `qodercli login` 登录。Qoder 因额度或套餐拒绝推理时，Gate 会在对话中提示。
 - **[Claude Code ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)**（已验证 `0.113.0`）。在目标 SSH 账号下运行 `claude auth login` 登录，并用 Node.js 22+ 执行 `npm install -g @agentclientprotocol/claude-agent-acp`。
 - **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（已验证 `1.7.0`）。在 SSH 服务器上配置模型提供商。请等原终端的工作结束后再从 Gate 继续同一会话。
 

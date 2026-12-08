@@ -23,7 +23,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
   private rev = 1;
   constructor(private readonly tool: Pick<ToolDefinition, 'name' | 'id' | 'executable'>, private readonly connector: AcpConnector,
-    private readonly behavior: { autoApprove?: boolean; historyNote?: string } = {}) { super(); }
+    private readonly behavior: { autoApprove?: boolean; historyNote?: string; promptError?: (message: string) => string | undefined } = {}) { super(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {
     if (!item) this.rev++;
     this.emit('event', { serverId: entry.settings.id, threadId, type: item ? 'item' : 'changed', ...(item ? { item } : {}) } satisfies ServerEvent);
@@ -142,6 +142,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       const images = content.type === 'image' && content.data && content.mimeType
         ? [`data:${content.mimeType};base64,${content.data}`] : [];
       const text = content.type === 'text' ? content.text ?? '' : images.length ? '' : `[${content.type ?? 'content'}]`;
+      // Some agents stream a copy of the RPC failure immediately before rejecting the prompt.
+      if (cache.turnId && role === 'assistant' && typeof text === 'string' && text.startsWith('[Error] ') &&
+        this.behavior.promptError?.(text.slice('[Error] '.length))) return;
       if (previous && previousIndex !== undefined && !images.length && text.length > 0 && previous.text.length + text.length <= 200_000) {
         previous.text += text;
         if (!cache.replaying) this.emit('event', { serverId: entry.settings.id, threadId: id, type: 'delta', itemId, delta: text } satisfies ServerEvent);
@@ -322,9 +325,11 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       this.session(entry, id).state = 'idle';
     }).catch((error) => {
       if (entry.rpc !== rpc) return;
-      finish({ status: 'failed', error: (error as Error).message });
+      const message = (error as Error).message;
+      const reason = this.behavior.promptError?.(message) ?? message;
+      finish({ status: 'failed', error: reason });
       this.session(entry, id).state = 'error';
-      this.setItem(entry, id, { id: `error-${active}`, kind: 'notice', text: `Turn failed: ${(error as Error).message}` });
+      this.setItem(entry, id, { id: `error-${active}`, kind: 'notice', text: `Turn failed: ${reason}` });
     }).finally(() => {
       if (entry.rpc !== rpc) return;
       cache.turnId = null; cache.lastMessage = undefined; cache.skipUserEcho = false;
