@@ -124,7 +124,9 @@ export function createDb(file: string) {
   const saveQoderDirectory = db.prepare(`INSERT INTO qoder_session_directories (serverId, sessionId, cwd) VALUES (?, ?, ?)
     ON CONFLICT (serverId, sessionId) DO UPDATE SET cwd = excluded.cwd WHERE cwd <> excluded.cwd`);
   const monitorAccounts = db.prepare("SELECT id, name, host, port, username, createdAt FROM servers WHERE tool = 'ssh' ORDER BY createdAt DESC, rowid DESC");
-  const visibilityAccount = db.prepare('SELECT sshAccountId FROM servers WHERE id = ?');
+  const visibilityAccounts = db.prepare(`SELECT id FROM servers
+    WHERE tool = 'ssh' AND host = ? COLLATE NOCASE AND COALESCE(port, 22) = ? AND username = ?
+    ORDER BY id`);
   const directoryRules = db.prepare(`SELECT excludedDirectories FROM monitor_preferences
     WHERE serverId = ? OR serverId IN (SELECT id FROM servers WHERE sshAccountId = ?)`);
   const saveDirectoryRules = db.prepare(`INSERT INTO monitor_preferences (serverId, excludedDirectories) VALUES (?, ?)
@@ -163,30 +165,35 @@ export function createDb(file: string) {
   let simpleModeCache: boolean | undefined;
   let pinsCache: string[] | undefined;
   let accountsCache: Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[] | undefined;
-  const ownerCache = new Map<string, string>();
+  const visibilityOwnersCache = new Map<string, string[]>();
   const visibilityCache = new Map<string, { settings: VisibilitySettings; archivedIds: ReadonlySet<string> }>();
   const displayNamesCache = new Map<string, Map<string, string>>();
   const invalidateServers = () => {
     monitorRev++;
     accountsCache = undefined;
-    ownerCache.clear();
+    visibilityOwnersCache.clear();
     visibilityCache.clear();
     displayNamesCache.clear();
   };
-  const visibilityOwner = (id: string) => {
-    let owner = ownerCache.get(id);
-    if (owner === undefined) {
-      owner = (visibilityAccount.get(id) as { sshAccountId: string | null } | undefined)?.sshAccountId ?? id;
-      ownerCache.set(id, owner);
-    }
-    return owner;
+  const visibilityOwners = (id: string) => {
+    let owners = visibilityOwnersCache.get(id);
+    if (owners) return owners;
+    const server = rawServer(id);
+    const account = server?.sshAccountId ? rawServer(server.sshAccountId) : server?.tool === 'ssh' ? server : undefined;
+    // Several credential profiles can connect as the same user on the same endpoint.
+    owners = account ? (visibilityAccounts.all(account.host, account.port ?? 22, account.username) as { id: string }[])
+      .map(({ id }) => id) : [id];
+    if (!owners.length) owners = [id];
+    for (const owner of owners) visibilityOwnersCache.set(owner, owners);
+    visibilityOwnersCache.set(id, owners);
+    return owners;
   };
   const cachedVisibility = (serverId: string) => {
     let entry = visibilityCache.get(serverId);
     if (!entry) {
-      const owner = visibilityOwner(serverId);
-      // Older databases saved paths per tool. Read their union until a save replaces those rules.
-      const rows = directoryRules.all(owner, owner) as { excludedDirectories: string }[];
+      // Retain exclusions saved under any matching profile or legacy tool until the next save.
+      const rows = visibilityOwners(serverId).flatMap(owner =>
+        directoryRules.all(owner, owner) as { excludedDirectories: string }[]);
       const directories = rows.length ? [...new Set(rows.flatMap(row => JSON.parse(row.excludedDirectories) as string[]))].sort() : [];
       const archivedSessions = archives.all(serverId) as ArchivedSession[];
       const settings: VisibilitySettings = { excludedDirectories: directories, archivedSessions };
@@ -251,16 +258,18 @@ export function createDb(file: string) {
       if (accountsCache === undefined) accountsCache = monitorAccounts.all() as Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[];
       return accountsCache;
     },
-    visibilityOwner,
+    visibilityOwner: (id: string) => visibilityOwners(id)[0],
     cachedVisibility,
     getVisibility(serverId: string): VisibilitySettings {
       return cachedVisibility(serverId).settings;
     },
     setExcludedDirectories(serverId: string, directories: string[]) {
       db.transaction(() => {
-        const owner = visibilityOwner(serverId);
-        saveDirectoryRules.run(owner, JSON.stringify(directories));
-        clearToolRules.run(owner);
+        const json = JSON.stringify(directories);
+        for (const owner of visibilityOwners(serverId)) {
+          saveDirectoryRules.run(owner, json);
+          clearToolRules.run(owner);
+        }
       }).immediate();
       visibilityCache.clear();
       monitorRev++;

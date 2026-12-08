@@ -194,8 +194,9 @@
   Draw Git history from topologically ordered parent IDs. Invalidate pagination when refs or HEAD change, and keep
   loaded graph rows when opening and closing a commit diff.
   Verify the displayed branch and upstream before Git sync. Use fast-forward-only pull and an explicit push refspec.
-- Persist directory exclusions per SSH account, match at path boundaries, and retain the last known cwd when a native session
-  summary omits it. Scope archives by tool connection and native session ID. Hiding a session must not stop it or invoke native archive/delete operations.
+- Share directory exclusions across SSH profiles with the same host, port, and username. Match at path boundaries, and
+  retain the last known cwd when a native session summary omits it. Scope archives by tool connection and native session ID.
+  Hiding a session must not stop it or invoke native archive/delete operations.
 - Build filter choices from the unfiltered session snapshot plus saved rules, so hidden or missing directories can still
   be unblocked. Match both directory types the picker offers, including repository roots of linked worktrees.
   Keep blocked paths in a collapsed list; retain custom parent paths to cover future subdirectories.

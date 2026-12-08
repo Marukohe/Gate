@@ -103,7 +103,7 @@ function FilterSettings({ serverId, busy, setBusy, onClose, onChanged }: {
               <Button type="button" variant="outline" disabled={busy || !customDirectory.trim()} onClick={addDirectory}>Add</Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              {settings.directoryScope === 'account' && 'Applies to all tools on this SSH account. '}
+              {settings.directoryScope === 'account' && 'Shared by tools on the same SSH host, port, and username. '}
               A parent path also hides future subdirectories.
             </p>
           </div>

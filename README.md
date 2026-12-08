@@ -29,7 +29,7 @@ No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or 
 - **Pinned shortcuts:** pin conversations from **Pinned**, a session row, or conversation details. All browsers connected to the same Gate share pins. On first use after upgrading, each browser adds its existing pins without restoring sessions already unpinned on Gate.
 - **Sidebar layout:** fold individual servers or repositories and drag either sidebar edge to resize. Double-click or use arrow keys to reset. Widths and collapse states persist in the browser.
 - **Attention & quick filters:** filter the sidebar in place by **Running** or **Needs you** while keeping global counts visible. Both counts include the open session. A Codex session that asks an asynchronous question can appear in both until the next user message. In the conversation header, click **Running** or **Needs you** to jump between sessions, receive brief notices when another session waits or errors, and navigate with **Back** / **Next needs you** arrows.
-- **Directory rules & Gate archives:** hide directories across tools on the same SSH account, including future subdirectories. Archive individual sessions per tool connection in Gate.
+- **Directory rules & Gate archives:** tools with the same SSH host, port, and username share directory rules across connection profiles. Hiding a directory also hides its subdirectories. Archive individual sessions per tool connection in Gate.
 
 ### Multi-Gate Federation (Gateways)
 Connect multiple Gate instances across isolated networks, offices, cloud VPCs, or home labs into a single browser panel — without exposing SSH ports across networks or chaining jump hosts.

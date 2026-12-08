@@ -368,6 +368,43 @@ it('shares blocked directories across an SSH account even when a tool is unavail
   expect(db.getVisibility(legacy.id).excludedDirectories).toEqual([]);
 });
 
+it('shares directory rules across credential profiles for the same SSH login', async () => {
+  const fields = { name: 'Dev', host: 'localhost', port: 22, username: 'test', authType: 'password' as const };
+  const primary = db.saveSshAccount(fields, new Map([['codex', 'codex']]));
+  const secondary = db.saveSshAccount({ ...fields, host: 'other-host', password: 'other-profile' },
+    new Map([['claude', 'claude-agent-acp'], ['agy', 'agy']]));
+  const otherAccount = db.saveSshAccount({ ...fields, username: 'another' }, new Map([['agy', 'agy']]));
+  const otherPort = db.saveSshAccount({ ...fields, port: 2222 }, new Map([['agy', 'agy']]));
+  const connections = db.listServers().filter(server => server.sshAccountId);
+  const codexConnection = connections.find(server => server.tool === 'codex')!;
+  const claude = connections.find(server => server.tool === 'claude')!;
+  const agy = connections.find(server => server.tool === 'agy' && server.sshAccountId === secondary.id)!;
+  const otherConnections = connections.filter(server => [otherAccount.id, otherPort.id].includes(server.sshAccountId!));
+  const sessions = [{ id: 'inside', cwd: '/proj/src' }, { id: 'outside', cwd: '/project' }];
+  codex.monitor.mockReturnValue({ servers: connections.map(({ id }) => ({
+    id, sessions: id === agy.id ? [...sessions, { id: 'agy-only', cwd: '/another-project' }] : sessions,
+  })) });
+
+  db.setExcludedDirectories(primary.id, ['/proj']);
+  db.setExcludedDirectories(secondary.id, ['/scratch']);
+  db.updateServer(secondary.id, { host: 'LOCALHOST' });
+  db.archiveSession(claude.id, { ...sessions[1], name: 'Archived only in Claude' });
+
+  const path = `/servers/${codexConnection.id}/visibility`;
+  const readMonitor = async () => (await (await fetch(origin + '/monitor')).json()).servers;
+  const rows = await readMonitor();
+  expect(rows.find((server: any) => server.id === claude.id)).toMatchObject({ sessions: [], hasFilters: true });
+  expect(rows.find((server: any) => server.id === agy.id).sessions.map((session: any) => session.id)).toEqual(['outside', 'agy-only']);
+  for (const { id } of otherConnections) expect(rows.find((server: any) => server.id === id).sessions).toHaveLength(2);
+  expect(await (await fetch(origin + path)).json()).toMatchObject({
+    directoryScope: 'account', excludedDirectories: ['/proj', '/scratch'],
+    directories: ['/another-project', '/proj', '/proj/src', '/project', '/scratch'],
+  });
+  expect((await send(path, { excludedDirectories: [] }, 'PUT')).status).toBe(200);
+  expect(db.getVisibility(secondary.id).excludedDirectories).toEqual([]);
+  expect((await readMonitor()).find((server: any) => server.id === claude.id).sessions).toEqual([sessions[0]]);
+});
+
 it('exposes the same simple mode preference on monitor snapshots for all browsers', async () => {
   codex.monitor.mockReturnValue({ servers: [] });
   const preference = '/preferences/simple-mode';
