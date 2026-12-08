@@ -1,14 +1,34 @@
 # Gate
 
 Gate is a simple Server → repository groups → native sessions panel. Keep it simple.
-Codex uses its native shared app-server daemon through SSH Unix socket forwarding. Antigravity (agy), OpenCode, Claude Code, and Qoder CLI
-use persistent ACP stdio connections over SSH. Pi uses persistent native RPC processes for opened sessions over SSH.
+Each saved SSH account is served by an account Gate that the parent deploys on it. The account Gate runs the native
+tools on its own machine: Codex through its shared app-server daemon, Antigravity (agy) and OpenCode through persistent
+ACP stdio processes, Claude Code and Qoder CLI through their official Agent SDKs, and Pi through native RPC processes.
 Add tools through the backend contract and registration, not protocol branches in the UI.
-Do not add project workflows, a Gate remote runtime, transcript scanners, hook observers, or per-message CLI execution.
+Do not add project workflows, transcript scanners, hook observers, or per-message CLI execution.
 
 ## Architecture
 
-- React browser → HTTP actions and WebSocket events → Gate backend adapter → SSH → native tool.
+- React browser → HTTP actions and WebSocket events → parent Gate → SSH-forwarded Unix socket → account Gate →
+  backend adapter → native tool on the same machine.
+- A Gate runs native tools only for its own local account (`authType: 'local'`, created with `GATE_ACCOUNT=1`).
+  Browsers cannot create local connections. The local client in `local.ts` covers the ssh2 calls Gate makes, including
+  Bun PTY terminals, so adapters and helpers keep using `connectSsh`. Tool processes never inherit Gate's own settings.
+- The parent deploys an account Gate for every SSH account in the background: it uploads its own standalone build for
+  the remote platform over SFTP (Linux and macOS, x64 and arm64), verifies the checksum and starts it on a user-private
+  Unix socket under `~/.gate/account-v1`. Remote hosts need no JavaScript runtime or internet access. Linux uses a
+  detached process; macOS uses a per-user LaunchAgent in the signed-in desktop session for keychain access.
+  Unsupported systems stay visible with an error; there is no direct SSH fallback. Reuse a running account Gate, move
+  it to the parent's build only while none of its conversations is running or waiting, and keep one previous release.
+  Never fall back to a release older than the first one that runs as an account Gate.
+- Profiles for the same host, port and username share one account Gate. The oldest profile deploys it. The first
+  setup adopts every profile's connections with their IDs, executables and ID-keyed data (directory rules, archives,
+  display names, schedules and todos). The parent then drops its schedules and todos and keeps its other data.
+  Retried adoption keeps existing rows. Once adopted, stop an older Mac desktop child's LaunchAgent and leave its files.
+- The parent reaches each account Gate through a loopback tunnel over one SSH connection and joins it as an account
+  peer. Account peers keep connection IDs unqualified and show the parent's account name and endpoint; they stay out of
+  the Gateways list. Route tool inventory, installs and sign-in terminals to the account Gate's local account.
+  Restart a stopped account Gate at most once a minute and never replay failed requests.
 - HTTP routes use `AgentService`; protocol implementations satisfy `AgentBackend`. New SSH accounts are shared by their
   tool connections. Add server only asks for SSH details. Discovery and launch share executable lookup, preferring
   the login PATH with interactive startup as a fallback. Launch native protocols without a terminal using the resolved
@@ -19,10 +39,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Register installation sources and login arguments on each adapter. Only the owning Gate installs tools for a
   saved SSH account. Keep monitor polling free of installation probes. Use vendor scripts with their default paths,
   reuse existing CLIs, and verify versions before attaching. Preserve connection IDs, preferences and active work.
-  Login runs through a dedicated native PTY. Mac desktop login support is independent of installation over SSH.
-  macOS accounts can opt into a per-user launchd desktop Gate when saved. Keep the existing server and session IDs.
-  The child owns Antigravity and Claude native state across SSH reconnects and accepts only user-private Unix socket connections.
-  Gateways lists directly deployed Mac desktop children by owning SSH account alongside HTTP peers.
+  Login runs through a dedicated native PTY on the account Gate.
   SSH, SFTP, repository lookup and direct shell execution live outside tool-specific transports.
 - Keep each tool's metadata, native adapter, transport and protocol tests under its own directory in
   `server/src/agents/`. Export a typed factory from its `index.ts` and register it explicitly in the common registry.
@@ -77,18 +94,21 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   turn until the user removes that task.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Antigravity's adapter keeps its own auto-approval policy and launch flags.
-  Claude Code auto-selects one-time allow (never saved rules) but leaves plan approval to the user.
-  OpenCode and Qoder CLI present native permission choices. Only Gate-initiated ACP turns have known live state.
-  Qoder can list conversations without their working directory. Read the requested session's workspace metadata over
-  SFTP, with native directory validation. Remember confirmed directories per connection and session ID.
+  OpenCode presents native permission choices. Only Gate-initiated turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
+- Claude Code and Qoder CLI share the SDK backend in `agents/sdk/`. It lists sessions and reads history through the SDK
+  on the account Gate, launches the installed CLI (never an SDK-bundled binary) and keeps one native process per active
+  conversation between turns, closing it after ten idle minutes. Item IDs come from native message UUIDs, so live output
+  matches a history reload. New sessions get a Gate-chosen ID and start on the first prompt. Claude Code allows each
+  tool call once (never saved rules) and leaves plan approval to the user; Qoder CLI presents its native choices.
+  Both SDKs are dev dependencies bundled into the server build so their per-platform CLI packages are never installed.
 - Pi discovers saved sessions through the installed Pi SDK and opens their original files and cwd through native RPC.
   Track Pi completion with `agent_settled`. Check the native file stamp before writing through an idle RPC process.
 - UI controls follow per-session capabilities. Gate saves a display name keyed by connection and native session ID when
-  the tool lacks native rename. agy does not expose steering through Gate. ACP config options provide its
+  the tool lacks native rename; a saved name stays in effect until a native rename replaces it. agy does not expose steering through Gate. ACP config options provide its
   model/effort choices. ACP efforts belong to the active model, so choosing an ACP model switches it natively at once. A changed history version replaces cached items after replay when native message IDs are unavailable.
   agy currently omits images from history replay; disclose this limitation without adding a second persistent message store.
-- Image attachments use native Codex `image` data URLs or ACP image content blocks; text is optional. Validate formats,
+- Image attachments use native Codex `image` data URLs, ACP image content blocks or SDK base64 image blocks; text is optional. Validate formats,
   count and decoded byte limits before any RPC. Draft images stay in per-session browser memory; tools own sent history.
   Preserve native `image` URLs and `localImage` paths when rendering user messages. Shell commands reject attachments.
   Conversation-level paste accepts image clipboard items/files without duplicate attachments; preserve normal text paste
@@ -137,7 +157,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.
   Keep the history control stable during loading, with a delayed progress indicator in reserved space.
 - Session details offer Fork when the session reports the capability. Codex uses `thread/fork`, ACP uses `session/fork`
-  when declared, and Pi runs RPC `clone` in a separate process for the saved file. Open the copy with return navigation.
+  when declared, SDK tools use `forkSession`, and Pi runs RPC `clone` in a separate process for the saved file. Open the copy with return navigation.
   ACP forks stay open in the agent; reuse the source's loaded items instead of calling `session/load`.
   Continue in new task reads a bounded, deterministic excerpt from native history pages on the owning Gate. It prefills
   that server group's draft in the source cwd. Gate never stores the excerpt or writes to the source session.
@@ -149,7 +169,7 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   Share recent quota reads by connection. The popover shows the native thread's context and cumulative token counts.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
   and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` through
-  the native CLI in the owning login context, without submitting a prompt or persisting a session.
+  the native CLI on its account Gate, without submitting a prompt or persisting a session.
 - Backend disconnect/restart must never restart a turn, resend an uncertain input, or stop Codex.
 - Gate requires an instance token for HTTP APIs and WebSocket upgrades. Browser access uses a persistent HttpOnly
   cookie. Only the login page and its static assets are public. Use HTTPS outside trusted networks.
@@ -166,8 +186,10 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
 
 - `server/src/agents/backend.ts`, `service.ts`, `registry.ts`: adapter contract, connection routing and built-in registrations.
 - `server/src/agents/codex/`: Codex sessions, approval translation and native WebSocket transport over SSH.
-- `server/src/agents/acp/`: shared ACP session behavior and persistent SSH transport.
-- `server/src/agents/antigravity/`, `opencode/` and `claude/`: tool registration, ACP launch and native policy.
+- `server/src/agents/acp/`: shared ACP session behavior and persistent transport.
+- `server/src/agents/sdk/`: shared Agent SDK backend, transcript conversion and the bundled SDK entry points.
+- `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
+- `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.
@@ -219,8 +241,9 @@ prefix. Wait for Gate-owned operations before restarting. Keep the port, Node ex
 The launcher stays alive across web updates. Keep its worker readiness and update messages compatible across releases.
 Gateway updates call the saved peer's local update API. Install only on explicitly selected peers and track each
 peer's progress independently, including while it reconnects. Reload the browser only for a local Gate update.
-  Mac desktop updates install the parent's shipped bundle over SSH. Verify the running child digest after restart.
-  Display the release version from the running child, with the build digest as a fallback for older bundles.
+Account Gates follow the parent's build automatically when idle. `python3 packaging/build.py dist/standalone --targets
+linux-arm64,darwin-arm64,darwin-x64` builds the other platforms from one machine with Bun's checksum-verified runtimes;
+a source checkout deploys only builds found there or in `GATE_STANDALONE_DIR`.
 Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing old mechanisms.
 
 ## Working rules

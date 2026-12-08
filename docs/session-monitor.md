@@ -1,6 +1,7 @@
 # Sessions
 
-New servers store one SSH account. Each installed tool, including Claude Code, uses its own native connection with that account.
+New servers store one SSH account. Gate deploys an account Gate on it, which runs each installed tool with its own
+native connection on that machine; see [Account Gates](#account-gates).
 Routes use `AgentService` and the `AgentBackend` contract; tool adapters own protocol translation. New tools register a
 definition and backend implementation. Session capabilities determine available UI controls.
 
@@ -11,6 +12,26 @@ Navigation, draft/cache keys, native actions and archive/restore retain the owni
 Do not deduplicate sessions by native ID alone. A disconnected tool shows an error within its group without hiding healthy tools.
 The new-session and filter dialogs select a tool when needed. Filter/archival preferences remain
 per connection; combining the display never combines or overwrites stored rules.
+
+## Account Gates
+
+A Gate runs native tools only for its own local account. For every saved SSH account, the parent uploads its standalone
+build for the remote platform (Linux or macOS, x64 or arm64) over SFTP, verifies the checksum and starts it under
+`~/.gate/account-v1` with `GATE_ACCOUNT=1` and a user-private Unix socket. Linux runs it as a detached process; macOS
+runs it as a LaunchAgent in the signed-in desktop session so tools keep keychain access. Other systems show the reason
+on the server entry; there is no direct SSH mode.
+
+The parent reaches the socket through a loopback tunnel over one SSH connection and joins the account Gate as an
+account peer. Unlike Gateways peers, account peers keep connection IDs unqualified and display the parent's account
+name and endpoint, so the browser's drafts, pins and caches keep matching. Tool inventory, installs and sign-in terminals
+go to the account Gate's local account. If the account Gate stops, the parent restarts it at most once a minute;
+requests that already failed are not replayed.
+
+Profiles for one host, port and username share an account Gate. On first setup the parent sends each profile's
+connections with their IDs and executables, plus directory rules, archives, display names, schedules and todos. After the
+account Gate confirms, the parent deletes its schedules and todos, so they run only once. Its other data stays in place,
+and retrying adoption keeps existing rows. The account Gate moves to the parent's build only while none of its
+conversations is running or waiting. An older Mac desktop child is stopped once its account has moved.
 
 ## Gateways
 
@@ -31,19 +52,25 @@ protocols launch without a terminal and receive the PATH from the lookup. An acc
 installed. Server settings allow absolute executable paths, and saving checks for newly installed tools.
 Selecting a host alias only reads local SSH config.
 
-For Codex, Gate uses one connection to the shared app-server daemon. SSH forwards the native Unix socket;
-Gate installs no remote files and opens no public Codex port. It starts an absent daemon without restarting an existing one.
+For Codex, the account Gate uses one connection to the shared app-server daemon through its native Unix socket and
+opens no public Codex port. It starts an absent daemon without restarting an existing one.
 The Codex executable is resolved through the SSH login shell or an explicit path in server settings.
 
-Antigravity (`agy acp --dangerously-skip-permissions`), OpenCode (`opencode acp`), and Claude Code (`claude-agent-acp`)
-each use a persistent process over SSH.
+Antigravity (`agy acp --dangerously-skip-permissions`) and OpenCode (`opencode acp`) each use a persistent ACP process.
 ACP lists and loads native conversations, streams messages and tool output, reports session usage, and supports cancellation.
 Models and reasoning effort come from native config options. Sign in on the SSH server with `agy acp --login` or configure
-an OpenCode provider with `opencode auth login`. For Claude Code, install `@agentclientprotocol/claude-agent-acp` on
-the SSH account and sign in using `claude auth login`. Save the SSH account again when adding an executable after discovery.
+an OpenCode provider with `opencode auth login`. Save the SSH account again when adding an executable after discovery.
 Only work started through this connection has known live state. External terminal conversations are saved history;
 ACP does not provide their running status, live takeover, rename, or steering. Disconnecting can interrupt ACP-owned
 work, and Gate never replays uncertain prompts. Other terminal processes are not stopped.
+
+Claude Code and Qoder CLI use their official Agent SDKs on the account Gate (`server/src/agents/sdk/`). The SDK lists
+sessions with their folders and reads history from the native session files beside them. Gate launches the installed
+`claude` or `qodercli`, never an SDK-bundled binary, and keeps one native process per active conversation between turns,
+closing it after ten idle minutes. Item IDs come from native message UUIDs, so a history reload matches live output.
+Claude Code allows each tool call once without saving rules and leaves plan approval to the user; Qoder CLI shows its
+native permission choices. Questions from `AskUserQuestion` appear as Gate questions. Sign in with `claude auth login`
+or `qodercli login`. Both SDKs are bundled into the server build, so neither Gate nor its servers install SDK packages.
 
 ACP history is replayed once on load and paged from connection memory. Polling reuses this history instead of loading
 it repeatedly. A new history version after reconnect replaces the browser's cached items, avoiding duplicates when
@@ -178,8 +205,8 @@ so they can be unblocked. Checking a parent covers its descendants. The dialog s
 
 Session details offer **Fork** when the session reports the `fork` capability. Codex calls `thread/fork`. ACP agents
 call `session/fork` when `sessionCapabilities.fork` is declared. Pi opens the saved file in a separate RPC process and
-runs `clone`, then serves the copy from that process. ACP agents keep the fork open, and Qoder rejects `session/load`
-for it. Gate therefore shows the source's loaded items for an ACP fork until the next native replay.
+runs `clone`, then serves the copy from that process. SDK tools call `forkSession` and open the copy from its saved
+history. ACP agents keep the fork open, so Gate shows the source's loaded items for an ACP fork until the next native replay.
 **Continue in new task** reads `GET /servers/:id/sessions/:thread/handoff`. That route pages through native history
 (at most 40 pages) and returns a `<context>` excerpt: the opening request, then recent messages up to 24k characters,
 with one line per tool call. Gate prefills it into the server group's draft in the source cwd; the user can edit it and
@@ -196,5 +223,7 @@ Implement `AgentBackend` by mapping the tool's native sessions, history, actions
 per-session capabilities so the browser can show the actions the tool supports.
 
 Register the new adapter in `server/src/agents/registry.ts`. Gate uses its metadata for the tool catalog and SSH
-executable discovery. `AgentService` routes each connection to its owning backend. Antigravity, OpenCode, and Claude Code reuse
-the shared implementation in `server/src/agents/acp/`. All adapters use the same SSH, SFTP, and repository helpers.
+executable discovery. `AgentService` routes each connection to its owning backend. Antigravity and OpenCode reuse the
+shared implementation in `server/src/agents/acp/`; Claude Code and Qoder CLI share `server/src/agents/sdk/` with a
+small `SdkFlavor` each. All adapters use the same SSH, SFTP, and repository helpers, which the local client serves on
+an account Gate.

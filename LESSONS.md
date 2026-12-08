@@ -110,11 +110,13 @@
   ACP session list/load provides history, not other clients' live status or takeover. Keep protocols inside adapters,
   derive controls from capabilities, preserve native approval options, and replace replayed history when IDs are unstable.
   Share ACP transport and session handling across tools. Keep approval policy, launch flags and quota queries tool-specific.
-  Qoder can report an empty cwd for a saved session. Query only that session's workspace metadata via SFTP and
-  validate it with a scoped ACP session list. Remember the directory only after a successful native load.
+  Qoder's ACP mode and daemon can omit a saved session's cwd; its SDK reports it. Prefer an official SDK running beside
+  the sessions over reconstructing native metadata from a distance.
   Probe CLI versions with the same runtime PATH as launch. Accept a leading v and keep newer local versions
   when the package registry lags, since older releases may fail to read a newer session database.
-  Claude Code uses the upstream ACP bridge on the SSH account. Verify its native catalog and history independently of authentication for new turns.
+  Claude Code and Qoder use their SDKs on the account Gate. Point the SDK at the installed CLI; the bundled binary is
+  hundreds of MB. Use native message UUIDs as item IDs and check live items against a history reload.
+  Qoder needs its CLI path on the query options, user messages without an empty session_id, and the live model catalog.
   For Pi, use the SDK catalog and the native session file identity. Check for external edits before resuming writes.
   Prompt acknowledgement and `agent_end` can precede retries or queued work. Use `agent_settled` to advance a todo.
   Keep tool metadata, factories and protocol tests beside each implementation. Centralize registration and keep the
@@ -134,15 +136,18 @@
 - Use the latest native context count and cumulative token count separately. Read quota windows only from the
   selected session's owning account and display the durations and reset times the backend actually reports.
   For Claude plan limits, send only the native `get_usage` control request and skip transcript scans. Check the
-  owning desktop login on macOS. A missing utilization value is distinct from zero percent used.
+  owning account Gate. A missing utilization value is distinct from zero percent used.
   Identify the seven-day window by its duration. Its position can vary and some accounts have no seven-day window.
   Antigravity ACP usage events are session token counts. Read account quotas from the CLI's structured `/usage`
   response, preserve model groups, and treat an epoch reset timestamp as absent.
 - Non-interactive SSH can have a different PATH. Share lookup between discovery and launch, and check interactive
   startup for missing tools. Carry its PATH into the native process so it can find runtimes such as Node.
   On macOS, check login keychain access in the same SSH context when an installed tool reports missing authentication.
-  Validate desktop deployment using a fresh SSH socket connection and the native session catalog after reconnect.
-  A working desktop login and a successful executable lookup do not prove that SSH can use the saved credentials.
+  Validate account Gate deployment over real SSH: fresh install, reuse, update, and recovery after the process stops.
+  launchd starts agents without SHELL; restore the login shell before tool lookup.
+  Over a forwarded Unix socket, do not half-close an HTTP request (Node drops it) and end the channel after the
+  server's EOF, or the SSH channel never closes.
+  Profiles for one SSH user share an account Gate; one peer link per machine account avoids duplicate sessions.
   When a Pi executable is a wrapper, resolve Node separately if it is missing from the SSH login PATH.
   Check installation, provider login and saved Gate connections independently before choosing a setup action.
   Check vendor install paths after both shell lookups. OpenCode v2 uses /v2/install and @opencode/cli.
@@ -157,6 +162,9 @@
   Register new tool IDs and queue saved SSH accounts in the same transaction so discovery survives a restart.
 - Exercise an installed runtime with a clean PATH, its IPC worker, and a real SSH session. Run the same migrations and SSH protocol tests under the shipped runtime; a Node-only test suite misses Bun-specific failures.
 - Native addons follow the active Node.js ABI. For `ERR_DLOPEN_FAILED`, rebuild `better-sqlite3` with that Node installation.
+- Isolated test Gates still share the user's native tool state. Never seed todos, schedules or prompts on real sessions;
+  runners send them. Use scratch-directory sessions for anything that can start a turn.
+  Bun's vitest does not apply vi.doMock to dynamic imports; inject loaders instead.
 - Inspect port ownership before stopping development services. Never stop an unrelated project or a shared Codex daemon.
 - Preserve old database history when removing workflows; connection removal must not erase archived conversations.
 - Check actual control bounds at 320px and 390px. Hidden overflow can conceal clipped controls.
@@ -182,9 +190,8 @@
   worker to listen before reporting the version as active. Keep browser drafts in memory through a reconnect.
   Peer web updates use the saved Gate token and local updater. Treat missing update support and an interrupted
   connection separately. On uncertain submission, read the peer status before another install request.
-  Keep child update controls reachable on an unmanaged parent. Mac desktop children use its bundled artifact;
-  check the running build after launchd restarts, and require confirmation for children that cannot report busy turns.
-  Read desktop versions from the running child; use its build ID when older children omit release metadata.
+  Account Gates follow the parent's build only while idle. Never deploy a release older than account Gate support:
+  an old build ignores GATE_SOCKET and listens on TCP.
 - Group repositories by their full Git root, sharing the common directory for linked worktrees; names and remote URLs
   alone can merge unrelated clones. Directory lookup failure must not hide sessions or change their native status.
   Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal

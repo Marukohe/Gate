@@ -4,7 +4,7 @@
 
 Gate is a browser panel for monitoring and continuing **Codex**, **Claude Code**, **Google Antigravity CLI (`agy`)**, **OpenCode**, **Pi**, and **Qoder CLI** sessions across SSH servers. It includes an SFTP file viewer, Ghostty SSH terminal, quota tracking, scheduled prompts, and multi-Gate federation.
 
-No remote Gate daemon, task orchestrator, hook observer, transcript scanner, or per-message CLI process: each tool owns its native sessions and history while Gate speaks to it directly over SSH.
+No task orchestrator, hook observer, transcript scanner, or per-message CLI process: each tool owns its native sessions and history. Gate installs a small copy of itself on each SSH account to talk to the tools there, reached only through your SSH connection.
 
 ![Gate session monitor and conversation](assets/session-monitor.png)
 
@@ -36,9 +36,6 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 
 ![Connected Gateways panel](assets/gateways.png)
 
-**Gateways** also lists each Mac desktop Gate deployed by this instance. Select its name to open its SSH settings.
-
-- **Mac servers.** Save the SSH account and choose **Deploy Gate** when Gate detects macOS. The desktop child starts at user login and runs Antigravity and Claude Code with that user’s keychain. Gate can install a verified private Node runtime on the Mac. It needs a signed-in Mac desktop and SSH Unix socket forwarding. Existing accounts can enable it by editing and saving. Choose **Use SSH only** to skip installation.
 - **One-step peer connection:** click **Gateways** in the sidebar footer, choose **Add Gate**, and enter a name, the peer Gate's HTTP(S) URL, and its access token. Reopen **Gateways** anytime to rotate a token or disconnect a peer.
 - **Full remote routing:** remote servers appear directly in your sidebar with a source label (keeping private addresses from different Gates distinct). Conversations, live streaming events, approvals, SFTP file previews, Ghostty SSH terminals, and scheduled prompts all proxy seamlessly through the owning Gate.
 - **Direct peering, zero loops:** each peer only publishes its own local servers, so connecting two Gates bidirectionally still produces one copy of each server without relay loops. Connect each remote Gate directly to aggregate its servers (**Add server** always adds SSH accounts to the Gate you signed in to).
@@ -91,18 +88,25 @@ finishes normally. If a turn fails or its outcome is unclear, review the convers
 
 ## How It Works
 
-Each SSH account can connect to every supported tool installed on that server. Protocol details live inside tool adapters under `server/src/agents/`; SSH access, SFTP browsing, repository grouping, and the UI stay tool-agnostic. See [adding an adapter](docs/session-monitor.md#adding-an-adapter).
+When you add an SSH server, Gate installs a small copy of itself on that account — the **account Gate** — and runs your AI tools there, next to their native sessions. The Gate you open in the browser reaches it through the SSH connection; nothing new listens on the network.
 
-| Tool | Transport | Native Session Behavior |
+- **Nothing to preinstall.** Gate uploads its own self-contained build for the server's platform (Linux or macOS, x64 or arm64) and verifies its checksum. The server needs neither Node.js nor internet access for this step. On macOS the account Gate runs in the signed-in desktop session so tools can use the login keychain.
+- **Always the same version.** The account Gate follows your Gate's version and waits until no conversation on that server is running or waiting before it switches. It restarts on its own if it stops.
+- **One per user and machine.** Saved profiles for the same host, port and username share one account Gate. Other platforms (for example riscv64) show an error on the server entry.
+- **Existing setups move over automatically.** Connections keep their IDs, so drafts, pins, archives, directory rules, display names, schedules and todos carry over. Schedules and todos then run on the account Gate.
+
+Protocol details live inside tool adapters under `server/src/agents/`; SSH access, file browsing, repository grouping, and the UI stay tool-agnostic. See [adding an adapter](docs/session-monitor.md#adding-an-adapter).
+
+| Tool | Connection on the account Gate | Native Session Behavior |
 | --- | --- | --- |
-| **Codex** | Shared native `codex app-server` daemon via SSH Unix socket forwarding | Shares live terminal sessions, supports mid-turn steering, native rename, interactive approvals/questions, and native usage/rate limits. Closing Gate leaves Codex running. |
-| **Antigravity (`agy`)** | Persistent `agy acp --dangerously-skip-permissions` stdio stream over SSH | Lists/loads native conversations, auto-approves tool permissions, tracks ACP session usage + CLI `/usage` model-group quotas, and supports Gate display renaming. Live state covers work started through Gate; disconnecting may interrupt that work without affecting other terminal processes. |
-| **OpenCode** | Persistent `opencode acp` stdio stream over SSH | Lists and loads native conversations, starts and streams turns, supports native permission choices and cancellation, and shows models and usage reported by OpenCode. Live state covers turns started through Gate. |
-| **Qoder CLI** | Persistent `qodercli --acp` stdio stream over SSH | Lists and loads native conversations, creates sessions, and uses Qoder's native permissions and models. Sending a prompt requires a Qoder account with access to inference. |
-| **Claude Code** | Persistent `claude-agent-acp` stdio stream over SSH | Lists saved Claude Code conversations, loads native history, and starts and continues sessions with streaming, one-time automatic tool permission (plan approval still asks), cancellation, model and effort selection, and image input. Live state covers turns started through Gate. |
-| **Pi** | Persistent `pi --mode rpc` process for each opened session over SSH | Discovers the account's saved sessions through the Pi SDK. Continue the active history, stream replies and tool output, steer or stop Gate-started turns, rename natively, and resolve confirm/select dialogs. |
+| **Codex** | Shared native `codex app-server` daemon | Shares live terminal sessions, supports mid-turn steering, native rename, interactive approvals/questions, and native usage/rate limits. Closing Gate leaves Codex running. |
+| **Antigravity (`agy`)** | Persistent `agy acp --dangerously-skip-permissions` stdio process | Lists/loads native conversations, auto-approves tool permissions, tracks ACP session usage + CLI `/usage` model-group quotas, and supports Gate display renaming. Live state covers work started through Gate; disconnecting may interrupt that work without affecting other terminal processes. |
+| **OpenCode** | Persistent `opencode acp` stdio process | Lists and loads native conversations, starts and streams turns, supports native permission choices and cancellation, and shows models and usage reported by OpenCode. Live state covers turns started through Gate. |
+| **Claude Code** | Official Claude Agent SDK with the installed `claude` CLI | Lists saved conversations, loads native history, starts and continues sessions with one-time automatic tool permission (plan approval still asks), questions, cancellation, model and effort selection, image input, native rename, fork and plan usage. One native process serves a conversation between turns. Live state covers turns started through Gate. |
+| **Qoder CLI** | Official Qoder Agent SDK with the installed `qodercli` | Lists conversations with their folders, loads history, creates, continues, forks and renames sessions, and shows Qoder's native permission choices and models. Sending a prompt requires a Qoder account with access to inference. |
+| **Pi** | Persistent `pi --mode rpc` process for each opened session | Discovers the account's saved sessions through the Pi SDK. Continue the active history, stream replies and tool output, steer or stop Gate-started turns, rename natively, and resolve confirm/select dialogs. |
 
-> **ACP sessions:** `Saved` represents stored history. Live status tracks Gate-started turns, and each turn must finish or be stopped before sending another message. Continue a saved session after work in the original terminal finishes. `agy 1.5.16` accepts image input but omits images when replaying history after reconnecting.
+> **Saved sessions:** `Saved` represents stored history. Live status tracks Gate-started turns, and each turn must finish or be stopped before sending another message. Continue a saved session after work in the original terminal finishes. `agy 1.5.16` accepts image input but omits images when replaying history after reconnecting.
 
 ## Get Started
 
@@ -117,11 +121,10 @@ No Node.js, Bun, or npm required — the installer automatically detects your OS
 | **Start again** | `gate` |
 | **Custom port / host / data dir** | `gate -p 7777` (also `-h 127.0.0.1`, `-d /custom/path`) |
 | **Update Gate** | `gate update`, or click **Update Gate** in the browser |
-| **Deploy on a Mac (e.g. Mac mini)** | Save the Mac SSH account and click **Deploy Gate** in the web UI — no manual commands needed on the Mac |
 
 The first command installs and starts Gate, then prints the local URL (`http://localhost:3030`) and token path (`~/.gate/token`). Re-running `gate` while an instance is already running prints the existing address instead of launching a second instance.
 
-- **Web & peer updates:** open the sidebar and click **Update Gate** (on mobile, tap the download arrow in the left sidebar) to see the installed version, check for a release, and install it from the browser. Under **Gateways**, select peers and click **Check selected** (or **Check gateways** to check all). Click **Update selected** once an update is available to roll out updates with per-peer progress. Under **Mac desktop Gateways**, each node shows its running version or build. Click **Update** beside a Mac to push this Gate's bundled desktop build over SSH (older children require restart confirmation). Gate switches versions on the same address after open terminals and active Gate-owned turns finish, keeping unsent browser drafts across reconnects. Running `gate update` while Gate is active triggers the same graceful update automatically.
+- **Web & peer updates:** open the sidebar and click **Update Gate** (on mobile, tap the download arrow in the left sidebar) to see the installed version, check for a release, and install it from the browser. Under **Gateways**, select peers and click **Check selected** (or **Check gateways** to check all). Click **Update selected** once an update is available to roll out updates with per-peer progress. Account Gates on your SSH servers follow this Gate's version automatically. Gate switches versions on the same address after open terminals and active Gate-owned turns finish, keeping unsent browser drafts across reconnects. Running `gate update` while Gate is active triggers the same graceful update automatically.
 
 <details>
 <summary>Alternative: install via npm / GitHub Packages (requires Node.js 20+)</summary>
@@ -147,7 +150,7 @@ gate
 
 Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `GATE_TOKEN`). Click the **+** at the bottom left to import a host from local `~/.ssh/config` (resolved via OpenSSH `ssh -G`, including `Include` files) or choose **Enter manually…**.
 
-- On startup, Gate automatically adopts existing per-tool SSH settings and discovers available tools for those accounts.
+- On startup, Gate sets up an account Gate for each saved SSH account and moves its tool connections there. The server entry shows **Setting up Gate…** until it answers, or the reason it could not.
 - Gate saves an editable copy without modifying `~/.ssh/config`. `ProxyJump`, `ProxyCommand`, and certificate-based hosts cannot be imported directly; enter a directly reachable server manually. Passwords are always entered separately.
 - Tool discovery checks the remote login PATH (and interactive startup as fallback). Set an absolute executable path in server settings if a tool lives outside PATH or behind an alias.
 
@@ -155,23 +158,22 @@ Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `
 
 Open **Edit server → AI tools** to check versions, connect an existing CLI, install a missing tool, update it or sign in. Empty servers also show **Install AI tool**. The new conversation menu groups SSH profiles for the same host, port and username under one **AI tools…** entry. Each tool uses its own saved connection. Tools show **Install**, **Sign in** or **Connect** based on the detected installation and login status. OpenCode also offers **Connect** for local models without a provider login. Gate keeps the draft and folder while setup runs, then selects the connected tool. Use **Sign in** to complete the tool’s own login in the embedded terminal. In Pi, enter `/login` and then `/quit`.
 
-On Linux and macOS (x64 or arm64), Gate runs the tool’s official installer as the selected SSH user. The installer chooses its default location and may update your shell profile. Gate reuses existing tools and checks the executable after installation. Updating a shared installation also updates the CLI you use in the terminal. The host needs network access, curl, tar and the installer’s shell.
-
-Claude Code also needs the npm package `claude-agent-acp`. Gate installs only the missing component. For Pi and the ACP bridge, Gate can fetch a checksum-verified Node.js runtime if needed. On Macs with an older desktop Gate, you can still install and update tools over SSH. Update the desktop Gate to sign in to Claude Code or Antigravity from the browser.
+The account Gate runs the tool’s official installer as that SSH user. The installer chooses its default location and may update your shell profile. Gate reuses existing tools and checks the executable after installation. Updating a shared installation also updates the CLI you use in the terminal. Installing a tool needs network access, curl, tar and the installer’s shell on the server. For Pi, Gate can fetch a checksum-verified Node.js runtime if needed.
 
 You can close the dialog during installation. Open **AI tools** again to check progress or retry. Gate switches paths after verifying the new executable and checking for active work. The previous installation stays on disk. For manual setup, use the following commands and requirements.
 
 - **Codex CLI** with `codex app-server daemon` support (tested with `0.171.0`). The SSH server must allow Unix socket forwarding; no public Codex port is needed.
 - **[Antigravity CLI with ACP](https://antigravity.google/docs/ide/extensions/acp/)** (tested with `agy 1.5.16`). Run `agy acp --login` under the same SSH account. On macOS, if ACP asks you to sign in after a successful local login, [check whether SSH can access the login keychain](https://antigravity.google/docs/cli/troubleshooting/).
 - **[OpenCode CLI with ACP session list and load](https://opencode.ai/docs/cli/acp/)** (tested with `1.1.51` and `1.19.6`). Configure a provider or run `opencode auth login` on the server.
-- **[Qoder CLI with ACP](https://docs.qoder.com/cli/acp)** (tested with `1.1.107`). Sign in with `qodercli login` on the SSH account. When ACP omits a saved chat's directory, Gate reads the session's workspace metadata over SFTP and checks it with Qoder. Use **Choose folder** when the directory cannot be found. Gate remembers the directory after Qoder opens the chat.
-- **[Claude Code ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp)** (tested with `0.113.0`). Run `claude auth login` on the SSH account, then install the bridge with Node.js 22+ using `npm install -g @agentclientprotocol/claude-agent-acp`.
+- **[Qoder CLI](https://docs.qoder.com/cli)** (tested with `1.1.107` and Qoder Agent SDK `1.0.61`). Sign in with `qodercli login` on the SSH account.
+- **[Claude Code](https://code.claude.com/docs)** (tested with `2.1.333` and Claude Agent SDK `0.3.337`). Run `claude auth login` on the SSH account. No ACP bridge or Node.js is needed.
 - **[Pi coding agent](https://docs.pi.dev/latest/quickstart)** (tested with `1.7.0`). Configure a model provider on the SSH server. Finish work in the original Pi terminal before continuing its session in Gate.
 
 ## Security & Data Storage
 
 - **Authentication:** every HTTP API and WebSocket upgrade requires the instance access token. Browser sign-in uses a 30-day `HttpOnly` cookie and prompts with **Sign in again** if access expires in an open tab. Use **Sign out** to clear the session.
 - **Networking:** use HTTPS for browser and inter-Gate access outside trusted local networks. Reverse proxies should preserve the `Host` header and forward WebSocket upgrades.
+- **Account Gates (`~/.gate/account-v1` on each server):** hold that account's tool connections, display preferences, schedules and todos. They listen only on a user-private Unix socket reached over your SSH connection.
 - **Local state (`~/.gate/gate.db`):** stores SSH connection settings, peer Gateway addresses/tokens, directory filters, Gate archives, scheduled prompts, and display names. Conversation history remains solely in the native tools. See [session behavior](docs/session-monitor.md) for architecture details.
 
 ## Development
@@ -205,8 +207,10 @@ To build and verify a standalone Bun archive for the current OS/CPU locally:
 ```bash
 npm ci && npm run build
 python3 packaging/build.py dist/standalone
-python3 packaging/check.py dist/standalone/*.tar.gz
+python3 packaging/check.py dist/standalone/gate-bun-linux-x64.tar.gz
 ```
+
+A source checkout deploys account Gates only from builds in `dist/standalone` (or `GATE_STANDALONE_DIR`). Add the other platforms your servers use with `--targets`, for example `python3 packaging/build.py dist/standalone --targets linux-arm64,darwin-arm64,darwin-x64`. Gate swaps in Bun's official runtime for each target after checking Bun's published checksums.
 
 Set `GATE_RELEASE_BASE` to a local HTTP server serving `dist/standalone` when testing unpublished installers or updates.
 
