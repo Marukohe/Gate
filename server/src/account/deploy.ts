@@ -20,7 +20,11 @@ type Archive = { file: string; sha256: string };
 
 const targets: Record<string, Record<string, string>> = {
   Linux: { x86_64: 'linux-x64', amd64: 'linux-x64', aarch64: 'linux-arm64', arm64: 'linux-arm64' },
+  Darwin: { x86_64: 'darwin-x64', arm64: 'darwin-arm64' },
 };
+// On macOS the account Gate runs as a LaunchAgent in the signed-in desktop session, so tools see its keychain.
+export const accountLabel = 'com.marukohe.gate.account.v1';
+const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 async function sha256(file: string) {
   const hash = createHash('sha256');
@@ -67,7 +71,7 @@ function uploadFile(ssh: Client, local: string, remote: string) {
 export async function accountTarget(ssh: Client) {
   const [system, machine] = (await execRemote(ssh, 'uname -s; uname -m')).split('\n').map((line) => line.trim());
   const target = targets[system]?.[machine];
-  if (!target) throw new AccountGateUnsupported(`Gate cannot run on ${system} ${machine}. Supported systems: Linux x64 and arm64.`);
+  if (!target) throw new AccountGateUnsupported(`Gate cannot run on ${system} ${machine}. Supported systems: Linux and macOS on x64 and arm64.`);
   return target;
 }
 
@@ -104,7 +108,9 @@ echo 'The previous account Gate did not stop.' >&2; exit 1`, 20_000);
 // detached from SSH. An older running build keeps serving until it is idle.
 export async function deployAccountGate(ssh: Client, options: { cacheDir?: string; known?: Pick<AccountGate, 'token'> } = {}) {
   const target = await accountTarget(ssh);
+  const mac = target.startsWith('darwin-');
   const { root, socket, data } = await accountPaths(ssh);
+  if (mac) await execRemote(ssh, `launchctl print "gui/$(id -u)" >/dev/null 2>&1 || { echo 'Sign in to the Mac desktop with this SSH account, then retry.' >&2; exit 1; }`);
   const archive = await standaloneArchive(target, options.cacheDir ?? join(homedir(), '.gate/cache/standalone'));
   const release = archive.sha256.slice(0, 16);
   const running = await execRemote(ssh, `cat ${quote(posix.join(root, 'release'))} 2>/dev/null || true`);
@@ -112,7 +118,8 @@ export async function deployAccountGate(ssh: Client, options: { cacheDir?: strin
   const current = saved ? await identify(ssh, socket, saved, running).catch(() => undefined) : undefined;
   if (current) {
     if (running === release || await busy(ssh, socket, saved).catch(() => true)) return current;
-    await stop(ssh, root, socket);
+    // launchd restarts the agent itself; it picks up the new release below.
+    if (!mac) await stop(ssh, root, socket);
   }
   const directory = posix.join(root, 'releases', release);
   const upload = posix.join(root, `upload.${randomUUID()}.tar.gz`);
@@ -140,6 +147,12 @@ cat > ${quote(start + '.new')} <<'GATE_START'
 #!/bin/sh
 umask 077
 cd "$HOME" || exit 1
+# launchd starts agents without SHELL; tool lookup needs the user's login shell.
+if [ -z "\${SHELL:-}" ]; then
+  SHELL=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}')
+  [ -n "$SHELL" ] || SHELL=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)
+  export SHELL="\${SHELL:-/bin/sh}"
+fi
 echo $$ > ${quote(root + '/gate.pid')}
 release=$(cat ${quote(root + '/release')})
 exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=1 GATE_PREVIEW_PORT=off \\
@@ -147,8 +160,24 @@ exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=
 GATE_START
 chmod 700 ${quote(start + '.new')}
 mv ${quote(start + '.new')} ${quote(start)}
-printf %s ${quote(release)} > ${quote(root + '/release')}
-setsid -f ${quote(start)} </dev/null >/dev/null 2>&1`);
+printf %s ${quote(release)} > ${quote(root + '/release')}`);
+  if (mac) {
+    const plist = posix.join(posix.dirname(posix.dirname(root)), 'Library/LaunchAgents', accountLabel + '.plist');
+    const temp = `${plist}.${randomUUID()}`;
+    await execRemote(ssh, `set -eu
+umask 077
+mkdir -p ${quote(posix.dirname(plist))}
+cat > ${quote(temp)} <<'GATE_PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Label</key><string>${accountLabel}</string>
+<key>ProgramArguments</key><array><string>${xml(start)}</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>
+GATE_PLIST
+plutil -lint ${quote(temp)} >/dev/null && mv ${quote(temp)} ${quote(plist)}
+domain="gui/$(id -u)"
+if launchctl print "$domain/${accountLabel}" >/dev/null 2>&1; then launchctl kickstart -k "$domain/${accountLabel}"
+else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
+  } else await execRemote(ssh, `setsid -f ${quote(start)} </dev/null >/dev/null 2>&1`);
   let token = '';
   let failure: Error | undefined;
   for (let attempt = 0; attempt < 60; attempt++) {
