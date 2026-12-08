@@ -1,0 +1,496 @@
+// Shared backend for tools with an official Agent SDK (Claude Code, Qoder CLI). It runs inside the account Gate
+// on the same machine as the native sessions, so the SDK reads their saved history directly.
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import type { Client } from 'ssh2';
+import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
+import { resolveTool, toolCommand, type Executable } from '../executable.js';
+import { imageInputs } from '../../images.js';
+import { toolEnvironment } from '../../local.js';
+import { listRemoteDirectory, listRemoteFolders, readRemoteFile, sessionFilePath } from '../../session-files.js';
+import { connectSsh, connectionKey, execRemote, projectPathsCommand, quote, runShell } from '../../ssh.js';
+import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, ToolDefinition, UsageBucket } from '../../types.js';
+import { Transcript } from './transcript.js';
+
+export interface SdkModule {
+  [extra: string]: any;
+  query(params: { prompt: AsyncIterable<unknown>; options: Record<string, unknown> }): SdkQuery;
+  listSessions(options?: { limit?: number }): Promise<any[]>;
+  getSessionMessages(id: string, options?: { dir?: string; includeSystemMessages?: boolean }): Promise<any[]>;
+  forkSession(id: string, options?: { dir?: string }): Promise<{ sessionId: string }>;
+  renameSession?(id: string, title: string, options?: { dir?: string }): Promise<void>;
+}
+interface SdkQuery extends AsyncIterable<any> {
+  interrupt(): Promise<unknown>;
+  setModel(model?: string): Promise<void>;
+  // Claude Code names its catalog supportedModels; Qoder names it getAvailableModels.
+  supportedModels?(): Promise<any[]>;
+  getAvailableModels?(options?: { fetchStrategy?: 'live' | 'cache' }): Promise<any[]>;
+  close(): void | Promise<void>;
+}
+export type PermissionResult = { behavior: 'allow'; updatedInput: Record<string, unknown>; permissionScope?: string } | { behavior: 'deny'; message: string };
+export type PermissionChoice = { id: string; label: string; result: (input: Record<string, unknown>) => PermissionResult };
+export interface SdkFlavor {
+  tool: ToolDefinition;
+  // Executable names saved by earlier adapters for this tool; they resolve to the native CLI instead.
+  legacyExecutables?: string[];
+  load(): Promise<SdkModule>;
+  // Launch settings for the installed native CLI. The SDK's bundled CLI is never used.
+  options(sdk: SdkModule, executable: Executable, env: NodeJS.ProcessEnv): Record<string, unknown>;
+  // Returns the choices to show, or a result to apply without asking.
+  permission(toolName: string, input: Record<string, unknown>, options: any): PermissionChoice[] | PermissionResult;
+  accountUsage?(run: (args: string[], stdin: string) => Promise<string>): Promise<UsageBucket[]>;
+  promptError?(message: string): string | undefined;
+}
+
+const statusNote = 'Live status covers turns started through Gate. Other terminal clients do not report activity here.';
+const idleClose = 10 * 60_000;
+const allowOnce = (input: Record<string, unknown>): PermissionResult => ({ behavior: 'allow', updatedInput: input });
+const deny = (message: string): PermissionResult => ({ behavior: 'deny', message });
+
+// An async iterable the SDK reads user messages from. It stays open between turns so one native process serves them.
+class Inbox implements AsyncIterable<unknown> {
+  private queue: unknown[] = [];
+  private wake?: () => void;
+  private closed = false;
+  push(message: unknown) { this.queue.push(message); this.wake?.(); }
+  close() { this.closed = true; this.wake?.(); }
+  async *[Symbol.asyncIterator]() {
+    while (true) {
+      while (this.queue.length) yield this.queue.shift();
+      if (this.closed) return;
+      await new Promise<void>((resolve) => { this.wake = resolve; });
+      this.wake = undefined;
+    }
+  }
+}
+
+type Pending = { request: Request; choices: Map<string, PermissionChoice>; input: Record<string, unknown>; resolve: (result: PermissionResult) => void };
+type Live = { query: SdkQuery; inbox: Inbox; model?: string; effort?: string; idle?: NodeJS.Timeout; closed: boolean };
+type Cache = { transcript: Transcript; version: string; loadedAt: number; turnId: string | null; usage?: SessionUsage; dirty: boolean };
+type Entry = {
+  settings: Server; signature: string; executable?: Promise<Executable>; sessions: Session[]; cache: Map<string, Cache>;
+  loading: Map<string, Promise<Cache>>; live: Map<string, Live>; requests: Map<string, Pending>;
+  finished: Map<string, { sessionId: string; progress: TurnProgress }>; projects: Map<string, string>;
+  models?: { at: number; list: Promise<ModelOption[]> }; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string; listed: boolean;
+};
+
+export class SdkBackend extends EventEmitter implements AgentBackend {
+  private entries = new Map<string, Entry>();
+  private rev = 1;
+  private sdk?: Promise<SdkModule>;
+  constructor(private flavor: SdkFlavor) { super(); }
+
+  private module() { return this.sdk ??= this.flavor.load(); }
+  private publish(entry: Entry, threadId?: string, item?: Item) {
+    if (!item) this.rev++;
+    this.emit('event', { serverId: entry.settings.id, threadId, type: item ? 'item' : 'changed', ...(item ? { item } : {}) } satisfies ServerEvent);
+  }
+  private entry(id: string) { const entry = this.entries.get(id); if (!entry) throw new Error('Server not found'); return entry; }
+  private session(entry: Entry, id: string) {
+    const session = entry.sessions.find((session) => session.id === id);
+    if (!session) throw new Error('Session not found');
+    return session;
+  }
+  private local(entry: Entry) {
+    if (entry.settings.authType !== 'local') throw new Error(`${this.flavor.tool.name} runs through the Gate on its SSH account.`);
+    return connectSsh(entry.settings, AbortSignal.timeout(10_000));
+  }
+  private async withLocal<T>(entry: Entry, run: (client: Client) => Promise<T>) {
+    const client = await this.local(entry);
+    try { return await run(client); } finally { client.end(); }
+  }
+  private executable(entry: Entry) {
+    if (!entry.executable) {
+      const configured = entry.settings.executablePath || this.flavor.tool.executable;
+      const legacy = this.flavor.legacyExecutables?.includes(configured.split('/').at(-1) ?? '');
+      const pending = this.withLocal(entry, (client) => resolveTool(client, legacy ? this.flavor.tool.executable : configured));
+      entry.executable = pending;
+      pending.catch(() => { if (entry.executable === pending) entry.executable = undefined; });
+    }
+    return entry.executable;
+  }
+  private async launch(entry: Entry) {
+    const [sdk, executable] = await Promise.all([this.module(), this.executable(entry)]);
+    const env = toolEnvironment({ PATH: `${executable.file.slice(0, executable.file.lastIndexOf('/'))}:${executable.path}` });
+    return { sdk, options: this.flavor.options(sdk, executable, env) };
+  }
+
+  sync(servers: Server[]) {
+    this.rev++;
+    const ids = new Set(servers.map((server) => server.id));
+    for (const [id, entry] of this.entries) if (!ids.has(id)) { this.closeEntry(entry); this.entries.delete(id); }
+    for (const settings of servers) {
+      const signature = connectionKey(settings, settings.executablePath || this.flavor.tool.executable);
+      const old = this.entries.get(settings.id);
+      if (old?.signature === signature) { old.settings = settings; continue; }
+      if (old) this.closeEntry(old);
+      this.entries.set(settings.id, { settings, signature, sessions: [], cache: new Map(), loading: new Map(), live: new Map(),
+        requests: new Map(), finished: new Map(), projects: new Map(), checkedAt: 0, hasMore: false, listed: false });
+    }
+  }
+  private closeEntry(entry: Entry) {
+    for (const pending of entry.requests.values()) pending.resolve(deny('Gate closed this connection.'));
+    entry.requests.clear();
+    for (const live of entry.live.values()) this.closeLive(live);
+    entry.live.clear();
+  }
+  private closeLive(live: Live) {
+    if (live.closed) return;
+    live.closed = true;
+    clearTimeout(live.idle);
+    live.inbox.close();
+    void Promise.resolve(live.query.close()).catch(() => {});
+  }
+  hasActiveWork(id?: string) {
+    const entries = id ? [this.entry(id)] : [...this.entries.values()];
+    return entries.some((entry) => entry.requests.size > 0 || [...entry.cache.values()].some((cache) => cache.turnId));
+  }
+
+  async refresh(id: string) {
+    const entry = this.entry(id);
+    if (entry.refreshing) return entry.refreshing;
+    entry.refreshing = (async () => {
+      try {
+        if (entry.settings.authType !== 'local') throw new Error(`${this.flavor.tool.name} runs through the Gate on its SSH account.`);
+        await this.executable(entry);
+        const records = await (await this.module()).listSessions({ limit: 101 });
+        const listed = records.slice(0, 100).filter((record) => typeof record?.sessionId === 'string');
+        const directories = [...new Set(listed.map((record) => record.cwd).filter((cwd): cwd is string => typeof cwd === 'string' && cwd.startsWith('/') && !cwd.includes('\0')))];
+        const unknown = directories.filter((cwd) => !entry.projects.has(cwd));
+        if (unknown.length) {
+          const paths = await this.withLocal(entry, async (client) =>
+            (await execRemote(client, `sh -c ${quote(projectPathsCommand(unknown))}`)).split('\0')).catch(() => unknown);
+          unknown.forEach((cwd, i) => entry.projects.set(cwd, paths[i]?.startsWith('/') ? paths[i] : cwd));
+        }
+        const sessions = listed.map((record): Session => {
+          const old = entry.sessions.find((session) => session.id === record.sessionId);
+          const cache = entry.cache.get(record.sessionId);
+          const updatedAt = Number(record.lastModified) || old?.updatedAt || Date.now();
+          if (cache && !cache.turnId && updatedAt > cache.loadedAt + 1000) cache.dirty = true;
+          const cwd = typeof record.cwd === 'string' ? record.cwd : old?.cwd ?? '';
+          const pending = [...entry.requests.values()].some((p) => p.request.threadId === record.sessionId);
+          return { ...old, id: record.sessionId, cwd, projectPath: entry.projects.get(cwd) || cwd,
+            name: record.customTitle || record.summary || old?.name || cwd.split('/').filter(Boolean).at(-1) || 'Session',
+            preview: '', updatedAt, canInput: true,
+            state: pending ? 'waiting' : cache?.turnId ? 'running' : old?.state === 'error' ? 'error' : cache ? old?.state ?? 'saved' : 'saved' };
+        });
+        // A new session appears in the native list only after its first saved message.
+        for (const old of entry.sessions) if (!sessions.some((session) => session.id === old.id) && (entry.cache.has(old.id) || entry.live.has(old.id))) sessions.push(old);
+        entry.sessions = sessions;
+        entry.hasMore = records.length > 100; entry.error = undefined; entry.listed = true;
+      } catch (error) { entry.error = (error as Error).message; }
+      finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; this.rev++; }
+    })();
+    return entry.refreshing;
+  }
+  monitorVersion() {
+    for (const entry of this.entries.values()) if (Date.now() - entry.checkedAt > 3000) void this.refresh(entry.settings.id);
+    return this.rev;
+  }
+  monitor(): { servers: MonitorServer[] } {
+    return { servers: [...this.entries.values()].map((entry) => {
+      if (Date.now() - entry.checkedAt > 3000) void this.refresh(entry.settings.id);
+      const { id, name, host, username, port, createdAt } = entry.settings;
+      return { id, name, host, username, port, createdAt, tool: this.flavor.tool.id, toolName: this.flavor.tool.name, statusNote,
+        state: entry.error ? 'error' : entry.listed ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
+        sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
+    }) };
+  }
+
+  private async load(entry: Entry, id: string): Promise<Cache> {
+    const cached = entry.cache.get(id);
+    if (cached && (!cached.dirty || cached.turnId)) return cached;
+    if (entry.loading.has(id)) return entry.loading.get(id)!;
+    const pending = (async () => {
+      if (!entry.sessions.some((session) => session.id === id)) await this.refresh(entry.settings.id);
+      const session = this.session(entry, id);
+      const messages = await (await this.module()).getSessionMessages(id, session.cwd ? { dir: session.cwd } : {});
+      const transcript = new Transcript();
+      for (const message of messages) transcript.apply(message);
+      const cache: Cache = { transcript, version: randomUUID(), loadedAt: Date.now(), turnId: null, dirty: false, usage: cached?.usage };
+      transcript.onItem = (item: Item) => this.publish(entry, id, item);
+      entry.cache.set(id, cache);
+      return cache;
+    })();
+    entry.loading.set(id, pending);
+    try { return await pending; } finally { entry.loading.delete(id); }
+  }
+
+  async detail(serverId: string, id: string, cursor?: string): Promise<SessionDetail> {
+    const entry = this.entry(serverId);
+    const cache = await this.load(entry, id);
+    if (cursor && !/^\d+$/.test(cursor)) throw new Error('Invalid history cursor');
+    const items = cache.transcript.items;
+    const end = cursor ? Math.min(Number(cursor), items.length) : items.length;
+    const start = Math.max(0, end - 50);
+    return { session: { ...this.session(entry, id) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
+      turnId: cache.turnId, requests: [...entry.requests.values()].map((pending) => pending.request).filter((request) => request.threadId === id),
+      historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: cache.usage,
+      capabilities: { rename: !!(await this.module()).renameSession, images: true, steer: false, models: true, effort: true,
+        selectModel: false, interrupt: true, usage: !!this.flavor.accountUsage, todos: true, fork: true } };
+  }
+
+  // The SDK creates the native session on the first prompt; Gate chooses its ID so drafts can open it immediately.
+  async create(serverId: string, cwd: string) {
+    const entry = this.entry(serverId);
+    if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('Use an absolute working directory');
+    const session: Session = { id: randomUUID(), name: cwd.split('/').filter(Boolean).at(-1) || 'New session', cwd,
+      projectPath: entry.projects.get(cwd) || cwd, preview: '', updatedAt: Date.now(), state: 'idle', canInput: true };
+    entry.sessions.unshift(session);
+    const transcript = new Transcript((item) => this.publish(entry, session.id, item));
+    entry.cache.set(session.id, { transcript, version: randomUUID(), loadedAt: Date.now(), turnId: null, dirty: false });
+    this.rev++;
+    return session;
+  }
+
+  async fork(serverId: string, id: string) {
+    const entry = this.entry(serverId);
+    const source = this.session(entry, id);
+    const result = await (await this.module()).forkSession(id, source.cwd ? { dir: source.cwd } : {});
+    if (typeof result?.sessionId !== 'string') throw new Error(`${this.flavor.tool.name} did not return the forked session.`);
+    const session: Session = { ...source, id: result.sessionId, updatedAt: Date.now(), state: 'saved' };
+    entry.sessions = [session, ...entry.sessions.filter((item) => item.id !== session.id)];
+    this.rev++;
+    return session;
+  }
+
+  async rename(serverId: string, id: string, name: string) {
+    const entry = this.entry(serverId);
+    const sdk = await this.module();
+    if (!sdk.renameSession) throw new Error(`${this.flavor.tool.name} does not support renaming conversations.`);
+    const session = this.session(entry, id);
+    await sdk.renameSession(id, name, session.cwd ? { dir: session.cwd } : {});
+    session.name = name;
+    this.publish(entry, id);
+  }
+
+  async models(serverId: string): Promise<ModelOption[]> {
+    const entry = this.entry(serverId);
+    if (entry.models && Date.now() - entry.models.at < 10 * 60_000) return entry.models.list;
+    const list = (async () => {
+      const { sdk, options } = await this.launch(entry);
+      const idle = new Inbox();
+      const query = sdk.query({ prompt: idle, options: { ...options, cwd: process.env.HOME ?? '/' } });
+      try {
+        // A fresh Qoder process has an empty model cache until it fetches the live catalog.
+        const models = await (query.supportedModels?.() ?? query.getAvailableModels?.({ fetchStrategy: 'live' }) ?? []);
+        return models.filter((model: any) => typeof model?.value === 'string').map((model: any): ModelOption => {
+          const efforts = [model.supportedEffortLevels, model.efforts].find(Array.isArray) ?? [];
+          return { id: model.value, name: model.displayName || model.value,
+            efforts: efforts.filter((effort: unknown) => typeof effort === 'string').map((effort: string) => ({ id: effort, description: effort })),
+            ...(typeof model.defaultEffort === 'string' ? { defaultEffort: model.defaultEffort } : {}) };
+        });
+      } finally { idle.close(); void Promise.resolve(query.close()).catch(() => {}); }
+    })();
+    entry.models = { at: Date.now(), list };
+    list.catch(() => { if (entry.models?.list === list) entry.models = undefined; });
+    return list;
+  }
+
+  private request(entry: Entry, id: string, toolName: string, input: Record<string, unknown>, options: any): Promise<PermissionResult> {
+    const cache = entry.cache.get(id);
+    const questions = toolName === 'AskUserQuestion' && Array.isArray(input.questions) ? input.questions as any[] : undefined;
+    let choices: PermissionChoice[] = [];
+    if (!questions) {
+      const decision = this.flavor.permission(toolName, input, options);
+      if (!Array.isArray(decision)) return Promise.resolve(decision);
+      choices = decision;
+    }
+    return new Promise<PermissionResult>((resolve) => {
+      const requestId = randomUUID();
+      const request: Request = questions
+        ? { id: requestId, threadId: id, turnId: cache?.turnId ?? undefined, method: toolName, kind: 'question', title: `${this.flavor.tool.name} needs your answer`,
+          detail: '', choices: [], answering: false,
+          questions: questions.map((question, index) => ({ id: String(index), text: String(question?.question ?? ''), secret: false,
+            options: Array.isArray(question?.options) ? question.options.map((option: any) => String(option?.label ?? option)) : [] })) }
+        : { id: requestId, threadId: id, turnId: cache?.turnId ?? undefined, method: toolName, kind: 'approval',
+          title: String(options?.title || `Allow ${toolName}?`).slice(0, 200), detail: JSON.stringify(input, null, 2).slice(0, 32_000),
+          choices: choices.map((choice) => choice.id), choiceLabels: Object.fromEntries(choices.map((choice) => [choice.id, choice.label])),
+          questions: [], answering: false };
+      const settle = (result: PermissionResult) => {
+        if (!entry.requests.delete(requestId)) return;
+        const session = entry.sessions.find((item) => item.id === id);
+        if (session) session.state = [...entry.requests.values()].some((p) => p.request.threadId === id) ? 'waiting' : entry.cache.get(id)?.turnId ? 'running' : session.state;
+        this.publish(entry, id);
+        resolve(result);
+      };
+      entry.requests.set(requestId, { request, input, choices: new Map(choices.map((choice) => [choice.id, choice])), resolve: settle });
+      options?.signal?.addEventListener?.('abort', () => settle(deny('The request was cancelled.')), { once: true });
+      const session = entry.sessions.find((item) => item.id === id);
+      if (session) session.state = 'waiting';
+      this.publish(entry, id);
+    });
+  }
+
+  private async live(entry: Entry, id: string, model?: string, effort?: string) {
+    const existing = entry.live.get(id);
+    if (existing && !existing.closed && (!effort || effort === existing.effort)) {
+      if (model && model !== existing.model) { await existing.query.setModel(model); existing.model = model; }
+      return existing;
+    }
+    if (existing) { this.closeLive(existing); entry.live.delete(id); }
+    const { sdk, options } = await this.launch(entry);
+    const session = this.session(entry, id);
+    const saved = entry.listed && (await sdk.listSessions({ limit: 200 })).some((record: any) => record.sessionId === id);
+    const inbox = new Inbox();
+    const query = sdk.query({ prompt: inbox, options: { ...options, cwd: session.cwd, ...(saved ? { resume: id } : { sessionId: id }),
+      ...(model ? { model } : {}), ...(effort ? { effort } : {}), settingSources: ['user', 'project', 'local'], permissionMode: 'default',
+      canUseTool: (toolName: string, input: Record<string, unknown>, permission: any) => this.request(entry, id, toolName, input, permission) } });
+    const live: Live = { query, inbox, model, effort, closed: false };
+    entry.live.set(id, live);
+    void this.consume(entry, id, live);
+    return live;
+  }
+
+  private async consume(entry: Entry, id: string, live: Live) {
+    let failure: string | undefined;
+    try {
+      for await (const message of live.query) {
+        const cache = entry.cache.get(id);
+        if (!cache || live.closed) continue;
+        if (message?.type === 'system' && message.subtype === 'init' && typeof message.model === 'string') {
+          const session = entry.sessions.find((item) => item.id === id);
+          if (session) session.model = message.model;
+          continue;
+        }
+        if (message?.type === 'assistant' && !message.parent_tool_use_id) {
+          const usage = message.message?.usage;
+          const context = usage ? (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) : 0;
+          if (context > 0) cache.usage = { ...cache.usage, contextTokens: context };
+        }
+        if (cache.transcript.apply(message)) continue;
+        if (message?.type === 'result') this.finishTurn(entry, id, cache, message);
+      }
+    } catch (error) { failure = (error as Error).message; }
+    if (entry.live.get(id) === live) entry.live.delete(id);
+    const wasClosed = live.closed;
+    this.closeLive(live);
+    const cache = entry.cache.get(id);
+    if (cache?.turnId && !wasClosed) {
+      this.finishTurn(entry, id, cache, { subtype: 'error', errors: [failure ?? `${this.flavor.tool.name} stopped before finishing the turn.`] });
+    }
+  }
+
+  private finishTurn(entry: Entry, id: string, cache: Cache, result: any) {
+    const turnId = cache.turnId;
+    if (!turnId) return;
+    const total = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+      .reduce((sum, key) => sum + (Number(result.usage?.[key]) || 0), 0);
+    const window = Object.values(result.modelUsage ?? {}).map((usage: any) => Number(usage?.contextWindow)).find((value) => value > 0);
+    if (total || window) cache.usage = { ...cache.usage, ...(total ? { totalTokens: (cache.usage?.totalTokens ?? 0) + total } : {}), ...(window ? { contextWindow: window } : {}) };
+    const session = entry.sessions.find((item) => item.id === id);
+    const stopped = interrupted.delete(turnId);
+    let progress: TurnProgress;
+    if (result.subtype === 'success' && !result.is_error) progress = { status: 'done' };
+    else if (stopped) progress = { status: 'failed', error: `${this.flavor.tool.name} turn was stopped.` };
+    else {
+      const raw = (Array.isArray(result.errors) && result.errors.length ? result.errors.join('\n') : result.result) || `${this.flavor.tool.name} did not finish the task.`;
+      const message = this.flavor.promptError?.(String(raw)) ?? String(raw).slice(0, 2000);
+      progress = { status: 'failed', error: message };
+      cache.transcript.set({ id: `error-${turnId}`, kind: 'notice', text: `Turn failed: ${message}` });
+    }
+    entry.finished.set(turnId, { sessionId: id, progress });
+    if (entry.finished.size > 128) entry.finished.delete(entry.finished.keys().next().value!);
+    cache.turnId = null;
+    cache.loadedAt = Date.now();
+    for (const pending of entry.requests.values()) if (pending.request.threadId === id) pending.resolve(deny('The turn ended.'));
+    if (session) { session.state = progress.status === 'done' || stopped ? 'idle' : 'error'; session.updatedAt = Date.now(); }
+    const live = entry.live.get(id);
+    if (live) { clearTimeout(live.idle); live.idle = setTimeout(() => { if (!entry.cache.get(id)?.turnId) { this.closeLive(live); entry.live.delete(id); } }, idleClose); live.idle.unref?.(); }
+    this.publish(entry, id);
+  }
+
+  async input(serverId: string, id: string, text: string, turnId?: string, model?: string, effort?: string, attachments?: unknown) {
+    const images = imageInputs(attachments);
+    if (!text.trim() && !images.length) throw new Error('Enter a message or attach an image.');
+    const entry = this.entry(serverId);
+    const cache = await this.load(entry, id);
+    if (turnId || cache.turnId) throw new Error(`${this.flavor.tool.name} cannot accept updates during a running turn. Wait for it to finish or stop it first.`);
+    const active = randomUUID();
+    cache.turnId = active;
+    const session = this.session(entry, id);
+    session.state = 'running';
+    let live: Live;
+    try { live = await this.live(entry, id, model, effort); }
+    catch (error) { cache.turnId = null; session.state = 'idle'; this.publish(entry, id); throw error; }
+    clearTimeout(live.idle);
+    const uuid = randomUUID();
+    const content = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => ({ type: 'image',
+      source: { type: 'base64', media_type: url.slice(5, url.indexOf(';')), data: url.slice(url.indexOf(',') + 1) } }))];
+    cache.transcript.set({ id: uuid, kind: 'user', text, ...(images.length ? { images } : {}) });
+    session.updatedAt = Date.now();
+    live.inbox.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null });
+    this.publish(entry, id);
+    return { turnId: active };
+  }
+  startTrackedTurn(serverId: string, id: string, prompt: string) { return this.input(serverId, id, prompt); }
+  async turnProgress(serverId: string, id: string, turnId: string): Promise<TurnProgress | null> {
+    const entry = this.entry(serverId);
+    const finished = entry.finished.get(turnId);
+    if (finished?.sessionId === id) return finished.progress;
+    return entry.cache.get(id)?.turnId === turnId && entry.live.has(id) ? { status: 'running' } : null;
+  }
+  async interrupt(serverId: string, id: string, turnId: string) {
+    const entry = this.entry(serverId);
+    const cache = entry.cache.get(id);
+    const live = entry.live.get(id);
+    if (!live || !cache?.turnId || cache.turnId !== turnId) throw new Error('This turn is no longer active on this connection');
+    interrupted.add(turnId);
+    for (const pending of entry.requests.values()) if (pending.request.threadId === id) pending.resolve(deny('The user stopped this turn.'));
+    await live.query.interrupt();
+    return { sent: true };
+  }
+  async answer(serverId: string, id: string, requestId: string, value: unknown) {
+    const entry = this.entry(serverId);
+    const pending = entry.requests.get(requestId);
+    if (!pending || pending.request.threadId !== id) throw new Error('This request has already been resolved');
+    if (pending.request.kind === 'question') {
+      const answers = (value as { answers?: Record<string, unknown> })?.answers ?? {};
+      const questions = pending.input.questions as any[];
+      pending.resolve({ behavior: 'allow', updatedInput: { ...pending.input,
+        answers: Object.fromEntries(questions.map((question, index) => [String(question?.question ?? ''), String(answers[String(index)] ?? '')])) } });
+      return;
+    }
+    const choice = pending.choices.get(String((value as { decision?: unknown })?.decision));
+    if (!choice) throw new Error('Choose an option offered by the agent');
+    pending.resolve(choice.result(pending.input));
+  }
+
+  async workingDirectory(serverId: string, id: string) {
+    const entry = this.entry(serverId);
+    if (!entry.sessions.some((session) => session.id === id)) await this.refresh(serverId);
+    return this.session(entry, id).cwd;
+  }
+  async directory(serverId: string, id: string, directory: string) {
+    const entry = this.entry(serverId);
+    const cwd = await this.workingDirectory(serverId, id);
+    const path = sessionFilePath(cwd, directory);
+    return { cwd, path, ...await this.withLocal(entry, (client) => listRemoteDirectory(client, path)) };
+  }
+  async folders(serverId: string, path: string) {
+    return this.withLocal(this.entry(serverId), (client) => listRemoteFolders(client, path));
+  }
+  async file(serverId: string, id: string, filePath: string) {
+    const entry = this.entry(serverId);
+    const path = sessionFilePath(await this.workingDirectory(serverId, id), filePath);
+    return { path, data: await this.withLocal(entry, (client) => readRemoteFile(client, path)) };
+  }
+  async shell(serverId: string, target: ShellTarget, command: string) {
+    const entry = this.entry(serverId);
+    const cwd = typeof target === 'string' ? await this.workingDirectory(serverId, target) : target.cwd;
+    if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('Session working directory is unavailable');
+    return this.withLocal(entry, (client) => runShell(client, cwd, command));
+  }
+  async accountUsage(serverId: string) {
+    const usage = this.flavor.accountUsage;
+    if (!usage) return [];
+    const entry = this.entry(serverId);
+    const executable = await this.executable(entry);
+    return this.withLocal(entry, (client) => usage((args, stdin) => execRemote(client, toolCommand(executable, args), 20_000, stdin)));
+  }
+  close() { for (const entry of this.entries.values()) this.closeEntry(entry); this.entries.clear(); }
+}
+
+const interrupted = new Set<string>();
+export { allowOnce, deny };

@@ -121,9 +121,6 @@ export function createDb(file: string) {
   const scheduleColumns = db.prepare('PRAGMA table_info(scheduled_prompts)').all() as { name: string }[];
   if (!scheduleColumns.some(({ name }) => name === 'sessionId')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN sessionId TEXT');
   if (!scheduleColumns.some(({ name }) => name === 'intervalSeconds')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN intervalSeconds INTEGER');
-  const qoderDirectory = db.prepare('SELECT cwd FROM qoder_session_directories WHERE serverId = ? AND sessionId = ?');
-  const saveQoderDirectory = db.prepare(`INSERT INTO qoder_session_directories (serverId, sessionId, cwd) VALUES (?, ?, ?)
-    ON CONFLICT (serverId, sessionId) DO UPDATE SET cwd = excluded.cwd WHERE cwd <> excluded.cwd`);
   const monitorAccounts = db.prepare("SELECT id, name, host, port, username, createdAt FROM servers WHERE tool = 'ssh' ORDER BY createdAt DESC, rowid DESC");
   const visibilityAccounts = db.prepare(`SELECT id FROM servers
     WHERE tool = 'ssh' AND host = ? COLLATE NOCASE AND COALESCE(port, 22) = ? AND username = ?
@@ -205,12 +202,6 @@ export function createDb(file: string) {
   };
 
   const store = {
-    qoderSessionDirectory(serverId: string, sessionId: string) {
-      return (qoderDirectory.get(serverId, sessionId) as { cwd: string } | undefined)?.cwd;
-    },
-    rememberQoderSessionDirectory(serverId: string, sessionId: string, cwd: string) {
-      saveQoderDirectory.run(serverId, sessionId, cwd);
-    },
     instanceId,
     monitorVersion: () => monitorRev,
     simpleMode: () => {

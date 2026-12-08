@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as executables from '../../executable.js';
+import { SdkBackend, allowOnce, deny, type SdkFlavor, type SdkModule } from '../backend.js';
+import { createQoderBackend } from '../../qoder/index.js';
+import type { Server } from '../../../types.js';
+
+const server: Server = { id: 'c', name: 'host', host: 'localhost', port: 0, username: 'me', authType: 'local', tool: 'fake', createdAt: 0 };
+const tool = { id: 'fake', name: 'Fake', executable: 'fake', description: '' };
+type Reply = (message: any, options: any) => AsyncGenerator<any>;
+
+function fakeSdk(reply: Reply) {
+  const queries: any[] = [];
+  const sdk: SdkModule = {
+    listSessions: vi.fn(async () => [{ sessionId: 's1', cwd: '/work', summary: 'Old', lastModified: 1 }]),
+    getSessionMessages: vi.fn(async () => [
+      { type: 'user', uuid: 'h1', message: { content: 'earlier' } },
+      { type: 'assistant', uuid: 'h2', message: { content: [{ type: 'text', text: 'reply' }] } },
+    ]),
+    forkSession: vi.fn(async () => ({ sessionId: 'fork' })),
+    query: vi.fn(({ prompt, options }) => {
+      let stop = false;
+      const query = {
+        options, interrupt: vi.fn(async () => { stop = true; }), setModel: vi.fn(async () => {}), close: vi.fn(),
+        async *[Symbol.asyncIterator]() {
+          for await (const message of prompt as AsyncIterable<any>) {
+            for await (const output of reply(message, options)) { if (stop) { stop = false; yield { type: 'result', subtype: 'error_during_execution' }; break; } yield output; }
+          }
+        },
+      };
+      queries.push(query);
+      return query;
+    }),
+  };
+  return { sdk, queries };
+}
+
+async function* answer(message: any, options: any) {
+  const decision = await options.canUseTool('Write', { file_path: '/work/a' }, { signal: new AbortController().signal });
+  yield { type: 'assistant', uuid: `a-${message.uuid}`, message: { content: [{ type: 'text', text: decision.behavior }] } };
+  yield { type: 'result', subtype: 'success', usage: { input_tokens: 2, output_tokens: 3 } };
+}
+
+beforeEach(() => { vi.spyOn(executables, 'resolveTool').mockResolvedValue({ file: '/opt/bin/fake', path: '/usr/bin' }); });
+afterEach(() => { vi.restoreAllMocks(); });
+
+function backendWith(sdk: SdkModule, permission: SdkFlavor['permission'], extra: Partial<SdkFlavor> = {}) {
+  const backend = new SdkBackend({ tool, load: async () => sdk, options: (_sdk, executable) => ({ cli: executable.file }), permission, ...extra });
+  backend.sync([server]);
+  return backend;
+}
+
+it('loads native history and keeps one native process across approved turns', async () => {
+  const { sdk, queries } = fakeSdk(answer);
+  const backend = backendWith(sdk, () => [{ id: 'yes', label: 'Allow once', result: allowOnce }, { id: 'no', label: 'Deny', result: () => deny('no') }]);
+  try {
+    await backend.refresh('c');
+    expect(backend.monitor().servers[0]).toMatchObject({ state: 'connected', sessions: [expect.objectContaining({ id: 's1', cwd: '/work', name: 'Old' })] });
+    expect((await backend.detail('c', 's1')).items.map((item) => item.id)).toEqual(['h1', 'h2:0']);
+    const { turnId } = await backend.input('c', 's1', 'write it');
+    await vi.waitFor(async () => expect((await backend.detail('c', 's1')).requests).toHaveLength(1));
+    const [request] = (await backend.detail('c', 's1')).requests;
+    expect(request).toMatchObject({ kind: 'approval', choices: ['yes', 'no'], choiceLabels: { yes: 'Allow once' } });
+    expect(backend.monitor().servers[0].sessions[0].state).toBe('waiting');
+    await expect(backend.answer('c', 's1', request.id, { decision: 'maybe' })).rejects.toThrow('Choose an option');
+    await backend.answer('c', 's1', request.id, { decision: 'yes' });
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'done' }));
+    expect(queries[0].options).toMatchObject({ cli: '/opt/bin/fake', resume: 's1', cwd: '/work' });
+    const second = await backend.input('c', 's1', 'again');
+    await vi.waitFor(async () => expect((await backend.detail('c', 's1')).requests).toHaveLength(1));
+    await backend.answer('c', 's1', (await backend.detail('c', 's1')).requests[0].id, { decision: 'no' });
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', second.turnId)).toEqual({ status: 'done' }));
+    expect(queries).toHaveLength(1);
+    const detail = await backend.detail('c', 's1');
+    expect(detail.items.filter((item) => item.kind === 'assistant').map((item) => item.text)).toEqual(['reply', 'allow', 'deny']);
+    expect(detail.usage?.totalTokens).toBe(10);
+  } finally { backend.close(); }
+});
+
+it('creates new sessions with a chosen ID and reports stopped turns without an error notice', async () => {
+  const { sdk, queries } = fakeSdk(async function* (message) {
+    yield { type: 'assistant', uuid: `a-${message.uuid}`, message: { content: [{ type: 'text', text: 'working' }] } };
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    yield { type: 'assistant', uuid: 'late', message: { content: [{ type: 'text', text: 'late' }] } };
+  });
+  const backend = backendWith(sdk, allowOnce);
+  try {
+    await backend.refresh('c');
+    const session = await backend.create('c', '/new');
+    const { turnId } = await backend.input('c', session.id, 'start');
+    expect(queries[0].options).toMatchObject({ sessionId: session.id, cwd: '/new' });
+    expect(queries[0].options.resume).toBeUndefined();
+    await vi.waitFor(async () => expect((await backend.detail('c', session.id)).items.length).toBeGreaterThan(1));
+    await backend.interrupt('c', session.id, turnId);
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', session.id, turnId)).toEqual({ status: 'failed', error: 'Fake turn was stopped.' }));
+    expect((await backend.detail('c', session.id)).items.some((item) => item.kind === 'notice')).toBe(false);
+    expect(backend.monitor().servers[0].sessions.find((item) => item.id === session.id)?.state).toBe('idle');
+  } finally { backend.close(); }
+});
+
+it('runs only on the account Gate that owns the sessions', async () => {
+  const { sdk } = fakeSdk(answer);
+  const backend = backendWith(sdk, allowOnce);
+  try {
+    backend.sync([{ ...server, authType: 'privateKey' }]);
+    await backend.refresh('c');
+    expect(backend.monitor().servers[0]).toMatchObject({ state: 'error', error: 'Fake runs through the Gate on its SSH account.' });
+  } finally { backend.close(); }
+});
+
+it('explains Qoder credit failures and offers native permission choices', async () => {
+  const { sdk } = fakeSdk(async function* (_message, options) {
+    const decision = await options.canUseTool('Edit', {}, { signal: new AbortController().signal,
+      permissionOptions: [{ outcome: 'proceed_once', name: 'Yes', allowed: true }, { outcome: 'proceed_always', name: 'Yes, this session', allowed: true },
+        { outcome: 'cancel', name: 'No', allowed: false }] });
+    expect(decision).toEqual({ behavior: 'allow', updatedInput: {}, permissionScope: 'session' });
+    yield { type: 'result', subtype: 'error_during_execution', errors: ['inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?x"}'] };
+  });
+  const backend = createQoderBackend(async () => ({ ...sdk, ProcessTransport: class {}, qodercliAuth: () => ({}) }));
+  backend.sync([{ ...server, tool: 'qoder' }]);
+  try {
+    await backend.refresh('c');
+    const { turnId } = await backend.input('c', 's1', 'hi');
+    await vi.waitFor(async () => expect((await backend.detail('c', 's1')).requests).toHaveLength(1));
+    const [request] = (await backend.detail('c', 's1')).requests;
+    expect(request.choiceLabels).toEqual({ proceed_once: 'Yes', proceed_always: 'Yes, this session', cancel: 'No' });
+    await backend.answer('c', 's1', request.id, { decision: 'proceed_always' });
+    const message = 'Qoder could not run this turn. Check your available credits and plan at qoder.com.';
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'failed', error: message }));
+    expect((await backend.detail('c', 's1')).items.at(-1)).toMatchObject({ kind: 'notice', text: `Turn failed: ${message}` });
+  } finally { backend.close(); }
+});

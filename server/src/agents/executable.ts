@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import type { Client } from 'ssh2';
 import { execRemote, quote } from '../ssh.js';
 
-interface Executable {
+export interface Executable {
   file: string;
   path: string;
 }

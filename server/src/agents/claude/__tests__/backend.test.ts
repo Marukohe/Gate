@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createClaudeBackend } from '../index.js';
+import { createClaudeAcpBackend as createClaudeBackend } from '../index.js';
 import type { AcpRpc } from '../../acp/connection.js';
 import type { Server } from '../../../types.js';
 

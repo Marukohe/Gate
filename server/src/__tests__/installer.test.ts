@@ -68,28 +68,26 @@ it('rechecks the default location after installing and attaches the verified CLI
   } finally { agents.close(); db.close(); }
 });
 
-it('attaches a verified Claude bridge alongside the existing CLI and serializes installs per account', async () => {
+it('installs Claude Code with its vendor script, attaches the CLI and serializes installs per account', async () => {
   const db = createDb(':memory:');
   const agents = createAgentService();
   try {
     const account = db.saveSshAccount(settings, new Map());
     const manager = new ToolManager(db, agents);
-    const bridge = '/home/me/.local/bin/claude-agent-acp';
-    vi.spyOn(executables, 'resolveTools').mockResolvedValueOnce(new Map([['claude', binary('/bin/claude')]]))
-      .mockResolvedValueOnce(new Map([[bridge, binary(bridge)], ['claude', binary('/bin/claude')]]));
-    vi.stubGlobal('fetch', async () => Response.json({ version: '0.114.0' }));
-    vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Linux x86_64')
-      .mockResolvedValueOnce('gate-bridge:' + bridge).mockResolvedValueOnce('v0.114.0').mockResolvedValueOnce('2.1.0');
+    const file = '/home/me/.local/bin/claude';
+    vi.spyOn(executables, 'resolveTools').mockResolvedValueOnce(new Map())
+      .mockResolvedValueOnce(new Map([['claude', binary(file)]]));
+    const remote = vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Linux x86_64')
+      .mockResolvedValueOnce('').mockResolvedValueOnce('2.1.0 (Claude Code)');
     expect(() => manager.start(account.id, 'custom', 'install')).toThrow('Unsupported tool');
     expect(() => manager.start(account.id, 'claude', 'run')).toThrow('Invalid tool action');
     const job = manager.start(account.id, 'claude', 'install');
     expect(() => manager.start(account.id, 'pi', 'install')).toThrow('in progress');
     await vi.waitFor(() => expect(job.phase).toBe('done'));
     expect(manager.catalog(account.id).find(tool => tool.id === 'claude')?.job).toEqual(job);
-    const command = vi.mocked(transport.execRemote).mock.calls[1][1];
-    expect(command).toContain('@agentclientprotocol/claude-agent-acp@latest');
-    expect(command).not.toContain('claude.ai/install.sh');
-    expect(db.listServers().find(s => s.tool === 'claude')).toMatchObject({ sshAccountId: account.id, executablePath: bridge });
+    expect(remote.mock.calls[1][1]).toContain('https://claude.ai/install.sh');
+    expect(remote.mock.calls[1][1]).not.toContain('claude-agent-acp');
+    expect(db.listServers().find(s => s.tool === 'claude')).toMatchObject({ sshAccountId: account.id, executablePath: file });
   } finally { agents.close(); db.close(); }
 });
 
