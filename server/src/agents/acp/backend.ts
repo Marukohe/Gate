@@ -20,12 +20,15 @@ type Entry = { settings: Server; signature: string; controller: AbortController;
   finishedTurns: Map<string, { sessionId: string; progress: TurnProgress }>;
   projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string };
 
+export interface AcpPermissionOption { optionId: string; kind?: string; name?: string }
+
 export class AcpBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
   private rev = 1;
   constructor(private readonly tool: Pick<ToolDefinition, 'name' | 'id' | 'executable'>, private readonly connector: AcpConnector,
     private readonly behavior: {
-      autoApprove?: boolean; historyNote?: string; promptError?: (message: string) => string | undefined;
+      // true prefers allow_always; a function picks a native option ID or leaves the request to the user.
+      autoApprove?: boolean | ((options: AcpPermissionOption[]) => string | undefined); historyNote?: string; promptError?: (message: string) => string | undefined;
       directoryRecovery?: {
         directory(serverId: string, sessionId: string): string | undefined;
         lookup?(rpc: AcpRpc, sessionId: string): Promise<string | undefined>;
@@ -110,10 +113,11 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     if (message.id !== undefined) {
       if (message.method === 'session/request_permission' && cache) {
         const options = (p.options ?? []).filter((option: any) => typeof option.optionId === 'string');
-        const allow = this.behavior.autoApprove && (options.find((option: any) => option.kind === 'allow_always')
-          ?? options.find((option: any) => option.kind === 'allow_once'));
+        const policy = this.behavior.autoApprove;
+        const allow = typeof policy === 'function' ? policy(options) : policy ? (options.find((option: any) => option.kind === 'allow_always')
+          ?? options.find((option: any) => option.kind === 'allow_once'))?.optionId : undefined;
         if (allow) {
-          void rpc.send({ id: message.id, result: { outcome: { outcome: 'selected', optionId: allow.optionId } } }).catch(() => {});
+          void rpc.send({ id: message.id, result: { outcome: { outcome: 'selected', optionId: allow } } }).catch(() => {});
           return;
         }
         const request: Request = { id: String(message.id), threadId: id, turnId: cache.turnId ?? undefined, method: message.method,

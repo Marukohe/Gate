@@ -22,7 +22,7 @@ lines.on('line', line => {
   if (method === 'session/new') send({id,result:{sessionId:'session'}});
   if (method === 'session/prompt') {
     prompt = id;
-    send({id:'decision',method:'session/request_permission',params:{sessionId:'session',options:[{optionId:'allow',kind:'allow_once'}]}});
+    send({id:'decision',method:'session/request_permission',params:{sessionId:'session',options:[{optionId:'exit-plan-default',kind:'allow_once'}]}});
   }
   if (id === 'decision') send({id:prompt,result:{stopReason:'end_turn'}});
 });
@@ -46,7 +46,7 @@ lines.on('line', line => {
     const second = await attach();
     await expect.poll(async () => (await second.request('detail', {args:['session']})).requests.length).toBe(1);
     await expect(second.request('prepareUpdate')).rejects.toThrow(/busy/);
-    await second.request('answer', {args:['session','decision',{decision:'allow'}]});
+    await second.request('answer', {args:['session','decision',{decision:'exit-plan-default'}]});
     await expect.poll(() => second.request('turnProgress', {args:['session',turnId]})).toEqual({status:'done'});
     expect((await second.request('health')).build).toMatch(/^[a-f0-9]{64}$/);
     expect(await second.request('prepareUpdate')).toBe(true);

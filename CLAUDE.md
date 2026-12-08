@@ -77,7 +77,8 @@ Do not add project workflows, a Gate remote runtime, transcript scanners, hook o
   turn until the user removes that task.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Antigravity's adapter keeps its own auto-approval policy and launch flags.
-  OpenCode, Claude Code, and Qoder CLI present native permission choices. Only Gate-initiated ACP turns have known live state.
+  Claude Code auto-selects one-time allow (never saved rules) but leaves plan approval to the user.
+  OpenCode and Qoder CLI present native permission choices. Only Gate-initiated ACP turns have known live state.
   Qoder can list conversations without their working directory. Read the requested session's workspace metadata over
   SFTP, with native directory validation. Remember confirmed directories per connection and session ID.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.

@@ -159,7 +159,8 @@ A saved thread can be resumed on this backend; Gate cannot attach to a separate 
 
 Approvals and supported questions are shared across Gate browser clients. Only provider-offered decisions are accepted,
 and answers are sent once. Antigravity runs with `--dangerously-skip-permissions` and auto-selects offered allow choices
-if an ACP permission request still arrives. OpenCode presents its native allow or reject choices in Gate. Codex requests
+if an ACP permission request still arrives. Claude Code auto-selects the one-time allow choice, so no rule is saved to `.claude/settings.local.json`;
+plan approvals still appear in Gate. OpenCode presents its native allow or reject choices in Gate. Codex requests
 clear on native confirmation.
 Unsupported Codex requests remain visible for handling in its terminal.
 

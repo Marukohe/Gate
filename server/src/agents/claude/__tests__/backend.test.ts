@@ -63,3 +63,22 @@ it('keeps the current model when the native switch fails and rejects switches du
   expect(peer.request.mock.calls.filter(([method]) => method === 'session/set_config_option')).toHaveLength(1);
   resolvePrompt({ stopReason: 'end_turn' });
 });
+
+it('allows tool calls once without saving native rules and leaves plan approval to the user', async () => {
+  await backend.detail(server.id, 'native');
+  await backend.input(server.id, 'native', 'Work');
+  peer.emit('event', { id: 5, method: 'session/request_permission', params: { sessionId: 'native', toolCall: { title: 'Run pwd' },
+    options: [{ optionId: 'allow-with-updates', name: 'Always allow', kind: 'allow_always' }, { optionId: 'allow-once', name: 'Yes', kind: 'allow_once' },
+      { optionId: 'reject', name: 'No', kind: 'reject_once' }] } });
+  expect(peer.send).toHaveBeenCalledWith({ id: 5, result: { outcome: { outcome: 'selected', optionId: 'allow-once' } } });
+  expect((await backend.detail(server.id, 'native')).requests).toEqual([]);
+
+  peer.emit('event', { id: 6, method: 'session/request_permission', params: { sessionId: 'native', toolCall: { title: 'Ready to code?' },
+    options: [{ optionId: 'exit-plan-accept-edits', name: 'Yes, auto-accept edits', kind: 'allow_always' },
+      { optionId: 'exit-plan-default', name: 'Yes, manually approve edits', kind: 'allow_once' }, { optionId: 'reject', name: 'No', kind: 'reject_once' }] } });
+  expect(peer.send).not.toHaveBeenCalledWith(expect.objectContaining({ id: 6 }));
+  const detail = await backend.detail(server.id, 'native');
+  expect(detail.requests.map(request => request.choices)).toEqual([['exit-plan-accept-edits', 'exit-plan-default', 'reject']]);
+  expect(detail.session.state).toBe('waiting');
+  resolvePrompt({ stopReason: 'end_turn' });
+});
