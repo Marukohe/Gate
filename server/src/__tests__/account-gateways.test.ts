@@ -12,10 +12,11 @@ afterEach(() => { http?.close(); http = undefined; });
 it('shows account Gate connections as the parent SSH account and routes their requests', async () => {
   const peer = express();
   const seen: string[] = [];
-  peer.get('/api/monitor', (_req, res) => res.json({ servers: [
+  const remote = [
     { id: 'remote-account', name: 'host', host: 'localhost', port: 0, username: 'me', tool: 'ssh', state: 'connected', sessions: [], hasMore: false },
     { id: 'conn-1', name: 'host', host: 'localhost', port: 0, username: 'me', tool: 'codex', state: 'connected', sessions: [], hasMore: false },
-  ] }));
+  ];
+  peer.get('/api/monitor', (_req, res) => res.json({ servers: remote }));
   peer.get('/api/servers', (_req, res) => res.json([]));
   peer.get('/api/schedules', (_req, res) => res.json({ schedules: [{ id: 's', serverId: 'conn-1' }] }));
   peer.use('/api/servers/:id', (req, res) => { seen.push(req.params.id + req.url); res.json({ ok: true }); });
@@ -28,11 +29,22 @@ it('shows account Gate connections as the parent SSH account and routes their re
   const gateways = new Gateways(db, () => {});
   try {
     const account = db.createServer({ name: 'Build box', host: 'build.example', port: 2222, username: 'me', authType: 'privateKey', tool: 'ssh' });
-    gateways.attachAccount({ id: account.id, name: 'Build box', url, instanceId: 'remote', token: 't' }, () => db.getServer(account.id));
+    const lookup = (id?: string) => { const row = id ? db.getServer(id) : undefined; return row?.sshAccountId ? row : db.getServer(account.id); };
+    gateways.attachAccount({ id: account.id, name: 'Build box', url, instanceId: 'remote', token: 't' }, lookup);
     const { servers, gateways: listed } = await gateways.monitor();
     expect(listed).toEqual([]);
     expect(servers).toEqual([expect.objectContaining({ id: 'conn-1', name: 'Build box', host: 'build.example', port: 2222, sshAccountId: account.id })]);
     expect(servers[0].gatewayId).toBeUndefined();
+    // A connection saved here before adoption keeps its owning profile, whose name it displays.
+    const other = db.createServer({ name: 'Older profile', host: 'build.example', port: 2222, username: 'me', authType: 'privateKey', tool: 'ssh' });
+    const saved = db.createServer({ name: 'Original name', host: 'build.example', port: 2222, username: 'me', authType: 'privateKey', tool: 'agy', sshAccountId: other.id });
+    remote.push({ ...remote[1], id: saved.id, tool: 'agy' });
+    gateways.attachAccount({ id: account.id, name: 'Build box', url, instanceId: 'remote', token: 't' }, lookup);
+    expect((await gateways.monitor()).servers.find((server) => server.id === saved.id))
+      .toMatchObject({ name: 'Older profile', sshAccountId: other.id, host: 'build.example' });
+    remote.pop();
+    gateways.attachAccount({ id: account.id, name: 'Build box', url, instanceId: 'remote', token: 't' }, lookup);
+    await gateways.monitor();
     expect((await gateways.schedules()).schedules).toEqual([expect.objectContaining({ serverId: 'conn-1' })]);
 
     const app = express();

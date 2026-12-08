@@ -46,8 +46,8 @@ async function peerJson<T>(peer: Pick<GatewayConnection, 'url' | 'token'>, path:
 interface Link {
   peer: GatewayConnection;
   // An account Gate runs this Gate's own connections for one SSH account. Its IDs stay unqualified and its
-  // servers display the parent's SSH account, so existing connection IDs, drafts and preferences carry over.
-  account?: () => Server | undefined;
+  // servers display the parent's saved connection (or SSH account), so IDs, names and preferences carry over.
+  account?: (connectionId?: string) => Server | undefined;
   socket?: WebSocket;
   terminals: Set<WebSocket>;
   retry?: NodeJS.Timeout;
@@ -60,9 +60,10 @@ interface Link {
 
 const linkId = (link: Link, id: string) => link.account ? id : qualified(link.peer, id);
 function asAccount<T extends { name: string; host: string; port?: number; username: string; sshAccountId?: string }>(link: Link, server: T): T {
-  const account = link.account?.();
+  const account = link.account?.((server as { id?: string }).id);
   if (!account) return server;
-  return { ...server, name: account.name, host: account.host, port: account.port, username: account.username, sshAccountId: account.id };
+  return { ...server, name: account.name, host: account.host, port: account.port, username: account.username,
+    sshAccountId: account.sshAccountId ?? account.id };
 }
 
 export class Gateways {
@@ -123,9 +124,17 @@ export class Gateways {
 
   close() { for (const id of this.links.keys()) this.disconnect(id); }
 
-  attachAccount(peer: GatewayConnection, account: () => Server | undefined) {
+  attachAccount(peer: GatewayConnection, account: (connectionId?: string) => Server | undefined) {
     this.disconnect(peer.id);
     this.connect(peer, account);
+    // Learn the account Gate's connection IDs right away so routed requests do not wait for a browser poll.
+    void this.monitor().catch(() => {});
+  }
+  private async ownerAfterRefresh(id: string) {
+    const owner = this.owner(id);
+    if (owner || ![...this.links.values()].some((link) => link.account && !link.snapshot.length)) return owner;
+    await this.monitor().catch(() => {});
+    return this.owner(id);
   }
   detachAccount(id: string) { if (this.links.get(id)?.account) this.disconnect(id); }
   private peers() { return [...this.links.values()].filter((link) => !link.account); }
@@ -303,7 +312,7 @@ export class Gateways {
     return async (req, res, next) => {
       let owner;
       try {
-        owner = this.owner(String(req.params.id));
+        owner = await this.ownerAfterRefresh(String(req.params.id));
         // Tool installation and inventory for an SSH account run on its account Gate.
         if (!owner && family === 'servers' && /^\/ai-tools(?:[/?]|$)/.test(req.url)) owner = this.accountOwner(String(req.params.id));
       } catch (error) { res.status(404).json({ error: (error as Error).message }); return; }

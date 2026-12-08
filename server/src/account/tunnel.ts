@@ -1,12 +1,17 @@
 // A loopback HTTP endpoint for one account Gate. Each connection is forwarded to the account Gate's
-// Unix socket over a shared SSH connection, so peer requests and event sockets work unchanged.
+// Unix socket through an SSH channel, so peer requests and event sockets work unchanged.
 import { createServer, type Server as NetServer, type Socket } from 'node:net';
 import type { Client } from 'ssh2';
 import { openSocket } from './remote.js';
 
+// OpenSSH allows 10 sessions per connection by default (MaxSessions). Stay below it and add connections instead,
+// so a busy panel never makes a channel open fail and an open failure means the account Gate is unreachable.
+const channelsPerConnection = 8;
+type Slot = { client: Promise<Client>; channels: number; closed: boolean };
+
 export class AccountTunnel {
   private listener?: NetServer;
-  private client?: Promise<Client>;
+  private slots: Slot[] = [];
   private sockets = new Set<Socket>();
   url = '';
 
@@ -23,38 +28,55 @@ export class AccountTunnel {
     return this.url;
   }
 
-  private ssh() {
-    if (!this.client) {
-      const pending = this.connect();
-      this.client = pending;
-      pending.then((ssh) => ssh.once('close', () => { if (this.client === pending) this.client = undefined; }),
-        () => { if (this.client === pending) this.client = undefined; });
+  private lease() {
+    let slot = this.slots.find((candidate) => !candidate.closed && candidate.channels < channelsPerConnection);
+    if (!slot) {
+      const created: Slot = { client: this.connect(), channels: 0, closed: false };
+      const drop = () => { created.closed = true; this.slots = this.slots.filter((item) => item !== created); };
+      created.client.then((ssh) => ssh.once('close', drop), drop);
+      this.slots.push(created);
+      slot = created;
     }
-    return this.client;
+    slot.channels++;
+    const current = slot;
+    let released = false;
+    return { slot: current, release: () => {
+      if (released) return;
+      released = true;
+      current.channels--;
+      // Keep one connection warm; close extra ones once they are idle.
+      if (!current.channels && this.slots.filter((item) => !item.closed).length > 1) {
+        current.closed = true;
+        this.slots = this.slots.filter((item) => item !== current);
+        void current.client.then((ssh) => ssh.end(), () => {});
+      }
+    } };
   }
 
   private async forward(socket: Socket) {
     this.sockets.add(socket);
     socket.once('close', () => this.sockets.delete(socket));
     socket.on('error', () => socket.destroy());
+    const { slot, release } = this.lease();
     try {
-      const channel = await openSocket(await this.ssh(), this.socketPath());
-      if (socket.destroyed) { channel.close(); return; }
+      const channel = await openSocket(await slot.client, this.socketPath());
+      if (socket.destroyed) { channel.close(); release(); return; }
       socket.pipe(channel).pipe(socket);
       channel.on('error', () => socket.destroy());
-      channel.once('close', () => socket.destroy());
+      channel.once('close', () => { release(); socket.destroy(); });
       socket.once('close', () => channel.close());
     } catch (error) {
+      release();
       socket.destroy();
       this.lost(error as Error);
     }
   }
 
-  // Drop the SSH connection so the next request reconnects, for example after the account Gate restarts.
+  // Drop the SSH connections so the next request reconnects, for example after the account Gate restarts.
   reset() {
-    const client = this.client;
-    this.client = undefined;
-    void client?.then((ssh) => ssh.end(), () => {});
+    const slots = this.slots;
+    this.slots = [];
+    for (const slot of slots) { slot.closed = true; void slot.client.then((ssh) => ssh.end(), () => {}); }
   }
 
   close() {

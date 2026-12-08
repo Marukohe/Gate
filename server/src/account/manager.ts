@@ -86,7 +86,7 @@ export class AccountGates {
   private async open(record: AccountGateRecord) {
     let entry = this.entries.get(record.accountId);
     if (!entry) {
-      const tunnel = new AccountTunnel(() => connectSsh(this.account(record.accountId), AbortSignal.timeout(20_000)),
+      const tunnel = new AccountTunnel(() => connectWithin(this.account(record.accountId), 20_000),
         () => this.entries.get(record.accountId)?.record.socket ?? record.socket,
         () => this.recover(record.accountId));
       entry = { tunnel, record, recoveredAt: 0 };
@@ -97,7 +97,11 @@ export class AccountGates {
     if (this.closed || this.entries.get(record.accountId) !== entry) return url;
     const name = this.db.getServer(record.accountId)?.name ?? 'SSH account';
     this.gateways.attachAccount({ id: record.accountId, name, url, instanceId: record.instanceId, token: record.token },
-      () => this.db.getServer(record.accountId));
+      (connectionId) => {
+        // A connection the parent saved before adoption keeps its owning profile and that profile's name.
+        const saved = connectionId ? this.db.getServer(connectionId) : undefined;
+        return saved?.tool !== 'ssh' && saved?.sshAccountId ? saved : this.db.getServer(record.accountId);
+      });
     this.changed();
     return url;
   }
@@ -142,14 +146,14 @@ export class AccountGates {
     const entry = this.entries.get(accountId);
     if (!entry || entry.recovering || Date.now() - entry.recoveredAt < 60_000) return;
     entry.recoveredAt = Date.now();
-    entry.tunnel.reset();
     entry.recovering = (async () => {
       const gate = await this.deploy(accountId, entry.record);
       if (this.entries.get(accountId) !== entry) return;
       const changed = gate.token !== entry.record.token || gate.instanceId !== entry.record.instanceId || gate.socket !== entry.record.socket;
       const record = this.save(accountId, gate);
       entry.record = record;
-      if (changed) await this.open(record);
+      // Keep healthy channels; only a restarted account Gate invalidates them.
+      if (changed) { entry.tunnel.reset(); await this.open(record); }
     })().catch((error: Error) => console.error('Could not restart the account Gate.', error.message))
       .finally(() => { entry.recovering = undefined; });
   }
@@ -179,6 +183,13 @@ export class AccountGates {
     for (const entry of this.entries.values()) entry.tunnel.close();
     this.entries.clear();
   }
+}
+
+// connectSsh closes the connection whenever its signal aborts, so a tunnel only bounds the connection attempt.
+async function connectWithin(settings: Server, timeout: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try { return await connectSsh(settings, controller.signal); } finally { clearTimeout(timer); }
 }
 
 export const accountCacheDir = (dataDir: string) => join(dataDir, 'cache', 'standalone');
