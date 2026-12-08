@@ -13,7 +13,7 @@ export class AcpRpc extends EventEmitter {
   capabilities: any = {};
   constructor(private stream: Duplex, private disconnect: () => void = () => stream.destroy(),
     readonly projectPaths: (paths: string[]) => Promise<string[]> = async (paths) => paths,
-    readonly readFile: (path: string) => Promise<Buffer> = async () => { throw new Error('File access unavailable'); },
+    readonly readFile: (path: string, maxBytes?: number) => Promise<Buffer> = async () => { throw new Error('File access unavailable'); },
     readonly shell: (cwd: string, command: string) => Promise<ShellResult> = async () => { throw new Error('Shell unavailable'); },
     readonly listDirectory: (path: string) => Promise<Pick<DirectoryListing, 'entries' | 'truncated'>> = async () => { throw new Error('Directory access unavailable'); },
     readonly listFolders: (path: string) => Promise<FolderListing> = async () => { throw new Error('Folder access unavailable'); },

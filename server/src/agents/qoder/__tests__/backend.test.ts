@@ -1,10 +1,11 @@
 import { Duplex } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createDb } from '../../../db.js';
 import { SessionDirectoryRequired } from '../../backend.js';
 import { AcpRpc, initializeAcp, type AcpMessage } from '../../acp/rpc.js';
 import { createQoderBackend, qoderAdapter } from '../index.js';
+import { lookupQoderDirectory } from '../directory.js';
 
 it('keeps the Qoder connection usable when account credits block a prompt', async () => {
   const failure = 'inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?client=qoder"}';
@@ -95,4 +96,21 @@ it('reopens a Qoder session with missing cwd and remembers the working folder ac
     expect((await backend.detail(server.id, 'saved')).session.cwd).toBe('/repo');
     expect(attempts).toEqual(['/home/me', '/wrong', '/repo', '/repo']);
   } finally { backend.close(); db.close(); }
+});
+
+it('uses the SSH shell and Qoder metadata to recover a directory without a remote JavaScript runtime', async () => {
+  const path = '/home/me/.qoder/projects/-repo/saved/state.json';
+  const runTool = vi.fn(async () => `gate-qoder-state:${path}`);
+  const readFile = vi.fn(async () => Buffer.from(JSON.stringify({ sessionId: 'saved',
+    workspaceDirectories: ['/home/me/.qoder/projects/-repo', '/unrelated', '/repo'],
+  })));
+  const request = vi.fn(async (_method, { cwd }) => ({ sessions: cwd === '/repo' ? [{ sessionId: 'saved' }] : [] }));
+  const rpc = { runTool, readFile, request } as unknown as Pick<AcpRpc, 'runTool' | 'readFile' | 'request'>;
+
+  expect(await lookupQoderDirectory(rpc, 'saved')).toBe('/repo');
+  expect(runTool).toHaveBeenCalledOnce();
+  expect(runTool.mock.calls[0]).toEqual([['-c', expect.stringContaining('state.json'), 'qoder-session-state', 'saved'],
+    5_000, { executable: '/bin/sh', stdin: '', useToolDirectory: false }]);
+  expect(readFile).toHaveBeenCalledWith(path, 64 * 1024);
+  expect(request.mock.calls.map(([, options]) => options.cwd)).toEqual(['/unrelated', '/repo']);
 });

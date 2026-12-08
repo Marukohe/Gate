@@ -40,19 +40,21 @@ export function remoteFileStamp(ssh: Client, path: string): Promise<string | nul
   }));
 }
 
-export function readRemoteFile(ssh: Client, path: string): Promise<Buffer> {
+export function readRemoteFile(ssh: Client, path: string, maxBytes = MAX_FILE_BYTES): Promise<Buffer> {
+  const sizeError = () => new Error(maxBytes === MAX_FILE_BYTES
+    ? 'Files larger than 10 MB cannot be opened in Gate' : 'File exceeds the requested size limit');
   return withSftp(ssh, (sftp) => new Promise((resolve, reject) => {
     sftp.stat(path, (error, stat) => {
       if (error) return reject(new Error(`Cannot read file: ${error.message}`));
       if (!stat.isFile()) return reject(new Error('This path is not a regular file'));
-      if (stat.size > MAX_FILE_BYTES) return reject(new Error('Files larger than 10 MB cannot be opened in Gate'));
+      if (stat.size > maxBytes) return reject(sizeError());
       const chunks: Buffer[] = [];
       let size = 0;
       const stream = sftp.createReadStream(path);
       stream.on('error', reject);
       stream.on('data', (data: Buffer) => {
         size += data.length;
-        if (size > MAX_FILE_BYTES) { stream.destroy(); reject(new Error('Files larger than 10 MB cannot be opened in Gate')); }
+        if (size > maxBytes) { stream.destroy(); reject(sizeError()); }
         else chunks.push(data);
       });
       stream.on('end', () => resolve(Buffer.concat(chunks)));

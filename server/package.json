@@ -4,12 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/index.ts",
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && npm run build:mac && npm run build:qoder",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && npm run build:mac",
     "start": "bun dist/index.js",
     "test": "vitest",
     "build:mac": "esbuild src/mac/child.ts --bundle --platform=node --target=node20 --format=cjs --external:ssh2 --external:refractor/* --outfile=dist/mac/child.cjs",
-    "build:qoder": "esbuild src/agents/qoder/session-directory.ts --bundle --minify --platform=node --target=node18 --format=esm --banner:js=\"/* Qoder Agent SDK Copyright (c) 2026 Qoder. https://qoder.com/product-service */\" --outfile=dist/qoder/session-directory.mjs",
-    "predev": "npm run build:mac && npm run build:qoder",
+    "predev": "npm run build:mac",
     "test:bun": "bun run --bun vitest run"
   },
   "dependencies": {
@@ -21,7 +20,6 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
-    "@qoder-ai/qoder-agent-sdk": "1.0.61",
     "@types/better-sqlite3": "^7.6.13",
     "@types/compression": "^1.8.1",
     "@types/express": "^5.0.6",

@@ -20,7 +20,7 @@ export async function connectAcp(settings: ConnectionSettings, signal: AbortSign
       if (!directories.length) return [];
       const paths = (await execRemote(ssh, `sh -c ${quote(projectPathsCommand(directories))}`)).split('\0');
       return directories.map((cwd, i) => paths[i]?.startsWith('/') ? paths[i] : cwd);
-    }, (path) => readRemoteFile(ssh, path), (cwd, command) => runShell(ssh, cwd, command),
+    }, (path, maxBytes) => readRemoteFile(ssh, path, maxBytes), (cwd, command) => runShell(ssh, cwd, command),
     (path) => listRemoteDirectory(ssh, path), (path) => listRemoteFolders(ssh, path),
     async (args, timeout, options) => {
       const cli = options ? await resolveTool(ssh, options.useToolDirectory !== false && executable.file.includes('/.gate/tools/')

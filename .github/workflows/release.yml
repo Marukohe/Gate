@@ -8,9 +8,6 @@ permissions:
   contents: write
   packages: write
 
-env:
-  QODER_SKIP_DOWNLOAD: '1'
-
 jobs:
   regression:
     uses: ./.github/workflows/ci.yml

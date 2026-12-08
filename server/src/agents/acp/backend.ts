@@ -253,10 +253,14 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       let cwd = chosenDirectory ?? session.cwd;
       if (!cwd && recovery) {
         cwd = await recovery.lookup?.(rpc, id).catch(() => undefined) ?? '';
-        const preferred = entry.settings.defaultWorkingDir;
-        if (!cwd && preferred?.startsWith('/')) {
-          const listed = await rpc.request('session/list', { cwd: preferred }).catch(() => undefined);
-          if (listed?.sessions?.some((record: any) => record.sessionId === id)) cwd = preferred;
+        if (!cwd) {
+          const known = [entry.settings.defaultWorkingDir, ...entry.sessions.map(session => session.cwd)];
+          const candidates = [...new Set(known.filter((path): path is string => !!path && path.startsWith('/') && !/[\0\r\n]/.test(path)))].slice(0, 4);
+          for (const candidate of candidates) {
+            const listed = await rpc.request<{ sessions?: { sessionId: string }[] }>('session/list',
+              { cwd: candidate }, 3_000).catch(() => undefined);
+            if (listed?.sessions?.some(record => record.sessionId === id)) { cwd = candidate; break; }
+          }
         }
         if (!cwd) cwd = await rpc.listFolders('.').then(result => result.path, () => '');
       }
