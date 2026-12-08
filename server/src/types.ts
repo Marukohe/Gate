@@ -1,6 +1,7 @@
 export interface Server {
   id: string; name: string; host: string; port: number; username: string;
-  authType: 'password' | 'privateKey'; password?: string; privateKeyPath?: string;
+  // `local` runs tools on Gate's own machine; only an account Gate creates it, never the browser.
+  authType: 'password' | 'privateKey' | 'local'; password?: string; privateKeyPath?: string;
   defaultWorkingDir?: string; tool?: string; executablePath?: string; codexPath?: string; createdAt: number;
   sshAccountId?: string;
   desktopSocket?: string;

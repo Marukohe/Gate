@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { Client, ClientChannel } from 'ssh2';
 import type { ShellResult } from './types.js';
+import { connectLocal } from './local.js';
 
 export interface ConnectionSettings {
-  host: string; port: number; username: string; authType: 'password' | 'privateKey';
+  host: string; port: number; username: string; authType: 'password' | 'privateKey' | 'local';
   password?: string; privateKeyPath?: string; executablePath?: string; codexPath?: string;
 }
 export const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -103,6 +104,12 @@ export function execRemote(ssh: Client, command: string, timeout = 20_000, stdin
 }
 
 export async function connectSsh(settings: ConnectionSettings, signal: AbortSignal): Promise<Client> {
+  if (settings.authType === 'local') {
+    if (signal.aborted) throw new Error('Connection canceled');
+    const local = connectLocal();
+    signal.addEventListener('abort', () => local.destroy(), { once: true });
+    return local;
+  }
   const { Client } = await import('ssh2');
   const ssh = new Client();
   const cancel = () => ssh.destroy();
