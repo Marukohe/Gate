@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from 'radix-ui';
 import { Activity, CircleAlert, X } from 'lucide-react';
 import { useMonitorStore } from '@/stores/monitor-store';
@@ -89,6 +89,24 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
     setNotices((old) => old.filter((notice) => notice.serverId !== item.serverId || notice.threadId !== item.threadId));
     onOpen(item.serverId, item.threadId);
   };
+  // Place the notice under Needs you, which moves as the side panes open and resize.
+  const waitingButton = useRef<HTMLButtonElement>(null);
+  const [noticeAt, setNoticeAt] = useState<{ top: number; left: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    const button = waitingButton.current;
+    if (!noticeId || !button) return;
+    const place = () => {
+      const rect = button.getBoundingClientRect();
+      if (!rect.width) { setNoticeAt(null); return; }
+      const width = Math.min(384, innerWidth - 32);
+      setNoticeAt({ top: rect.bottom + 8, left: Math.max(16, Math.min(rect.left, innerWidth - width - 16)), width });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(button.closest('header') ?? document.body);
+    addEventListener('resize', place);
+    return () => { observer.disconnect(); removeEventListener('resize', place); };
+  }, [noticeId, current]);
   if (!current) return null;
   return <>
     <div className="ml-auto flex shrink-0 items-center gap-1" aria-label="Session status">
@@ -97,7 +115,7 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
         const label = kind === 'waiting' ? 'Needs you' : 'Running';
         const listLabel = kind === 'waiting' ? 'Sessions needing you' : 'Running sessions';
         return <Popover.Root key={kind} open={panel === kind} onOpenChange={(value) => setPanel(value ? kind : null)}>
-          <Popover.Trigger asChild><button type="button" aria-label={listLabel} title={listLabel}
+          <Popover.Trigger asChild><button ref={kind === 'waiting' ? waitingButton : undefined} type="button" aria-label={listLabel} title={listLabel}
             className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] font-semibold hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring sm:px-2 sm:text-xs monitor-${kind}`}>
             {kind === 'waiting' ? <CircleAlert className="size-3.5 sm:hidden" aria-hidden="true" /> : <Activity className="size-3.5 sm:hidden" aria-hidden="true" />}
             <span className="sr-only sm:not-sr-only">{label}</span><span className="tabular-nums">{error || !servers ? '—' : items.length}</span>
@@ -122,7 +140,8 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
         </Popover.Root>;
       })}
     </div>
-    {notice && <div role="status" aria-live="polite" className="fixed right-4 top-20 z-40 w-[calc(100%-2rem)] max-w-sm rounded-xl border bg-card p-3 text-card-foreground shadow-lg">
+    {notice && <div role="status" aria-live="polite" style={noticeAt ?? undefined}
+      className={`fixed z-40 rounded-xl border bg-card p-3 text-card-foreground shadow-lg ${noticeAt ? '' : 'right-4 top-20 w-[calc(100%-2rem)] max-w-sm'}`}>
       <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><div className="flex min-w-0 items-center gap-2"><p className="truncate text-sm font-semibold">{notice.session.name}</p><ToolTag name={notice.toolName} /></div>
         <p className="mt-1 break-words text-xs text-muted-foreground">{notice.serverName} · {notice.session.attentionReason || (notice.session.state === 'error' ? 'Session error' : 'Waiting for you')}</p></div>
         <button type="button" aria-label="Dismiss session notice" className="rounded p-1 hover:bg-accent" onClick={() => setNotices((old) => old.filter((item) => item !== notice))}><X className="size-4" /></button></div>

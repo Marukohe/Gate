@@ -2117,6 +2117,13 @@ try {
   sessions[1].state = 'waiting'; sessions[1].attentionReason = 'Waiting for approval';
   await page.getByRole('button', { name: 'View session', exact: true }).waitFor();
   assert.match(await page.getByRole('status').innerText(), /website/);
+  {
+    const trigger = await page.getByRole('button', { name: 'Sessions needing you', exact: true }).boundingBox();
+    const notice = await page.getByRole('status').filter({ has: page.getByRole('button', { name: 'View session', exact: true }) }).boundingBox();
+    assert.ok(trigger && notice && notice.y >= trigger.y + trigger.height && notice.y - trigger.y - trigger.height <= 12,
+      'Session notices must open directly below Needs you');
+    assert.ok(notice.x <= trigger.x + trigger.width && notice.x + notice.width >= trigger.x, 'Session notices must line up with Needs you');
+  }
   await bounded(); await shot('attention-notice-mobile');
   await page.getByRole('button', { name: 'View session', exact: true }).click();
   await page.getByRole('heading', { name: 'website', exact: true }).waitFor();
