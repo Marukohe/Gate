@@ -129,6 +129,16 @@ export class Gateways {
   }
   detachAccount(id: string) { if (this.links.get(id)?.account) this.disconnect(id); }
   private peers() { return [...this.links.values()].filter((link) => !link.account); }
+  // An account Gate manages tools for its own local account; the parent addresses it by its SSH account ID.
+  private accountOwner(accountId: string) {
+    const link = this.links.get(accountId);
+    const localId = link?.account ? link.snapshot.find((server) => server.tool === 'ssh')?.id : undefined;
+    return link && localId && identifier.test(localId) ? { link, localId } : undefined;
+  }
+  accountTools(accountId: string) {
+    const link = this.links.get(accountId);
+    return link?.account ? link.snapshot.find((server) => server.tool === 'ssh')?.installableTools : undefined;
+  }
 
   private owner(id: string) {
     const delimiter = id.indexOf('~');
@@ -147,7 +157,7 @@ export class Gateways {
   }
 
   terminal(id: string, query: URLSearchParams) {
-    const owner = this.owner(id);
+    const owner = this.owner(id) ?? (query.get('session')?.startsWith('login:') ? this.accountOwner(id) : undefined);
     if (!owner) return;
     const { link, localId } = owner;
     const address = new URL('/ws/terminal', link.peer.url);
@@ -292,8 +302,11 @@ export class Gateways {
   private forward(family: 'servers' | 'ssh/accounts'): RequestHandler {
     return async (req, res, next) => {
       let owner;
-      try { owner = this.owner(String(req.params.id)); }
-      catch (error) { res.status(404).json({ error: (error as Error).message }); return; }
+      try {
+        owner = this.owner(String(req.params.id));
+        // Tool installation and inventory for an SSH account run on its account Gate.
+        if (!owner && family === 'servers' && /^\/ai-tools(?:[/?]|$)/.test(req.url)) owner = this.accountOwner(String(req.params.id));
+      } catch (error) { res.status(404).json({ error: (error as Error).message }); return; }
       if (!owner) { next(); return; }
       const { link, localId } = owner;
       const prefix = `/api/${family}/${localId}`;

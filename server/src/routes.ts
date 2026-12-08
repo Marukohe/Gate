@@ -279,7 +279,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     let entry = monitorCache.get(cacheKey);
     if (!entry || !versionKey || entry.versionKey !== versionKey) {
       const snapshot = agents.monitor();
-      const accountRows = db.monitorAccounts().map(account => ({ ...account, installableTools: manager.catalog(account.id), tool: 'ssh', state: 'connected', sessions: [], hasMore: false,
+      const accountRows = db.monitorAccounts().map(account => ({ ...account, installableTools: gateways?.accountTools(account.id) ?? manager.catalog(account.id), tool: 'ssh', state: 'connected', sessions: [], hasMore: false,
         ...accounts?.status(account.id) }));
       const local = [...accountRows, ...snapshot.servers.map((server) => {
         const { settings: visibility, archivedIds } = db.cachedVisibility(server.id);
