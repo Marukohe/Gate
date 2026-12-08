@@ -213,8 +213,6 @@ app.post('/api/servers/:id/sessions/:thread/interrupt', (req, res) => {
 app.post('/api/servers/:id/sessions/:thread/requests/:request', (req, res) => {
   writes.push({ type: 'answer', ...req.body }); detail.requests = []; res.json({}); emit();
 });
-let desktopDeploys = 0;
-const desktopUpdates = [];
 const installer = {
   catalog(id) {
     if (db.getServer(id)?.host !== 'overridden.local') return [];
@@ -333,13 +331,7 @@ app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', t
 }, async ({ host }, _tools, onPlatform) => {
   onPlatform?.(host === 'other.local' ? 'Darwin' : 'Linux');
   return host === 'other.local' ? ['codex', 'agy'] : [];
-}, gateways, async () => {
-  if (++desktopDeploys === 1) throw new Error('Sign in to the Mac desktop, then retry.');
-  return '/fixture/desktop.sock';
-}, async (account, confirm) => {
-  desktopUpdates.push([account.id, confirm]);
-  return confirm ? 'updated' : 'confirm';
-}, installer));
+}, gateways, installer));
 app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
 app.use(express.static(process.env.GATE_CLIENT_DIST || fileURLToPath(new URL('../client/dist/', import.meta.url))));
 await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
@@ -2394,24 +2386,13 @@ try {
   await page.getByLabel('Username', { exact: true }).fill('alex');
   await page.getByLabel("Key path on Gate's machine", { exact: true }).fill('~/.ssh/id_ed25519');
   await page.getByRole('button', { name: 'Save server', exact: true }).click();
-  await page.getByRole('dialog', { name: 'macOS detected' }).waitFor();
-  await page.getByRole('button', { name: 'Use SSH only' }).waitFor();
-  assert.equal(desktopDeploys, 0);
-  await page.getByRole('button', { name: 'Deploy Gate' }).click();
-  await page.getByRole('alert').filter({ hasText: 'Sign in to the Mac desktop' }).waitFor();
-  await page.getByRole('button', { name: 'Deploy Gate' }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   const added = db.listServers().find(server => server.host === 'other.local' && server.tool === 'ssh');
   assert.ok(added);
-  assert.equal(added.desktopSocket, '/fixture/desktop.sock');
   assert.deepEqual(db.listServers().filter(server => server.sshAccountId === added.id).map(server => server.tool).sort(), ['agy', 'codex']);
   await page.route('**/api/update', route => route.fulfill({ json: {
     version: '1.7.0', latestVersion: '1.8.0', phase: 'idle',
   } }));
-  await page.route('**/desktop/update', route => route.request().method() === 'GET'
-    ? route.fulfill({ json: desktopUpdates.some(([, confirmed]) => confirmed)
-      ? { version: '1.7.0' } : { build: 'a'.repeat(64) } })
-    : route.fallback());
   const beforeUpdateSize = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
@@ -2420,30 +2401,9 @@ try {
   await localUpdate.getByText('Version 1.8.0 available', { exact: true }).waitFor();
   assert.ok(await page.getByRole('dialog', { name: 'Update Gate', exact: true })
     .evaluate(node => node.scrollWidth <= node.clientWidth), 'Update card fits a 320px screen');
-  const macUpdates = page.getByRole('region', { name: 'Mac desktop Gateways', exact: true });
-  await macUpdates.getByText(added.name, { exact: true }).waitFor();
-  await macUpdates.getByText('Build aaaaaaaa', { exact: true }).waitFor();
-  await page.route('**/desktop/update', route => route.fulfill({ status: 404, json: { error: 'Not found' } }), { times: 1 });
-  await macUpdates.getByRole('button', { name: 'Update', exact: true }).click();
-  await macUpdates.getByRole('alert').filter({ hasText: 'Restart the main Gate' }).waitFor();
-  assert.deepEqual(desktopUpdates, []);
-  await macUpdates.getByRole('button', { name: 'Update', exact: true }).click();
-  await macUpdates.getByRole('button', { name: 'Restart and update', exact: true }).click();
-  await macUpdates.getByText('Updated and reconnected.', { exact: true }).waitFor();
-  await macUpdates.getByText('v1.7.0', { exact: true }).waitFor();
-  assert.deepEqual(desktopUpdates, [[added.id, false], [added.id, true]]);
   await page.keyboard.press('Escape');
   await page.unroute('**/api/update');
-  await page.unroute('**/desktop/update');
   await page.setViewportSize(beforeUpdateSize);
-  await page.getByRole('button', { name: 'Gateways', exact: true }).click();
-  const desktopEntries = page.getByRole('dialog').getByRole('button', { name: /Mac desktop ·/ });
-  await desktopEntries.first().waitFor();
-  assert.equal(await desktopEntries.count(), 1, 'List the deployed account once across its tool connections');
-  await desktopEntries.click();
-  await page.getByText('Mac desktop Gate is deployed on this SSH account.', { exact: true }).waitFor();
-  assert.equal(await page.getByLabel('Host', { exact: true }).inputValue(), 'other.local');
-  await page.keyboard.press('Escape');
   db.deleteServer(added.id);
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('SSH host', { exact: true }), 'configured');

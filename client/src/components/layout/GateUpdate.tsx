@@ -3,9 +3,9 @@ import { Download, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { api, ApiError, post } from '@/lib/api';
+import { api, post } from '@/lib/api';
 import { useSessionViewStore } from '@/stores/session-view-store';
-import type { Gateway, GateUpdateStatus, PublicServer } from '../../../../server/src/types';
+import type { Gateway, GateUpdateStatus } from '../../../../server/src/types';
 
 const unsentWork = ({ views, drafts }: ReturnType<typeof useSessionViewStore.getState>) =>
   Object.values(views).some((view) => view.text || view.images.length || view.busy) ||
@@ -157,60 +157,7 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
   </section>;
 }
 
-function DesktopUpdate({ account }: { account: PublicServer }) {
-  const [result, setResult] = useState<'current' | 'confirm' | 'updated'>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [release, setRelease] = useState<{ version?: string; build?: string } | null>();
-  const path = `/ssh/accounts/${encodeURIComponent(account.id)}/desktop/update`;
-  useEffect(() => {
-    const controller = new AbortController();
-    void api<{ version?: string; build?: string }>(path, { signal: controller.signal }).then(
-      value => { if (!controller.signal.aborted) setRelease(value); },
-      () => { if (!controller.signal.aborted) setRelease(null); },
-    );
-    return () => controller.abort();
-  }, [path, result]);
-  async function update() {
-    setBusy(true); setError('');
-    try {
-      const response = await post<{ result: 'current' | 'confirm' | 'updated' }>(
-        path, { confirmLegacyRestart: result === 'confirm' });
-      setResult(response.result);
-    } catch (e) {
-      setResult(undefined);
-      setError(e instanceof ApiError && e.status === 404 && e.message === 'Not found'
-        ? 'Restart the main Gate with the updated server code to enable Mac desktop updates.'
-        : (e as Error).message);
-    }
-    finally { setBusy(false); }
-  }
-  return <li className="space-y-2 px-3 py-2.5">
-    <div className="flex items-center justify-between gap-3">
-      <div className="min-w-0">
-        <h4 className="flex flex-wrap items-center gap-x-2 gap-y-1 break-words text-sm font-medium">
-          <span className="min-w-0">{account.name}</span>
-          {release?.version ? <Version version={release.version} /> : release?.build &&
-            <span title={release.build} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal text-muted-foreground">
-              Build {release.build.slice(0, 8)}
-            </span>}
-        </h4>
-        <p role="status" className="text-xs text-muted-foreground">{busy ? 'Updating over SSH…' : result === 'current' ? 'Up to date with this Gate.'
-          : result === 'updated' ? 'Updated and reconnected.'
-            : release === undefined ? 'Reading version…' : !release?.version && !release?.build ? 'Version unavailable' : 'Desktop Gate'}</p>
-      </div>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update()}>
-        {result === 'confirm' ? 'Restart and update' : 'Update'}
-      </Button>
-    </div>
-    {result === 'confirm' && <p className="text-xs text-muted-foreground">
-      This older desktop Gate cannot check for active turns. Restarting it can interrupt Claude Code or Antigravity.
-    </p>}
-    {error && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
-  </li>;
-}
-
-export function GateUpdate({ gateways, desktops }: { gateways: Gateway[]; desktops: PublicServer[] }) {
+export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
   const [status, setStatus] = useState<GateUpdateStatus | null>();
   const [readFailed, setReadFailed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -299,10 +246,6 @@ export function GateUpdate({ gateways, desktops }: { gateways: Gateway[]; deskto
         {status === null && <p className="text-xs text-muted-foreground">Start this instance with the installed <code>gate</code> command to enable web updates.</p>}
       </section>
       {!!gateways.length && <GatewayUpdates gateways={gateways} />}
-      {!!desktops.length && <section aria-label="Mac desktop Gateways" className="space-y-2">
-        <h3 className="text-sm font-medium">Mac desktop Gateways</h3>
-        <ul className="divide-y rounded-lg border">{desktops.map(account => <DesktopUpdate key={account.id} account={account} />)}</ul>
-      </section>}
     </DialogContent>
   </Dialog>;
 }

@@ -4,11 +4,10 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
-import type { GatewayStatus, PublicServer } from '../../../../server/src/types';
+import type { GatewayStatus } from '../../../../server/src/types';
 
-export function GatewayDialog({ gateways, desktops, onEditDesktop, onClose, onSaved }: {
+export function GatewayDialog({ gateways, onClose, onSaved }: {
   gateways: GatewayStatus[]; onClose: () => void; onSaved: (removed?: string) => void;
-  desktops: PublicServer[]; onEditDesktop: (account: PublicServer) => void;
 }) {
   const [form, setForm] = useState<GatewayStatus | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -58,13 +57,6 @@ export function GatewayDialog({ gateways, desktops, onEditDesktop, onClose, onSa
           onClick={() => setForm(gateway)}>
           <div className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{gateway.name}</span>
             <span className={`block truncate text-xs ${gateway.error ? 'text-destructive' : 'text-muted-foreground'}`}>{gateway.error ?? gateway.url}</span>
-          </div><ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-        </button>)}
-        {desktops.map(account => <button type="button" key={account.id}
-          className="flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-left hover:bg-accent"
-          onClick={() => onEditDesktop(account)}>
-          <div className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{account.name}</span>
-            <span className="block truncate text-xs text-muted-foreground">Mac desktop · {account.username}@{account.host}:{account.port}</span>
           </div><ChevronRight className="size-4 shrink-0 text-muted-foreground" />
         </button>)}</div>
         <Button onClick={() => setForm('new')}><Plus />Add Gate</Button>

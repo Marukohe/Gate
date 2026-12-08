@@ -4,11 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/index.ts",
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && npm run build:mac && npm run build:sdk",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && npm run build:sdk",
     "start": "bun dist/index.js",
     "test": "vitest",
-    "build:mac": "esbuild src/mac/child.ts --bundle --platform=node --target=node20 --format=cjs --external:ssh2 --external:refractor/* --outfile=dist/mac/child.cjs",
-    "predev": "npm run build:mac",
     "test:bun": "bun run --bun vitest run",
     "build:sdk": "esbuild src/agents/sdk/vendor/claude.ts src/agents/sdk/vendor/qoder.ts --bundle --platform=node --target=node20 --format=esm --outdir=dist/agents/sdk/vendor --out-extension:.js=.js --external:@anthropic-ai/claude-agent-sdk-* --banner:js=\"import { createRequire as __gateRequire } from 'node:module'; const require = __gateRequire(import.meta.url);\""
   },

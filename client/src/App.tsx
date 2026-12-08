@@ -93,7 +93,6 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [error, setError] = useState('');
   const searchReturnFocus = useRef<HTMLElement | null>(null);
   const servers = useServerStore((s) => s.servers);
-  const desktops = useMemo(() => servers.filter(s => !s.gatewayId && s.tool === 'ssh' && s.desktopSocket), [servers]);
   const setServers = useServerStore((s) => s.setServers);
   const snapshot = useMonitorStore((state) => state.servers);
   const selectedKey = useMemo(() => selected ? sessionKey(selected.serverId, selected.threadId) : null, [selected]);
@@ -290,7 +289,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><span>Gate</span></div>
         <div className="flex items-center gap-1">
           {mobile && <SearchGateButton onClick={openSearch} />}
-          <GateUpdate gateways={gateways} desktops={desktops} />
+          <GateUpdate gateways={gateways} />
           <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
@@ -398,8 +397,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
       }} /></Suspense>}
-    {showGateways && <Suspense fallback={null}><GatewayDialog gateways={gateways} desktops={desktops}
-      onEditDesktop={account => { setShowGateways(false); setEditing(account); setDialog(true); }}
+    {showGateways && <Suspense fallback={null}><GatewayDialog gateways={gateways}
       onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} /></Suspense>}
     {schedules && <Suspense fallback={null}><SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}
       onOpenSession={(serverId, threadId) => { setSchedules(null); setReturnTo(null); open(serverId, threadId); }} /></Suspense>}

@@ -76,17 +76,17 @@ export function createDb(file: string) {
   if (!columns.some((c) => c.name === 'sshAccountId')) {
     db.exec('ALTER TABLE servers ADD COLUMN sshAccountId TEXT REFERENCES servers(id) ON DELETE CASCADE');
   }
+  // Kept for older databases; the Mac desktop child it pointed to was replaced by account Gates.
   if (!columns.some(c => c.name === 'desktopSocket')) db.exec('ALTER TABLE servers ADD COLUMN desktopSocket TEXT');
   const serverFields = [...fields, 'sshAccountId'] as const;
   const selectServerById = db.prepare('SELECT * FROM servers WHERE id = ?');
   const selectAllServers = db.prepare('SELECT * FROM servers ORDER BY createdAt DESC, rowid DESC');
   const insertServerStmt = db.prepare(`INSERT INTO servers (id, createdAt, ${serverFields.join(', ')}) VALUES (${Array(serverFields.length + 2).fill('?').join(', ')})`);
   const deleteServerById = db.prepare('DELETE FROM servers WHERE id = ?');
-  const updateDesktopSocketStmt = db.prepare("UPDATE servers SET desktopSocket = ? WHERE id = ? AND tool = 'ssh'");
   const rawServer = (id: string) => (selectServerById.get(id) ?? undefined) as Server | undefined;
   const inheritSsh = (server: Server, accounts?: Map<string, Server>) => {
     const account = server.sshAccountId ? (accounts ? accounts.get(server.sshAccountId) : rawServer(server.sshAccountId)) : undefined;
-    return account ? { ...server, ...sshSettings(account), desktopSocket: account.desktopSocket } : server;
+    return account ? { ...server, ...sshSettings(account) } : server;
   };
   db.exec(`CREATE TABLE IF NOT EXISTS monitor_preferences (
     serverId TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
@@ -316,10 +316,6 @@ export function createDb(file: string) {
       displayNamesCache.delete(serverId);
       monitorRev++;
     },
-    setDesktopSocket(id: string, path: string | null) {
-      updateDesktopSocketStmt.run(path, id);
-      invalidateServers();
-    },
     listServers: () => {
       const all = selectAllServers.all() as Server[];
       const accounts = new Map<string, Server>();
@@ -414,7 +410,7 @@ export function createDb(file: string) {
     attachInstalledTool(scanned: Server, tool: string, path: string, previous?: Server) {
       return db.transaction(() => {
         const account = rawServer(scanned.id);
-        if (account?.tool !== 'ssh' || sshProfile(account) !== sshProfile(scanned) || account.desktopSocket !== scanned.desktopSocket) {
+        if (account?.tool !== 'ssh' || sshProfile(account) !== sshProfile(scanned)) {
           throw new Error('SSH account changed. Check tools again.');
         }
         const current = store.listServers().find(s => s.tool === tool && s.sshAccountId === account.id);
@@ -452,7 +448,6 @@ export function createDb(file: string) {
           throw new Error('This SSH account is already in Gate. Edit it from the sidebar.');
         }
         const account = accountId ? rawServer(accountId)! : store.createServer({ ...settings, tool: 'ssh' });
-        if (sshEndpoint(account) !== sshEndpoint(settings)) store.setDesktopSocket(account.id, null);
         store.updateServer(account.id, settings);
         const updated = { ...account, ...settings };
         attachLegacyTools(updated, servers);

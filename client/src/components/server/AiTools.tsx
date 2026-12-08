@@ -13,13 +13,8 @@ const toolsPath = (id: string) => `/servers/${encodeURIComponent(id)}/ai-tools`;
 
 function versionLabel(tool: ToolStatus) {
   if (tool.state === 'error') return tool.error;
-  if (tool.state === 'missing') {
-    if (tool.companionVersion) return `CLI v${tool.companionVersion} · Install ACP bridge`;
-    return tool.version ? 'Install the missing CLI' : 'Not installed';
-  }
-  const cli = tool.companionLatest ? `CLI v${tool.companionVersion} → v${tool.companionLatest}` : `CLI v${tool.companionVersion}`;
-  const version = tool.latest ? `v${tool.version} → v${tool.latest}` : `v${tool.version}`;
-  return tool.companionVersion ? `${cli} · ACP ${version}` : version;
+  if (tool.state === 'missing') return tool.version ? 'Install the missing CLI' : 'Not installed';
+  return tool.latest ? `v${tool.version} → v${tool.latest}` : `v${tool.version}`;
 }
 
 export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
@@ -122,7 +117,7 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
             const phase = pending === tool.id ? 'Checking…' : job && progress[job.phase];
             const installed = tool.state === 'installed' || tool.state === 'signin';
             const needsLogin = tool.state === 'signin' || /sign in|authenticate/i.test(current?.error ?? '');
-            const showLogin = installed && !tool.loginUnavailable && (needsLogin || !tool.signedIn);
+            const showLogin = installed && (needsLogin || !tool.signedIn);
             return <div key={tool.id} className="py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 space-y-1">
@@ -139,14 +134,12 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
                       onClick={() => setLogin(tool)}>Sign in</Button>}
                     {installed && !tool.connectionId && !needsLogin && <Button size="sm" disabled={busy}
                       onClick={() => void run(tool.id, 'connect')}>Connect</Button>}
-                    {(tool.latest || tool.companionLatest) && <Button size="sm" variant="outline" disabled={busy}
+                    {tool.latest && <Button size="sm" variant="outline" disabled={busy}
                       onClick={() => void run(tool.id, 'update')}>Update</Button>}
                   </div>}
               </div>
-              {tool.state === 'missing' && !tool.companionVersion && <p className="mt-1 text-xs text-muted-foreground">
+              {tool.state === 'missing' && <p className="mt-1 text-xs text-muted-foreground">
                 {tool.source} · Official installer</p>}
-              {installed && tool.loginUnavailable && needsLogin && <p className="mt-1 text-xs text-muted-foreground">
-                Update the Mac desktop Gate to sign in here.</p>}
               {(job?.error || current?.error && !needsLogin) && !phase &&
                 <p role="alert" className="mt-2 break-words text-xs text-destructive">{job?.error || current?.error}</p>}
             </div>;

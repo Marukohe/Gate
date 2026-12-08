@@ -74,8 +74,10 @@ export const test = base.extend({
   },
   gate: async ({}, use) => {
     const db = createDb(':memory:');
-    const server = db.createServer({ name: 'Development', host: 'dev.invalid', username: 'tester',
-      port: 22, authType: 'password', password: 'test-password', tool: 'codex' });
+    // This Gate plays the account Gate that runs Codex for its own local account.
+    const account = db.ensureLocalAccount('Development', 'tester');
+    const server = db.createServer({ name: 'Development', host: 'localhost', username: 'tester',
+      port: 0, authType: 'local', tool: 'codex', sshAccountId: account.id });
     const native = new NativeSession();
     const backend = new CodexService(async () => native.connect());
     const agents = new AgentService([{ ...codexAdapter, createBackend: () => backend }], 'codex');

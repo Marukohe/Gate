@@ -4,11 +4,7 @@ import { imageInputs } from '../images.js';
 import type { AgentAdapter, AgentBackend, ShellTarget } from './backend.js';
 import type { Item, Server, ServerEvent, ToolDefinition } from '../types.js';
 
-import { desktopTool } from '../mac/tools.js';
-import { DesktopBackend } from '../mac/backend.js';
-
 export class AgentService extends EventEmitter implements AgentBackend {
-  private desktop = new DesktopBackend();
   private owners = new Map<string, AgentBackend>();
   private readonly registrations = new Map<string, { tool: ToolDefinition; backend: AgentBackend }>();
   private readonly pendingInput = new Map<string, number>();
@@ -18,9 +14,6 @@ export class AgentService extends EventEmitter implements AgentBackend {
 
   constructor(readonly adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
     super();
-    this.desktop.on('event', (event: ServerEvent) => {
-      if (this.owners.get(event.serverId) === this.desktop) this.emit('event', event);
-    });
     const ids = new Set(adapters.map(({ tool }) => tool.id));
     if (ids.size !== adapters.length) throw new Error('Agent tool IDs must be unique');
     if (!ids.has(defaultToolId)) throw new Error(`Default agent tool is not registered: ${defaultToolId}`);
@@ -37,23 +30,16 @@ export class AgentService extends EventEmitter implements AgentBackend {
   sync(servers: Server[]) {
     const owners = new Map<string, AgentBackend>();
     const byTool = new Map<string, Server[]>();
-    const desktopServers: Server[] = [];
     for (const server of servers) {
       const toolId = server.tool || this.defaultToolId;
       const registration = this.registrations.get(toolId);
       if (!registration) throw new Error(`Unsupported tool: ${toolId}`);
-      if (server.desktopSocket && desktopTool(toolId)) {
-        desktopServers.push(server);
-        owners.set(server.id, this.desktop);
-        continue;
-      }
       owners.set(server.id, registration.backend);
       const group = byTool.get(toolId);
       if (group) group.push(server); else byTool.set(toolId, [server]);
     }
     this.owners = owners;
     this.rev++;
-    this.desktop.sync(desktopServers);
     for (const [toolId, { backend }] of this.registrations) backend.sync(byTool.get(toolId) ?? []);
   }
   signedIn(id: string) {
@@ -68,9 +54,9 @@ export class AgentService extends EventEmitter implements AgentBackend {
     if (!backend) throw new Error('Server not found');
     return backend;
   }
-  monitor() { return { servers: [...this.registrations.values()].flatMap(({ backend }) => backend.monitor().servers).concat(this.desktop.monitor().servers) }; }
+  monitor() { return { servers: [...this.registrations.values()].flatMap(({ backend }) => backend.monitor().servers) }; }
   monitorVersion(): number | undefined {
-    let total = this.rev + this.desktop.monitorVersion();
+    let total = this.rev;
     for (const { backend } of this.registrations.values()) {
       const version = backend.monitorVersion?.();
       if (version === undefined) return undefined;
@@ -197,5 +183,5 @@ export class AgentService extends EventEmitter implements AgentBackend {
     try { return await this.backend(id).shell(id, target, command); }
     finally { this.runningShells--; }
   }
-  close() { this.owners.clear(); this.desktop.close(); for (const { backend } of this.registrations.values()) backend.close(); }
+  close() { this.owners.clear(); for (const { backend } of this.registrations.values()) backend.close(); }
 }

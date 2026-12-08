@@ -4,7 +4,6 @@ export interface Server {
   authType: 'password' | 'privateKey' | 'local'; password?: string; privateKeyPath?: string;
   defaultWorkingDir?: string; tool?: string; executablePath?: string; codexPath?: string; createdAt: number;
   sshAccountId?: string;
-  desktopSocket?: string;
 }
 export type PublicServer = Omit<Server, 'password'> & { hasPassword: boolean; gatewayId?: string };
 export interface Gateway { id: string; name: string; url: string }
@@ -17,8 +16,8 @@ export interface ToolInventory {
 }
 export interface ToolStatus {
   id: string; name: string; source: string; hint?: string;
-  loginUnavailable?: boolean; signedIn?: boolean;
-  version?: string; latest?: string; companionVersion?: string; companionLatest?: string;
+  signedIn?: boolean;
+  version?: string; latest?: string;
   state: 'missing' | 'installed' | 'signin' | 'error';
   error?: string;
   connectionId?: string;

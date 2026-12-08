@@ -15,7 +15,6 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   open: boolean; onOpenChange: (value: boolean) => void; editServer: Server | null; onSaved: () => void;
   connections?: MonitorServer[]; accounts?: MonitorServer[]; accountTools?: Server[]; onSelectConnection?: (id: string) => void;
 }) {
-  const [desktopAccount, setDesktopAccount] = useState<string | null>(null);
   const [auth, setAuth] = useState('privateKey');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,7 +40,6 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   const field = (name: keyof typeof fields, value: string) => setFields((current) => ({ ...current, [name]: value }));
   useEffect(() => {
     if (!open) return;
-    setDesktopAccount(null);
     setAuth(editServer?.authType ?? 'privateKey'); setError('');
     setFields({ name: editServer?.name || '', host: editServer?.host || '', port: String(editServer?.port ?? 22),
       username: editServer?.username || '', privateKeyPath: editServer?.privateKeyPath || '' });
@@ -81,19 +79,8 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     }
     const url = !editServer ? '/ssh/accounts' : account ? `/ssh/accounts/${editServer.id}` : `/servers/${editServer.id}`;
     try {
-      const saved = await api<{ id: string; offerDesktop?: boolean }>(url, { method: editServer ? 'PUT' : 'POST', body: JSON.stringify({ ...body, authType: auth, executables }) });
-      if (saved.offerDesktop) setDesktopAccount(editServer?.id ?? saved.id);
-      else { onSaved(); onOpenChange(false); }
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-  }
-  function finishDesktop() {
-    onSaved(); onOpenChange(false);
-  }
-  async function installDesktop() {
-    setBusy(true); setError('');
-    try {
-      await api(`/ssh/accounts/${desktopAccount}/desktop`, { method: 'POST' });
-      finishDesktop();
+      await api(url, { method: editServer ? 'PUT' : 'POST', body: JSON.stringify({ ...body, authType: auth, executables }) });
+      onSaved(); onOpenChange(false);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   async function remove() {
@@ -125,18 +112,9 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
       : <label className="form-field">Password<Input key={alias} name="password" type="password" autoComplete="new-password"
         required={!editServer?.hasPassword} placeholder={editServer?.hasPassword ? 'Leave empty to keep saved password' : ''} /></label>}
   </>;
-  if (desktopAccount) return <Dialog open={open} onOpenChange={value => { if (!value && !busy) finishDesktop(); }}>
-    <DialogContent><DialogHeader><DialogTitle>macOS detected</DialogTitle>
-      <DialogDescription>Install Gate for {fields.username} on {fields.name} so Antigravity and Claude Code can use the signed-in Mac desktop.</DialogDescription>
-    </DialogHeader>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <div className="flex justify-end gap-2"><Button variant="ghost" disabled={busy} onClick={finishDesktop}>Use SSH only</Button>
-      <Button disabled={busy} onClick={() => void installDesktop()}>{busy ? 'Deploying…' : 'Deploy Gate'}</Button></div>
-    </DialogContent></Dialog>;
   return <Dialog open={open} onOpenChange={value => { if (!busy) onOpenChange(value); }}><DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
     <DialogHeader><DialogTitle>{editServer ? 'Edit server' : 'Add server'}</DialogTitle>
-      <DialogDescription>{account && editServer.desktopSocket ? 'Mac desktop Gate is deployed on this SSH account.'
-        : editServer ? 'SSH connection settings.' : 'Connect over SSH to find your sessions.'}</DialogDescription></DialogHeader>
+      <DialogDescription>{editServer ? 'SSH connection settings.' : 'Gate installs itself on this SSH account to run your AI tools there.'}</DialogDescription></DialogHeader>
     {account && !!canInstall && <>
       <Button variant="outline" onClick={() => setShowTools(true)} disabled={busy}>AI tools</Button>
       {showTools && <AiTools accountId={editServer.id} onClose={() => setShowTools(false)} />}

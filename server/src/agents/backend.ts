@@ -54,9 +54,8 @@ export type InstallRecipe = {
   optionalLogin?: { args: string[]; signedIn: (output: string) => boolean | undefined };
   hint?: string;
 } & (
-  | { script: CliInstaller; npm: string | ((current: string) => string); manifest?: never; companion?: never }
-  | { script: CliInstaller; manifest: (platform: string) => string; npm?: never; companion?: never }
-  | { script?: never; npm: string; companion: { executable: string; npm: string; script: CliInstaller }; manifest?: never }
+  | { script: CliInstaller; npm: string | ((current: string) => string); manifest?: never }
+  | { script: CliInstaller; manifest: (platform: string) => string; npm?: never }
 );
 
 export interface AgentAdapter {

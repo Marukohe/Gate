@@ -14,16 +14,12 @@ async function releaseVersion(url: string) {
 export async function latestRelease(recipe: InstallRecipe, platform: string, current: string) {
   const npm = (name: string) => releaseVersion('https://registry.npmjs.org/' + name + '/latest');
   const pkg = typeof recipe.npm === 'function' ? recipe.npm(current) : recipe.npm;
-  const [version, companionVersion] = await Promise.all([
-    recipe.manifest ? releaseVersion(recipe.manifest(platform)) : npm(pkg!),
-    recipe.companion && npm(recipe.companion.npm),
-  ]);
-  return { version, companionVersion, pkg };
+  const version = await (recipe.manifest ? releaseVersion(recipe.manifest(platform)) : npm(pkg!));
+  return { version, pkg };
 }
 
-// Pi's launcher looks here for its standalone Node. The ACP bridge instead uses
-// npm's own prefix alongside the fallback runtime, with node on its launch PATH.
-function npmRuntime(platform: string, pi: boolean) {
+// Pi's launcher looks here for its standalone Node.
+function npmRuntime(platform: string, pi = true) {
   const archive = `node-${nodeVersion}-${platform}`;
   const root = pi ? '${XDG_DATA_HOME:-$HOME/.local/share}/pi-node' : '$HOME/.gate/runtimes';
   return `if ! (command -v npm && node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 19 ? 0 : 1)') >/dev/null 2>&1; then
@@ -71,9 +67,7 @@ function update(file: string, script: CliInstaller, pkg?: string) {
 
 export type InstallPlan = {
   main: boolean;
-  companion: boolean;
   file?: string;
-  companionFile?: string;
   pkg?: string;
   runtimePath?: string;
 };
@@ -86,21 +80,9 @@ export function installationScript(platform: string, recipe: InstallRecipe, plan
     `trap 'rm -rf "$temp"' EXIT`,
   ];
   if (plan.runtimePath) commands.push(`export PATH=${quote(plan.runtimePath)}:"$PATH"`);
-  if (plan.companion && recipe.companion) {
-    const { script, npm } = recipe.companion;
-    commands.push(plan.companionFile ? update(plan.companionFile, script, npm) : officialInstaller(script));
-  }
   if (plan.main) {
-    if (!recipe.script || recipe.script.needsNode) commands.push(npmRuntime(platform, !!recipe.script?.needsNode));
-    if (recipe.script) {
-      commands.push(plan.file ? update(plan.file, recipe.script, plan.pkg) : officialInstaller(recipe.script));
-    } else {
-      // The ACP bridge is a separate npm package with no shell installer.
-      commands.push(plan.file ? `prefix=${quote(posix.dirname(posix.dirname(plan.file)))}` : `prefix=$(npm prefix -g)
-      if [ ! -w "$prefix" ]; then prefix="$HOME/.local"; fi`,
-        npmInstall(recipe.npm + '@latest', '"$prefix"'),
-        `printf '\\ngate-bridge:%s\\n' "$prefix/bin/claude-agent-acp"`);
-    }
+    if (recipe.script.needsNode) commands.push(npmRuntime(platform));
+    commands.push(plan.file ? update(plan.file, recipe.script, plan.pkg) : officialInstaller(recipe.script));
   }
   return commands.join('\n');
 }

@@ -6,7 +6,7 @@ import type { Database } from '../db.js';
 import type { Gateways } from '../gateways.js';
 import type { Server } from '../types.js';
 import { connectSsh } from '../ssh.js';
-import { AccountGateUnsupported, deployAccountGate, type AccountGate } from './deploy.js';
+import { AccountGateUnsupported, deployAccountGate, retireDesktopChild, type AccountGate } from './deploy.js';
 import type { AccountGateRecord } from './store.js';
 import { AccountTunnel } from './tunnel.js';
 
@@ -131,6 +131,9 @@ export class AccountGates {
       if (account.id !== accountId) this.db.accountGates.save({ ...record, accountId: account.id });
       this.db.finishAdoption(account.id, bundle.connections.map(({ id }) => id));
     }
+    const ssh = await connectSsh(this.account(accountId), AbortSignal.timeout(30_000));
+    try { await retireDesktopChild(ssh); } catch (error) { console.error('Could not stop the old Mac desktop Gate.', (error as Error).message); }
+    finally { ssh.end(); }
   }
 
   // A failed forward usually means the SSH connection dropped or the account Gate stopped. Restart it at most

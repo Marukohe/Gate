@@ -91,7 +91,7 @@ if (htmlPreviewServer) app.use('/api', htmlPreviewServer.router);
 app.use('/api', accountGates.router());
 if (process.env.GATE_ACCOUNT === '1') app.use('/api', adoptionRouter(db, agents));
 app.use('/api', gateways.router());
-app.use('/api', routes(db, agents, undefined, undefined, gateways, undefined, undefined, manager, accountGates));
+app.use('/api', routes(db, agents, undefined, undefined, gateways, manager, accountGates));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   res.status(error instanceof SessionDirectoryRequired ? 409 : 400).json({ error: error.message });

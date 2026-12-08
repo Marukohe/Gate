@@ -1,5 +1,3 @@
-import { AcpBackend, type AcpPermissionOption } from '../acp/backend.js';
-import { connectAcp, type AcpConnector } from '../acp/connection.js';
 import type { AgentAdapter } from '../backend.js';
 import { allowOnce, deny, SdkBackend, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
 import { readClaudeUsage } from './usage.js';
@@ -24,20 +22,6 @@ const flavor: SdkFlavor = {
 };
 
 export function createClaudeBackend() { return new SdkBackend(flavor); }
-
-// The Mac desktop child still hosts Claude Code over ACP until macOS account Gates replace it.
-export function claudePermission(options: AcpPermissionOption[]) {
-  if (options.some(option => option.optionId.startsWith('exit-plan-'))) return undefined;
-  return options.find(option => option.kind === 'allow_once')?.optionId;
-}
-class ClaudeAcpBackend extends AcpBackend {
-  async accountUsage(serverId: string) { return readClaudeUsage(await this.agentConnection(serverId)); }
-}
-const acpTool = { ...tool, executable: 'claude-agent-acp' };
-const connectClaudeAcp: AcpConnector = (settings, signal) => connectAcp(settings, signal, { ...acpTool, args: [], runtime: 'node' });
-export function createClaudeAcpBackend(connector: AcpConnector = connectClaudeAcp) {
-  return new ClaudeAcpBackend(acpTool, connector, { autoApprove: claudePermission });
-}
 
 export const claudeAdapter: AgentAdapter = {
   installer: { source: 'Anthropic', npm: '@anthropic-ai/claude-code',

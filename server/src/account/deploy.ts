@@ -208,3 +208,11 @@ done`).catch(() => {});
   throw new Error(`The account Gate did not start. ${log || failure?.message || ''}`.trim());
 }
 
+// Earlier Gates ran a separate Mac desktop child for Antigravity and Claude Code. The account Gate replaces it,
+// so stop its LaunchAgent once the account's connections have moved. Its files stay in place.
+export async function retireDesktopChild(ssh: Client) {
+  await execRemote(ssh, `[ "$(uname -s)" = Darwin ] || exit 0
+label=com.marukohe.gate.desktop.v1
+launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/$label.plist"`);
+}
