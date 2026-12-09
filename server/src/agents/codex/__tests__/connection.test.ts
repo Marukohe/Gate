@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
-import { CodexRpc } from '../connection.js';
+import { CodexRpc, ensureCodexDaemon } from '../connection.js';
 import { quote } from '../../../ssh.js';
 
 let server: WebSocketServer;
@@ -48,4 +48,23 @@ it('does not replay a turn after timeout or disconnection', async () => {
 
 it('quotes executable paths without shell expansion', () => {
   expect(quote("/path with spaces/it's $(a)`b`/codex")).toBe("'/path with spaces/it'\\''s $(a)`b`/codex'");
+});
+
+it('starts the shared daemon when its control socket is missing, but never restarts a running one', async () => {
+  const running = JSON.stringify({ status: 'running', socketPath: '/home/me/.codex/app-server-control/app-server-control.sock' });
+  const calls: string[] = [];
+  let socketMissing = true;
+  const run = async (action: string) => {
+    calls.push(action);
+    if (action === 'start') { socketMissing = false; return '{"status":"started"}'; }
+    if (socketMissing) throw new Error('Error: failed to connect to /home/me/.codex/app-server-control/app-server-control.sock\n\nCaused by:\n    No such file or directory (os error 2)');
+    return running;
+  };
+  expect(await ensureCodexDaemon(run)).toMatchObject({ status: 'running' });
+  expect(calls).toEqual(['version', 'start', 'version']);
+  calls.length = 0;
+  await ensureCodexDaemon(run);
+  expect(calls).toEqual(['version']);
+  await expect(ensureCodexDaemon(async () => { throw new Error('Permission denied'); })).rejects.toThrow('Permission denied');
+  await expect(ensureCodexDaemon(async () => { throw new Error("error: unrecognized subcommand 'daemon'"); })).rejects.toThrow('does not support the shared backend');
 });

@@ -105,6 +105,8 @@
   Budget JSON for base64 expansion, validate image limits on the server, and reserve thumbnail space to keep scrolling stable.
   Exercise real keyboard paste with and without composer focus, not only synthetic clipboard events. Read image items
   with a files fallback, never both; do not intercept text paste or other editors/dialogs.
+- Codex can update its daemon package while the old daemon keeps running without its control socket; `daemon version`
+  then fails. Treat a missing or refusing socket as stopped and run `daemon start`, never `restart`.
 - A saved conversation ID does not identify a live process. Use the same Codex shared backend as the terminal;
   a fresh `exec resume` process cannot take over an in-flight turn.
   ACP session list/load provides history, not other clients' live status or takeover. Keep protocols inside adapters,

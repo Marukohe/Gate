@@ -63,26 +63,36 @@ export class CodexRpc extends EventEmitter {
   close() { this.socket.terminate(); }
 }
 
+// `daemon version` fails outright when the control socket is gone, for example after Codex updated its daemon
+// package and the old process lost its socket. Treat that like a stopped daemon: `start` launches one only when
+// none answers, so a working shared daemon is never restarted.
+const unreachable = (message: string) => /failed to connect|No such file or directory|Connection refused|os error (2|61|111)\b/i.test(message);
+
+export async function ensureCodexDaemon(run: (action: 'version' | 'start') => Promise<string>) {
+  let info: { status?: string; socketPath?: unknown } | undefined;
+  try { info = JSON.parse(await run('version')); }
+  catch (error) {
+    const message = (error as Error).message;
+    if (/unrecognized subcommand.*daemon/.test(message)) {
+      throw new Error('This Codex version does not support the shared backend. Update Codex on this server.');
+    }
+    if (!unreachable(message)) throw error;
+  }
+  if (info?.status !== 'running') {
+    await run('start');
+    info = JSON.parse(await run('version'));
+  }
+  if (info?.status !== 'running' || typeof info.socketPath !== 'string' || !info.socketPath.startsWith('/')) {
+    throw new Error('Codex shared backend unavailable. Install a Codex version with app-server daemon support.');
+  }
+  return info as { status: 'running'; socketPath: string };
+}
+
 export async function connectCodex(settings: ConnectionSettings, signal: AbortSignal): Promise<CodexRpc> {
   const ssh = await connectSsh(settings, signal);
   try {
     const executable = await resolveTool(ssh, settings.executablePath || settings.codexPath || 'codex');
-    const command = (action: string) => toolCommand(executable, ['app-server', 'daemon', action]);
-    let info;
-    try { info = JSON.parse(await execRemote(ssh, command('version'))); }
-    catch (error) {
-      if (/unrecognized subcommand.*daemon/.test((error as Error).message)) {
-        throw new Error('This Codex version does not support the shared backend. Update Codex on this server.');
-      }
-      throw error;
-    }
-    if (info.status !== 'running') {
-      await execRemote(ssh, command('start'));
-      info = JSON.parse(await execRemote(ssh, command('version')));
-    }
-    if (info.status !== 'running' || typeof info.socketPath !== 'string' || !info.socketPath.startsWith('/')) {
-      throw new Error('Codex shared backend unavailable. Install a Codex version with app-server daemon support.');
-    }
+    const info = await ensureCodexDaemon((action) => execRemote(ssh, toolCommand(executable, ['app-server', 'daemon', action])));
     const channel = await new Promise<ClientChannel>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Codex socket connection timed out')), 10_000);
       ssh.openssh_forwardOutStreamLocal(info.socketPath, (error, channel) => {
