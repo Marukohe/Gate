@@ -1,3 +1,5 @@
+import type { Session } from '../types.js';
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -10,4 +12,20 @@ export function recordBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = 12
     if (oldest === undefined) break;
     map.delete(oldest);
   }
+}
+
+export function sameSession(a: Session, b: Session): boolean {
+  return a === b || (
+    a.id === b.id && a.name === b.name && a.cwd === b.cwd && a.projectPath === b.projectPath &&
+    a.preview === b.preview && a.state === b.state && a.updatedAt === b.updatedAt &&
+    a.canInput === b.canInput && a.model === b.model && a.effort === b.effort &&
+    a.serviceTier === b.serviceTier && a.attentionReason === b.attentionReason
+  );
+}
+
+export function sameSessionList(a: readonly Session[], b: readonly Session[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!sameSession(a[i], b[i])) return false;
+  return true;
 }

@@ -1,4 +1,5 @@
 import { lazy, memo, Suspense, useCallback, useId, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Archive, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { post } from '@/lib/api';
@@ -51,14 +52,19 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   onOpen: (serverId: string, sessionId: string) => void; onNew: (serverKey: string) => void; onEditServer: (id: string) => void;
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
 }) {
-  const { servers, gateways, error, refresh } = useMonitorStore();
+  const { servers, gateways, error, refresh } = useMonitorStore(useShallow((state) => ({
+    servers: state.servers,
+    gateways: state.gateways,
+    error: state.error,
+    refresh: state.refresh,
+  })));
   const collapsedServers = useUIStore((state) => state.collapsedServers);
   const toggleServerCollapsed = useUIStore((state) => state.toggleServerCollapsed);
   const [installAccount, setInstallAccount] = useState<string>();
   const [filterServer, setFilterServer] = useState<string | null>(null);
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
-  const groups = groupServers(servers ?? []);
+  const groups = useMemo(() => groupServers(servers ?? []), [servers]);
   const { waitingCount, runningCount } = useMemo(() => {
     let waiting = 0, running = 0;
     for (const server of groups) {

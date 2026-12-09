@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Client } from 'ssh2';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
-import { recordBounded } from '../shared.js';
+import { recordBounded, sameSessionList } from '../shared.js';
 import { interactivePath, mergePath, resolveTool, toolCommand, type Executable } from '../executable.js';
 import { imageInputs } from '../../images.js';
 import { toolEnvironment } from '../../local.js';
@@ -190,10 +190,16 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
         });
         // A new session appears in the native list only after its first saved message.
         for (const old of entry.sessions) if (!sessions.some((session) => session.id === old.id) && (entry.cache.has(old.id) || entry.live.has(old.id))) sessions.push(old);
+        const nextHasMore = records.length > 100;
+        const changed = !sameSessionList(entry.sessions, sessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || !entry.listed;
         entry.sessions = sessions;
-        entry.hasMore = records.length > 100; entry.error = undefined; entry.listed = true;
-      } catch (error) { entry.error = (error as Error).message; }
-      finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; this.rev++; }
+        entry.hasMore = nextHasMore; entry.error = undefined; entry.listed = true;
+        if (changed) this.rev++;
+      } catch (error) {
+        const message = (error as Error).message;
+        if (entry.error !== message) { entry.error = message; this.rev++; }
+      }
+      finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; }
     })();
     return entry.refreshing;
   }

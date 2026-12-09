@@ -26,8 +26,8 @@ export default defineConfig({
         navigateFallback: '/index.html',
         // File previews/downloads are server responses, including when opened as a new page.
         navigateFallbackDenylist: [/^\/api(?:\/|\?|$)/, /^\/ws(?:\/|\?|$)/],
-        // Load the terminal WASM and the diagram renderer only on first use.
-        globIgnores: ['**/TerminalPane-*.js', '**/mermaid.min-*.js'],
+        // Load the terminal WASM, diagram renderer, and on-demand syntax grammars only on first use.
+        globIgnores: ['**/TerminalPane-*.js', '**/mermaid.min-*.js', '**/assets/prism/**'],
       },
     }),
   ],
@@ -40,6 +40,11 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
+        chunkFileNames(chunkInfo) {
+          const isPrismGrammar = chunkInfo.moduleIds.some((id) =>
+            /node_modules\/(?:refractor\/lang|react-syntax-highlighter\/dist\/esm\/languages\/prism)\//.test(id));
+          return isPrismGrammar ? 'assets/prism/[name]-[hash].js' : 'assets/[name]-[hash].js';
+        },
         manualChunks(id) {
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react';
           if (id.includes('node_modules/@radix-ui/')) return 'ui';

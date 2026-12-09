@@ -91,7 +91,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const savingSimpleMode = useMonitorStore(state => state.savingSimpleMode);
   const [modeError, setModeError] = useState('');
   const monitorError = useMonitorStore((state) => state.error);
-  const groups = groupServers(snapshot ?? []);
+  const groups = useMemo(() => groupServers(snapshot ?? []), [snapshot]);
   const draftGroup = draftKey ? groups.find((group) => group.key === draftKey) : undefined;
   const selectedGroup = selected ? groups.find((group) => group.connections.some((connection) => connection.id === selected.serverId)) : undefined;
   const editingGroup = editing ? groups.find((group) => [...group.accounts, ...group.connections].some((connection) => connection.id === editing.id)) : undefined;
@@ -103,9 +103,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     ? snapshot?.find((server) => server.id === returnTo.serverId)?.sessions.find((session) => session.id === returnTo.threadId)?.name ?? 'original session'
     : 'original session', [returnTo, snapshot]);
   useEffect(() => {
-    const poll = () => { void useMonitorStore.getState().refresh(); };
-    poll(); const timer = setInterval(poll, 3000);
-    return () => clearInterval(timer);
+    const poll = () => { if (!document.hidden) void useMonitorStore.getState().refresh(); };
+    const onVisibility = () => { if (!document.hidden) void useMonitorStore.getState().refresh(); };
+    poll();
+    const timer = setInterval(poll, 3000);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
   }, []);
   const refresh = () => api<Server[]>('/servers').then(setServers).catch((e) => setError(e.message));
   // Installs can finish after the originating dialog has closed or on another browser.

@@ -1,8 +1,76 @@
 import type { Router } from 'express';
-import type { ServerEvent } from '../types.js';
+import type { Item, ServerEvent, Session, SessionDetail } from '../types.js';
 import { fastEtag, filePath, sendCachedJson, text, type RouteContext } from './helpers.js';
 
+const DETAIL_CACHE_MAX = 64;
+
+// Immutable value snapshot so backends/fixtures mutating detail or session objects in place never cause false cache hits.
+type ItemSnap = readonly [string, Item['kind'], string, string | undefined, string | undefined, readonly string[] | undefined];
+type DetailSnap = {
+  session: Session;
+  items: ItemSnap[];
+  requestsJson: string;
+  historyVersion: string | undefined;
+  turnId: string | null;
+  nextCursor: string | null;
+  toolName: string | undefined;
+  statusNote: string | undefined;
+  renameScope: SessionDetail['renameScope'];
+  nativeName: string | undefined;
+  usageJson: string;
+  capabilitiesJson: string;
+  displayName: string | undefined;
+  nativeRename: boolean;
+};
+type CachedDetail = {
+  snap: DetailSnap;
+  json: string;
+  etag: string;
+  gzip?: Buffer;
+};
+
+function snapshotDetail(detail: SessionDetail, displayName: string | undefined, nativeRename: boolean): DetailSnap {
+  return {
+    session: { ...detail.session },
+    items: detail.items.map(i => [i.id, i.kind, i.text, i.title, i.status, i.images ? [...i.images] : undefined]),
+    requestsJson: detail.requests.length ? JSON.stringify(detail.requests) : '',
+    historyVersion: detail.historyVersion,
+    turnId: detail.turnId,
+    nextCursor: detail.nextCursor,
+    toolName: detail.toolName,
+    statusNote: detail.statusNote,
+    renameScope: detail.renameScope,
+    nativeName: detail.nativeName,
+    usageJson: detail.usage ? JSON.stringify(detail.usage) : '',
+    capabilitiesJson: detail.capabilities ? JSON.stringify(detail.capabilities) : '',
+    displayName,
+    nativeRename,
+  };
+}
+
+function sameSnap(a: DetailSnap, b: DetailSnap): boolean {
+  if (a.displayName !== b.displayName || a.nativeRename !== b.nativeRename ||
+      a.historyVersion !== b.historyVersion || a.turnId !== b.turnId || a.nextCursor !== b.nextCursor ||
+      a.toolName !== b.toolName || a.statusNote !== b.statusNote ||
+      a.renameScope !== b.renameScope || a.nativeName !== b.nativeName ||
+      a.requestsJson !== b.requestsJson || a.usageJson !== b.usageJson || a.capabilitiesJson !== b.capabilitiesJson) return false;
+  const sa = a.session, sb = b.session;
+  if (sa.id !== sb.id || sa.name !== sb.name || sa.cwd !== sb.cwd || sa.projectPath !== sb.projectPath ||
+      sa.preview !== sb.preview || sa.state !== sb.state || sa.updatedAt !== sb.updatedAt ||
+      sa.canInput !== sb.canInput || sa.model !== sb.model || sa.effort !== sb.effort ||
+      sa.serviceTier !== sb.serviceTier || sa.attentionReason !== sb.attentionReason) return false;
+  if (a.items.length !== b.items.length) return false;
+  for (let i = 0; i < a.items.length; i++) {
+    const x = a.items[i], y = b.items[i];
+    if (x[0] !== y[0] || x[1] !== y[1] || x[2] !== y[2] || x[3] !== y[3] || x[4] !== y[4]) return false;
+    if ((x[5]?.length ?? 0) !== (y[5]?.length ?? 0)) return false;
+    if (x[5] && y[5] && x[5].some((src, idx) => src !== y[5]![idx])) return false;
+  }
+  return true;
+}
+
 export function registerSessionRoutes(router: Router, { db, agents }: RouteContext) {
+  const detailCache = new Map<string, CachedDetail>();
   router.post('/servers/:id/sessions', async (req, res) => {
     const cwd = filePath(req.body.cwd);
     if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
@@ -15,16 +83,35 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     const { id, thread } = req.params;
     const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
     const detail = await agents.detail(id, thread, cursor);
-    let payload: unknown = detail;
     const name = db.sessionDisplayName(id, thread);
-    if (!agents.supportsNativeRename(id)) {
+    const nativeRename = agents.supportsNativeRename(id);
+    const snap = snapshotDetail(detail, name, nativeRename);
+    const cacheKey = `${id}\0${thread}\0${cursor ?? ''}`;
+    let entry = detailCache.get(cacheKey);
+    if (entry && sameSnap(entry.snap, snap)) {
+      detailCache.delete(cacheKey);
+      detailCache.set(cacheKey, entry);
+      sendCachedJson(req, res, entry);
+      return;
+    }
+    let payload: unknown = detail;
+    if (!nativeRename) {
       payload = {
         ...detail, renameScope: 'display',
         ...(name === undefined ? {} : { nativeName: detail.session.name, session: { ...detail.session, name } }),
       };
     } else if (name !== undefined) payload = { ...detail, session: { ...detail.session, name } };
     const json = JSON.stringify(payload);
-    sendCachedJson(req, res, { json, etag: fastEtag(json) });
+    entry = entry && entry.json === json
+      ? { ...entry, snap }
+      : { snap, json, etag: fastEtag(json) };
+    detailCache.delete(cacheKey);
+    if (detailCache.size >= DETAIL_CACHE_MAX) {
+      const oldest = detailCache.keys().next().value;
+      if (oldest !== undefined) detailCache.delete(oldest);
+    }
+    detailCache.set(cacheKey, entry);
+    sendCachedJson(req, res, entry);
   });
   router.post('/servers/:id/sessions/:thread/recover', async (req, res) => {
     const cwd = filePath(req.body.cwd);

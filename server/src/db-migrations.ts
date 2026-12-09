@@ -10,6 +10,9 @@ const SCHEMA_VERSION = 1;
 
 export function migrateDatabase(db: GateSqlite): string {
   db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA synchronous = NORMAL');
+  db.exec('PRAGMA busy_timeout = 5000');
+  db.exec('PRAGMA temp_store = MEMORY');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec('CREATE TABLE IF NOT EXISTS gate_identity (singleton INTEGER PRIMARY KEY, id TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS gateways (
@@ -89,7 +92,9 @@ export function migrateDatabase(db: GateSqlite): string {
     cwd TEXT NOT NULL, prompt TEXT NOT NULL, time TEXT NOT NULL, timeZone TEXT NOT NULL, weekday INTEGER,
     nextRunAt INTEGER, lastRunAt INTEGER, lastSessionId TEXT, lastStatus TEXT, lastError TEXT, sessionId TEXT, intervalSeconds INTEGER
   );
-  CREATE INDEX IF NOT EXISTS scheduled_prompts_due ON scheduled_prompts(nextRunAt) WHERE nextRunAt IS NOT NULL`);
+  CREATE INDEX IF NOT EXISTS scheduled_prompts_due ON scheduled_prompts(nextRunAt) WHERE nextRunAt IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS servers_ssh_account ON servers(sshAccountId) WHERE sshAccountId IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS servers_ssh_endpoint ON servers(tool, host COLLATE NOCASE, username)`);
   const scheduleColumns = db.prepare('PRAGMA table_info(scheduled_prompts)').all() as { name: string }[];
   if (!scheduleColumns.some(({ name }) => name === 'sessionId')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN sessionId TEXT');
   if (!scheduleColumns.some(({ name }) => name === 'intervalSeconds')) db.exec('ALTER TABLE scheduled_prompts ADD COLUMN intervalSeconds INTEGER');

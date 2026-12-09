@@ -5,6 +5,7 @@ import { describeRequest, decision } from './requests.js';
 import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
 import { accountUsage, sessionUsage, type NativeRateLimits } from './usage.js';
+import { sameSessionList } from '../shared.js';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
@@ -156,9 +157,16 @@ export class CodexService extends EventEmitter implements AgentBackend {
           entry.projectsCheckedAt = Date.now();
         }
         if (entry.rpc !== rpc) throw new Error('Disconnected from Codex; reconnecting automatically.');
-        entry.sessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) ?? session.cwd }));
-        entry.hasMore = !!response.nextCursor; entry.error = undefined; this.rev++;
-      } catch (error) { entry.error = (error as Error).message; this.rev++; }
+        const nextSessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) ?? session.cwd }));
+        const nextHasMore = !!response.nextCursor;
+        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined;
+        entry.sessions = nextSessions;
+        entry.hasMore = nextHasMore; entry.error = undefined;
+        if (changed) this.rev++;
+      } catch (error) {
+        const message = (error as Error).message;
+        if (entry.error !== message) { entry.error = message; this.rev++; }
+      }
       finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; }
     })();
     return entry.refreshing;

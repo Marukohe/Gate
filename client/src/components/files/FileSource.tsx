@@ -1,4 +1,4 @@
-import { memo, type CSSProperties, type ReactNode } from 'react';
+import { memo, useMemo, type CSSProperties, type ReactNode } from 'react';
 import { PrismAsyncLight, type SyntaxHighlighterProps } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useUIStore } from '@/stores/ui-store';
@@ -74,16 +74,26 @@ function SourceCode({ children }: { children: ReactNode }) {
   return typeof children === 'string' ? plainLines(children) : children;
 }
 
+const FileSourceBody = memo(function FileSourceBody({ language, text, dark }: {
+  language: string | undefined; text: string; dark: boolean;
+}) {
+  return language
+    ? <PrismAsyncLight language={language} style={dark ? oneDark : oneLight} PreTag={SourceContent} CodeTag={SourceCode}
+        renderer={renderHighlightedLines}>{text}</PrismAsyncLight>
+    : <>{plainLines(text)}</>;
+});
+
 export const FileSource = memo(function FileSource({ filename, text, wrap }: { filename: string; text: string; wrap: boolean }) {
   const dark = useUIStore((state) => state.darkMode);
   const language = fileHighlightLanguage(filename, text.length);
-  const lineCount = text.split('\n').length;
+  const lineNumberWidth = useMemo(() => {
+    let lines = 1;
+    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++;
+    return `${Math.max(2, String(lines).length)}ch`;
+  }, [text]);
 
   return <pre aria-label="File content" className="file-text" data-wrap={wrap} tabIndex={0}
-    style={{ '--line-number-width': `${Math.max(2, String(lineCount).length)}ch` } as CSSProperties}>
-    {language
-      ? <PrismAsyncLight language={language} style={dark ? oneDark : oneLight} PreTag={SourceContent} CodeTag={SourceCode}
-          renderer={renderHighlightedLines}>{text}</PrismAsyncLight>
-      : plainLines(text)}
+    style={{ '--line-number-width': lineNumberWidth } as CSSProperties}>
+    <FileSourceBody language={language} text={text} dark={dark} />
   </pre>;
 });

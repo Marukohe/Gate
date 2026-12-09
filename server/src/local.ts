@@ -118,12 +118,21 @@ class LocalSftp extends EventEmitter {
     const entry = this.directories.get(handle.toString());
     if (!entry) { done(Object.assign(new Error('Invalid handle'), { code: 4 }), null); return; }
     void (async () => {
-      const batch = [];
+      const names: string[] = [];
       for (let i = 0; i < 64; i++) {
         const dirent = await entry.dir.read();
         if (!dirent) break;
-        const stat = await fs.lstat(`${entry.path}/${dirent.name}`).catch(() => undefined);
-        if (stat) batch.push({ filename: dirent.name, longname: dirent.name, attrs: attributes(stat) });
+        names.push(dirent.name);
+      }
+      if (!names.length) {
+        done(Object.assign(new Error('End of directory'), { code: 1 }), null);
+        return;
+      }
+      const stats = await Promise.all(names.map((name) => fs.lstat(`${entry.path}/${name}`).catch(() => undefined)));
+      const batch = [];
+      for (let i = 0; i < names.length; i++) {
+        const stat = stats[i];
+        if (stat) batch.push({ filename: names[i], longname: names[i], attrs: attributes(stat) });
       }
       if (batch.length) done(undefined, batch);
       else done(Object.assign(new Error('End of directory'), { code: 1 }), null);

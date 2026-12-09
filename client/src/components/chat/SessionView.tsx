@@ -235,7 +235,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   useEffect(() => {
     alive.current = true;
     initialRead.current = refresh();
-    const timer = setInterval(() => { if (!refreshing.current) void refresh(); }, 5000);
+    const timer = setInterval(() => { if (!refreshing.current && !document.hidden) void refresh(); }, 5000);
+    const onVisibility = () => { if (!document.hidden && !refreshing.current) void refresh(); };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive.current = false;
       refreshing.current = false;
@@ -243,6 +245,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (deltaFrame.current) { cancelAnimationFrame(deltaFrame.current); deltaFrame.current = 0; }
       pendingDeltas.current.clear();
       clearInterval(timer); clearTimeout(eventTimer.current);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [refresh]);
   useEvents((event) => {
@@ -475,7 +478,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle className={`size-3.5 ${loadingOlder ? 'motion-safe:animate-spin' : ''}`} />
         </span>Earlier messages</Button>
         {historyError && <p role="alert" className="mt-1 break-words text-xs text-destructive">{historyError}</p>}</div>}
-      <ConversationItems items={visibleItems} toolName={detail?.toolName} shellRuns={shellRuns} simpleMode={simpleMode} fileEndpoint={`/api${base}/file`} />
+      <ConversationItems items={visibleItems} toolName={detail?.toolName} shellRuns={shellRuns} simpleMode={simpleMode}
+        streaming={!offline && (detail?.session.state === 'running' || !!detail?.turnId)} fileEndpoint={`/api${base}/file`} />
       {showWorking &&
         <div role="status" aria-label="AI is working" className="my-3 flex items-center gap-2 px-4 text-xs text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />

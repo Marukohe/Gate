@@ -96,15 +96,34 @@ async function readDirectory(sftp: SFTPWrapper, path: string): Promise<Pick<Dire
   } finally {
     await new Promise<void>((resolve) => sftp.close(handle, () => resolve()));
   }
-  const entries: DirectoryListing['entries'] = [];
-  for (let i = 0; i < Math.min(files.length, MAX_DIRECTORY_ENTRIES); i += 8) {
-    entries.push(...await Promise.all(files.slice(i, Math.min(i + 8, MAX_DIRECTORY_ENTRIES)).map(async ({ filename, attrs }) => {
-      const symlink = attrs.isSymbolicLink();
-      const stat = symlink ? await new Promise<typeof attrs | undefined>((resolve) =>
-        sftp.stat(posix.join(path, filename), (error, stat) => resolve(error ? undefined : stat))) : attrs;
-      return { name: filename, kind: stat?.isDirectory() ? 'directory' as const : stat?.isFile() ? 'file' as const : 'other' as const,
-        symlink, size: stat?.size ?? 0 };
-    })));
+  const count = Math.min(files.length, MAX_DIRECTORY_ENTRIES);
+  const entries: DirectoryListing['entries'] = new Array(count);
+  const symlinkIndices: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const { filename, attrs } = files[i];
+    if (attrs.isSymbolicLink()) {
+      symlinkIndices.push(i);
+    } else {
+      entries[i] = {
+        name: filename,
+        kind: attrs.isDirectory() ? 'directory' : attrs.isFile() ? 'file' : 'other',
+        symlink: false,
+        size: attrs.size ?? 0,
+      };
+    }
+  }
+  for (let i = 0; i < symlinkIndices.length; i += 8) {
+    await Promise.all(symlinkIndices.slice(i, i + 8).map(async (idx) => {
+      const { filename } = files[idx];
+      const stat = await new Promise<FileEntryWithStats['attrs'] | undefined>((resolve) =>
+        sftp.stat(posix.join(path, filename), (error, stat) => resolve(error ? undefined : stat)));
+      entries[idx] = {
+        name: filename,
+        kind: stat?.isDirectory() ? 'directory' : stat?.isFile() ? 'file' : 'other',
+        symlink: true,
+        size: stat?.size ?? 0,
+      };
+    }));
   }
   entries.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }));
   return { entries, truncated: files.length > MAX_DIRECTORY_ENTRIES };

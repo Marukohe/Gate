@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { posix } from 'node:path';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
-import { recordBounded } from '../shared.js';
+import { recordBounded, sameSessionList } from '../shared.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -83,6 +83,7 @@ export class PiBackend extends EventEmitter implements AgentBackend {
         const roots = await connection.projectPaths(directories).catch(() => directories);
         const groups = new Map(directories.map((cwd, i) => [cwd, roots[i] || cwd]));
         if (entry.connection !== connection) throw new Error('Pi SSH connection changed');
+        const prevSessions = [...entry.records.values()].map((record) => ({ ...record.session }));
         const records = new Map<string, PiRecord>();
         for (const saved of catalog.sessions) {
           const id = idFor(saved.path);
@@ -102,13 +103,19 @@ export class PiBackend extends EventEmitter implements AgentBackend {
         }
         // Empty native sessions are only written to disk after the first prompt.
         for (const [id, record] of entry.records) if (record.worker || record.opening) records.set(id, record);
+        const nextSessions = [...records.values()].map((record) => record.session);
+        const changed = !sameSessionList(prevSessions, nextSessions) || entry.error !== undefined || !entry.catalogReady || entry.hasMore !== catalog.hasMore;
         entry.records = records;
-        entry.error = undefined; entry.catalogReady = true; entry.hasMore = catalog.hasMore; this.rev++;
+        entry.error = undefined; entry.catalogReady = true; entry.hasMore = catalog.hasMore;
+        if (changed) this.rev++;
         for (const record of records.values()) {
           const worker = record.worker;
           if (worker && !worker.turn && !record.opening && !this.activeRequests(worker).length && Date.now() - worker.lastUsed > 5 * 60_000) this.detach(record);
         }
-      } catch (error) { entry.error = (error as Error).message; this.rev++; }
+      } catch (error) {
+        const message = (error as Error).message;
+        if (entry.error !== message) { entry.error = message; this.rev++; }
+      }
       finally { entry.checkedAt = Date.now(); entry.refresh = undefined; }
     })();
     return entry.refresh;

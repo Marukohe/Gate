@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { AcpConnector, AcpMessage, AcpRpc } from './connection.js';
 import { SessionDirectoryRequired, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
-import { recordBounded } from '../shared.js';
+import { recordBounded, sameSessionList } from '../shared.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -224,9 +224,16 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         });
         // Newly created empty sessions may not appear in the native list until their first prompt.
         for (const old of entry.sessions) if (entry.cache.has(old.id) && !sessions.some((session) => session.id === old.id)) sessions.push(old);
-        entry.sessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) || session.cwd }));
-        entry.hasMore = !!cursor || records.length > 100; entry.error = undefined; this.rev++;
-      } catch (error) { entry.error = (error as Error).message; this.rev++; }
+        const nextSessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) || session.cwd }));
+        const nextHasMore = !!cursor || records.length > 100;
+        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined;
+        entry.sessions = nextSessions;
+        entry.hasMore = nextHasMore; entry.error = undefined;
+        if (changed) this.rev++;
+      } catch (error) {
+        const message = (error as Error).message;
+        if (entry.error !== message) { entry.error = message; this.rev++; }
+      }
       finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; }
     })(); return entry.refreshing;
   }

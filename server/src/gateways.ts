@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
+import http from 'node:http';
+import https from 'node:https';
 import { pipeline } from 'node:stream/promises';
 import { Router, type RequestHandler } from 'express';
 import { WebSocket } from 'ws';
@@ -69,6 +70,8 @@ function asAccount<T extends { name: string; host: string; port?: number; userna
 export class Gateways {
   private links = new Map<string, Link>();
   private rev = 1;
+  private readonly httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+  private readonly httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
   // local marks events from account Gates, which serve this Gate's own connections and reach peers like local data.
   constructor(private db: Database, private publish: (event: ServerEvent, local?: boolean) => void) {
     for (const peer of db.listGateways()) this.connect(peer);
@@ -123,7 +126,11 @@ export class Gateways {
     for (const terminal of link.terminals) terminal.terminate();
   }
 
-  close() { for (const id of this.links.keys()) this.disconnect(id); }
+  close() {
+    for (const id of this.links.keys()) this.disconnect(id);
+    this.httpAgent.destroy();
+    this.httpsAgent.destroy();
+  }
 
   attachAccount(peer: GatewayConnection, account: (connectionId?: string) => Server | undefined) {
     this.disconnect(peer.id);
@@ -327,32 +334,52 @@ export class Gateways {
       if (target.pathname !== prefix && !target.pathname.startsWith(prefix + '/')) {
         res.status(400).json({ error: 'Invalid remote request.' }); return;
       }
-      const controller = new AbortController();
-      const cancel = () => controller.abort();
+      const body = ['GET', 'HEAD'].includes(req.method) || req.body === undefined ? undefined : JSON.stringify(req.body);
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${link.peer.token}`,
+        'Content-Type': 'application/json',
+        ...(req.method === 'GET' && req.headers['if-none-match']
+          ? { 'If-None-Match': String(req.headers['if-none-match']), 'Cache-Control': 'max-age=0' } : {}),
+        // Pass through gzip directly to avoid decompressing and re-compressing relayed payloads on the parent Gate.
+        ...(req.method === 'GET' && typeof req.headers['accept-encoding'] === 'string' && /\bgzip\b/i.test(req.headers['accept-encoding'])
+          ? { 'Accept-Encoding': 'gzip' } : { 'Accept-Encoding': 'identity' }),
+        ...(body !== undefined ? { 'Content-Length': String(Buffer.byteLength(body)) } : {}),
+      };
+      const transport = target.protocol === 'https:' ? https : http;
+      const agent = target.protocol === 'https:' ? this.httpsAgent : this.httpAgent;
+      const upstreamReq = transport.request(target, { method: req.method, headers, agent });
+      const cancel = () => upstreamReq.destroy();
       const timeout = setTimeout(cancel, 90_000);
       res.once('close', cancel);
       try {
-        const upstream = await fetch(target, {
-          method: req.method, redirect: 'error', signal: controller.signal,
-          headers: { Authorization: `Bearer ${link.peer.token}`, 'Content-Type': 'application/json',
-            ...(req.method === 'GET' && req.headers['if-none-match']
-              ? { 'If-None-Match': req.headers['if-none-match'], 'Cache-Control': 'max-age=0' } : {}) },
-          body: ['GET', 'HEAD'].includes(req.method) || req.body === undefined ? undefined : JSON.stringify(req.body),
+        const upstream = await new Promise<http.IncomingMessage>((resolve, reject) => {
+          upstreamReq.once('response', resolve);
+          upstreamReq.once('error', reject);
+          if (body !== undefined) upstreamReq.end(body); else upstreamReq.end();
         });
-        if (upstream.status === 401 || upstream.status === 403) {
-          await upstream.body?.cancel();
+        const status = upstream.statusCode ?? 502;
+        if (status === 401 || status === 403) {
+          upstream.resume();
           res.status(502).json({ error: `${link.peer.name} rejected its access token.` }); return;
         }
+        if (status >= 300 && status < 400 && status !== 304) {
+          upstream.resume();
+          throw new Error('Unexpected redirect');
+        }
         // Keep proxy credentials and cookies out of the browser. File navigations remain inert on this origin.
-        for (const header of ['allow', 'content-type', 'content-disposition', 'etag']) {
-          const value = upstream.headers.get(header);
-          if (value) res.set(header, value);
+        for (const header of ['allow', 'content-type', 'content-disposition', 'etag', 'content-encoding', 'vary']) {
+          const value = upstream.headers[header];
+          if (typeof value === 'string' && value) res.set(header, value);
         }
         res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
           'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'" });
-        res.status(upstream.status);
-        if (!upstream.body) res.end();
-        else await pipeline(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]), res);
+        res.status(status);
+        if (status === 204 || status === 304 || req.method === 'HEAD') {
+          upstream.resume();
+          res.end();
+        } else {
+          await pipeline(upstream, res);
+        }
       } catch {
         if (res.headersSent) res.destroy();
         else if (!res.destroyed) res.status(502).json({ error: `Could not reach ${link.peer.name}. Check the session before retrying.` });

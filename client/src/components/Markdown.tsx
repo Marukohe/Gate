@@ -6,6 +6,7 @@ import { MermaidBlock } from './chat/MermaidBlock';
 import { ScrollableTable } from './chat/ScrollableTable';
 import { Button } from './ui/button';
 import { messageUrl } from '@/lib/message-url';
+import { splitStableMarkdownBlocks } from '@/lib/markdown-blocks';
 
 const remarkPlugins = [remarkGfm];
 const PLAIN_TEXT = /^[^\r\n*_`#[\]()<>~|:\\&!+=>-]+$/;
@@ -66,32 +67,65 @@ function MarkdownTableBlock({ code, language }: { code: string; language: string
   </CodeBlock>;
 }
 
-export const Markdown = memo(function Markdown({ text, fileEndpoint, directory }: {
-  text: string; fileEndpoint: string; directory?: string;
+function renderMarkdownChunk(
+  text: string,
+  fileEndpoint: string,
+  directory: string | undefined,
+  transformUrl: (url: string) => string,
+  cacheable: boolean,
+): ReactNode {
+  if (!text) return null;
+  if (isPlainParagraph(text)) return <p>{text}</p>;
+  const cacheKey = cacheable && text.length <= MARKDOWN_CACHE_TEXT_LIMIT ? `${fileEndpoint}\0${directory ?? ''}\0${text}` : '';
+  if (cacheKey) {
+    const hit = markdownCache.get(cacheKey);
+    if (hit !== undefined) {
+      markdownCache.delete(cacheKey);
+      markdownCache.set(cacheKey, hit);
+      return hit;
+    }
+  }
+  const tree = ReactMarkdown({ remarkPlugins, components, urlTransform: transformUrl, children: text });
+  if (cacheKey) {
+    if (markdownCache.size >= MARKDOWN_CACHE_MAX) {
+      const oldest = markdownCache.keys().next().value;
+      if (oldest !== undefined) markdownCache.delete(oldest);
+    }
+    markdownCache.set(cacheKey, tree);
+  }
+  return tree;
+}
+
+const MarkdownChunk = memo(function MarkdownChunk({ text, fileEndpoint, directory, transformUrl, cacheable }: {
+  text: string; fileEndpoint: string; directory?: string; transformUrl: (url: string) => string; cacheable: boolean;
+}) {
+  return <>{useMemo(
+    () => renderMarkdownChunk(text, fileEndpoint, directory, transformUrl, cacheable),
+    [text, fileEndpoint, directory, transformUrl, cacheable],
+  )}</>;
+});
+
+export const Markdown = memo(function Markdown({ text, fileEndpoint, directory, streaming }: {
+  text: string; fileEndpoint: string; directory?: string; streaming?: boolean;
 }) {
   const transformUrl = useCallback((url: string) => messageUrl(url, fileEndpoint, directory), [fileEndpoint, directory]);
   const content = useMemo(() => {
     if (!text) return null;
-    if (isPlainParagraph(text)) return <p>{text}</p>;
-    const cacheKey = text.length <= MARKDOWN_CACHE_TEXT_LIMIT ? `${fileEndpoint}\0${directory ?? ''}\0${text}` : '';
-    if (cacheKey) {
-      const hit = markdownCache.get(cacheKey);
-      if (hit !== undefined) {
-        markdownCache.delete(cacheKey);
-        markdownCache.set(cacheKey, hit);
-        return hit;
-      }
-    }
-    const tree = ReactMarkdown({ remarkPlugins, components, urlTransform: transformUrl, children: text });
-    if (cacheKey) {
-      if (markdownCache.size >= MARKDOWN_CACHE_MAX) {
-        const oldest = markdownCache.keys().next().value;
-        if (oldest !== undefined) markdownCache.delete(oldest);
-      }
-      markdownCache.set(cacheKey, tree);
-    }
-    return tree;
-  }, [text, fileEndpoint, directory, transformUrl]);
+    if (!streaming) return renderMarkdownChunk(text, fileEndpoint, directory, transformUrl, true);
+    const blocks = splitStableMarkdownBlocks(text);
+    if (blocks.length === 1) return renderMarkdownChunk(blocks[0], fileEndpoint, directory, transformUrl, false);
+    const last = blocks.length - 1;
+    return blocks.map((block, index) => (
+      <MarkdownChunk
+        key={index}
+        text={block}
+        fileEndpoint={fileEndpoint}
+        directory={directory}
+        transformUrl={transformUrl}
+        cacheable={index < last}
+      />
+    ));
+  }, [text, fileEndpoint, directory, transformUrl, streaming]);
   return <div className="markdown-prose" onClick={directory ? (event) => {
     const href = (event.target as Element).closest('a')?.getAttribute('href');
     if (!href?.startsWith('#')) return;

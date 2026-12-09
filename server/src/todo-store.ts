@@ -24,19 +24,34 @@ export function createTodoStore(db: GateSqlite) {
   const updateFinish = db.prepare("UPDATE session_todos SET status = ?, error = ? WHERE id = ? AND status IN ('sending', 'running')");
   const updateRecover = db.prepare("UPDATE session_todos SET status = 'needs_review', error = ? WHERE status = 'sending'");
   const selectBusy = db.prepare("SELECT 1 FROM session_todos WHERE status IN ('sending', 'running') LIMIT 1");
-  const add = (serverId: string, sessionId: string, prompt: string) => insert.get(serverId, sessionId, prompt) as SessionTodo;
+  let hasPending: boolean | undefined;
+  const invalidate = () => { hasPending = undefined; };
+  const add = (serverId: string, sessionId: string, prompt: string) => {
+    hasPending = true;
+    return insert.get(serverId, sessionId, prompt) as SessionTodo;
+  };
   const insertMany = db.transaction((serverId: string, sessionId: string, prompts: string[]) =>
     prompts.map((prompt) => add(serverId, sessionId, prompt)));
   return {
     list: (serverId: string, sessionId: string) => selectList.all(serverId, sessionId) as SessionTodo[],
     add,
     addMany: (serverId: string, sessionId: string, prompts: string[]) => insertMany(serverId, sessionId, prompts),
-    remove: (serverId: string, sessionId: string, id: number) => deleteQueued.run(serverId, sessionId, id).changes === 1,
-    heads: () => selectHeads.all() as SessionTodo[],
-    claim: (id: number) => updateClaim.run(id).changes === 1,
-    started: (id: number, turnId: string) => updateStarted.run(turnId, id),
-    finish: (id: number, status: 'done' | 'needs_review', error: string | null) => updateFinish.run(status, error, id),
-    recover: () => updateRecover.run('Gate restarted before it could confirm that the task was sent. Check the conversation before continuing.'),
-    busy: () => !!selectBusy.get(),
+    remove: (serverId: string, sessionId: string, id: number) => {
+      const removed = deleteQueued.run(serverId, sessionId, id).changes === 1;
+      if (removed) invalidate();
+      return removed;
+    },
+    heads: () => {
+      if (hasPending === false) return [] as SessionTodo[];
+      const rows = selectHeads.all() as SessionTodo[];
+      hasPending = rows.length > 0;
+      return rows;
+    },
+    claim: (id: number) => { invalidate(); return updateClaim.run(id).changes === 1; },
+    started: (id: number, turnId: string) => { hasPending = true; updateStarted.run(turnId, id); },
+    finish: (id: number, status: 'done' | 'needs_review', error: string | null) => { invalidate(); updateFinish.run(status, error, id); },
+    recover: () => { invalidate(); updateRecover.run('Gate restarted before it could confirm that the task was sent. Check the conversation before continuing.'); },
+    busy: () => hasPending === false ? false : !!selectBusy.get(),
+    invalidate,
   };
 }

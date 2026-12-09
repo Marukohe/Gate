@@ -68,6 +68,7 @@ export function createDb(file: string) {
     WHERE id = @id AND serverId = @serverId RETURNING *`);
   const deleteScheduleStmt = db.prepare('DELETE FROM scheduled_prompts WHERE serverId = ? AND id = ?');
   const selectDueSchedules = db.prepare('SELECT * FROM scheduled_prompts WHERE nextRunAt <= ? ORDER BY nextRunAt LIMIT 32');
+  const selectNextScheduleAt = db.prepare('SELECT MIN(nextRunAt) AS nextRunAt FROM scheduled_prompts WHERE nextRunAt IS NOT NULL');
   const advanceScheduleStmt = db.prepare('UPDATE scheduled_prompts SET nextRunAt = ? WHERE id = ? AND nextRunAt = ?');
   const claimScheduleStmt = db.prepare(`UPDATE scheduled_prompts SET nextRunAt = ?, lastRunAt = ?,
     lastSessionId = CASE WHEN intervalSeconds IS NULL THEN NULL ELSE lastSessionId END,
@@ -80,6 +81,9 @@ export function createDb(file: string) {
 
   // Read-through caches for hot monitor queries; invalidated on every write.
   let monitorRev = 1;
+  let nextScheduleAt: number | null | undefined;
+  const invalidateSchedules = () => { nextScheduleAt = undefined; };
+  const todos = createTodoStore(db);
   let simpleModeCache: boolean | undefined;
   let pinsCache: string[] | undefined;
   let accountsCache: Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[] | undefined;
@@ -141,7 +145,7 @@ export function createDb(file: string) {
       pinsCache = undefined;
       monitorRev++;
     },
-    todos: createTodoStore(db),
+    todos,
     accountGates: createAccountGateStore(db),
     sessionSettings: createSessionSettingsStore(db),
     // A Gate runs native tools only for its own local account; each SSH account is served by its account Gate.
@@ -156,26 +160,44 @@ export function createDb(file: string) {
       if (!account) throw new Error('This Gate does not host an SSH account.');
       adoptAccount(db, account, bundle);
       invalidateServers();
+      invalidateSchedules();
+      todos.invalidate();
     },
     finishAdoption(accountId: string, ids: string[]) {
       finishAdoption(db, ids);
       store.accountGates.markAdopted(accountId);
+      invalidateSchedules();
+      todos.invalidate();
     },
     schedules: {
       list: () => selectSchedules.all() as ScheduledPrompt[],
       get: (serverId: string, id: string) => selectScheduleById.get(serverId, id) as ScheduledPrompt | null ?? undefined,
       create(serverId: string, settings: ScheduleSettings, nextRunAt: number, sessionId: string | null = null) {
+        invalidateSchedules();
         return insertScheduleStmt.get({ id: randomUUID(), serverId, ...settings, intervalSeconds: settings.intervalSeconds ?? null, nextRunAt, sessionId }) as ScheduledPrompt;
       },
       update(serverId: string, id: string, settings: ScheduleSettings, nextRunAt: number | null) {
+        invalidateSchedules();
         return updateScheduleStmt.get({ ...settings, intervalSeconds: settings.intervalSeconds ?? null, serverId, id, nextRunAt }) as ScheduledPrompt | null ?? undefined;
       },
-      remove: (serverId: string, id: string) => deleteScheduleStmt.run(serverId, id),
-      due: (now: number) => selectDueSchedules.all(now) as (ScheduledPrompt & { nextRunAt: number })[],
+      remove: (serverId: string, id: string) => { invalidateSchedules(); return deleteScheduleStmt.run(serverId, id); },
+      due: (now: number) => {
+        if (nextScheduleAt === null || (nextScheduleAt !== undefined && now < nextScheduleAt)) {
+          return [] as (ScheduledPrompt & { nextRunAt: number })[];
+        }
+        const rows = selectDueSchedules.all(now) as (ScheduledPrompt & { nextRunAt: number })[];
+        if (!rows.length) {
+          const row = selectNextScheduleAt.get() as { nextRunAt: number | null } | undefined;
+          nextScheduleAt = row?.nextRunAt ?? null;
+        }
+        return rows;
+      },
       advance(id: string, dueAt: number, nextRunAt: number) {
+        invalidateSchedules();
         advanceScheduleStmt.run(nextRunAt, id, dueAt);
       },
       claim(id: string, dueAt: number, nextRunAt: number) {
+        invalidateSchedules();
         return claimScheduleStmt.run(nextRunAt, dueAt, id, dueAt).changes === 1;
       },
       record(id: string, dueAt: number, sessionId: string | null, status: ScheduledPrompt['lastStatus'], error: string | null) {
@@ -258,7 +280,7 @@ export function createDb(file: string) {
         invalidateServers();
       }
     },
-    deleteServer: (id: string) => { deleteServerById.run(id); invalidateServers(); },
+    deleteServer: (id: string) => { deleteServerById.run(id); invalidateServers(); invalidateSchedules(); todos.invalidate(); },
     close: () => { db.close(); },
   };
 

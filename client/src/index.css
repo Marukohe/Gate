@@ -131,6 +131,11 @@
   }
 }
 
+/* Isolate per-message layout and style recalculations without altering scroll geometry during history prepends. */
+[aria-label="Conversation"] [data-message-id] {
+  contain: layout style;
+}
+
 /* Markdown prose styles for session messages */
 .markdown-prose {
   line-height: 1.625;
