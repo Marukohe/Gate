@@ -3,7 +3,7 @@ import { Gauge } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
-import type { SessionUsage, UsageBucket } from '../../../../server/src/types';
+import type { SessionUsage, UsageBucket } from '@shared/types';
 
 const tokens = new Intl.NumberFormat();
 const resetTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });

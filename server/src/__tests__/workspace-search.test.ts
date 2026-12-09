@@ -11,7 +11,7 @@ it('searches the worktree from a nested directory and keeps literal paths and li
   const bin = join(root, 'bin');
   const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   const name = "src/文档 #1 'test'.ts";
-  const query = "Quote 'Test' \$HOME [literal]";
+  const query = "Quote 'Test' $HOME [literal]";
   try {
     mkdirSync(cwd);
     mkdirSync(bin);

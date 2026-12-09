@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { readStoredKeys, toggleStoredKey } from './ui-store';
-import type { GatewayStatus, MonitorServer } from '../../../server/src/types';
+import type { GatewayStatus, MonitorServer } from '@shared/types';
 
 const legacyPins = 'gate-pinned-sessions';
 type Pins = { pinnedSessions: string[] };

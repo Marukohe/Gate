@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import type { SessionTodo } from '../../../../server/src/types';
+import type { SessionTodo } from '@shared/types';
 import { MessageInput } from './MessageInput';
 
 type TodoList = { todos: SessionTodo[]; acceptsBatch?: boolean };

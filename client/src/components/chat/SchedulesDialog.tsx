@@ -6,8 +6,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { api } from '@/lib/api';
 import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
-import { previousScheduledRun } from '../../../../server/src/schedule-timing';
-import type { ScheduleSettings, ScheduledPrompt } from '../../../../server/src/types';
+import { previousScheduledRun } from '@shared/schedule-timing';
+import type { ScheduleSettings, ScheduledPrompt } from '@shared/types';
 
 export type ScheduleTarget = Pick<ScheduledPrompt, 'serverId' | 'cwd' | 'prompt'> & { sessionId?: string; sessionName?: string };
 type Editor = ScheduleSettings & {

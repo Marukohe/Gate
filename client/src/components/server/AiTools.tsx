@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
-import type { ToolInventory, ToolJob, ToolStatus } from '../../../../server/src/types';
+import type { ToolInventory, ToolJob, ToolStatus } from '@shared/types';
 
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 const progress = { checking: 'Checking…', installing: 'Installing…', verifying: 'Verifying…', done: '', failed: '' };

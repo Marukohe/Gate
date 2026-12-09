@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import type { Server } from '@/stores/server-store';
 import { api } from '@/lib/api';
-import type { MonitorServer, SshHost, ToolDefinition } from '../../../../server/src/types';
+import type { MonitorServer, SshHost, ToolDefinition } from '@shared/types';
 import { AiTools } from './AiTools';
 import { ToolConnectionSelect } from './ToolConnectionSelect';
 

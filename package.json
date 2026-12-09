@@ -1,7 +1,7 @@
 {
   "name": "@marukohe/gate",
   "version": "1.10.2",
-  "description": "Monitor and continue Codex, Claude Code, Antigravity, OpenCode, and Pi sessions across SSH servers",
+  "description": "Monitor and continue Codex, Claude Code, Qoder CLI, Antigravity, OpenCode, and Pi sessions across SSH servers",
   "type": "module",
   "bin": {
     "gate": "bin/gate.js"
@@ -24,7 +24,9 @@
     "prepare": "npm run build",
     "test": "npm test --workspace=server -- --run",
     "test:core": "playwright test --config tools/regression/playwright.config.mjs",
-    "verify": "npm run lint --workspace=client && npm test && npm run build && npm run test:core && npm run test:ui",
+    "lint": "npm run lint --workspace=client && npm run lint --workspace=server",
+    "typecheck": "npm run typecheck --workspace=server",
+    "verify": "npm run lint && npm run typecheck && npm test && npm run build && npm run test:core && npm run test:ui",
     "test:ui": "node tools/browser-smoke.mjs"
   },
   "dependencies": {

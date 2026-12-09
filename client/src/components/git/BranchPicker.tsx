@@ -4,7 +4,7 @@ import { Popover } from 'radix-ui';
 import { Button } from '@/components/ui/button';
 import { useGitRead } from '@/hooks/use-git-read';
 import { post } from '@/lib/api';
-import type { GitWorktrees } from '../../../../server/src/types';
+import type { GitWorktrees } from '@shared/types';
 import type { ConversationDraft } from '@/stores/session-view-store';
 import { BranchForm } from './BranchForm';
 

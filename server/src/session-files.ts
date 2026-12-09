@@ -88,7 +88,7 @@ async function readDirectory(sftp: SFTPWrapper, path: string): Promise<Pick<Dire
       }));
       if (!batch) break;
       for (const file of batch) {
-        if (!file.filename || file.filename === '.' || file.filename === '..' || /[\/\0\r\n]/.test(file.filename)) continue;
+        if (!file.filename || file.filename === '.' || file.filename === '..' || /[/\0\r\n]/.test(file.filename)) continue;
         files.push(file);
         if (files.length > MAX_DIRECTORY_ENTRIES) break;
       }

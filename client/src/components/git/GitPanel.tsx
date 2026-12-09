@@ -7,7 +7,7 @@ import { useGitRead } from '@/hooks/use-git-read';
 import { post } from '@/lib/api';
 import { useUIStore } from '@/stores/ui-store';
 import { CommitMetadata, GitHistory } from './GitHistory';
-import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitHistoryScope, GitStatus, GitSyncAction, GitSyncResult, GitWorktrees } from '../../../../server/src/types';
+import type { GitChange, GitCommit, GitDiff, GitDiffKind, GitHistory as HistoryPage, GitHistoryScope, GitStatus, GitSyncAction, GitSyncResult, GitWorktrees } from '@shared/types';
 
 interface ChangeSelection { change: GitChange; kind: GitDiffKind }
 const tabs = [{ id: 'history', label: 'History' }, { id: 'changes', label: 'Changes' }, { id: 'worktrees', label: 'Worktrees' }] as const;

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
 import { historyGraph } from './history-graph';
-import type { GitCommit, GitHistory as HistoryPage, GitRef } from '../../../../server/src/types';
+import type { GitCommit, GitHistory as HistoryPage, GitRef } from '@shared/types';
 
 const graphColors = ['#3b82f6', '#c084fc', '#14b8a6', '#f59e0b', '#ec4899', '#84a620'];
 const refStyles: Record<GitRef['kind'], string> = {

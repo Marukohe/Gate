@@ -1,4 +1,4 @@
-import type { MonitorServer, Session } from '../../../server/src/types';
+import type { MonitorServer, Session } from '@shared/types';
 
 export const serverKey = (server: { host: string; port?: number; gatewayId?: string }) =>
   JSON.stringify([server.gatewayId ?? '', server.host.trim().toLowerCase(), server.port ?? 22]);

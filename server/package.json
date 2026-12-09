@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && npm run build:sdk",
+    "lint": "eslint src",
+    "typecheck": "tsc -p tsconfig.check.json",
     "start": "bun dist/index.js",
     "test": "vitest",
     "test:bun": "bun run --bun vitest run",

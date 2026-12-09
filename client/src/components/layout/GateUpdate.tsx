@@ -5,7 +5,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
 import { useSessionViewStore } from '@/stores/session-view-store';
-import type { Gateway, GateUpdateStatus } from '../../../../server/src/types';
+import type { Gateway, GateUpdateStatus } from '@shared/types';
 
 const unsentWork = ({ views, drafts }: ReturnType<typeof useSessionViewStore.getState>) =>
   Object.values(views).some((view) => view.text || view.images.length || view.busy) ||

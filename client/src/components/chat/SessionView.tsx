@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardImages, readImages } from '@/lib/image-attachments';
-import { IMAGE_TYPES } from '../../../../server/src/images';
+import { IMAGE_TYPES } from '@shared/images';
 import { useEvents } from '@/hooks/use-events';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
@@ -23,7 +23,7 @@ import { needsAttention } from '@/lib/attention';
 import { labels, pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
-import type { SessionDetail, Item, ModelOption, ShellResult } from '../../../../server/src/types';
+import type { SessionDetail, Item, ModelOption, ShellResult } from '@shared/types';
 
 const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.TodoDialog })));
 

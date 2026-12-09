@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { requestSignIn } from '@/lib/api';
-import type { ServerEvent } from '../../../server/src/types';
+import type { ServerEvent } from '@shared/types';
 
 type SessionEvent = ServerEvent | { type: 'connected'; serverId: ''; threadId?: never };
 

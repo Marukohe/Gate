@@ -1,4 +1,4 @@
-import { IMAGE_LIMITS, IMAGE_TYPES } from '../../../server/src/images';
+import { IMAGE_LIMITS, IMAGE_TYPES } from '@shared/images';
 
 export interface ImageAttachment { id: string; name: string; url: string; size: number }
 

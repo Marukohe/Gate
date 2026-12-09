@@ -1,4 +1,4 @@
-import type { GitCommit } from '../../../../server/src/types';
+import type { GitCommit } from '@shared/types';
 
 type Lane = { hash: string; color: number; reserved?: boolean };
 type Edge = { from: number; to: number; color: number };

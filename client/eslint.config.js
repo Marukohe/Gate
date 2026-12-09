@@ -19,5 +19,19 @@ export default defineConfig([
       ecmaVersion: 2020,
       globals: globals.browser,
     },
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          {
+            group: ['**/server/src/**', '**/server/dist/**'],
+            message: 'Import shared modules via @shared/* (types, file-language, images, schedule-timing) instead of relative server paths.',
+          },
+          {
+            group: ['@shared/*', '!@shared/types', '!@shared/file-language', '!@shared/images', '!@shared/schedule-timing'],
+            message: 'Only pure shared modules (types, file-language, images, schedule-timing) may be imported from @shared/*.',
+          },
+        ],
+      }],
+    },
   },
 ])

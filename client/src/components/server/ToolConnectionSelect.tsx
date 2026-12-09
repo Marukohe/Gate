@@ -1,4 +1,4 @@
-import type { MonitorServer } from '../../../../server/src/types';
+import type { MonitorServer } from '@shared/types';
 import { connectionLabel } from '@/lib/server-groups';
 import { SelectMenu } from '@/components/ui/select-menu';
 

@@ -1,4 +1,4 @@
-import type { MonitorServer, Session } from '../../../server/src/types';
+import type { MonitorServer, Session } from '@shared/types';
 import { groupServers, serverLabel, toolName } from './server-groups';
 export interface SessionTarget { serverId: string; threadId: string }
 export interface AttentionSession extends SessionTarget { serverName: string; toolName: string; session: Session }

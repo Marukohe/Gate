@@ -1,4 +1,4 @@
-import type { Session, SessionState } from '../../../server/src/types';
+import type { Session, SessionState } from '@shared/types';
 
 const rank: Record<SessionState, number> = { waiting: 0, error: 0, running: 1, unknown: 2, idle: 3, saved: 3 };
 export const isPastSession = (session: Session) => session.state === 'idle' || session.state === 'saved';

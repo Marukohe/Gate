@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 import { otherSessions, type SessionTarget } from '@/lib/attention';
-import type { MonitorServer, WorkspaceMatch, WorkspaceSearch } from '../../../../server/src/types';
+import type { MonitorServer, WorkspaceMatch, WorkspaceSearch } from '@shared/types';
 
 const modes = [
   { prefix: '', label: 'Sessions', placeholder: 'Search sessions…' },

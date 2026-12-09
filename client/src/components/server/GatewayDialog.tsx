@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
-import type { GatewayStatus } from '../../../../server/src/types';
+import type { GatewayStatus } from '@shared/types';
 
 export function GatewayDialog({ gateways, onClose, onSaved }: {
   gateways: GatewayStatus[]; onClose: () => void; onSaved: (removed?: string) => void;

@@ -1,6 +1,6 @@
 import type { PendingMessage } from '@/lib/session';
 import { create } from 'zustand';
-import type { SessionDetail, ShellResult } from '../../../server/src/types';
+import type { SessionDetail, ShellResult } from '@shared/types';
 import type { ImageAttachment } from '@/lib/image-attachments';
 
 export const sessionKey = (serverId: string, threadId: string) => JSON.stringify([serverId, threadId]);

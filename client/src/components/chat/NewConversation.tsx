@@ -9,7 +9,7 @@ import { useServerStore } from '@/stores/server-store';
 import type { ConversationDraft } from '@/stores/session-view-store';
 import { absoluteDirectory, readFolders } from '@/lib/folders';
 import { api } from '@/lib/api';
-import type { ToolInventory, ToolStatus } from '../../../../server/src/types';
+import type { ToolInventory, ToolStatus } from '@shared/types';
 import { FolderPicker } from './FolderPicker';
 import { BranchPicker } from '@/components/git/BranchPicker';
 import { MessageInput } from './MessageInput';

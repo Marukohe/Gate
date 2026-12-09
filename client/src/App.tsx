@@ -20,7 +20,7 @@ import { fitSidebarWidths, sidebarLimits, type SidebarWidths } from '@/lib/sideb
 import { emptyDraft, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { pendingMessage } from '@/lib/session';
 import type { TerminalTarget } from '@/components/terminal/TerminalPane';
-import type { Session } from '../../server/src/types';
+import type { Session } from '@shared/types';
 
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 const FileBrowser = lazy(() => import('@/components/files/FileBrowser').then((m) => ({ default: m.FileBrowser })));

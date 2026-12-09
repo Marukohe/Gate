@@ -10,7 +10,7 @@ import type { Gateways } from '../gateways.js';
 
 function browser() {
   const socket = Object.assign(new EventEmitter(), {
-    readyState: WebSocket.OPEN, bufferedAmount: 0, send: vi.fn(),
+    readyState: WebSocket.OPEN as number, bufferedAmount: 0, send: vi.fn(),
     close(code: number) { socket.readyState = WebSocket.CLOSED; socket.emit('close', code); },
   });
   return { socket, ws: socket as unknown as WebSocket };
@@ -22,7 +22,7 @@ function fixture() {
   const connect = vi.spyOn(transport, 'connectSsh').mockResolvedValue(ssh as unknown as Client);
   const terminals = new Terminals(
     { getServer: () => ({ tool: 'codex' }) } as unknown as Database,
-    { workingDirectory: async () => '/repo' } as AgentService,
+    { workingDirectory: async () => '/repo' } as unknown as AgentService,
     { terminal: () => undefined } as unknown as Gateways,
   );
   const query = (values: Record<string, string> = {}) => new URLSearchParams({

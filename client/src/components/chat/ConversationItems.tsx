@@ -2,7 +2,7 @@ import { Fragment, memo } from 'react';
 import { SessionFileContext } from '@/lib/message-url';
 import { isContextSummary } from '@/lib/session';
 import type { ShellRun } from '@/stores/session-view-store';
-import type { Item } from '../../../../server/src/types';
+import type { Item } from '@shared/types';
 import { MessageBubble } from './MessageBubble';
 import { ShellOutput } from './ShellOutput';
 

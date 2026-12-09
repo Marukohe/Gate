@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { Request } from '../../../../server/src/types';
+import type { Request } from '@shared/types';
 
 export function ApprovalRequest({ request, onAnswer }: { request: Request; onAnswer: (value: object) => Promise<void> }) {
   const [busy, setBusy] = useState(false);

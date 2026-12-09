@@ -1,4 +1,4 @@
-import type { Item, SessionDetail, SessionState } from '../../../server/src/types';
+import type { Item, SessionDetail, SessionState } from '@shared/types';
 
 export const labels: Record<SessionState, string> = { running: 'Running', waiting: 'Needs you', idle: 'Idle', saved: 'Saved', error: 'Error', unknown: 'Unknown' };
 

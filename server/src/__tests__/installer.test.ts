@@ -33,7 +33,7 @@ it('runs each vendor script in its recommended shell without changing the destin
     ]);
     for (const { tool, installer } of agents.adapters) {
       if (!installer) continue;
-      const script = installationScript('linux-x64', installer, { main: !installer.companion, companion: !!installer.companion });
+      const script = installationScript('linux-x64', installer, { main: true });
       const fixture = `
         node() { return 0; }
         npm() { return 0; }

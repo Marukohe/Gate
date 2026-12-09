@@ -2,7 +2,7 @@ import { memo, type CSSProperties, type ReactNode } from 'react';
 import { PrismAsyncLight, type SyntaxHighlighterProps } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useUIStore } from '@/stores/ui-store';
-import { fileHighlightLanguage } from '../../../../server/src/file-language';
+import { fileHighlightLanguage } from '@shared/file-language';
 
 type AstNode = Parameters<NonNullable<SyntaxHighlighterProps['renderer']>>[0]['rows'][number];
 type Stylesheet = Record<string, CSSProperties>;

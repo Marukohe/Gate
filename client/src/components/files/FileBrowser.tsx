@@ -8,7 +8,7 @@ import { useUIStore } from '@/stores/ui-store';
 import { FileSource } from './FileSource';
 import { RenderedFile } from './RenderedFile';
 import { useSourceFind } from './use-source-find';
-import type { DirectoryListing, FilePreview } from '../../../../server/src/types';
+import type { DirectoryListing, FilePreview } from '@shared/types';
 import './file-find.css';
 
 const initialFiles: { directory: string; file: string | null; line?: number } = { directory: '.', file: null };

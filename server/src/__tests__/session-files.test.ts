@@ -41,7 +41,7 @@ it('reads binary data over a disposable SFTP channel and rejects large or non-re
     stat: vi.fn((_path, callback) => callback(null, { size: 4, isFile: () => true })),
     createReadStream: vi.fn(() => Readable.from([Buffer.from([0, 1, 2, 255])])),
   });
-  const ssh = Object.assign(new EventEmitter(), { sftp: (callback: Function) => callback(null, sftp) }) as unknown as Client;
+  const ssh = Object.assign(new EventEmitter(), { sftp: (callback: (err: Error | null, s: typeof sftp) => void) => callback(null, sftp) }) as unknown as Client;
   expect(await readRemoteFile(ssh, '/tmp/a.png')).toEqual(Buffer.from([0, 1, 2, 255]));
   expect(sftp.end).toHaveBeenCalledOnce();
   expect(ssh.listenerCount('close')).toBe(0);
@@ -63,7 +63,7 @@ function directorySftp(batches: ReturnType<typeof entry>[][]) {
     readdir: vi.fn((_handle, callback) => batches.length ? callback(undefined, batches.shift()) : callback(Object.assign(new Error('EOF'), { code: 1 }))),
     stat: vi.fn((path, callback) => path.endsWith('broken') ? callback(new Error('Missing target')) : callback(undefined, attrs('directory'))),
   });
-  const ssh = Object.assign(new EventEmitter(), { end: vi.fn(), sftp: (callback: Function) => callback(undefined, sftp) });
+  const ssh = Object.assign(new EventEmitter(), { end: vi.fn(), sftp: (callback: (err: Error | undefined, s: typeof sftp) => void) => callback(undefined, sftp) });
   return { sftp, ssh, handle, client: ssh as unknown as Client };
 }
 

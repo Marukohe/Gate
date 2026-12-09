@@ -1,7 +1,7 @@
 import { memo, useContext } from 'react';
 import { Markdown } from '@/components/Markdown';
 import { ChatImage } from './ChatImage';
-import type { Item } from '../../../../server/src/types';
+import type { Item } from '@shared/types';
 import { messageUrl, SessionFileContext } from '@/lib/message-url';
 
 export const MessageBubble = memo(function MessageBubble({ item }: { item: Item }) {

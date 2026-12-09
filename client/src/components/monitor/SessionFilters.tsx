@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
-import type { MonitorServer, VisibilityOptions } from '../../../../server/src/types';
+import type { MonitorServer, VisibilityOptions } from '@shared/types';
 import { ToolConnectionSelect } from '@/components/server/ToolConnectionSelect';
 
 export function SessionFilters({ connections, serverName, onClose, onChanged }: {

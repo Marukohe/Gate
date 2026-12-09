@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { absoluteDirectory, readFolders } from '@/lib/folders';
-import type { FolderListing } from '../../../../server/src/types';
+import type { FolderListing } from '@shared/types';
 
 const folderName = (path: string) => path.split('/').filter(Boolean).at(-1) || path;
 

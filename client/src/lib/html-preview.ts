@@ -1,5 +1,5 @@
 import { messageUrl } from './message-url';
-import type { FilePreview } from '../../../server/src/types';
+import type { FilePreview } from '@shared/types';
 
 export interface HtmlPreviewResult {
   html: string;

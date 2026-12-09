@@ -83,7 +83,7 @@ it('creates new sessions with a chosen ID and reports stopped turns without an e
     await new Promise((resolve) => setTimeout(resolve, 50));
     yield { type: 'assistant', uuid: 'late', message: { content: [{ type: 'text', text: 'late' }] } };
   });
-  const backend = backendWith(sdk, allowOnce);
+  const backend = backendWith(sdk, (_tool, input) => allowOnce(input));
   try {
     await backend.refresh('c');
     const session = await backend.create('c', '/new');
@@ -100,7 +100,7 @@ it('creates new sessions with a chosen ID and reports stopped turns without an e
 
 it('runs only on the account Gate that owns the sessions', async () => {
   const { sdk } = fakeSdk(answer);
-  const backend = backendWith(sdk, allowOnce);
+  const backend = backendWith(sdk, (_tool, input) => allowOnce(input));
   try {
     backend.sync([{ ...server, authType: 'privateKey' }]);
     await backend.refresh('c');
@@ -133,7 +133,7 @@ it('explains Qoder credit failures and offers native permission choices', async 
 
 it('reads account quotas through an idle query and live context from an open conversation', async () => {
   const { sdk, queries } = fakeSdk(answer);
-  const backend = backendWith(sdk, allowOnce, {
+  const backend = backendWith(sdk, (_tool, input) => allowOnce(input), {
     accountUsage: ({ idleQuery }) => idleQuery(async (query: any) => [{ id: 'q', windows: [{ usedPercent: query.options.cwd ? 10 : 0 }] }]),
     contextUsage: async () => ({ contextPercent: 42 }),
   });
@@ -154,7 +154,7 @@ it('keeps the model and effort chosen for a conversation across turns and restar
   const saved = db.createServer({ ...server, id: undefined } as never);
   const settings = db.sessionSettings;
   const first = fakeSdk(answer);
-  let backend = new SdkBackend({ tool, load: async () => first.sdk, options: () => ({}), permission: allowOnce }, settings);
+  let backend = new SdkBackend({ tool, load: async () => first.sdk, options: () => ({}), permission: (_tool, input) => allowOnce(input) }, settings);
   backend.sync([{ ...server, id: saved.id }]);
   try {
     await backend.refresh(saved.id);
@@ -164,7 +164,7 @@ it('keeps the model and effort chosen for a conversation across turns and restar
     backend.close();
     // A new account Gate process has no live query; the saved choice still applies and is reported.
     const second = fakeSdk(answer);
-    backend = new SdkBackend({ tool, load: async () => second.sdk, options: () => ({}), permission: allowOnce }, settings);
+    backend = new SdkBackend({ tool, load: async () => second.sdk, options: () => ({}), permission: (_tool, input) => allowOnce(input) }, settings);
     backend.sync([{ ...server, id: saved.id }]);
     await backend.refresh(saved.id);
     expect((await backend.detail(saved.id, 's1')).session).toMatchObject({ model: 'opus', effort: 'high' });
