@@ -1,4 +1,5 @@
 import type { AgentAdapter } from '../backend.js';
+import { qoderContext, qoderUsage } from './usage.js';
 import { allowOnce, deny, SdkBackend, type PermissionChoice, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
 
 const tool = {
@@ -37,6 +38,8 @@ const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
     transport: new sdk.ProcessTransport({ pathToQoderCLIExecutable: executable.file, env }),
   }),
   permission, promptError,
+  accountUsage: async ({ idleQuery }) => qoderUsage(await idleQuery(async (query) => query.getUsageInfo?.() ?? null)),
+  contextUsage: async (query) => qoderContext(await query.getContextUsage?.()),
 });
 
 export function createQoderBackend(load = loadSdk) { return new SdkBackend(flavor(load)); }

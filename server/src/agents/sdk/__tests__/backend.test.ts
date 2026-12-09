@@ -129,3 +129,21 @@ it('explains Qoder credit failures and offers native permission choices', async 
     expect((await backend.detail('c', 's1')).items.at(-1)).toMatchObject({ kind: 'notice', text: `Turn failed: ${message}` });
   } finally { backend.close(); }
 });
+
+it('reads account quotas through an idle query and live context from an open conversation', async () => {
+  const { sdk, queries } = fakeSdk(answer);
+  const backend = backendWith(sdk, allowOnce, {
+    accountUsage: ({ idleQuery }) => idleQuery(async (query: any) => [{ id: 'q', windows: [{ usedPercent: query.options.cwd ? 10 : 0 }] }]),
+    contextUsage: async () => ({ contextPercent: 42 }),
+  });
+  try {
+    await backend.refresh('c');
+    expect(await backend.accountUsage('c')).toEqual([{ id: 'q', windows: [{ usedPercent: 10 }] }]);
+    expect(queries[0].close).toHaveBeenCalled();
+    // History alone has no live process, so no context is reported until the conversation runs.
+    expect((await backend.detail('c', 's1')).usage).toBeUndefined();
+    const { turnId } = await backend.input('c', 's1', 'go');
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'done' }));
+    expect((await backend.detail('c', 's1')).usage).toEqual({ contextPercent: 42, totalTokens: 5 });
+  } finally { backend.close(); }
+});

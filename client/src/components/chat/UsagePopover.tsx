@@ -76,10 +76,12 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
       <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Usage"
         className="z-50 max-h-[min(26rem,calc(100dvh-2rem))] w-[min(20rem,calc(100vw-1.5rem))] space-y-3 overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
         <h2 className="text-sm font-semibold">Usage</h2>
-        {usage && (usage.contextTokens !== undefined || usage.totalTokens !== undefined) ? <dl className="space-y-2 text-xs">
-          {usage.contextTokens !== undefined && <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Context</dt>
+        {usage && (usage.contextTokens !== undefined || usage.totalTokens !== undefined || usage.contextPercent !== undefined) ? <dl className="space-y-2 text-xs">
+          {usage.contextTokens !== undefined ? <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Context</dt>
             <dd className="tabular-nums">{tokens.format(usage.contextTokens)}
-              {usage.contextWindow ? ` / ${tokens.format(usage.contextWindow)} tokens` : ' tokens'}</dd></div>}
+              {usage.contextWindow ? ` / ${tokens.format(usage.contextWindow)} tokens` : ' tokens'}</dd></div>
+            : usage.contextPercent !== undefined && <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Context</dt>
+              <dd className="tabular-nums">{Math.round(usage.contextPercent)}% used</dd></div>}
           {usage.totalTokens !== undefined && <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Session total</dt>
             <dd className="tabular-nums">{tokens.format(usage.totalTokens)} tokens</dd></div>}
         </dl> : <p className="text-xs text-muted-foreground">Waiting for session usage.</p>}
@@ -91,8 +93,9 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
                 : buckets.map((bucket) => <div key={bucket.id} className="space-y-2 text-xs">
                   {(bucket.name || buckets.length > 1) && <p className="break-words font-medium">{bucket.name || bucket.id}</p>}
                   {bucket.windows.map((window, index) => <dl key={index}>
-                    <div className="flex justify-between gap-2"><dt>{windowName(window.durationMinutes)}</dt>
+                    <div className="flex justify-between gap-2"><dt>{window.label ?? windowName(window.durationMinutes)}</dt>
                       <dd className="tabular-nums">{remainingPercent(window.usedPercent)}% left</dd></div>
+                    {window.detail && <p className="break-words text-muted-foreground">{window.detail}</p>}
                     {window.resetsAt && <div className="flex justify-between gap-2 text-muted-foreground">
                       <dt>Resets</dt><dd>{resetTime.format(window.resetsAt)}</dd></div>}
                   </dl>)}

@@ -53,8 +53,10 @@ export interface ModelOption {
   id: string; name: string; efforts: { id: string; description: string }[]; defaultEffort?: string;
   serviceTiers?: { id: string; name: string; description?: string }[]; defaultServiceTier?: string;
 }
-export interface SessionUsage { contextTokens?: number; contextWindow?: number; totalTokens?: number }
-export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number }
+// contextPercent covers tools that report context occupancy without token counts.
+export interface SessionUsage { contextTokens?: number; contextWindow?: number; totalTokens?: number; contextPercent?: number }
+// label names a window that is not time-based (for example credits); detail adds the native amounts.
+export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number; label?: string; detail?: string }
 export interface UsageBucket { id: string; name?: string; windows: UsageWindow[] }
 export interface MonitorServer {
   installableTools?: { id: string; name: string; job?: ToolJob }[];

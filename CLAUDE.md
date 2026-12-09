@@ -171,7 +171,9 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   Share recent quota reads by connection. The popover shows the native thread's context and cumulative token counts.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
   and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` through
-  the native CLI on its account Gate, without submitting a prompt or persisting a session.
+  the native CLI on its account Gate, without submitting a prompt or persisting a session. Qoder CLI reports plan
+  credits through an idle SDK query and context occupancy only while a conversation is open; show an exhausted
+  zero-credit plan as used up. SDK session totals come from native assistant messages when they carry usage.
 - Backend disconnect/restart must never restart a turn, resend an uncertain input, or stop Codex.
 - Gate requires an instance token for HTTP APIs and WebSocket upgrades. Browser access uses a persistent HttpOnly
   cookie. Only the login page and its static assets are public. Use HTTPS outside trusted networks.

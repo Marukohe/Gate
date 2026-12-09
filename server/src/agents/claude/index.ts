@@ -18,7 +18,7 @@ const flavor: SdkFlavor = {
     { id: 'approve', label: 'Approve plan', result: allowOnce },
     { id: 'keep-planning', label: 'Keep planning', result: () => deny('The user wants to keep planning.') },
   ] : allowOnce(input),
-  accountUsage: (run) => readClaudeUsage({ runTool: (args, _timeout, options) => run(args, options?.stdin ?? '') }),
+  accountUsage: ({ run }) => readClaudeUsage({ runTool: (args, _timeout, options) => run(args, options?.stdin ?? '') }),
 };
 
 export function createClaudeBackend() { return new SdkBackend(flavor); }

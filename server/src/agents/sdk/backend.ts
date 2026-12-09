@@ -20,12 +20,14 @@ export interface SdkModule {
   forkSession(id: string, options?: { dir?: string }): Promise<{ sessionId: string }>;
   renameSession?(id: string, title: string, options?: { dir?: string }): Promise<void>;
 }
-interface SdkQuery extends AsyncIterable<any> {
+export interface SdkQuery extends AsyncIterable<any> {
   interrupt(): Promise<unknown>;
   setModel(model?: string): Promise<void>;
   // Claude Code names its catalog supportedModels; Qoder names it getAvailableModels.
   supportedModels?(): Promise<any[]>;
   getAvailableModels?(options?: { fetchStrategy?: 'live' | 'cache' }): Promise<any[]>;
+  getUsageInfo?(): Promise<any>;
+  getContextUsage?(): Promise<any>;
   close(): void | Promise<void>;
 }
 export type PermissionResult = { behavior: 'allow'; updatedInput: Record<string, unknown>; permissionScope?: string } | { behavior: 'deny'; message: string };
@@ -39,7 +41,13 @@ export interface SdkFlavor {
   options(sdk: SdkModule, executable: Executable, env: NodeJS.ProcessEnv): Record<string, unknown>;
   // Returns the choices to show, or a result to apply without asking.
   permission(toolName: string, input: Record<string, unknown>, options: any): PermissionChoice[] | PermissionResult;
-  accountUsage?(run: (args: string[], stdin: string) => Promise<string>): Promise<UsageBucket[]>;
+  accountUsage?(tools: {
+    run(args: string[], stdin: string): Promise<string>;
+    // A short-lived SDK query that never receives a prompt, for control requests such as quota reads.
+    idleQuery<T>(read: (query: SdkQuery) => Promise<T>): Promise<T>;
+  }): Promise<UsageBucket[]>;
+  // Live context usage of an open conversation, for tools whose history omits token counts.
+  contextUsage?(query: SdkQuery): Promise<Partial<SessionUsage> | undefined>;
   promptError?(message: string): string | undefined;
 }
 
@@ -67,7 +75,7 @@ class Inbox implements AsyncIterable<unknown> {
 
 type Pending = { request: Request; choices: Map<string, PermissionChoice>; input: Record<string, unknown>; resolve: (result: PermissionResult) => void };
 type Live = { query: SdkQuery; inbox: Inbox; model?: string; effort?: string; idle?: NodeJS.Timeout; closed: boolean };
-type Cache = { transcript: Transcript; version: string; loadedAt: number; turnId: string | null; contextWindow?: number; resultTokens?: number; dirty: boolean };
+type Cache = { transcript: Transcript; version: string; loadedAt: number; turnId: string | null; contextWindow?: number; resultTokens?: number; live?: { at: number; usage?: Partial<SessionUsage> }; dirty: boolean };
 type Entry = {
   settings: Server; signature: string; executable?: Promise<Executable>; sessions: Session[]; cache: Map<string, Cache>;
   loading: Map<string, Promise<Cache>>; live: Map<string, Live>; requests: Map<string, Pending>;
@@ -224,6 +232,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const entry = this.entry(serverId);
     const cache = await this.load(entry, id);
     if (cursor && !/^\d+$/.test(cursor)) throw new Error('Invalid history cursor');
+    if (!cursor) await this.refreshLiveUsage(entry, id, cache);
     const items = cache.transcript.items;
     const end = cursor ? Math.min(Number(cursor), items.length) : items.length;
     const start = Math.max(0, end - 50);
@@ -235,7 +244,8 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   }
 
   private usage(cache: Cache): SessionUsage | undefined {
-    const usage = cache.transcript.usage ?? (cache.resultTokens ? { totalTokens: cache.resultTokens } : undefined);
+    const counted = cache.transcript.usage ?? (cache.resultTokens ? { totalTokens: cache.resultTokens } : undefined);
+    const usage = counted || cache.live?.usage ? { ...cache.live?.usage, ...counted } : undefined;
     return usage && cache.contextWindow && usage.contextTokens !== undefined ? { ...usage, contextWindow: cache.contextWindow } : usage;
   }
 
@@ -273,14 +283,27 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     this.publish(entry, id);
   }
 
+  private async idleQuery<T>(entry: Entry, read: (query: SdkQuery) => Promise<T>) {
+    const { sdk, options } = await this.launch(entry);
+    const idle = new Inbox();
+    const query = sdk.query({ prompt: idle, options: { ...options, cwd: process.env.HOME ?? '/' } });
+    try { return await read(query); } finally { idle.close(); void Promise.resolve(query.close()).catch(() => {}); }
+  }
+
+  // Refresh an open conversation's live context usage at most every ten seconds; failures keep the last value.
+  private async refreshLiveUsage(entry: Entry, id: string, cache: Cache) {
+    const read = this.flavor.contextUsage;
+    const live = entry.live.get(id);
+    if (!read || !live || live.closed || (cache.live && Date.now() - cache.live.at < 10_000)) return;
+    cache.live = { at: Date.now(), usage: cache.live?.usage };
+    const usage = await Promise.race([read(live.query), new Promise<undefined>((resolve) => setTimeout(resolve, 3_000))]).catch(() => undefined);
+    if (usage) cache.live = { at: Date.now(), usage };
+  }
+
   async models(serverId: string): Promise<ModelOption[]> {
     const entry = this.entry(serverId);
     if (entry.models && Date.now() - entry.models.at < 10 * 60_000) return entry.models.list;
-    const list = (async () => {
-      const { sdk, options } = await this.launch(entry);
-      const idle = new Inbox();
-      const query = sdk.query({ prompt: idle, options: { ...options, cwd: process.env.HOME ?? '/' } });
-      try {
+    const list = this.idleQuery(entry, async (query) => {
         // A fresh Qoder process has an empty model cache until it fetches the live catalog.
         const models = await (query.supportedModels?.() ?? query.getAvailableModels?.({ fetchStrategy: 'live' }) ?? []);
         return models.filter((model: any) => typeof model?.value === 'string').map((model: any): ModelOption => {
@@ -289,8 +312,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
             efforts: efforts.filter((effort: unknown) => typeof effort === 'string').map((effort: string) => ({ id: effort, description: effort })),
             ...(typeof model.defaultEffort === 'string' ? { defaultEffort: model.defaultEffort } : {}) };
         });
-      } finally { idle.close(); void Promise.resolve(query.close()).catch(() => {}); }
-    })();
+    });
     entry.models = { at: Date.now(), list };
     list.catch(() => { if (entry.models?.list === list) entry.models = undefined; });
     return list;
@@ -493,7 +515,10 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     if (!usage) return [];
     const entry = this.entry(serverId);
     const executable = await this.executable(entry);
-    return this.withLocal(entry, (client) => usage((args, stdin) => execRemote(client, toolCommand(executable, args), 20_000, stdin)));
+    return this.withLocal(entry, (client) => usage({
+      run: (args, stdin) => execRemote(client, toolCommand(executable, args), 20_000, stdin),
+      idleQuery: (read) => this.idleQuery(entry, read),
+    }));
   }
   close() { for (const entry of this.entries.values()) this.closeEntry(entry); this.entries.clear(); }
 }
