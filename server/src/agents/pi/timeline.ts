@@ -29,6 +29,16 @@ function item(message: PiMessage, id: string): Item | undefined {
   }
 }
 
+type PiEvent = {
+  type?: string;
+  message?: PiMessage;
+  assistantMessageEvent?: { type?: string; delta?: unknown; contentIndex?: number };
+  toolCallId?: string;
+  toolName?: string;
+  isError?: boolean;
+  result?: { content?: PiMessage['content'] };
+};
+
 export class PiTimeline {
   readonly items = new Map<string, Item>();
   version = randomUUID();
@@ -45,28 +55,28 @@ export class PiTimeline {
     }
   }
 
-  update(event: any): Item | undefined {
+  update(event: PiEvent): Item | undefined {
     let value: Item | undefined;
     switch (event.type) {
       case 'message_start':
         this.current = `message-${++this.sequence}`;
         this.text.clear();
-        value = item(event.message, this.current);
+        if (event.message) value = item(event.message, this.current);
         break;
       case 'message_update': {
         const update = event.assistantMessageEvent;
-        if (!this.current || update?.type !== 'text_delta' || typeof update.delta !== 'string') break;
+        if (!this.current || update?.type !== 'text_delta' || typeof update.delta !== 'string' || typeof update.contentIndex !== 'number') break;
         const key = update.contentIndex;
         this.text.set(key, ((this.text.get(key) ?? '') + update.delta).slice(-200_000));
         value = { id: this.current, kind: 'assistant', text: [...this.text.values()].join('').slice(-200_000) };
         break;
       }
       case 'message_end':
-        value = item(event.message, this.current ?? `message-${++this.sequence}`);
+        if (event.message) value = item(event.message, this.current ?? `message-${++this.sequence}`);
         this.current = undefined;
         break;
       case 'tool_execution_start':
-        value = { id: `tool-${event.toolCallId}`, kind: 'tool', title: event.toolName, text: '', status: 'running' };
+        value = { id: `tool-${event.toolCallId}`, kind: 'tool', title: event.toolName ?? 'Tool', text: '', status: 'running' };
         break;
       case 'tool_execution_end':
         value = item({ role: 'toolResult', toolCallId: event.toolCallId, toolName: event.toolName,

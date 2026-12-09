@@ -2,6 +2,7 @@ import type { Database } from '../db.js';
 import { execRemote, connectSsh, type ConnectionSettings } from '../ssh.js';
 import { resolveTools } from './executable.js';
 import type { AgentService } from './service.js';
+import { log } from '../logger.js';
 import type { ToolDefinition } from '../types.js';
 
 export async function discoverTools(settings: ConnectionSettings, tools: ToolDefinition[], onPlatform?: (platform: string) => void) {
@@ -32,7 +33,7 @@ export function startToolDiscovery(db: Database, agents: Pick<AgentService, 'too
         }
       }));
     } catch (error) {
-      console.error('Could not save discovered tools.', (error as Error).message);
+      log.error('Could not save discovered tools', { error: (error as Error).message });
     }
     if (!stopped && db.pendingSshDiscovery().length) {
       retry = setTimeout(() => void scan(), 30_000);

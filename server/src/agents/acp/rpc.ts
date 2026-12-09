@@ -1,8 +1,15 @@
 import { EventEmitter } from 'node:events';
 import type { Duplex } from 'node:stream';
 import type { DirectoryListing, FolderListing, ShellResult } from '../../types.js';
+import { isRecord } from '../shared.js';
 
-export interface AcpMessage { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: { code: number; message: string; data?: any } }
+export interface AcpCapabilities {
+  loadSession?: boolean;
+  promptCapabilities?: { image?: boolean };
+  sessionCapabilities?: { list?: unknown; fork?: unknown };
+  [key: string]: unknown;
+}
+export interface AcpMessage { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: { code: number; message: string; data?: unknown } }
 
 // One long-lived ACP stream per connection. A prompt can run indefinitely; writes are never retried.
 export class AcpRpc extends EventEmitter {
@@ -10,7 +17,7 @@ export class AcpRpc extends EventEmitter {
   private buffer = '';
   private closed = false;
   private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout> }>();
-  capabilities: any = {};
+  capabilities: AcpCapabilities = {};
   constructor(private stream: Duplex, private disconnect: () => void = () => stream.destroy(),
     readonly projectPaths: (paths: string[]) => Promise<string[]> = async (paths) => paths,
     readonly readFile: (path: string, maxBytes?: number) => Promise<Buffer> = async () => { throw new Error('File access unavailable'); },
@@ -84,7 +91,7 @@ export async function initializeAcp(rpc: AcpRpc, name: string) {
 }
 
 // Generic JSON-RPC messages such as "Internal error" hide the native reason, which ACP agents put in data.details.
-function nativeError(error: { message: string; data?: any }) {
-  const details = typeof error.data?.details === 'string' ? error.data.details.trim().slice(0, 1000) : '';
+function nativeError(error: { message: string; data?: unknown }) {
+  const details = isRecord(error.data) && typeof error.data.details === 'string' ? error.data.details.trim().slice(0, 1000) : '';
   return details ? `${error.message}: ${details}` : error.message;
 }

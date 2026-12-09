@@ -6,6 +6,7 @@ import type { Database } from '../db.js';
 import type { Gateways } from '../gateways.js';
 import type { Server } from '../types.js';
 import { connectSsh } from '../ssh.js';
+import { log } from '../logger.js';
 import { AccountGateUnsupported, deployAccountGate, retireDesktopChild, type AccountGate } from './deploy.js';
 import type { AccountGateRecord } from './store.js';
 import { AccountTunnel } from './tunnel.js';
@@ -139,7 +140,7 @@ export class AccountGates {
       this.db.finishAdoption(account.id, bundle.connections.map(({ id }) => id));
     }
     const ssh = await connectSsh(this.account(accountId), AbortSignal.timeout(30_000));
-    try { await retireDesktopChild(ssh); } catch (error) { console.error('Could not stop the old Mac desktop Gate.', (error as Error).message); }
+    try { await retireDesktopChild(ssh); } catch (error) { log.error('Could not stop old Mac desktop Gate', { error: (error as Error).message }); }
     finally { ssh.end(); }
   }
 
@@ -166,7 +167,7 @@ export class AccountGates {
       if (changed) { entry.tunnel.reset(); await this.open(record); }
     })().catch((error: Error) => {
       if (reason === 'update') entry.nextUpdate = Date.now() + 10 * 60_000;
-      console.error(`Could not ${reason} the account Gate.`, error.message);
+      log.error(`Could not ${reason} account Gate`, { error: error.message });
     }).finally(() => { entry.recovering = undefined; });
   }
 

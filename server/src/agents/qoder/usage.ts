@@ -1,8 +1,13 @@
 import type { SessionUsage, UsageBucket, UsageWindow } from '../../types.js';
+import { isRecord } from '../shared.js';
 
 type Quota = { total?: number; used?: number; remaining?: number; percentage?: number; unit?: string; available?: boolean; cap?: number };
 const amount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+function asQuota(value: unknown): Quota | undefined {
+  return isRecord(value) ? value as Quota : undefined;
+}
 
 function creditWindow(quota: Quota | undefined, exhausted: boolean): UsageWindow[] {
   if (!quota) return [];
@@ -20,24 +25,29 @@ function creditWindow(quota: Quota | undefined, exhausted: boolean): UsageWindow
 }
 
 // Qoder bills plans in credits rather than rolling time windows.
-export function qoderUsage(info: any): UsageBucket[] {
-  if (!info) throw new Error('Qoder did not report account usage. Sign in with qodercli login on this server.');
-  const exhausted = info.isQuotaExceeded === true;
+export function qoderUsage(raw: unknown): UsageBucket[] {
+  if (!isRecord(raw)) throw new Error('Qoder did not report account usage. Sign in with qodercli login on this server.');
+  const exhausted = raw.isQuotaExceeded === true;
   const buckets: UsageBucket[] = [];
-  const plan = creditWindow(info.userQuota, exhausted);
+  const userQuota = asQuota(raw.userQuota);
+  const plan = creditWindow(userQuota, exhausted);
   if (plan.length) buckets.push({ id: 'qoder', name: 'Plan', windows: plan });
-  const addOn = creditWindow(info.addOnQuota, exhausted);
-  if (addOn.length && amount(info.addOnQuota?.total)) buckets.push({ id: 'qoder-add-on', name: 'Add-on credits', windows: addOn });
-  const organization = info.orgResourcePackage?.available !== false ? creditWindow(info.orgResourcePackage, false) : [];
-  if (organization.length && amount(info.orgResourcePackage?.cap)) buckets.push({ id: 'qoder-organization', name: 'Organization', windows: organization });
-  if (!buckets.length && amount(info.totalUsagePercentage) !== undefined) {
-    buckets.push({ id: 'qoder', name: 'Plan', windows: [{ label: 'Credits', usedPercent: exhausted ? 100 : Math.min(100, info.totalUsagePercentage) }] });
+  const addOnQuota = asQuota(raw.addOnQuota);
+  const addOn = creditWindow(addOnQuota, exhausted);
+  if (addOn.length && amount(addOnQuota?.total)) buckets.push({ id: 'qoder-add-on', name: 'Add-on credits', windows: addOn });
+  const orgQuota = asQuota(raw.orgResourcePackage);
+  const organization = orgQuota?.available !== false ? creditWindow(orgQuota, false) : [];
+  if (organization.length && amount(orgQuota?.cap)) buckets.push({ id: 'qoder-organization', name: 'Organization', windows: organization });
+  const totalUsagePercentage = amount(raw.totalUsagePercentage);
+  if (!buckets.length && totalUsagePercentage !== undefined) {
+    buckets.push({ id: 'qoder', name: 'Plan', windows: [{ label: 'Credits', usedPercent: exhausted ? 100 : Math.min(100, totalUsagePercentage) }] });
   }
   if (!buckets.length) throw new Error('Qoder reported no credit quota for this login.');
   return buckets;
 }
 
-export function qoderContext(response: any): Partial<SessionUsage> | undefined {
-  const percent = amount(response?.contextWindow?.usedPercentage);
+export function qoderContext(response: unknown): Partial<SessionUsage> | undefined {
+  const window = isRecord(response) && isRecord(response.contextWindow) ? response.contextWindow : undefined;
+  const percent = amount(window?.usedPercentage);
   return percent === undefined ? undefined : { contextPercent: Math.min(100, percent) };
 }

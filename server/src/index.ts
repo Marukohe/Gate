@@ -8,7 +8,6 @@ import fs from 'node:fs';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createDb } from './db.js';
 import { createAgentService } from './agents/registry.js';
-import { SessionDirectoryRequired } from './agents/backend.js';
 import { routes } from './routes.js';
 import { INPUT_BODY_LIMIT } from './images.js';
 import { gateAuth, loadAccessToken } from './auth.js';
@@ -20,6 +19,8 @@ import { createTodoRunner } from './todos.js';
 import { createUpdateControl } from './update.js';
 import { startToolDiscovery } from './agents/discovery.js';
 import { createHtmlPreviewServer } from './html-preview-server.js';
+import { httpStatus } from './http-error.js';
+import { log } from './logger.js';
 import { removeStaleSocket } from './account/socket.js';
 import { AccountGates, accountCacheDir } from './account/manager.js';
 import { adoptionRouter } from './account/adopt-route.js';
@@ -94,7 +95,7 @@ app.use('/api', gateways.router());
 app.use('/api', routes(db, agents, undefined, undefined, gateways, manager, accountGates));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  res.status(error instanceof SessionDirectoryRequired ? 409 : 400).json({ error: error.message });
+  res.status(httpStatus(error)).json({ error: error.message });
 });
 const lastPong = new WeakMap<WebSocket, number>();
 const hubs = [wss, terminalWss];
@@ -124,8 +125,8 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
 }
 const checkTasks = () => {
   if (updates.draining) return;
-  void scheduledPrompts.tick().catch((error: Error) => console.error('Scheduled prompt check failed.', error.message));
-  void todos.tick().catch((error: Error) => console.error('Todo check failed.', error.message));
+  void scheduledPrompts.tick().catch((error: Error) => log.error('Scheduled prompt check failed', { error: error.message }));
+  void todos.tick().catch((error: Error) => log.error('Todo check failed', { error: error.message }));
 };
 const scheduleTimer = setInterval(checkTasks, 1_000);
 const stopToolDiscovery = startToolDiscovery(db, agents);
