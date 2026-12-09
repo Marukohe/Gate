@@ -38,6 +38,9 @@ jobs:
       - name: Run server tests
         run: npm test
 
+      - name: Start the built server under Node
+        run: node tools/start-check.mjs
+
       - name: Verify npm package contents
         run: |
           version=$(node -p 'require("./package.json").version')

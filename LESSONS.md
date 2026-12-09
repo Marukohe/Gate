@@ -163,6 +163,9 @@
   persist pending discovery, and deduplicate discovery and setup options by SSH endpoint, username and tool.
   Route tool management through the profile that owns each connection.
   Register new tool IDs and queue saved SSH accounts in the same transaction so discovery survives a restart.
+- Start the built server under Node before releasing: Vitest and Bun accept JSON imports without an import
+  attribute, while Node rejects them at load time and npm installs roll the update back.
+- Each platform job uploads its own installers; pin `*.sh` to LF so a Windows checkout cannot ship a CRLF install.sh.
 - Exercise an installed runtime with a clean PATH, its IPC worker, and a real SSH session. Run the same migrations and SSH protocol tests under the shipped runtime; a Node-only test suite misses Bun-specific failures.
 - Native addons follow the active Node.js ABI. For `ERR_DLOPEN_FAILED`, rebuild `better-sqlite3` with that Node installation.
 - Isolated test Gates still share the user's native tool state. Never seed todos, schedules or prompts on real sessions;

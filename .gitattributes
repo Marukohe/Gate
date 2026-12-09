@@ -1,0 +1,2 @@
+# Installers run on Linux and macOS; Windows checkouts must not convert them to CRLF.
+*.sh text eol=lf

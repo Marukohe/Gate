@@ -1,7 +1,7 @@
 // Deploy and start a Gate for one SSH account. The parent uploads a verified standalone build,
 // so the remote host needs neither internet access nor a JavaScript runtime.
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, posix } from 'node:path';
@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import type { Client } from 'ssh2';
 import { execRemote, quote } from '../ssh.js';
 import { socketJson } from './remote.js';
-import { version } from '../../../package.json';
+// Read the version at runtime: Node rejects JSON imports without an import attribute, which Bun accepts.
+const { version } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string };
 
 export const accountProtocol = 1;
 // Releases before this version cannot run as an account Gate; an old build would ignore GATE_SOCKET and listen on TCP.
