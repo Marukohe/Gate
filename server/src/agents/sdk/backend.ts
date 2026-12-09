@@ -67,7 +67,7 @@ class Inbox implements AsyncIterable<unknown> {
 
 type Pending = { request: Request; choices: Map<string, PermissionChoice>; input: Record<string, unknown>; resolve: (result: PermissionResult) => void };
 type Live = { query: SdkQuery; inbox: Inbox; model?: string; effort?: string; idle?: NodeJS.Timeout; closed: boolean };
-type Cache = { transcript: Transcript; version: string; loadedAt: number; turnId: string | null; usage?: SessionUsage; dirty: boolean };
+type Cache = { transcript: Transcript; version: string; loadedAt: number; turnId: string | null; contextWindow?: number; resultTokens?: number; dirty: boolean };
 type Entry = {
   settings: Server; signature: string; executable?: Promise<Executable>; sessions: Session[]; cache: Map<string, Cache>;
   loading: Map<string, Promise<Cache>>; live: Map<string, Live>; requests: Map<string, Pending>;
@@ -211,7 +211,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const messages = await (await this.module()).getSessionMessages(id, session.cwd ? { dir: session.cwd } : {});
       const transcript = new Transcript();
       for (const message of messages) transcript.apply(message);
-      const cache: Cache = { transcript, version: randomUUID(), loadedAt: Date.now(), turnId: null, dirty: false, usage: cached?.usage };
+      const cache: Cache = { transcript, version: randomUUID(), loadedAt: Date.now(), turnId: null, dirty: false, contextWindow: cached?.contextWindow };
       transcript.onItem = (item: Item) => this.publish(entry, id, item);
       entry.cache.set(id, cache);
       return cache;
@@ -229,9 +229,14 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const start = Math.max(0, end - 50);
     return { session: { ...this.session(entry, id) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
       turnId: cache.turnId, requests: [...entry.requests.values()].map((pending) => pending.request).filter((request) => request.threadId === id),
-      historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: cache.usage,
+      historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: this.usage(cache),
       capabilities: { rename: !!(await this.module()).renameSession, images: true, steer: false, models: true, effort: true,
         selectModel: false, interrupt: true, usage: !!this.flavor.accountUsage, todos: true, fork: true } };
+  }
+
+  private usage(cache: Cache): SessionUsage | undefined {
+    const usage = cache.transcript.usage ?? (cache.resultTokens ? { totalTokens: cache.resultTokens } : undefined);
+    return usage && cache.contextWindow && usage.contextTokens !== undefined ? { ...usage, contextWindow: cache.contextWindow } : usage;
   }
 
   // The SDK creates the native session on the first prompt; Gate chooses its ID so drafts can open it immediately.
@@ -357,11 +362,6 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
           if (session) session.model = message.model;
           continue;
         }
-        if (message?.type === 'assistant' && !message.parent_tool_use_id) {
-          const usage = message.message?.usage;
-          const context = usage ? (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) : 0;
-          if (context > 0) cache.usage = { ...cache.usage, contextTokens: context };
-        }
         if (cache.transcript.apply(message)) continue;
         if (message?.type === 'result') this.finishTurn(entry, id, cache, message);
       }
@@ -378,10 +378,13 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   private finishTurn(entry: Entry, id: string, cache: Cache, result: any) {
     const turnId = cache.turnId;
     if (!turnId) return;
+    // Token counts come from the assistant messages themselves; the result adds the model's context window.
+    const window = Object.values(result.modelUsage ?? {}).map((usage: any) => Number(usage?.contextWindow)).find((value) => value > 0);
+    if (window) cache.contextWindow = window;
+    // Tools whose messages carry no usage (Qoder) still report per-turn totals on the result.
     const total = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
       .reduce((sum, key) => sum + (Number(result.usage?.[key]) || 0), 0);
-    const window = Object.values(result.modelUsage ?? {}).map((usage: any) => Number(usage?.contextWindow)).find((value) => value > 0);
-    if (total || window) cache.usage = { ...cache.usage, ...(total ? { totalTokens: (cache.usage?.totalTokens ?? 0) + total } : {}), ...(window ? { contextWindow: window } : {}) };
+    if (total) cache.resultTokens = (cache.resultTokens ?? 0) + total;
     const session = entry.sessions.find((item) => item.id === id);
     const stopped = interrupted.delete(turnId);
     let progress: TurnProgress;

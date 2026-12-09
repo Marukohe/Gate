@@ -28,3 +28,16 @@ it('keeps a tool result that arrives before its call', () => {
   transcript.apply({ type: 'assistant', uuid: 'a', message: { content: [{ type: 'tool_use', id: 'x', name: 'Write', input: { file_path: '/f' } }] } });
   expect(transcript.items).toEqual([{ id: 'tool-x', kind: 'tool', title: 'Write /f', status: 'failed', text: 'denied' }]);
 });
+
+it('reads context and session token counts from native assistant messages', () => {
+  const transcript = new Transcript();
+  expect(transcript.usage).toBeUndefined();
+  const usage = (input: number, output: number) => ({ input_tokens: input, cache_read_input_tokens: 100, cache_creation_input_tokens: 10, output_tokens: output });
+  // One API message saved as two entries shares its ID; count it once, with its final output.
+  transcript.apply({ type: 'assistant', uuid: 'a', message: { id: 'm1', usage: usage(5, 1), content: [{ type: 'text', text: 'one' }] } });
+  transcript.apply({ type: 'assistant', uuid: 'b', message: { id: 'm1', usage: usage(5, 7), content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } });
+  transcript.apply({ type: 'assistant', uuid: 'c', message: { id: 'm2', usage: usage(2, 3), content: [{ type: 'text', text: 'two' }] } });
+  // Subagent usage stays out of the main conversation's counts.
+  transcript.apply({ type: 'assistant', uuid: 'd', parent_tool_use_id: 't', message: { id: 'm3', usage: usage(900, 900), content: [] } });
+  expect(transcript.usage).toEqual({ contextTokens: 112, totalTokens: (115 + 7) + (112 + 3) });
+});

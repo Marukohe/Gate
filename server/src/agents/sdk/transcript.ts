@@ -1,6 +1,6 @@
 // Turns Agent SDK messages (saved history and live output share one shape) into Gate conversation items.
 // Item IDs come from native message UUIDs and tool use IDs, so live items match a later history reload.
-import type { Item } from '../../types.js';
+import type { Item, SessionUsage } from '../../types.js';
 
 const compact = (value: unknown, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const limit = (text: string, max: number) => text.length > max ? text.slice(-max) : text;
@@ -22,9 +22,14 @@ function imageUrl(block: any) {
     ? `data:${source.media_type};base64,${source.data}` : undefined;
 }
 
+const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
 export class Transcript {
   items: Item[] = [];
   private index = new Map<string, number>();
+  // Native assistant messages carry token usage; one API message can span several saved entries with the same ID.
+  private messageTokens = new Map<string, number>();
+  private contextTokens?: number;
   // History replay stays silent; live updates publish each changed item.
   constructor(public onItem?: (item: Item) => void) {}
 
@@ -39,9 +44,25 @@ export class Transcript {
     return position === undefined ? undefined : this.items[position];
   }
 
+  get usage(): SessionUsage | undefined {
+    if (this.contextTokens === undefined && !this.messageTokens.size) return undefined;
+    const total = [...this.messageTokens.values()].reduce((sum, tokens) => sum + tokens, 0);
+    return { ...(this.contextTokens !== undefined ? { contextTokens: this.contextTokens } : {}), ...(total ? { totalTokens: total } : {}) };
+  }
+
+  private countUsage(message: any) {
+    const usage = message.message?.usage;
+    if (!usage) return;
+    const input = count(usage.input_tokens) + count(usage.cache_read_input_tokens) + count(usage.cache_creation_input_tokens);
+    if (input) this.contextTokens = input;
+    const id = String(message.message?.id ?? message.uuid ?? '');
+    if (id) this.messageTokens.set(id, input + count(usage.output_tokens));
+  }
+
   // Returns true when the message changed the conversation.
   apply(message: any): boolean {
     if (!message || message.parent_tool_use_id || (message.type !== 'user' && message.type !== 'assistant')) return false;
+    if (message.type === 'assistant') this.countUsage(message);
     const uuid = String(message.uuid ?? '');
     const content = message.message?.content;
     let changed = false;
