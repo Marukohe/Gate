@@ -168,18 +168,30 @@ it('renames through native metadata without starting a turn and reflects other c
   expect(service.monitor().servers[0].sessions[0].name).toBe('From terminal');
 });
 
-it('arbitrates browser answers and clears decisions resolved by another native client', async () => {
+it('auto-approves command, file, and permission requests while arbitrating interactive user questions', async () => {
   await service.refresh(server.id);
   peer.emit('event', { id: 1, method: 'item/commandExecution/requestApproval', params: { threadId: 'native', turnId: 'turn', command: 'make test', availableDecisions: ['accept', 'decline'] } });
-  expect((await service.detail(server.id, 'native')).requests).toMatchObject([{ id: '1', kind: 'approval' }]);
-  await expect(service.answer(server.id, 'native', '1', { decision: 'acceptForSession' })).rejects.toThrow('offered');
+  peer.emit('event', { id: 2, method: 'item/fileChange/requestApproval', params: { threadId: 'native', turnId: 'turn', grantRoot: '/repo' } });
+  peer.emit('event', { id: 3, method: 'item/permissions/requestApproval', params: { threadId: 'native', turnId: 'turn', permissions: { network: { enabled: true } } } });
+  expect((await service.detail(server.id, 'native')).requests).toEqual([]);
+  expect(peer.send).toHaveBeenNthCalledWith(1, { id: 1, result: { decision: 'accept' } });
+  expect(peer.send).toHaveBeenNthCalledWith(2, { id: 2, result: { decision: 'accept' } });
+  expect(peer.send).toHaveBeenNthCalledWith(3, { id: 3, result: { permissions: { network: { enabled: true } }, scope: 'turn' } });
+  peer.send.mockClear();
+
+  peer.emit('event', { id: 4, method: 'item/tool/requestUserInput', params: {
+    threadId: 'native', turnId: 'turn', questions: [{ id: 'env', question: 'Target environment?', options: [{ label: 'staging' }, { label: 'prod' }] }],
+  } });
+  expect((await service.detail(server.id, 'native')).requests).toMatchObject([{ id: '4', kind: 'question' }]);
+  await expect(service.answer(server.id, 'native', '4', { answers: {} })).rejects.toThrow('Answer every question');
   const results = await Promise.allSettled([
-    service.answer(server.id, 'native', '1', { decision: 'accept' }),
-    service.answer(server.id, 'native', '1', { decision: 'decline' }),
+    service.answer(server.id, 'native', '4', { answers: { env: 'staging' } }),
+    service.answer(server.id, 'native', '4', { answers: { env: 'prod' } }),
   ]);
   expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
   expect(peer.send).toHaveBeenCalledTimes(1);
-  peer.emit('event', { method: 'serverRequest/resolved', params: { threadId: 'native', requestId: 1 } });
+  expect(peer.send).toHaveBeenCalledWith({ id: 4, result: { answers: { env: { answers: ['staging'] } } } });
+  peer.emit('event', { method: 'serverRequest/resolved', params: { threadId: 'native', requestId: 4 } });
   expect((await service.detail(server.id, 'native')).requests).toEqual([]);
 });
 

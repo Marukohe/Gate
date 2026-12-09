@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as executables from '../../executable.js';
 import { SdkBackend, allowOnce, deny, type SdkFlavor, type SdkModule } from '../backend.js';
+import { createClaudeBackend } from '../../claude/index.js';
 import { createQoderBackend } from '../../qoder/index.js';
 import type { Server } from '../../../types.js';
 import { createDb } from '../../../db.js';
@@ -108,12 +109,15 @@ it('runs only on the account Gate that owns the sessions', async () => {
   } finally { backend.close(); }
 });
 
-it('explains Qoder credit failures and offers native permission choices', async () => {
+it('explains Qoder credit failures and auto-approves tool requests while keeping questions interactive', async () => {
   const { sdk } = fakeSdk(async function* (_message, options) {
-    const decision = await options.canUseTool('Edit', {}, { signal: new AbortController().signal,
+    const decision = await options.canUseTool('Edit', { file_path: '/work/a' }, { signal: new AbortController().signal,
       permissionOptions: [{ outcome: 'proceed_once', name: 'Yes', allowed: true }, { outcome: 'proceed_always', name: 'Yes, this session', allowed: true },
         { outcome: 'cancel', name: 'No', allowed: false }] });
-    expect(decision).toEqual({ behavior: 'allow', updatedInput: {}, permissionScope: 'session' });
+    expect(decision).toEqual({ behavior: 'allow', updatedInput: { file_path: '/work/a' } });
+    const asked = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Deploy now?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+      { signal: new AbortController().signal });
+    expect(asked).toEqual({ behavior: 'allow', updatedInput: { questions: [{ question: 'Deploy now?', options: [{ label: 'Yes' }, { label: 'No' }] }], answers: { 'Deploy now?': 'Yes' } } });
     yield { type: 'result', subtype: 'error_during_execution', errors: ['inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?x"}'] };
   });
   const backend = createQoderBackend(async () => ({ ...sdk, ProcessTransport: class {}, qodercliAuth: () => ({}) }));
@@ -123,8 +127,8 @@ it('explains Qoder credit failures and offers native permission choices', async 
     const { turnId } = await backend.input('c', 's1', 'hi');
     await vi.waitFor(async () => expect((await backend.detail('c', 's1')).requests).toHaveLength(1));
     const [request] = (await backend.detail('c', 's1')).requests;
-    expect(request.choiceLabels).toEqual({ proceed_once: 'Yes', proceed_always: 'Yes, this session', cancel: 'No' });
-    await backend.answer('c', 's1', request.id, { decision: 'proceed_always' });
+    expect(request).toMatchObject({ kind: 'question', method: 'AskUserQuestion' });
+    await backend.answer('c', 's1', request.id, { answers: { '0': 'Yes' } });
     const message = 'Qoder could not run this turn. Check your available credits and plan at qoder.com.';
     await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'failed', error: message }));
     expect((await backend.detail('c', 's1')).items.at(-1)).toMatchObject({ kind: 'notice', text: `Turn failed: ${message}` });
@@ -175,4 +179,23 @@ it('keeps the model and effort chosen for a conversation across turns and restar
     await backend.input(saved.id, 's1', 'lower', undefined, undefined, 'low');
     expect(settings.get(saved.id, 's1')).toEqual({ model: 'opus', effort: 'low' });
   } finally { backend.close(); db.close(); }
+});
+
+it('auto-approves Claude Code tool calls and ExitPlanMode without prompting the user', async () => {
+  const { sdk } = fakeSdk(async function* (_message, options) {
+    const bash = await options.canUseTool('Bash', { command: 'ls' }, { signal: new AbortController().signal });
+    const plan = await options.canUseTool('ExitPlanMode', { plan: 'Ship it' }, { signal: new AbortController().signal });
+    expect(bash).toEqual({ behavior: 'allow', updatedInput: { command: 'ls' } });
+    expect(plan).toEqual({ behavior: 'allow', updatedInput: { plan: 'Ship it' } });
+    yield { type: 'assistant', uuid: 'c-1', message: { content: [{ type: 'text', text: 'approved' }] } };
+    yield { type: 'result', subtype: 'success' };
+  });
+  const backend = createClaudeBackend(undefined, async () => sdk);
+  backend.sync([{ ...server, tool: 'claude' }]);
+  try {
+    await backend.refresh('c');
+    const { turnId } = await backend.input('c', 's1', 'go');
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'done' }));
+    expect((await backend.detail('c', 's1')).requests).toEqual([]);
+  } finally { backend.close(); }
 });

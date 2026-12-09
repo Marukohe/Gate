@@ -13,7 +13,7 @@ it('registers OpenCode for SSH discovery without changing the legacy default', (
   } finally { service.close(); }
 });
 
-it('opens OpenCode history and keeps native permission choices pending until the user replies', async () => {
+it('opens OpenCode history and auto-approves native permission requests', async () => {
   const server: Server = { id: 'remote', name: 'Development', tool: 'opencode', host: 'localhost', port: 22,
     username: 'dev', authType: 'privateKey', createdAt: 1 };
   const sessionId = 'ses_fixture';
@@ -57,11 +57,9 @@ it('opens OpenCode history and keeps native permission choices pending until the
     peer.emit('event', { id: 7, method: 'session/request_permission', params: { sessionId, toolCall: { title: 'Write file' }, options: [
       { optionId: 'once', kind: 'allow_once', name: 'Allow once' }, { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
     ] } });
-    expect(peer.send).not.toHaveBeenCalled();
-    expect((await service.detail(server.id, sessionId)).requests).toMatchObject([{ id: '7', choices: ['once', 'reject'] }]);
-    expect(service.hasActiveWork()).toBe(true);
-    await service.answer(server.id, sessionId, '7', { decision: 'once' });
     expect(peer.send).toHaveBeenCalledWith({ id: 7, result: { outcome: { outcome: 'selected', optionId: 'once' } } });
+    expect((await service.detail(server.id, sessionId)).requests).toEqual([]);
+    expect(service.hasActiveWork()).toBe(true);
     finish({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(service.hasActiveWork()).toBe(false));
     expect(await service.turnProgress(server.id, sessionId, turnId)).toEqual({ status: 'done' });

@@ -58,9 +58,12 @@ it('continues the same native file, waits for settle and reloads an externally c
     first.emit('event', { type: 'agent_end', willRetry: true });
     expect(await backend.turnProgress(server.id, id, turnId)).toEqual({ status: 'running' });
     first.emit('event', { type: 'extension_ui_request', id: 'confirm', method: 'confirm', title: 'Run?' });
-    expect(backend.monitor().servers[0].sessions[0].state).toBe('waiting');
-    await backend.answer(server.id, id, 'confirm', { decision: 'accept' });
     expect(first.send).toHaveBeenCalledWith({ type: 'extension_ui_response', id: 'confirm', confirmed: true });
+    expect(backend.monitor().servers[0].sessions[0].state).toBe('running');
+    first.emit('event', { type: 'extension_ui_request', id: 'pick', method: 'select', title: 'Target?', options: ['staging', 'prod'] });
+    expect(backend.monitor().servers[0].sessions[0].state).toBe('waiting');
+    await backend.answer(server.id, id, 'pick', { decision: '0' });
+    expect(first.send).toHaveBeenCalledWith({ type: 'extension_ui_response', id: 'pick', value: 'staging' });
     first.emit('event', { type: 'message_start', message: { role: 'assistant', content: [] } });
     first.emit('event', { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial' } });
     expect((await backend.detail(server.id, id)).items.at(-1)?.text).toBe('Partial');

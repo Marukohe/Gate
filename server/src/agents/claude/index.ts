@@ -1,28 +1,25 @@
 import type { AgentAdapter } from '../backend.js';
-import { allowOnce, deny, SdkBackend, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
+import { allowOnce, SdkBackend, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
 import { readClaudeUsage } from './usage.js';
 import type { SessionSettingsStore } from '../sdk/settings-store.js';
 
 const tool = {
   id: 'claude', name: 'Claude Code', executable: 'claude',
-  description: 'Sign in with claude auth login on this SSH account. Gate allows tool calls once per request; plan approvals still ask. Live status covers turns started through Gate.',
+  description: 'Sign in with claude auth login on this SSH account. Gate automatically approves tool and plan requests once per call. Live status covers turns started through Gate.',
 };
 
-// Allow each tool call once. Saving "always allow" would write rules into the project's .claude/settings.local.json.
-// Plan approval stays with the user because accepting it ends plan mode.
-const flavor: SdkFlavor = {
+// Allow each tool and plan request once. Saving "always allow" would write rules into the project's .claude/settings.local.json.
+const loadSdk = () => import('../sdk/vendor/claude.js') as Promise<SdkModule>;
+const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
   tool,
   legacyExecutables: ['claude-agent-acp'],
-  load: () => import('../sdk/vendor/claude.js') as Promise<SdkModule>,
+  load,
   options: (_sdk, executable, env) => ({ pathToClaudeCodeExecutable: executable.file, env }),
-  permission: (toolName, input) => toolName === 'ExitPlanMode' ? [
-    { id: 'approve', label: 'Approve plan', result: allowOnce },
-    { id: 'keep-planning', label: 'Keep planning', result: () => deny('The user wants to keep planning.') },
-  ] : allowOnce(input),
+  permission: (_toolName, input) => allowOnce(input),
   accountUsage: ({ run }) => readClaudeUsage({ runTool: (args, _timeout, options) => run(args, options?.stdin ?? '') }),
-};
+});
 
-export function createClaudeBackend(settings?: SessionSettingsStore) { return new SdkBackend(flavor, settings); }
+export function createClaudeBackend(settings?: SessionSettingsStore, load = loadSdk) { return new SdkBackend(flavor(load), settings); }
 
 export const claudeAdapter: AgentAdapter = {
   installer: { source: 'Anthropic', npm: '@anthropic-ai/claude-code',

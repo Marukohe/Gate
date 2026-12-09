@@ -9,7 +9,7 @@ const tool = {
 const connectOpenCode: AcpConnector = (settings, signal) => connectAcp(settings, signal, { ...tool, args: ['acp'] });
 
 export function createOpenCodeBackend(connector: AcpConnector = connectOpenCode) {
-  return new AcpBackend(tool, connector);
+  return new AcpBackend(tool, connector, { autoApprove: true });
 }
 
 export const openCodeAdapter: AgentAdapter = {

@@ -100,24 +100,34 @@ test('reconnect after a lost acknowledgement without replaying the message', asy
   expect(gate.native.writes.map(call => call.method)).toEqual(['turn/start']);
 });
 
-test('two browsers see the same approval and only one decision reaches Codex', async ({ page, other, gate }) => {
+test('Codex auto-approves permission requests and arbitrates interactive questions across two browsers', async ({ page, other, gate }) => {
   await Promise.all([gate.open(page), gate.open(other)]);
   await expect.poll(() => gate.sockets.clients.size).toBe(2);
   const { native } = gate;
   native.peer.emit('event', { id: 42, method: 'item/commandExecution/requestApproval', params: {
     threadId: 'native', turnId: 'active-turn', command: 'git status', availableDecisions: ['accept', 'decline'],
   } });
-  const allow = page.getByRole('button', { name: 'Allow once' });
-  const decline = other.getByRole('button', { name: 'Decline' });
-  await expect(allow).toBeEnabled();
-  await expect(decline).toBeEnabled();
-  await allow.click();
   await expect.poll(() => native.replies).toEqual([{ id: 42, result: { decision: 'accept' } }]);
-  native.peer.emit('event', { method: 'serverRequest/resolved', params: { threadId: 'native', requestId: 42 } });
-  await expect(decline).toBeHidden();
-  await expect(allow).toBeHidden();
-  const stale = await other.request.post(gate.sessionUrl + '/requests/42', { data: { decision: 'decline' } });
+  await expect(page.getByRole('button', { name: 'Allow once' })).toBeHidden();
+
+  native.peer.emit('event', { id: 43, method: 'item/tool/requestUserInput', params: {
+    threadId: 'native', turnId: 'active-turn', questions: [{ id: 'env', question: 'Deploy target?', options: [{ label: 'staging' }, { label: 'prod' }] }],
+  } });
+  const submitOne = page.getByRole('button', { name: 'Send answer' });
+  const submitTwo = other.getByRole('button', { name: 'Send answer' });
+  await expect(submitOne).toBeVisible();
+  await expect(submitTwo).toBeVisible();
+  await page.getByLabel('Deploy target?').fill('staging');
+  await submitOne.click();
+  await expect.poll(() => native.replies).toEqual([
+    { id: 42, result: { decision: 'accept' } },
+    { id: 43, result: { answers: { env: { answers: ['staging'] } } } },
+  ]);
+  native.peer.emit('event', { method: 'serverRequest/resolved', params: { threadId: 'native', requestId: 43 } });
+  await expect(submitTwo).toBeHidden();
+  await expect(submitOne).toBeHidden();
+  const stale = await other.request.post(gate.sessionUrl + '/requests/43', { data: { answers: { env: 'prod' } } });
   expect(stale.status()).toBe(400);
-  expect(native.replies).toHaveLength(1);
+  expect(native.replies).toHaveLength(2);
   expect(native.writes).toEqual([]);
 });

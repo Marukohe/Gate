@@ -125,6 +125,11 @@ export class CodexService extends EventEmitter implements AgentBackend {
     }
     if (message.id !== undefined) {
       const request = describeRequest(message);
+      if ((request.kind === 'approval' || request.kind === 'permissions') && request.choices.includes('accept')) {
+        const result = decision(request, message.params ?? {}, { decision: 'accept' });
+        void entry.rpc?.send({ id: message.id, result }).catch(() => {});
+        return;
+      }
       entry.requests.set(request.id, { request, message });
     } else if (message.method === 'serverRequest/resolved') entry.requests.delete(String(p.requestId));
     if (message.method === 'turn/completed') for (const [id, value] of entry.requests) {

@@ -1,12 +1,11 @@
 import type { AgentAdapter } from '../backend.js';
 import { qoderContext, qoderUsage } from './usage.js';
 import type { SessionSettingsStore } from '../sdk/settings-store.js';
-import { allowOnce, deny, SdkBackend, type PermissionChoice, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
-import { isRecord } from '../shared.js';
+import { allowOnce, SdkBackend, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
 
 const tool = {
   id: 'qoder', name: 'Qoder CLI', executable: 'qodercli',
-  description: 'Sign in on this SSH server with qodercli login. Live status covers work started through Gate.',
+  description: 'Sign in on this SSH server with qodercli login. Gate automatically approves tool requests once per call. Live status covers work started through Gate.',
 };
 
 function promptError(message: string) {
@@ -14,23 +13,6 @@ function promptError(message: string) {
   if (/inference\.remoteChat\.stream failed \(403\): \{"pricingUrl":"https:\/\/qoder\.com\/pricing[?"]/.test(message)) {
     return 'Qoder could not run this turn. Check your available credits and plan at qoder.com.';
   }
-}
-
-// Present Qoder's own permission choices, mapping each to the scope it names.
-const scopes: Record<string, string> = { proceed_always: 'session', proceed_always_and_save: 'persist' };
-function permission(_toolName: string, _input: Record<string, unknown>, options: unknown): PermissionChoice[] {
-  const rawOptions = isRecord(options) && Array.isArray(options.permissionOptions) ? options.permissionOptions : [];
-  const choices = rawOptions
-    .filter((option): option is Record<string, unknown> & { outcome: string } => isRecord(option) && typeof option.outcome === 'string')
-    .map((option): PermissionChoice => ({
-      id: option.outcome, label: String(option.name || option.outcome),
-      result: option.allowed === false || option.outcome === 'cancel' ? () => deny('The user declined this action.')
-        : (value) => ({ ...allowOnce(value), ...(scopes[option.outcome] ? { permissionScope: scopes[option.outcome] } : {}) }),
-    }));
-  return choices.length ? choices : [
-    { id: 'allow', label: 'Allow once', result: allowOnce },
-    { id: 'deny', label: 'Deny', result: () => deny('The user declined this action.') },
-  ];
 }
 
 const loadSdk = () => import('../sdk/vendor/qoder.js') as Promise<SdkModule>;
@@ -41,7 +23,8 @@ const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
     pathToQoderCLIExecutable: executable.file, env, auth: sdk.qodercliAuth(),
     transport: new sdk.ProcessTransport({ pathToQoderCLIExecutable: executable.file, env }),
   }),
-  permission, promptError,
+  permission: (_toolName, input) => allowOnce(input),
+  promptError,
   accountUsage: async ({ idleQuery }) => qoderUsage(await idleQuery(async (query) => query.getUsageInfo?.() ?? null)),
   contextUsage: async (query) => qoderContext(await query.getContextUsage?.()),
 });

@@ -97,15 +97,17 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   prompts. Claim tasks before sending and correlate completion with the exact native turn. Pause on a failed or uncertain
   turn until the user removes that task.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
-  `session/prompt`, updates, and `session/cancel`. Antigravity's adapter keeps its own auto-approval policy and launch flags.
-  OpenCode presents native permission choices. Only Gate-initiated turns have known live state.
+  `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
+  auto-approve permission, execution, plan, and confirmation requests without prompting the user, while keeping
+  interactive user questions (`item/tool/requestUserInput`, `AskUserQuestion`) and Pi `select` prompts available for
+  user input. Antigravity's adapter keeps its own launch flags. Only Gate-initiated turns have known live state.
   ACP may stop its own work when its connection closes; never close another client's process or automatically replay input.
 - Claude Code and Qoder CLI share the SDK backend in `agents/sdk/`. It lists sessions and reads history through the SDK
   on the account Gate, launches the installed CLI (never an SDK-bundled binary) with the interactive login shell PATH
   so its shell tools match the user's terminal, and keeps one native process per active
   conversation between turns, closing it after ten idle minutes. Item IDs come from native message UUIDs, so live output
-  matches a history reload. New sessions get a Gate-chosen ID and start on the first prompt. Claude Code allows each
-  tool call once (never saved rules) and leaves plan approval to the user; Qoder CLI presents its native choices.
+  matches a history reload. New sessions get a Gate-chosen ID and start on the first prompt. Both Claude Code and Qoder CLI
+  allow each tool and plan request once (never saved rules), while leaving `AskUserQuestion` interactive.
   Native history keeps no per-session effort, so the account Gate remembers the model and effort chosen for each
   conversation, reports them as current and applies them to later turns and new native processes.
   Both SDKs are dev dependencies bundled into the server build so their per-platform CLI packages are never installed.

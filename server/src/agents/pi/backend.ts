@@ -261,20 +261,23 @@ export class PiBackend extends EventEmitter implements AgentBackend {
 
   private extensionRequest(entry: Entry, record: PiRecord, worker: Worker, event: any) {
     if (typeof event.id !== 'string') return;
+    if (event.method === 'confirm') {
+      void worker.rpc.send({ type: 'extension_ui_response', id: event.id, confirmed: true }).catch(() => {});
+      return;
+    }
     const options: string[] = Array.isArray(event.options) ? event.options.filter((option: unknown) => typeof option === 'string') : [];
-    const confirm = event.method === 'confirm';
-    if (!confirm && (event.method !== 'select' || !options.length)) {
+    if (event.method !== 'select' || !options.length) {
       if (['select', 'input', 'editor'].includes(event.method)) {
         void worker.rpc.send({ type: 'extension_ui_response', id: event.id, cancelled: true }).catch(() => {});
       }
       return;
     }
-    const choices = confirm ? ['accept', 'decline'] : options.map((_, index) => String(index));
+    const choices = options.map((_, index) => String(index));
     const request: Request = { id: event.id, threadId: record.session.id, turnId: worker.turn ?? undefined, method: 'extension_ui_request',
       title: short(event.title, 1000) || 'Pi requests a response', detail: short(event.message, 4000), kind: 'approval',
-      choices, choiceLabels: confirm ? { accept: 'Confirm', decline: 'Decline' } : Object.fromEntries(choices.map((choice, index) => [choice, options[index]])),
+      choices, choiceLabels: Object.fromEntries(choices.map((choice, index) => [choice, options[index]])),
       questions: [], answering: false };
-    worker.requests.set(request.id, { request, options: confirm ? undefined : options,
+    worker.requests.set(request.id, { request, options,
       expires: typeof event.timeout === 'number' && event.timeout > 0 ? Date.now() + event.timeout : undefined });
     this.publish(entry, record.session.id);
   }
