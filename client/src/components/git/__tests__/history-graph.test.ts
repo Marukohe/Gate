@@ -3,8 +3,7 @@ import { historyGraph } from '../history-graph';
 import type { GitCommit } from '@shared/types';
 
 const commit = (hash: string, parents: string[]): GitCommit => ({
-  hash, shortHash: hash.slice(0, 7), parents, subject: hash,
-  author: 'Dev', authoredAt: 1700000000, refs: [],
+  hash, parents, subject: hash, author: 'Dev', date: '2026-01-01T00:00:00Z', refs: [],
 });
 
 describe('historyGraph', () => {

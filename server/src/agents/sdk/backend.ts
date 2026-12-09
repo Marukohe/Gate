@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Client } from 'ssh2';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
+import { recordBounded } from '../shared.js';
 import { interactivePath, mergePath, resolveTool, toolCommand, type Executable } from '../executable.js';
 import { imageInputs } from '../../images.js';
 import { toolEnvironment } from '../../local.js';
@@ -433,8 +434,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       progress = { status: 'failed', error: message };
       cache.transcript.set({ id: `error-${turnId}`, kind: 'notice', text: `Turn failed: ${message}` });
     }
-    entry.finished.set(turnId, { sessionId: id, progress });
-    if (entry.finished.size > 128) entry.finished.delete(entry.finished.keys().next().value!);
+    recordBounded(entry.finished, turnId, { sessionId: id, progress });
     cache.turnId = null;
     cache.loadedAt = Date.now();
     for (const pending of entry.requests.values()) if (pending.request.threadId === id) pending.resolve(deny('The turn ended.'));

@@ -1,13 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, ChevronDown, FileInput, GitFork, Image as ImageIcon, ListTodo, LoaderCircle, Pencil, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, Image as ImageIcon, LoaderCircle, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardImages, readImages } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '@shared/images';
@@ -16,11 +12,14 @@ import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
 import { FolderPicker } from './FolderPicker';
 import { SessionMessageInput } from './MessageInput';
+import { RenameSessionDialog } from './RenameSessionDialog';
+import { SessionHeader } from './SessionHeader';
+import { applyDeltas, mergeItems } from './session-items';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
 import { needsAttention } from '@/lib/attention';
-import { labels, pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
+import { pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '@shared/types';
@@ -29,50 +28,6 @@ const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.T
 
 const simpleHistoryTarget = 12;
 const simpleHistoryPageLimit = 4;
-
-function mergeItems(old: Item[], incoming: Item[]) {
-  if (!incoming.length) return old;
-  if (!old.length) return incoming;
-  if (incoming.length === 1) {
-    const item = incoming[0];
-    const last = old.length - 1;
-    if (old[last].id === item.id) {
-      const next = old.slice();
-      next[last] = item;
-      return next;
-    }
-    const index = old.findIndex((entry) => entry.id === item.id);
-    if (index < 0) return [...old, item];
-    const next = old.slice();
-    next[index] = item;
-    return next;
-  }
-  const result = new Map(old.map((item) => [item.id, item]));
-  for (const item of incoming) result.set(item.id, item);
-  return [...result.values()];
-}
-
-function applyDeltas(items: Item[], deltas: Map<string, string>) {
-  if (!items.length || !deltas.size) return items;
-  // Streaming almost always targets the final item.
-  if (deltas.size === 1) {
-    const [itemId, delta] = deltas.entries().next().value!;
-    const last = items.length - 1;
-    if (items[last].id === itemId) {
-      const next = items.slice();
-      next[last] = { ...items[last], text: (items[last].text + delta).slice(-200_000) };
-      return next;
-    }
-  }
-  let changed = false;
-  const next = items.map((item) => {
-    const delta = deltas.get(item.id);
-    if (delta === undefined) return item;
-    changed = true;
-    return { ...item, text: (item.text + delta).slice(-200_000) };
-  });
-  return changed ? next : items;
-}
 export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
@@ -485,44 +440,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       ...efforts.map(({ id, description }) => ({ value: id, title: description,
         label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />;
   return <main className="flex h-full min-h-0 flex-col">
-    {headerTarget && createPortal(<Popover.Root open={showDetails} onOpenChange={setShowDetails}>
-      <div className="relative flex min-w-0 items-center gap-1.5 rounded-md px-1 py-1.5">
-        <span aria-hidden="true" className={`monitor-dot monitor-${offline ? 'unknown' : detail?.session.state ?? 'unknown'}`} />
-        <h1 className="min-w-0 truncate text-sm font-semibold">{detail?.session.name ?? 'Session'}</h1>
-        <ChevronDown aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-        <Popover.Trigger asChild><button type="button" aria-label="Session details" title={`${serverName} · ${detail?.session.cwd ?? ''}`}
-          className="absolute inset-0 rounded-md hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring" /></Popover.Trigger>
-      </div>
-      <Popover.Portal><Popover.Content align="start" sideOffset={10} collisionPadding={16} aria-label="Session details"
-        className="z-50 w-[min(24rem,calc(100vw-2rem))] space-y-3 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
-        <div className="flex items-start gap-2">
-          <p className="min-w-0 flex-1 break-words text-sm font-semibold">{detail?.session.name ?? 'Session'}</p>
-          <SessionPinButton sessionKey={key} disabled={!detail} />
-        </div>
-        <dl className="space-y-2 text-xs"><div><dt className="text-muted-foreground">Server</dt><dd className="mt-1 break-words">{serverName}</dd></div>
-          <div><dt className="text-muted-foreground">Working directory</dt><dd className="mt-1 break-all">{detail?.session.cwd || 'Loading…'}</dd></div>
-          <div><dt className="text-muted-foreground">Status</dt><dd className="mt-1">{offline ? 'Reconnecting…' : detail ? labels[detail.session.state] : 'Loading…'}</dd></div></dl>
-        {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
-        {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
-        <div className="flex flex-wrap gap-2 border-t pt-3">
-          {capabilities?.fork && <Button variant="ghost" size="sm" disabled={!detail || offline || !!detail.turnId || !!handoff.busy}
-            title={detail?.turnId ? 'Fork after this turn finishes' : 'Copy this native conversation into a new session'}
-            onClick={() => void startHandoff('fork', onFork)}>
-            {handoff.busy === 'fork' ? <LoaderCircle className="motion-safe:animate-spin" /> : <GitFork />}Fork</Button>}
-          <Button variant="ghost" size="sm" disabled={!detail || offline || !!handoff.busy}
-            title="Start a new task with an editable excerpt of this conversation"
-            onClick={() => void startHandoff('continue', () => onContinue(detail!.session.cwd))}>
-            {handoff.busy === 'continue' ? <LoaderCircle className="motion-safe:animate-spin" /> : <FileInput />}Continue in new task</Button>
-        </div>
-        {handoff.error && <p role="alert" className="break-words text-xs text-destructive">{handoff.error}</p>}
-        {(capabilities?.todos || canRename) && <div className="flex flex-wrap gap-2 border-t pt-3">
-          {capabilities?.todos && <Button variant="ghost" size="sm" onClick={() => { setShowDetails(false); setShowTodos(true); }}>
-            <ListTodo />Todo list</Button>}
-          {canRename && <Button variant="ghost" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
-            onClick={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}><Pencil />Rename</Button>}
-        </div>}
-      </Popover.Content></Popover.Portal>
-    </Popover.Root>, headerTarget)}
+    <SessionHeader
+      target={headerTarget} open={showDetails} onOpenChange={setShowDetails}
+      detail={detail} offline={offline} serverName={serverName} sessionKeyValue={key}
+      canRename={canRename} savingName={savingName} handoff={handoff}
+      onFork={() => void startHandoff('fork', onFork)}
+      onContinue={() => void startHandoff('continue', () => onContinue(detail!.session.cwd))}
+      onOpenTodos={() => { setShowDetails(false); setShowTodos(true); }}
+      onOpenRename={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}
+    />
     <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto [contain:layout_style]" ref={viewport} onLoadCapture={event => {
       // Diagrams and images can finish sizing after the message was committed.
       const node = event.currentTarget;
@@ -636,19 +562,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       </form>
     </div></div>
     {showTodos && <Suspense fallback={null}><TodoDialog path={`${base}/todos`} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} /></Suspense>}
-    <Dialog open={renaming} onOpenChange={(open) => { if (!savingName) setRenaming(open); }}>
-      <DialogContent><DialogHeader><DialogTitle>Rename session</DialogTitle>
-        <DialogDescription>{displayRename ? 'Changes the name shown in Gate.' : `Saved in ${detail?.toolName || 'the agent'} and shared with your terminal.`}</DialogDescription></DialogHeader>
-        <form onSubmit={(event) => { event.preventDefault(); void saveName(name.trim()); }} className="space-y-4">
-          <label className="form-field">Session name<Input value={name} onChange={(e) => setName(e.target.value)}
-            maxLength={1000} required autoFocus disabled={savingName} /></label>
-          {displayRename && detail?.nativeName && <Button type="button" variant="link" size="sm" className="h-auto p-0"
-            disabled={savingName || offline} onClick={() => void saveName(null)}>Use original name</Button>}
-          {renameError && <p role="alert" className="break-words text-sm text-destructive">{renameError}</p>}
-          <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={savingName} onClick={() => setRenaming(false)}>Cancel</Button>
-            <Button type="submit" disabled={savingName || offline || !name.trim()}>{savingName ? 'Saving…' : 'Save name'}</Button></div>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <RenameSessionDialog
+      open={renaming} onOpenChange={setRenaming} name={name} onNameChange={setName}
+      displayRename={displayRename} toolName={detail?.toolName} nativeName={detail?.nativeName}
+      saving={savingName} offline={offline} error={renameError} onSave={(value) => void saveName(value)}
+    />
   </main>;
 }

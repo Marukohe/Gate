@@ -1,0 +1,114 @@
+import type { Router } from 'express';
+import { publicServer } from '../db.js';
+import { isRecord } from '../agents/shared.js';
+import type { Server } from '../types.js';
+import { filePath, text, type RouteContext } from './helpers.js';
+
+export function registerServerRoutes(router: Router, { db, agents, hosts, discover, gateways, manager, sync }: RouteContext) {
+  router.get('/servers/:id/ai-tools', async (req, res) => res.json(await manager.inventory(req.params.id, req.query.setup === '1')));
+  router.post('/servers/:id/ai-tools/:tool', (req, res) => {
+    res.status(202).json(manager.start(req.params.id, req.params.tool, req.body?.action));
+  });
+  router.get('/tools', (_req, res) => res.json({ tools: agents.tools() }));
+  router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
+  router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));
+  router.get('/health', (_req, res) => res.json({ status: 'ok' }));
+
+  router.get('/servers', async (req, res) => {
+    const local = db.listServers().map(publicServer);
+    const remote = await gateways?.servers(req.query.local === '1') ?? [];
+    res.json([...local, ...remote]);
+  });
+  router.get('/servers/:id/models', async (req, res) =>
+    res.json({ models: await agents.models(req.params.id, typeof req.query.session === 'string' ? req.query.session : undefined) }));
+  router.get('/servers/:id/usage', async (req, res) => res.json({ buckets: await agents.accountUsage(req.params.id) }));
+  router.get('/servers/:id/folders', async (req, res) => {
+    const path = req.query.path === undefined ? '.' : filePath(req.query.path);
+    if (path !== '.' && !path.startsWith('/')) throw new Error('Use an absolute working directory');
+    res.set('Cache-Control', 'no-store');
+    res.json(await agents.folders(req.params.id, path));
+  });
+
+  const sshSettings = (raw: unknown, existing?: Server) => {
+    const body = isRecord(raw) ? raw : {};
+    const port = Number(body.port ?? 22);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SSH port');
+    if (body.authType !== 'password' && body.authType !== 'privateKey') throw new Error('Invalid authentication method');
+    return {
+      name: text(body.name, 'name', 200),
+      host: text(body.host, 'host', 500),
+      username: text(body.username, 'username', 200),
+      port,
+      authType: body.authType as Server['authType'],
+      password: (typeof body.password === 'string' && body.password) || existing?.password || '',
+      privateKeyPath: body.privateKeyPath ? text(body.privateKeyPath, 'key path', 4096) : '',
+    };
+  };
+
+  const settings = (raw: unknown, existing?: Server) => {
+    const body = isRecord(raw) ? raw : {};
+    const toolId = typeof body.tool === 'string' ? body.tool : existing?.tool ?? agents.defaultToolId;
+    const tool = agents.tools().find((candidate) => candidate.id === toolId);
+    if (!tool) throw new Error('Unsupported tool');
+    if (existing && toolId !== (existing.tool || agents.defaultToolId)) throw new Error('Add a separate connection for another tool.');
+    const executable = body.executablePath ?? body.codexPath ?? existing?.executablePath ?? tool.executable;
+    return {
+      ...sshSettings(body, existing),
+      defaultWorkingDir: body.defaultWorkingDir === undefined
+        ? existing?.defaultWorkingDir
+        : body.defaultWorkingDir ? text(body.defaultWorkingDir, 'directory', 4096) : '',
+      tool: tool.id,
+      executablePath: text(executable, 'tool executable', 4096),
+      // Older databases and clients still carry this Codex-specific field.
+      codexPath: tool.id === 'codex' ? text(executable, 'tool executable', 4096) : '',
+    };
+  };
+
+  async function saveAccount(raw: unknown, existing?: Server) {
+    const body = isRecord(raw) ? raw : {};
+    const ssh = sshSettings(body, existing);
+    const children = existing ? db.listServers().filter((server) => server.sshAccountId === existing.id) : [];
+    const overrides = new Map<string, string>();
+    const manual = new Map<string, string>();
+    const tools = agents.tools();
+    const rawExecutables = isRecord(body.executables) ? body.executables : undefined;
+    for (const tool of tools) {
+      const value = rawExecutables?.[tool.id];
+      if (value === undefined) continue;
+      const executable = value === '' ? tool.executable : text(value, 'tool executable', 4096);
+      if (executable !== tool.executable && !executable.startsWith('/')) throw new Error(`Use an absolute path for ${tool.name}.`);
+      if (value) manual.set(tool.id, executable);
+      for (const child of children.filter((server) => server.tool === tool.id)) overrides.set(child.id, executable);
+    }
+    const detected = await discover(ssh, tools);
+    const executables = new Map(tools.filter((tool) => detected.includes(tool.id)).map((tool) => [tool.id, tool.executable]));
+    for (const [tool, executable] of manual) executables.set(tool, executable);
+    const account = db.saveSshAccount(ssh, executables, existing?.id, overrides, new Set(manual.keys()));
+    sync();
+    return publicServer(account);
+  }
+
+  router.post('/ssh/accounts', async (req, res) => res.status(201).json(await saveAccount(req.body)));
+  router.put('/ssh/accounts/:id', async (req, res) => {
+    const account = db.getServer(req.params.id);
+    if (account?.tool !== 'ssh') return res.status(404).json({ error: 'SSH account not found' });
+    res.json(await saveAccount(req.body, account));
+  });
+  router.post('/servers', (req, res) => {
+    const server = db.createServer(settings(req.body));
+    sync();
+    res.status(201).json(publicServer(server));
+  });
+  router.put('/servers/:id', (req, res) => {
+    const server = db.getServer(req.params.id);
+    if (!server) return res.status(404).json({ error: 'Server not found' });
+    db.updateServer(server.id, settings(req.body, server));
+    sync();
+    res.json(publicServer(db.getServer(server.id)!));
+  });
+  router.delete('/servers/:id', (req, res) => {
+    db.deleteServer(req.params.id);
+    sync();
+    res.sendStatus(204);
+  });
+}

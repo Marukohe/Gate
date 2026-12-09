@@ -1,5 +1,7 @@
 import { Popover } from 'radix-ui';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { parseRoute } from '@/hooks/use-hash-route';
+import { useViewport } from '@/hooks/use-viewport';
 import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
@@ -32,35 +34,20 @@ const ServerDialog = lazy(() => import('@/components/server/ServerDialog').then(
 const NewConversation = lazy(() => import('@/components/chat/NewConversation').then((m) => ({ default: m.NewConversation })));
 
 const mobileQuery = matchMedia('(max-width: 767px)');
-const subscribeViewport = (callback: () => void) => {
-  window.addEventListener('resize', callback);
-  return () => window.removeEventListener('resize', callback);
-};
-const viewportSnapshot = () => window.innerWidth;
 
-function route(): SessionTarget | { draft: string } | null {
-  const parts = location.hash.slice(1).split('/');
-  try {
-    if (parts[0] === 'new' && parts.length === 2) return { draft: decodeURIComponent(parts[1]) };
-    if (parts[0] === 'session' && parts.length === 3) return { serverId: decodeURIComponent(parts[1]), threadId: decodeURIComponent(parts[2]) };
-  } catch { /* Ignore malformed routes. */ }
-  return null;
-}
 export default function App({ onSignOut }: { onSignOut: () => void }) {
-  const [view, setView] = useState(route);
+  const [view, setView] = useState(() => parseRoute());
   const selected = view && 'threadId' in view ? view : null;
   const draftKey = view && 'draft' in view ? view.draft : null;
   const draft = useSessionViewStore((state) => (draftKey ? state.drafts[draftKey] : undefined) ?? emptyDraft);
-  const viewport = useSyncExternalStore(subscribeViewport, viewportSnapshot);
-  const mobile = viewport < 768;
-  const compact = viewport < 1200;
+  const { width: viewport, mobile, compact } = useViewport();
   const [workspacePane, setWorkspacePane] = useState<'files' | 'git' | null>(null);
   const filesOpen = workspacePane === 'files';
   const gitOpen = workspacePane === 'git';
   const [terminalKey, setTerminalKey] = useState<string | null>(null);
   const [terminals, setTerminals] = useState<TerminalTarget[]>([]);
   const toolsOpen = !!selected && (workspacePane !== null || terminalKey !== null);
-  const [mobileOpen, setMobileOpen] = useState(() => !route());
+  const [mobileOpen, setMobileOpen] = useState(() => !parseRoute());
   const sidebarRef = useRef<HTMLElement>(null);
   const desktopOpen = useUIStore((s) => s.sidebarOpen);
   const setDesktopOpen = useUIStore((s) => s.setSidebarOpen);
@@ -145,7 +132,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   }, []);
   useEffect(() => {
     const change = () => {
-      const next = route();
+      const next = parseRoute();
       setView(next); setMobileOpen(!next); setTerminalKey(null); setError('');
       if (mobileQuery.matches || !next || 'draft' in next) setWorkspacePane(null);
       if (!next) setReturnTo(null);
@@ -191,7 +178,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         `/servers/${encodeURIComponent(serverId)}/sessions`, { cwd: directory, prompt });
       store.update(sessionKey(serverId, session.id), error ? { text: prompt } : { pending: [sending] });
       store.clearDraft(key);
-      const current = route();
+      const current = parseRoute();
       if (current && 'draft' in current && current.draft === key) open(serverId, session.id, error, true);
       void useMonitorStore.getState().refresh();
     } catch (error) {

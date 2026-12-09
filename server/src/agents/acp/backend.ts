@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { AcpConnector, AcpMessage, AcpRpc } from './connection.js';
 import { SessionDirectoryRequired, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
+import { recordBounded } from '../shared.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -385,11 +386,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     } catch (error) { cache.turnId = null; if (entry.rpc === rpc) this.session(entry, id).state = 'idle'; this.publish(entry, id); throw error; }
     const active = cache.turnId; cache.lastMessage = undefined; cache.skipUserEcho = true;
     const finish = (progress: TurnProgress) => {
-      entry.finishedTurns.set(active, { sessionId: id, progress });
-      if (entry.finishedTurns.size > 128) {
-        const oldest = entry.finishedTurns.keys().next().value;
-        if (oldest !== undefined) entry.finishedTurns.delete(oldest);
-      }
+      recordBounded(entry.finishedTurns, active, { sessionId: id, progress });
     };
     this.session(entry, id).updatedAt = Date.now();
     this.setItem(entry, id, { id: `message-${++cache.sequence}`, kind: 'user', text, ...(images.length ? { images } : {}) });

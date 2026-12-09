@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { posix } from 'node:path';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
+import { recordBounded } from '../shared.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -272,8 +273,7 @@ export class PiBackend extends EventEmitter implements AgentBackend {
   }
 
   private finishTurn(entry: Entry, id: string, turn: string, progress: TurnProgress) {
-    entry.finished.set(turn, { id, progress });
-    if (entry.finished.size > 128) entry.finished.delete(entry.finished.keys().next().value!);
+    recordBounded(entry.finished, turn, { id, progress });
   }
 
   private settle(entry: Entry, record: PiRecord, worker: Worker, error?: string) {
