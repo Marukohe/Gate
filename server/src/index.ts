@@ -55,7 +55,7 @@ const broadcast = (event: object, relayed = false) => {
   }
 };
 agents.on('event', broadcast);
-const gateways = new Gateways(db, (event) => broadcast(event, true));
+const gateways = new Gateways(db, (event, local) => broadcast(event, !local));
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
 accountGates.start();
 const manager = new ToolManager(db, agents);

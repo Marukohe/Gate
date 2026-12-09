@@ -118,7 +118,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   });
   router.get('/schedules', async (req, res) => {
     const local = db.schedules.list();
-    const peers = req.query.local === '1' ? undefined : await gateways?.schedules();
+    const peers = await gateways?.schedules(req.query.local === '1');
     res.set('Cache-Control', 'no-store');
     res.json({ schedules: [...local, ...peers?.schedules ?? []], unavailable: peers?.unavailable ?? [] });
   });
@@ -150,7 +150,7 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
   });
   router.get('/servers', async (req, res) => {
     const local = db.listServers().map(publicServer);
-    const remote = req.query.local === '1' ? [] : await gateways?.servers() ?? [];
+    const remote = await gateways?.servers(req.query.local === '1') ?? [];
     res.json([...local, ...remote]);
   });
   router.get('/servers/:id/models', async (req, res) => res.json({ models: await agents.models(req.params.id, typeof req.query.session === 'string' ? req.query.session : undefined) }));
@@ -242,8 +242,8 @@ export function routes(db: Database, agents: AgentService, hosts = sshHosts, dis
     const isLocal = req.query.local === '1';
     const cacheKey = isLocal ? 'local' : 'full';
     const agentRev = agents.monitorVersion?.();
-    const remote = isLocal ? undefined : await gateways?.monitor();
-    const remoteRev = isLocal ? 0 : (gateways ? gateways.monitorVersion() : 0);
+    const remote = await gateways?.monitor(isLocal);
+    const remoteRev = gateways ? gateways.monitorVersion() : 0;
     const versionKey = agentRev !== undefined
       ? `${db.monitorVersion()}:${agentRev}:${manager.version()}:${remoteRev}:${accounts?.version() ?? 0}` : undefined;
     let entry = monitorCache.get(cacheKey);

@@ -69,7 +69,8 @@ function asAccount<T extends { name: string; host: string; port?: number; userna
 export class Gateways {
   private links = new Map<string, Link>();
   private rev = 1;
-  constructor(private db: Database, private publish: (event: ServerEvent) => void) {
+  // local marks events from account Gates, which serve this Gate's own connections and reach peers like local data.
+  constructor(private db: Database, private publish: (event: ServerEvent, local?: boolean) => void) {
     for (const peer of db.listGateways()) this.connect(peer);
   }
 
@@ -91,7 +92,7 @@ export class Gateways {
     });
     link.socket = socket;
     socket.on('open', () => {
-      for (const server of link.snapshot) this.publish({ type: 'changed', serverId: linkId(link, server.id) });
+      for (const server of link.snapshot) this.publish({ type: 'changed', serverId: linkId(link, server.id) }, !!link.account);
     });
     socket.on('message', (data) => {
       if (this.links.get(link.peer.id) !== link) return;
@@ -99,14 +100,14 @@ export class Gateways {
         const event = JSON.parse(data.toString()) as ServerEvent;
         if (typeof event.serverId === 'string' && identifier.test(event.serverId) &&
           ['changed', 'disconnected', 'item', 'delta'].includes(event.type)) {
-          this.publish({ ...event, serverId: linkId(link, event.serverId) });
+          this.publish({ ...event, serverId: linkId(link, event.serverId) }, !!link.account);
         }
       } catch { /* Invalid frames never affect local sessions. */ }
     });
     socket.on('error', () => socket.terminate());
     socket.on('close', () => {
       if (this.links.get(link.peer.id) !== link) return;
-      for (const server of link.snapshot) this.publish({ type: 'disconnected', serverId: linkId(link, server.id) });
+      for (const server of link.snapshot) this.publish({ type: 'disconnected', serverId: linkId(link, server.id) }, !!link.account);
       link.retry = setTimeout(() => this.openSocket(link), 3_000);
       link.retry.unref();
     });
@@ -196,8 +197,11 @@ export class Gateways {
     return { path: filePath, data: Buffer.from(await response.arrayBuffer()) };
   }
 
-  async monitor() {
-    const links = [...this.links.values()];
+  // Peers read only local data to avoid relay loops. Account Gates serve this Gate's own connections, so they count as local.
+  private scope(accountsOnly: boolean) { return [...this.links.values()].filter((link) => !accountsOnly || link.account); }
+
+  async monitor(accountsOnly = false) {
+    const links = this.scope(accountsOnly);
     await Promise.all(links.map((link) => {
       link.monitor ??= (async () => {
         let response: globalThis.Response;
@@ -249,8 +253,8 @@ export class Gateways {
     return { servers, gateways };
   }
 
-  async servers() {
-    const links = [...this.links.values()];
+  async servers(accountsOnly = false) {
+    const links = this.scope(accountsOnly);
     await Promise.all(links.map(async (link) => {
       try {
         const servers = await peerJson<PublicServer[]>(link.peer, '/api/servers?local=1');
@@ -265,8 +269,8 @@ export class Gateways {
     });
   }
 
-  async schedules() {
-    const responses = await Promise.all([...this.links.values()].map(async (link) => {
+  async schedules(accountsOnly = false) {
+    const responses = await Promise.all(this.scope(accountsOnly).map(async (link) => {
       const { peer } = link;
       try {
         const { schedules } = await peerJson<{ schedules: ScheduledPrompt[] }>(peer, '/api/schedules?local=1');

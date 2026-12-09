@@ -35,6 +35,9 @@ it('shows account Gate connections as the parent SSH account and routes their re
     expect(listed).toEqual([]);
     expect(servers).toEqual([expect.objectContaining({ id: 'conn-1', name: 'Build box', host: 'build.example', port: 2222, sshAccountId: account.id })]);
     expect(servers[0].gatewayId).toBeUndefined();
+    // Peers read local data only; account Gates serve this Gate's own connections, so they are included.
+    expect((await gateways.monitor(true)).servers.map(({ id }) => id)).toEqual(['conn-1']);
+    expect((await gateways.schedules(true)).schedules).toEqual([expect.objectContaining({ serverId: 'conn-1' })]);
     // A connection saved here before adoption keeps its owning profile, whose name it displays.
     const other = db.createServer({ name: 'Older profile', host: 'build.example', port: 2222, username: 'me', authType: 'privateKey', tool: 'ssh' });
     const saved = db.createServer({ name: 'Original name', host: 'build.example', port: 2222, username: 'me', authType: 'privateKey', tool: 'agy', sshAccountId: other.id });
