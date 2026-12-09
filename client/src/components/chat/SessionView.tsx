@@ -578,7 +578,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
             className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setModel}
             disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
             title={detail?.turnId ? 'Change model after this turn finishes' : switchesModel ? 'Switch the session model' : 'Model for your next message'}
-            options={[{ value: '', label: detail?.session.model || 'Current model' }, ...models
+            options={[{ value: '', label: models.find((option) => option.id === detail?.session.model)?.name || detail?.session.model || 'Current model' }, ...models
               .filter((option) => option.id !== detail?.session.model)
               .map((option) => ({ value: option.id, label: option.name }))]} />}
           {speedOptions.length ? <Popover.Root>

@@ -3,6 +3,7 @@ import * as executables from '../../executable.js';
 import { SdkBackend, allowOnce, deny, type SdkFlavor, type SdkModule } from '../backend.js';
 import { createQoderBackend } from '../../qoder/index.js';
 import type { Server } from '../../../types.js';
+import { createDb } from '../../../db.js';
 
 const server: Server = { id: 'c', name: 'host', host: 'localhost', port: 0, username: 'me', authType: 'local', tool: 'fake', createdAt: 0 };
 const tool = { id: 'fake', name: 'Fake', executable: 'fake', description: '' };
@@ -146,4 +147,32 @@ it('reads account quotas through an idle query and live context from an open con
     await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'done' }));
     expect((await backend.detail('c', 's1')).usage).toEqual({ contextPercent: 42, totalTokens: 5 });
   } finally { backend.close(); }
+});
+
+it('keeps the model and effort chosen for a conversation across turns and restarts', async () => {
+  const db = createDb(':memory:');
+  const saved = db.createServer({ ...server, id: undefined } as never);
+  const settings = db.sessionSettings;
+  const first = fakeSdk(answer);
+  let backend = new SdkBackend({ tool, load: async () => first.sdk, options: () => ({}), permission: allowOnce }, settings);
+  backend.sync([{ ...server, id: saved.id }]);
+  try {
+    await backend.refresh(saved.id);
+    const one = await backend.input(saved.id, 's1', 'go', undefined, 'opus', 'high');
+    await vi.waitFor(async () => expect(await backend.turnProgress(saved.id, 's1', one.turnId)).toEqual({ status: 'done' }));
+    expect(first.queries[0].options).toMatchObject({ model: 'opus', effort: 'high' });
+    backend.close();
+    // A new account Gate process has no live query; the saved choice still applies and is reported.
+    const second = fakeSdk(answer);
+    backend = new SdkBackend({ tool, load: async () => second.sdk, options: () => ({}), permission: allowOnce }, settings);
+    backend.sync([{ ...server, id: saved.id }]);
+    await backend.refresh(saved.id);
+    expect((await backend.detail(saved.id, 's1')).session).toMatchObject({ model: 'opus', effort: 'high' });
+    const two = await backend.input(saved.id, 's1', 'again');
+    await vi.waitFor(async () => expect(await backend.turnProgress(saved.id, 's1', two.turnId)).toEqual({ status: 'done' }));
+    expect(second.queries[0].options).toMatchObject({ model: 'opus', effort: 'high' });
+    // Changing only the effort keeps the saved model.
+    await backend.input(saved.id, 's1', 'lower', undefined, undefined, 'low');
+    expect(settings.get(saved.id, 's1')).toEqual({ model: 'opus', effort: 'low' });
+  } finally { backend.close(); db.close(); }
 });

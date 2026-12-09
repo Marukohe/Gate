@@ -1,6 +1,7 @@
 import type { AgentAdapter } from '../backend.js';
 import { allowOnce, deny, SdkBackend, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
 import { readClaudeUsage } from './usage.js';
+import type { SessionSettingsStore } from '../sdk/settings-store.js';
 
 const tool = {
   id: 'claude', name: 'Claude Code', executable: 'claude',
@@ -21,7 +22,7 @@ const flavor: SdkFlavor = {
   accountUsage: ({ run }) => readClaudeUsage({ runTool: (args, _timeout, options) => run(args, options?.stdin ?? '') }),
 };
 
-export function createClaudeBackend() { return new SdkBackend(flavor); }
+export function createClaudeBackend(settings?: SessionSettingsStore) { return new SdkBackend(flavor, settings); }
 
 export const claudeAdapter: AgentAdapter = {
   installer: { source: 'Anthropic', npm: '@anthropic-ai/claude-code',

@@ -143,7 +143,7 @@ app.get('/api/servers/:id/usage', (req, res) => {
 app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
   ? res.status(503).json({ error: 'Catalog unavailable' })
   : res.json({ models: [
-    { id: 'fixture-current', name: 'Current', defaultEffort: 'medium', efforts: [{ id: 'medium', description: '' }, { id: 'high', description: 'Deeper thinking' }] },
+    { id: 'fixture-current', name: 'Current fixture model', defaultEffort: 'medium', efforts: [{ id: 'medium', description: '' }, { id: 'high', description: 'Deeper thinking' }] },
     { id: 'fixture-other', name: 'Other model', serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Increased usage' }], defaultEffort: 'low', efforts: [{ id: 'low', description: '' }, { id: 'medium', description: '' }] },
   ] }));
 
@@ -203,7 +203,7 @@ app.post('/api/servers/:id/sessions/:thread/model', (req, res) => {
   // ACP reports effort choices only for the active native model.
   detail.session.model = req.body.model; detail.session.effort = 'xhigh';
   res.json({ models: [
-    { id: 'fixture-current', name: 'Current', efforts: [] },
+    { id: 'fixture-current', name: 'Current fixture model', efforts: [] },
     { id: req.body.model, name: 'Switched model', defaultEffort: 'xhigh', efforts: [{ id: 'low', description: '' }, { id: 'xhigh', description: '' }] },
   ] }); emit();
 });
@@ -2101,7 +2101,7 @@ try {
   await page.getByText('shell-ok', { exact: true }).waitFor();
   // The monitor and all conversations share snapshots; switching preserves local work.
   await page.getByLabel('Message', { exact: true }).fill('Unsaved original draft');
-  await chooseOption(modelPicker, 'Current');
+  await chooseOption(modelPicker, 'Current fixture model');
   await chooseOption(reasoning, 'High');
   const viewport = page.getByRole('region', { name: 'Conversation', exact: true });
   await viewport.evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
@@ -2124,7 +2124,7 @@ try {
   await page.getByRole('heading', { name: '修复登录 · Gate', exact: true }).waitFor();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Unsaved original draft');
   await page.waitForFunction(() => document.querySelector('button[aria-label="Model"]:enabled'));
-  assert.equal(await modelPicker.textContent(), 'Current');
+  assert.equal(await modelPicker.textContent(), 'Current fixture model');
   assert.equal(await reasoning.textContent(), 'High');
   assert.equal(await viewport.evaluate(node => node.scrollTop), 0);
   const attentionButton = page.getByRole('button', { name: 'Sessions needing you', exact: true });
@@ -2160,7 +2160,7 @@ try {
   sessions[1].state = 'running'; delete sessions[1].attentionReason;
   await page.getByLabel('Message', { exact: true }).fill('');
   await chooseOption(reasoning, 'Default: medium');
-  await chooseOption(modelPicker, 'fixture-other');
+  await chooseOption(modelPicker, 'Other model');
   await tuning.click();
   assert.equal(await reasoning.textContent(), 'Current: medium');
   await page.keyboard.press('Escape');
@@ -2195,7 +2195,7 @@ try {
   assert.equal(await page.getByLabel('Message', { exact: true }).isEnabled(), true, 'Catalog failure must not disable chat');
   modelsUnavailable = false;
   await page.getByRole('button', { name: 'Retry models', exact: true }).click();
-  await chooseOption(modelPicker, 'Current');
+  await chooseOption(modelPicker, 'Current fixture model');
   detail.requests = [{ id: 'approval', threadId: 'gate', kind: 'approval', title: 'Allow this command?', detail: 'npm test', choices: ['accept', 'decline'], questions: [], answering: false }]; emit();
   await page.getByRole('button', { name: 'Allow once' }).click();
   await page.getByText('Allow this command?', { exact: true }).waitFor({ state: 'hidden' });
@@ -2355,11 +2355,11 @@ try {
   await switchable;
   const acpModel = page.getByLabel('Model', { exact: true });
   await acpModel.click();
-  await page.getByRole('option', { name: 'fixture-current', exact: true }).click();
+  await page.getByRole('option', { name: 'Current fixture model', exact: true }).click();
   assert.notEqual(writes.at(-1)?.type, 'model', 'Returning to the current model clears the draft without a native write');
   await acpModel.click();
   await page.getByRole('option', { name: 'Other model', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('[aria-label="Model"]')?.textContent === 'fixture-other');
+  await page.waitForFunction(() => document.querySelector('[aria-label="Model"]')?.textContent === 'Switched model');
   assert.deepEqual(writes.at(-1), { type: 'model', model: 'fixture-other' }, 'ACP switches the native model when it is chosen');
   const acpEffort = page.getByLabel('Reasoning effort', { exact: true });
   assert.equal(await acpEffort.textContent(), 'Current: xhigh', 'The switched model reports its own current effort');

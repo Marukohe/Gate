@@ -1,5 +1,6 @@
 import type { AgentAdapter } from '../backend.js';
 import { qoderContext, qoderUsage } from './usage.js';
+import type { SessionSettingsStore } from '../sdk/settings-store.js';
 import { allowOnce, deny, SdkBackend, type PermissionChoice, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
 
 const tool = {
@@ -42,10 +43,10 @@ const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
   contextUsage: async (query) => qoderContext(await query.getContextUsage?.()),
 });
 
-export function createQoderBackend(load = loadSdk) { return new SdkBackend(flavor(load)); }
+export function createQoderBackend(load = loadSdk, settings?: SessionSettingsStore) { return new SdkBackend(flavor(load), settings); }
 
 export const qoderAdapter: AgentAdapter = {
-  tool, createBackend: createQoderBackend,
+  tool, createBackend: () => createQoderBackend(),
   installer: {
     source: 'Qoder', login: ['login'], npm: '@qoder-ai/qodercli',
     script: { url: 'https://qoder.com/install', shell: 'bash', update: ['update'] },

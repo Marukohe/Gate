@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openSqlite } from './sqlite.js';
 import { createAccountGateStore } from './account/store.js';
+import { createSessionSettingsStore } from './agents/sdk/settings-store.js';
 import { adoptAccount, exportAccount, finishAdoption, type AdoptionBundle } from './account/adoption.js';
 import { createTodoStore } from './todo-store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
@@ -224,6 +225,7 @@ export function createDb(file: string) {
     },
     todos: createTodoStore(db),
     accountGates: createAccountGateStore(db),
+    sessionSettings: createSessionSettingsStore(db),
     // A Gate runs native tools only for its own local account; each SSH account is served by its account Gate.
     agentServers() {
       const servers = store.listServers();

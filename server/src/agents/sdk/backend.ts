@@ -11,6 +11,7 @@ import { listRemoteDirectory, listRemoteFolders, readRemoteFile, sessionFilePath
 import { connectSsh, connectionKey, execRemote, projectPathsCommand, quote, runShell } from '../../ssh.js';
 import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, ToolDefinition, UsageBucket } from '../../types.js';
 import { Transcript } from './transcript.js';
+import type { SessionSettingsStore } from './settings-store.js';
 
 export interface SdkModule {
   [extra: string]: any;
@@ -87,7 +88,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
   private rev = 1;
   private sdk?: Promise<SdkModule>;
-  constructor(private flavor: SdkFlavor) { super(); }
+  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore) { super(); }
 
   private module() { return this.sdk ??= this.flavor.load(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {
@@ -239,8 +240,11 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const start = Math.max(0, end - 50);
     const session = this.session(entry, id);
     if (session.model && !entry.models) void this.models(serverId).catch(() => {});
-    const model = session.model && entry.aliases.get(session.model);
-    return { session: { ...session, ...(model ? { model } : {}) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
+    // A model or effort chosen through Gate stays in effect; otherwise show what the conversation is actually using.
+    const saved = this.settings?.get(serverId, id);
+    const model = saved?.model ?? (session.model && entry.aliases.get(session.model));
+    const effort = saved?.effort ?? entry.live.get(id)?.effort;
+    return { session: { ...session, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
       turnId: cache.turnId, requests: [...entry.requests.values()].map((pending) => pending.request).filter((request) => request.threadId === id),
       historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: this.usage(cache),
       capabilities: { rename: !!(await this.module()).renameSession, images: true, steer: false, models: true, effort: true,
@@ -272,6 +276,8 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const result = await (await this.module()).forkSession(id, source.cwd ? { dir: source.cwd } : {});
     if (typeof result?.sessionId !== 'string') throw new Error(`${this.flavor.tool.name} did not return the forked session.`);
     const session: Session = { ...source, id: result.sessionId, updatedAt: Date.now(), state: 'saved' };
+    const saved = this.settings?.get(serverId, id);
+    if (saved) this.settings?.save(serverId, session.id, saved);
     entry.sessions = [session, ...entry.sessions.filter((item) => item.id !== session.id)];
     this.rev++;
     return session;
@@ -449,7 +455,10 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const session = this.session(entry, id);
     session.state = 'running';
     let live: Live;
-    try { live = await this.live(entry, id, model, effort); }
+    // Remember explicit choices so later turns, reloads and new native processes keep them.
+    this.settings?.save(serverId, id, { model, effort });
+    const saved = this.settings?.get(serverId, id);
+    try { live = await this.live(entry, id, model ?? saved?.model, effort ?? saved?.effort); }
     catch (error) { cache.turnId = null; session.state = 'idle'; this.publish(entry, id); throw error; }
     clearTimeout(live.idle);
     const uuid = randomUUID();

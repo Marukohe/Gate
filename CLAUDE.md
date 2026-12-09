@@ -103,6 +103,8 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   conversation between turns, closing it after ten idle minutes. Item IDs come from native message UUIDs, so live output
   matches a history reload. New sessions get a Gate-chosen ID and start on the first prompt. Claude Code allows each
   tool call once (never saved rules) and leaves plan approval to the user; Qoder CLI presents its native choices.
+  Native history keeps no per-session effort, so the account Gate remembers the model and effort chosen for each
+  conversation, reports them as current and applies them to later turns and new native processes.
   Both SDKs are dev dependencies bundled into the server build so their per-platform CLI packages are never installed.
 - Pi discovers saved sessions through the installed Pi SDK and opens their original files and cwd through native RPC.
   Track Pi completion with `agent_settled`. Check the native file stamp before writing through an idle RPC process.
