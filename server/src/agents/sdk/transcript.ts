@@ -30,6 +30,8 @@ export class Transcript {
   // Native assistant messages carry token usage; one API message can span several saved entries with the same ID.
   private messageTokens = new Map<string, number>();
   private contextTokens?: number;
+  // The model that wrote the latest assistant message, as recorded in native history.
+  model?: string;
   // History replay stays silent; live updates publish each changed item.
   constructor(public onItem?: (item: Item) => void) {}
 
@@ -62,7 +64,10 @@ export class Transcript {
   // Returns true when the message changed the conversation.
   apply(message: any): boolean {
     if (!message || message.parent_tool_use_id || (message.type !== 'user' && message.type !== 'assistant')) return false;
-    if (message.type === 'assistant') this.countUsage(message);
+    if (message.type === 'assistant') {
+      this.countUsage(message);
+      if (typeof message.message?.model === 'string' && !message.message.model.startsWith('<')) this.model = message.message.model;
+    }
     const uuid = String(message.uuid ?? '');
     const content = message.message?.content;
     let changed = false;

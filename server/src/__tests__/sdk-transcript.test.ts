@@ -40,4 +40,7 @@ it('reads context and session token counts from native assistant messages', () =
   // Subagent usage stays out of the main conversation's counts.
   transcript.apply({ type: 'assistant', uuid: 'd', parent_tool_use_id: 't', message: { id: 'm3', usage: usage(900, 900), content: [] } });
   expect(transcript.usage).toEqual({ contextTokens: 112, totalTokens: (115 + 7) + (112 + 3) });
+  transcript.apply({ type: 'assistant', uuid: 'e', message: { id: 'm4', model: 'claude-opus-5-5', content: [] } });
+  transcript.apply({ type: 'assistant', uuid: 'f', message: { id: 'm5', model: '<synthetic>', content: [] } });
+  expect(transcript.model).toBe('claude-opus-5-5');
 });

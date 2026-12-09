@@ -80,7 +80,7 @@ type Entry = {
   settings: Server; signature: string; executable?: Promise<Executable>; sessions: Session[]; cache: Map<string, Cache>;
   loading: Map<string, Promise<Cache>>; live: Map<string, Live>; requests: Map<string, Pending>;
   finished: Map<string, { sessionId: string; progress: TurnProgress }>; projects: Map<string, string>;
-  models?: { at: number; list: Promise<ModelOption[]> }; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string; listed: boolean;
+  models?: { at: number; list: Promise<ModelOption[]> }; aliases: Map<string, string>; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string; listed: boolean;
 };
 
 export class SdkBackend extends EventEmitter implements AgentBackend {
@@ -137,7 +137,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       if (old) this.closeEntry(old);
       this.entries.set(settings.id, { settings, signature, sessions: [], cache: new Map(), loading: new Map(), live: new Map(),
-        requests: new Map(), finished: new Map(), projects: new Map(), checkedAt: 0, hasMore: false, listed: false });
+        requests: new Map(), finished: new Map(), projects: new Map(), aliases: new Map(), checkedAt: 0, hasMore: false, listed: false });
     }
   }
   private closeEntry(entry: Entry) {
@@ -219,6 +219,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const messages = await (await this.module()).getSessionMessages(id, session.cwd ? { dir: session.cwd } : {});
       const transcript = new Transcript();
       for (const message of messages) transcript.apply(message);
+      if (transcript.model && !session.model) session.model = transcript.model;
       const cache: Cache = { transcript, version: randomUUID(), loadedAt: Date.now(), turnId: null, dirty: false, contextWindow: cached?.contextWindow };
       transcript.onItem = (item: Item) => this.publish(entry, id, item);
       entry.cache.set(id, cache);
@@ -236,7 +237,10 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const items = cache.transcript.items;
     const end = cursor ? Math.min(Number(cursor), items.length) : items.length;
     const start = Math.max(0, end - 50);
-    return { session: { ...this.session(entry, id) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
+    const session = this.session(entry, id);
+    if (session.model && !entry.models) void this.models(serverId).catch(() => {});
+    const model = session.model && entry.aliases.get(session.model);
+    return { session: { ...session, ...(model ? { model } : {}) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
       turnId: cache.turnId, requests: [...entry.requests.values()].map((pending) => pending.request).filter((request) => request.threadId === id),
       historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: this.usage(cache),
       capabilities: { rename: !!(await this.module()).renameSession, images: true, steer: false, models: true, effort: true,
@@ -306,6 +310,11 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const list = this.idleQuery(entry, async (query) => {
         // A fresh Qoder process has an empty model cache until it fetches the live catalog.
         const models = await (query.supportedModels?.() ?? query.getAvailableModels?.({ fetchStrategy: 'live' }) ?? []);
+        // Saved sessions record the resolved model ID; map it back to the picker's alias, preferring a named model.
+        for (const model of models) {
+          if (typeof model?.resolvedModel === 'string' && typeof model.value === 'string' && model.value !== 'default' &&
+            !entry.aliases.has(model.resolvedModel)) entry.aliases.set(model.resolvedModel, model.value);
+        }
         return models.filter((model: any) => typeof model?.value === 'string').map((model: any): ModelOption => {
           const efforts = [model.supportedEffortLevels, model.efforts].find(Array.isArray) ?? [];
           return { id: model.value, name: model.displayName || model.value,
