@@ -21,7 +21,9 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   Unsupported systems stay visible with an error; there is no direct SSH fallback. Reuse a running account Gate, move
   it to the parent's build only while none of its conversations is running or waiting, and keep one previous release.
   Check each account Gate's build once per parent start and retry every ten minutes while it is busy.
-  Never fall back to a release older than the first one that runs as an account Gate.
+  Never fall back to a release older than the first one that runs as an account Gate. Download release builds with
+  fetch and fall back to curl for proxies; reuse a verified build and manifest placed in the cache when offline.
+  Peers read account Gate connections and events as the Gate's own local data.
 - Profiles for the same host, port and username share one account Gate. The oldest profile deploys it. The first
   setup adopts every profile's connections with their IDs, executables and ID-keyed data (directory rules, archives,
   display names, schedules and todos). The parent then drops its schedules and todos and keeps its other data.

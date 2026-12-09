@@ -2,7 +2,9 @@
 // so the remote host needs neither internet access nor a JavaScript runtime.
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { join, posix } from 'node:path';
 import { Readable } from 'node:stream';
@@ -43,7 +45,30 @@ async function sha256(file: string) {
 }
 
 // Prefer a build next to this Gate (source checkouts and offline installs), then the matching release asset.
-export async function standaloneArchive(target: string, cacheDir: string, signal?: AbortSignal): Promise<Archive> {
+const run = promisify(execFile);
+
+// Node's fetch ignores proxy settings; curl honors HTTPS_PROXY and ALL_PROXY, as npm honors its own proxy config.
+// Try fetch first and fall back to curl when the network request itself fails.
+async function download(url: string, destination: string, timeout: number) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+    }
+    await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(destination, { mode: 0o600 }));
+  } catch (error) {
+    if ((error as { status?: number }).status) throw error;
+    await run('curl', ['--fail', '--silent', '--show-error', '--location', '--max-time', String(Math.ceil(timeout / 1000)), '--output', destination, url])
+      .catch((failure: Error & { stderr?: string }) => {
+        throw new Error(`${(error as Error).message}; curl: ${(failure.stderr || failure.message).trim().split('\n').at(-1)}`);
+      });
+  }
+}
+
+// Prefer a build next to this Gate (source checkouts and offline installs), then the matching release asset.
+// Without network access, a build and its manifest placed in the cache directory are used after verification.
+export async function standaloneArchive(target: string, cacheDir: string): Promise<Archive> {
   const name = `gate-bun-${target}.tar.gz`;
   const local = [process.env.GATE_STANDALONE_DIR, fileURLToPath(new URL('../../../dist/standalone/', import.meta.url))]
     .filter((dir): dir is string => !!dir).map((dir) => join(dir, name)).find((file) => existsSync(file));
@@ -53,18 +78,26 @@ export async function standaloneArchive(target: string, cacheDir: string, signal
   }
   const directory = join(cacheDir, version);
   const file = join(directory, name);
+  const manifest = join(directory, `gate-bun-${target}.json`);
   const base = (process.env.GATE_RELEASE_BASE || 'https://github.com/Marukohe/Gate/releases/download/v' + version).replace(/\/$/, '');
-  const metadata = await fetch(`${base}/gate-bun-${target}.json`, { signal: signal ?? AbortSignal.timeout(15_000) });
-  if (!metadata.ok) throw new Error(`Gate ${version} has no ${target} build to deploy (HTTP ${metadata.status}).`);
-  const expected = String((await metadata.json() as { sha256?: unknown }).sha256);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const offline = (cause: Error) => new Error(`Could not download Gate ${version} for ${target} from ${base} (${cause.message}). ` +
+    `Check this machine's network or HTTPS_PROXY, or place ${name} and gate-bun-${target}.json from the release in ${directory}.`);
+  const partialManifest = `${manifest}.${randomUUID()}`;
+  try {
+    await download(`${base}/gate-bun-${target}.json`, partialManifest, 15_000);
+    await rename(partialManifest, manifest);
+  } catch (error) {
+    await rm(partialManifest, { force: true });
+    if ((error as { status?: number }).status === 404) throw new Error(`Gate ${version} has no ${target} build to deploy.`);
+    if (!existsSync(manifest)) throw offline(error as Error);
+  }
+  const expected = String((JSON.parse(await readFile(manifest, 'utf8')) as { sha256?: unknown }).sha256);
   if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error('Invalid Gate release metadata.');
   if (existsSync(file) && await sha256(file) === expected) return { file, sha256: expected };
-  await mkdir(directory, { recursive: true, mode: 0o700 });
   const partial = `${file}.${randomUUID()}`;
   try {
-    const response = await fetch(`${base}/${name}`, { signal: signal ?? AbortSignal.timeout(300_000) });
-    if (!response.ok || !response.body) throw new Error(`Could not download Gate for ${target} (HTTP ${response.status}).`);
-    await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(partial, { mode: 0o600 }));
+    await download(`${base}/${name}`, partial, 300_000).catch((error: Error) => { throw offline(error); });
     if (await sha256(partial) !== expected) throw new Error('The downloaded Gate build failed checksum verification.');
     await rename(partial, file);
   } finally { await rm(partial, { force: true }); }

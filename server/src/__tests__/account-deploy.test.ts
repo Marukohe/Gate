@@ -20,3 +20,34 @@ it('never downloads a release that cannot run as an account Gate', async () => {
     }
   } finally { rmSync(cache, { recursive: true, force: true }); }
 });
+
+it('downloads and verifies release builds, and falls back to builds placed in the cache when offline', async () => {
+  const { createHash } = await import('node:crypto');
+  const { createServer } = await import('node:http');
+  const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs');
+  const archive = Buffer.from('fake build');
+  const sha256 = createHash('sha256').update(archive).digest('hex');
+  const server = createServer((req, res) => {
+    if (req.url === '/gate-bun-test-target.json') res.end(JSON.stringify({ version, sha256 }));
+    else if (req.url === '/gate-bun-test-target.tar.gz') res.end(archive);
+    else { res.statusCode = 404; res.end(); }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const cache = mkdtempSync(join(tmpdir(), 'gate-archive-'));
+  vi.stubEnv('GATE_STANDALONE_DIR', cache);
+  try {
+    vi.stubEnv('GATE_RELEASE_BASE', `http://127.0.0.1:${(server.address() as { port: number }).port}`);
+    const downloaded = await standaloneArchive('test-target', cache);
+    expect(downloaded.sha256).toBe(sha256);
+    expect(readFileSync(downloaded.file)).toEqual(archive);
+    await expect(standaloneArchive('missing-target', cache)).rejects.toThrow('has no missing-target build');
+    // Without network access the verified cached build is reused; nothing cached gives actionable guidance.
+    vi.stubEnv('GATE_RELEASE_BASE', 'http://127.0.0.1:1');
+    expect((await standaloneArchive('test-target', cache)).sha256).toBe(sha256);
+    await expect(standaloneArchive('other-target', cache)).rejects.toThrow(/HTTPS_PROXY, or place gate-bun-other-target\.tar\.gz and gate-bun-other-target\.json/);
+    mkdirSync(join(cache, version), { recursive: true });
+    writeFileSync(join(cache, version, 'gate-bun-other-target.json'), JSON.stringify({ sha256 }));
+    writeFileSync(join(cache, version, 'gate-bun-other-target.tar.gz'), 'tampered');
+    await expect(standaloneArchive('other-target', cache)).rejects.toThrow('Could not download');
+  } finally { server.close(); rmSync(cache, { recursive: true, force: true }); }
+});
