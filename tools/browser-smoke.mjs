@@ -2550,6 +2550,20 @@ try {
   await compilerRow.locator('..').getByRole('button', { name: 'Pin compiler · Codex', exact: true }).click();
   const shortcutBounds = await pinned.getByRole('list', { name: 'Pinned shortcuts', exact: true }).boundingBox();
   assert.ok(shortcutBounds && shortcutBounds.height <= 66, 'Two pinned sessions fit within two compact rows');
+  {
+    // Show fewer whole rows by keyboard, persist the choice and restore the default on double-click.
+    const shortcutList = pinned.getByRole('list', { name: 'Pinned shortcuts', exact: true });
+    const rowsHandle = pinned.getByRole('separator', { name: 'Resize pinned sessions', exact: true });
+    const rowHeight = (await shortcutList.locator('li').first().boundingBox()).height;
+    await rowsHandle.focus();
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+    assert.equal(await rowsHandle.getAttribute('aria-valuenow'), '2', 'Pinned rows stop at the minimum');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await page.evaluate(() => localStorage.getItem('gate-pinned-rows')), '2');
+    assert.ok(Math.abs((await shortcutList.boundingBox()).height - 2 * rowHeight) <= 2, 'The list shows whole rows only');
+    await rowsHandle.dblclick();
+    assert.equal(await rowsHandle.getAttribute('aria-valuenow'), '5', 'Double-click restores five pinned rows');
+  }
   const pinnedAgy = pinned.getByRole('button', { name: 'Shared conversation Running · Antigravity · Development', exact: true });
   await pinnedAgy.waitFor();
   const pinBrowser = await browser.newContext();

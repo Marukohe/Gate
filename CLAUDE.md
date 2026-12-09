@@ -51,7 +51,8 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   Merge repository groups across tools, label session rows and attention lists with tool tags, and count server groups.
   Server headings fold all repository groups. Persist collapse by the gateway-qualified SSH endpoint in the browser,
   keep folder state when folding, and reveal matches while a status filter is active.
-  Share pinned sessions across browsers on the same Gate. Import legacy browser pins once, respecting prior unpins.
+  Share pinned sessions across browsers on the same Gate. Drag or key the pinned list's bottom edge to show 2–20 whole
+  rows, persisted in the browser and capped at half the viewport; double-click restores five. Import legacy browser pins once, respecting prior unpins.
   Resolve shortcuts from the visible monitor snapshot so archives, directory rules, and status filters apply to pins too.
   Keep connection ID plus native session ID on every action, draft, cache and row key; native IDs can collide across tools.
   The server plus button opens a conversation draft in the main pane. Choose a connected tool and browse its working

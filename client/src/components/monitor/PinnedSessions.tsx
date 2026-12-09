@@ -8,6 +8,8 @@ import type { SessionTarget } from '@/lib/attention';
 import { serverLabel, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { sessionKey } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { useUIStore } from '@/stores/ui-store';
+import { PinnedRowsHandle } from './PinnedRowsHandle';
 import { SessionLink } from './SessionLink';
 import { SessionPinButton } from './SessionPinButton';
 import { ToolTag } from './ToolTag';
@@ -26,6 +28,10 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
   const pinned = useMonitorStore((state) => state.pinnedSessions);
   const pinError = useMonitorStore((state) => state.pinError);
   const trigger = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const rows = useUIStore((state) => state.pinnedRows);
+  const setRows = useUIStore((state) => state.setPinnedRows);
+  const saveRows = useUIStore((state) => state.savePinnedRows);
   const visible = pinned.length ? new Map(sessionChoices(visibleGroups).map((choice) => [choice.key, choice])) : null;
   const shortcuts = pinned.flatMap((key) => visible?.get(key) ?? []);
 
@@ -48,7 +54,8 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
     </Dialog>
     {pinError && <p role="alert" className="px-2 text-xs text-destructive">{pinError}</p>}
     {shortcuts.length > 0 && <div className="mt-1 rounded-lg border bg-card p-1">
-      <ul aria-label="Pinned shortcuts" className="pinned-shortcuts divide-y overflow-y-auto overscroll-contain">
+      <ul ref={list} id="pinned-shortcuts" aria-label="Pinned shortcuts" style={{ '--pinned-rows': rows } as React.CSSProperties}
+        className="pinned-shortcuts divide-y overflow-y-auto overscroll-contain">
         {shortcuts.map(({ key, session, source }) => {
           const selected = current?.serverId === session.connectionId && current.threadId === session.id;
           return <li key={key} className="session-row" data-selected={selected}>
@@ -58,6 +65,8 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
           </li>;
         })}
       </ul>
+      <PinnedRowsHandle rows={rows} onChange={setRows} onCommit={saveRows}
+        rowHeight={() => list.current?.querySelector('li')?.getBoundingClientRect().height ?? 0} />
     </div>}
   </section>;
 }

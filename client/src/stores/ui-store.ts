@@ -24,6 +24,10 @@ function readSidebarWidths(): SidebarWidths {
     return { sessions: sidebarLimits.sessions.default, files: sidebarLimits.files.default };
   }
 }
+// Visible pinned shortcuts: whole rows only, so the last row is never clipped.
+export const pinnedRowLimits = { min: 2, max: 20, default: 5 };
+export const clampPinnedRows = (rows: unknown) => typeof rows === 'number' && Number.isFinite(rows)
+  ? Math.max(pinnedRowLimits.min, Math.min(pinnedRowLimits.max, Math.round(rows))) : pinnedRowLimits.default;
 export function readStoredKeys(storageKey: string): string[] {
   try {
     const keys: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
@@ -44,7 +48,11 @@ export const useUIStore = create<{
   fileWrap: boolean; toggleFileWrap: () => void;
   sidebarWidths: SidebarWidths; setSidebarWidths: (widths: SidebarWidths) => void;
   saveSidebarWidths: () => void;
+  pinnedRows: number; setPinnedRows: (rows: number) => void; savePinnedRows: () => void;
 }>((set, get) => ({
+  pinnedRows: clampPinnedRows(Number(localStorage.getItem('gate-pinned-rows') ?? pinnedRowLimits.default)),
+  setPinnedRows: (rows) => set({ pinnedRows: clampPinnedRows(rows) }),
+  savePinnedRows: () => localStorage.setItem('gate-pinned-rows', String(get().pinnedRows)),
   sidebarWidths: readSidebarWidths(),
   setSidebarWidths: (widths) => set({ sidebarWidths: widths }),
   saveSidebarWidths: () => localStorage.setItem('gate-sidebar-widths', JSON.stringify(get().sidebarWidths)),

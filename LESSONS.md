@@ -7,7 +7,8 @@
   Pin shortcuts use the same identity. Resolve pins from visible monitor sessions to respect archives and filters.
   Share picker, row, and conversation pins per Gate. Merge browser pins only after sign-in and respect explicit unpins.
   Keep row actions visible across pointer types. Verify opacity with the pointer and keyboard focus outside the row.
-  Keep pinned rows to one line and cap list height so shortcuts leave room for the server list.
+  Keep pinned rows to one line. Let users size the list in whole rows, capped at half the viewport, so shortcuts never clip
+  a row and leave room for the server list.
   Namespace peer connection IDs before merging snapshots and relaying events. Qualify server grouping by gateway,
   since different Gate instances can use the same private SSH address. Use direct peer endpoints to avoid relay loops.
 - Keep each project heading to one row and toggle the whole folder. An expanded folder must include saved sessions

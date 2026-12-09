@@ -338,10 +338,16 @@ button.monitor-summary:focus-visible { outline: 2px solid var(--ring); outline-o
 .monitor-session:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .pinned-shortcuts {
   --pinned-row-height: 1.75rem;
-  max-height: calc(5 * var(--pinned-row-height));
+  /* Whole rows chosen by the user, while leaving at least half the viewport for the server list. */
+  max-height: min(calc(var(--pinned-rows, 5) * var(--pinned-row-height)), 50dvh);
   scrollbar-width: thin;
 }
 .pinned-shortcuts .session-row { min-height: var(--pinned-row-height); }
+.pinned-resize-handle { position: relative; height: 8px; margin: 0 0 -5px; cursor: row-resize; touch-action: none; outline: none; }
+.pinned-resize-handle::before { content: ''; position: absolute; inset: 3px 35%; border-radius: 999px; background: var(--border); }
+.pinned-resize-handle:hover::before, .pinned-resize-handle:focus-visible::before,
+.pinned-resize-handle[data-dragging="true"]::before { background: var(--ring); }
+.pinned-resize-handle[data-dragging="true"]::after { content: ''; position: fixed; inset: 0; cursor: row-resize; }
 .pinned-shortcuts .monitor-session { align-self: stretch; min-height: 0; padding-block: 0.25rem; }
 .monitor-dot { width: 0.5rem; height: 0.5rem; flex-shrink: 0; border-radius: 50%; background: currentColor; }
 .monitor-running { color: #437bc1; }
