@@ -10,6 +10,7 @@ import { AgentService } from '../../server/dist/agents/service.js';
 import { gateAuth } from '../../server/dist/auth.js';
 import { createDb } from '../../server/dist/db.js';
 import { Gateways } from '../../server/dist/gateways.js';
+import { createHtmlPreviewServer } from '../../server/dist/html-preview-server.js';
 import { INPUT_BODY_LIMIT } from '../../server/dist/images.js';
 import { routes } from '../../server/dist/routes.js';
 
@@ -23,12 +24,30 @@ class NativeSession {
   turns = [];
   disconnectOnStart = false;
   startAcknowledgement;
+  files = new Map();
 
   connect() {
     this.peer = Object.assign(new EventEmitter(), {
       request: async (method, params) => this.request(method, params),
       send: async message => { this.replies.push(message); },
       projectPaths: async dirs => dirs,
+      listDirectory: async (dir) => {
+        const prefix = dir.replace(/\/$/, '') + '/';
+        const seen = new Map();
+        for (const [path, data] of this.files) {
+          if (!path.startsWith(prefix)) continue;
+          const rest = path.slice(prefix.length);
+          const slash = rest.indexOf('/');
+          if (slash === -1) seen.set(rest, { name: rest, kind: 'file', symlink: false, size: Buffer.byteLength(data) });
+          else if (!seen.has(rest.slice(0, slash))) seen.set(rest.slice(0, slash), { name: rest.slice(0, slash), kind: 'directory', symlink: false, size: 0 });
+        }
+        return { entries: [...seen.values()], truncated: false };
+      },
+      readFile: async (path) => {
+        const data = this.files.get(path);
+        if (data === undefined) throw new Error(`File not found: ${path}`);
+        return Buffer.isBuffer(data) ? data : Buffer.from(data);
+      },
       close() {},
     });
     return this.peer;
@@ -91,8 +110,11 @@ export const test = base.extend({
     };
     agents.on('event', broadcast);
     const gateways = new Gateways(db, broadcast);
+    const htmlPreview = createHtmlPreviewServer((serverId, threadId, filePath) => agents.file(serverId, threadId, filePath), {
+      host: '127.0.0.1', preferredPort: 0,
+    });
     try {
-      app.use('/api', access.router, express.json({ limit: INPUT_BODY_LIMIT }), gateways.router());
+      app.use('/api', access.router, express.json({ limit: INPUT_BODY_LIMIT }), htmlPreview.router, gateways.router());
       app.get('/api/update', (_req, res) => res.json(null));
       app.use('/api', routes(db, agents, undefined, undefined, gateways));
       app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
@@ -109,8 +131,9 @@ export const test = base.extend({
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
         await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
       }
-      await use({ native, open, origin, serverUrl, sessionUrl, sockets });
+      await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview });
     } finally {
+      htmlPreview.close();
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();
       http.closeAllConnections();

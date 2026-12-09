@@ -23,10 +23,11 @@
     "start": "npm run start --workspace=server",
     "prepare": "npm run build",
     "test": "npm test --workspace=server -- --run",
+    "test:client": "npm test --workspace=client",
     "test:core": "playwright test --config tools/regression/playwright.config.mjs",
     "lint": "npm run lint --workspace=client && npm run lint --workspace=server",
     "typecheck": "npm run typecheck --workspace=server",
-    "verify": "npm run lint && npm run typecheck && npm test && npm run build && npm run test:core && npm run test:ui",
+    "verify": "npm run lint && npm run typecheck && npm test && npm run test:client && npm run build && npm run test:core && npm run test:ui",
     "test:ui": "node tools/browser-smoke.mjs"
   },
   "dependencies": {
