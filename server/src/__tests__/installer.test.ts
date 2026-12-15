@@ -255,3 +255,39 @@ it('resolves native claude instead of legacy claude-agent-acp during inventory a
     expect(inv.tools.find(t => t.id === 'claude')).toMatchObject({ version: '2.1.333', latest: '2.1.347', state: 'installed' });
   } finally { agents.close(); db.close(); }
 });
+
+it('detects Antigravity login via login --status and Pi login via --list-models', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const account = db.saveSshAccount(settings, new Map());
+    const manager = new ToolManager(db, agents);
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([
+      ['agy', binary('/home/me/.local/bin/agy')],
+      ['pi', binary('/home/me/.local/bin/pi')],
+    ]));
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Linux x86_64';
+      if (command.includes('agy') && command.includes('--version')) return '1.5.31';
+      if (command.includes('agy') && command.includes('--status')) return 'yes';
+      if (command.includes('pi') && command.includes('--version')) return '1.10.0';
+      if (command.includes('pi') && command.includes('--list-models')) return 'provider  model\ndeepseek  deepseek-flash';
+      return '';
+    });
+    const inv = await manager.inventory(account.id, true);
+    expect(inv.tools.find(t => t.id === 'agy')).toMatchObject({ state: 'installed', version: '1.5.31', signedIn: true });
+    expect(inv.tools.find(t => t.id === 'pi')).toMatchObject({ state: 'installed', version: '1.10.0', signedIn: true });
+
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Linux x86_64';
+      if (command.includes('agy') && command.includes('--version')) return '1.5.31';
+      if (command.includes('agy') && command.includes('--status')) return 'no';
+      if (command.includes('pi') && command.includes('--version')) return '1.10.0';
+      if (command.includes('pi') && command.includes('--list-models')) return 'No models available. Use /login to log into a provider.';
+      return '';
+    });
+    const signedOut = await manager.inventory(account.id, true);
+    expect(signedOut.tools.find(t => t.id === 'agy')).toMatchObject({ state: 'signin', signedIn: false });
+    expect(signedOut.tools.find(t => t.id === 'pi')).toMatchObject({ state: 'installed', signedIn: false });
+  } finally { agents.close(); db.close(); }
+});

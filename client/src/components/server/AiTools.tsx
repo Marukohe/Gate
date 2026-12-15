@@ -117,7 +117,8 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
             const phase = pending === tool.id ? 'Checking…' : job && progress[job.phase];
             const installed = tool.state === 'installed' || tool.state === 'signin';
             const needsLogin = tool.state === 'signin' || /sign in|authenticate/i.test(current?.error ?? '');
-            const showLogin = installed && (needsLogin || !tool.signedIn);
+            const showLogin = installed && (needsLogin || tool.signedIn === false ||
+              (tool.signedIn === undefined && (!tool.connectionId || current?.state === 'error')));
             return <div key={tool.id} className="py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 space-y-1">

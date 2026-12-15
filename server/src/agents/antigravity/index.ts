@@ -4,7 +4,7 @@ import { agy } from './connection.js';
 
 export const antigravityAdapter: AgentAdapter = {
   installer: {
-    source: 'Google', login: ['acp', '--login'],
+    source: 'Google', login: ['acp', '--login'], checkLogin: ['login', '--status'],
     script: { url: 'https://antigravity.google/cli/install.sh', shell: 'bash', update: ['update'] },
     manifest(platform) {
       const target = platform.replace('-x64', '_amd64').replace('-arm64', '_arm64');
