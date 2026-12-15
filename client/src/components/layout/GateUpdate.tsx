@@ -226,6 +226,8 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
   const updatable = updates.filter((item) =>
     !item.busy && !isToolJobActive(item.job) && !queued.some((q) => q.key === item.key) &&
     !!item.version && !!item.latest && item.latest !== item.version);
+  const selectable = updatable.filter((item) => !item.skipped);
+  const allSelected = selectable.length > 0 && selectable.every((item) => selected.includes(item.key));
   const chosen = updatable.filter((item) => selected.includes(item.key));
 
   async function checkTools() {
@@ -252,7 +254,14 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
   }
 
   return <section aria-label="AI tool updates" className="space-y-2">
-    <h3 className="text-sm font-medium">AI tools</h3>
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="text-sm font-medium">AI tools</h3>
+      {selectable.length > 0 && (
+        <Button size="xs" variant="ghost" onClick={() => setSelected(allSelected ? [] : selectable.map((item) => item.key))}>
+          {allSelected ? 'Clear selection' : `Select all (${selectable.length})`}
+        </Button>
+      )}
+    </div>
     {updates.length > 0 ? <ul className="max-h-[40dvh] divide-y overflow-y-auto rounded-lg border">
       {updates.map((item) => {
         const running = isToolJobActive(item.job);
@@ -261,39 +270,39 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
         const checked = selected.includes(item.key);
         const error = rowErrors[item.key] || item.job?.error;
         const phase = running && item.job ? toolProgress[item.job.phase] : isQueued ? 'Queued…' : '';
-        return <li key={item.key} className="px-3 py-2.5">
-          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5">
+        return <li key={item.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 px-3 py-2.5">
+          <label className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 has-[:enabled]:cursor-pointer">
             <Checkbox className="mt-0.5" aria-label={`${item.toolName} on ${item.serverName}`}
               disabled={!canSelect && !checked} checked={checked}
               onChange={(event) => {
                 setSelected((current) => event.target.checked ? [...current, item.key] : current.filter((key) => key !== item.key));
               }} />
-            <div className="min-w-0 break-words text-sm">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium leading-5">
+            <span className="min-w-0 break-words text-sm">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium leading-5">
                 <span>{item.toolName}</span>
                 {item.version && item.latest && item.latest !== item.version && (
                   <span className="inline-flex rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal text-muted-foreground">
                     v{item.version} → v{item.latest}
                   </span>
                 )}
-              </div>
-              <div className="mt-0.5 text-xs text-muted-foreground">
+              </span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
                 {item.serverName}{item.gatewayName ? ` · ${item.gatewayName}` : ''}
                 {phase ? <span className="ml-2 inline-flex items-center gap-1" role="status">
                   <LoaderCircle className="size-3 animate-spin" />{phase}
                 </span> : item.busy ? ' · Busy (waiting for active session)'
                   : item.skipped ? ' · Skipped' : ''}
-              </div>
-              {error && !phase && <p className="mt-0.5 text-xs text-destructive" role="alert">{error}</p>}
-            </div>
-            {!phase && item.version && item.latest && item.latest !== item.version && (
-              item.skipped ? <Button size="xs" variant="ghost" onClick={() => clearSkippedToolUpdate(item.key)}>Restore</Button>
-                : <Button size="xs" variant="ghost" onClick={() => {
-                  setSelected((current) => current.filter((key) => key !== item.key));
-                  skipToolUpdate(item.key, item.latest);
-                }}>Skip</Button>
-            )}
-          </div>
+              </span>
+              {error && !phase && <span className="mt-0.5 block text-xs text-destructive" role="alert">{error}</span>}
+            </span>
+          </label>
+          {!phase && item.version && item.latest && item.latest !== item.version && (
+            item.skipped ? <Button size="xs" variant="ghost" onClick={() => clearSkippedToolUpdate(item.key)}>Restore</Button>
+              : <Button size="xs" variant="ghost" onClick={() => {
+                setSelected((current) => current.filter((key) => key !== item.key));
+                skipToolUpdate(item.key, item.latest);
+              }}>Skip</Button>
+          )}
         </li>;
       })}
     </ul> : <p className="rounded-lg border px-3 py-2.5 text-xs text-muted-foreground">All connected AI tools are up to date.</p>}
