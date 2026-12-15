@@ -170,6 +170,7 @@ const toolProgress: Record<ToolJob['phase'], string> = {
 };
 
 function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
+  const servers = useMonitorStore((state) => state.servers);
   const skipToolUpdate = useUIStore((state) => state.skipToolUpdate);
   const clearSkippedToolUpdate = useUIStore((state) => state.clearSkippedToolUpdate);
   const [selected, setSelected] = useState<string[]>([]);
@@ -178,6 +179,42 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [queued, setQueued] = useState<ToolUpdateItem[]>([]);
   const startingAccounts = useRef(new Set<string>());
+  const completedJobs = useMemo(() => (servers ?? [])
+    .flatMap((server) => server.installableTools ?? [])
+    .filter((tool) => tool.job?.phase === 'done' && tool.job.id)
+    .map((tool) => tool.job!.id), [servers]);
+  const seenDoneJobs = useRef<Set<string> | null>(null);
+
+  async function checkTools() {
+    if (checking) return;
+    setChecking(true);
+    setCheckError('');
+    try {
+      await post('/ai-tools/check', {});
+      await useMonitorStore.getState().refresh();
+    } catch (error) {
+      setCheckError((error as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  }
+  const recheckAfterJob = useEffectEvent(() => { void checkTools(); });
+
+  // Automatically re-check installed versions whenever a tool update job finishes so updated items leave the list.
+  useEffect(() => {
+    if (seenDoneJobs.current === null) {
+      seenDoneJobs.current = new Set(completedJobs);
+      return;
+    }
+    let newlyDone = false;
+    for (const id of completedJobs) {
+      if (!seenDoneJobs.current.has(id)) {
+        seenDoneJobs.current.add(id);
+        newlyDone = true;
+      }
+    }
+    if (newlyDone) recheckAfterJob();
+  }, [completedJobs]);
 
   const activeAccounts = useMemo(() => {
     const busy = new Set<string>();
@@ -229,20 +266,6 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
   const selectable = updatable.filter((item) => !item.skipped);
   const allSelected = selectable.length > 0 && selectable.every((item) => selected.includes(item.key));
   const chosen = updatable.filter((item) => selected.includes(item.key));
-
-  async function checkTools() {
-    if (checking) return;
-    setChecking(true);
-    setCheckError('');
-    try {
-      await post('/ai-tools/check', {});
-      await useMonitorStore.getState().refresh();
-    } catch (error) {
-      setCheckError((error as Error).message);
-    } finally {
-      setChecking(false);
-    }
-  }
 
   function updateSelected() {
     if (!chosen.length) return;

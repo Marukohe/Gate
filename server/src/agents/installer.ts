@@ -19,7 +19,9 @@ const VERSION_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 async function locate(ssh: Client, adapters: Supported[], connections: Server[]): Promise<Target[]> {
   const targets = adapters.map(adapter => {
     const previous = connections.find(server => server.tool === adapter.tool.id);
-    return { adapter, previous, executable: previous?.executablePath || adapter.tool.executable };
+    const configured = previous?.executablePath || adapter.tool.executable;
+    const legacy = adapter.installer.legacyExecutables?.includes(configured.split('/').at(-1) ?? '');
+    return { adapter, previous, executable: legacy ? adapter.tool.executable : configured };
   });
   const found = await resolveTools(ssh, [...new Set([...targets.map(({ executable }) => executable), 'node'])]);
   return targets.map(({ adapter, previous, executable }) => {

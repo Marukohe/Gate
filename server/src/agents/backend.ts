@@ -50,6 +50,7 @@ export type CliInstaller = {
 export type InstallRecipe = {
   source: string;
   login: string[];
+  legacyExecutables?: string[];
   checkLogin?: string[];
   optionalLogin?: { args: string[]; signedIn: (output: string) => boolean | undefined };
   hint?: string;

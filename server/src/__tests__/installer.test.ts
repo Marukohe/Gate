@@ -235,3 +235,23 @@ it('compares strict SemVer and enriches cached account tool versions from main G
     expect(enriched.find(t => t.id === 'claude')?.latest).toBeUndefined();
   } finally { agents.close(); db.close(); }
 });
+
+it('resolves native claude instead of legacy claude-agent-acp during inventory and updates', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const account = db.saveSshAccount(settings, new Map([['claude', 'claude-agent-acp']]));
+    const manager = new ToolManager(db, agents);
+    const resolveSpy = vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['claude', binary('/home/me/.local/bin/claude')]]));
+    vi.stubGlobal('fetch', async () => Response.json({ version: '2.1.347' }));
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Darwin arm64';
+      if (command.includes('auth') && command.includes('status')) return 'yes';
+      return '2.1.333 (Claude Code)';
+    });
+    const inv = await manager.inventory(account.id);
+    expect(resolveSpy).toHaveBeenCalledWith(expect.anything(), expect.arrayContaining(['claude']));
+    expect(resolveSpy.mock.calls[0][1]).not.toContain('claude-agent-acp');
+    expect(inv.tools.find(t => t.id === 'claude')).toMatchObject({ version: '2.1.333', latest: '2.1.347', state: 'installed' });
+  } finally { agents.close(); db.close(); }
+});

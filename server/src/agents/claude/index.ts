@@ -23,6 +23,7 @@ export function createClaudeBackend(settings?: SessionSettingsStore, load = load
 
 export const claudeAdapter: AgentAdapter = {
   installer: { source: 'Anthropic', npm: '@anthropic-ai/claude-code',
+    legacyExecutables: ['claude-agent-acp'],
     script: { url: 'https://claude.ai/install.sh', shell: 'bash', update: ['update'], brew: 'claude-code' },
     login: ['auth', 'login'], checkLogin: ['auth', 'status'] },
   tool, createBackend: createClaudeBackend,

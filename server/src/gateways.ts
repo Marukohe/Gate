@@ -57,6 +57,7 @@ interface Link {
   snapshot: MonitorServer[];
   settings: PublicServer[];
   toolInventory?: { platform: string; tools: Map<string, { version?: string; latest?: string }> };
+  doneToolJobs?: Set<string>;
   error?: string;
 }
 
@@ -180,6 +181,18 @@ export class Gateways {
     }
     return tools;
   }
+  private async refreshLinkInventory(link: Link) {
+    const localId = link.snapshot.find((server) => server.tool === 'ssh')?.id;
+    if (!localId || !identifier.test(localId)) return;
+    const inv = await peerJson<ToolInventory>(link.peer, `/api/servers/${encodeURIComponent(localId)}/ai-tools`, undefined, 30_000);
+    if (inv && Array.isArray(inv.tools)) {
+      link.toolInventory = {
+        platform: inv.platform,
+        tools: new Map(inv.tools.filter((tool) => !!tool.version).map((tool) => [tool.id, { version: tool.version, latest: tool.latest }])),
+      };
+      this.rev++;
+    }
+  }
   async probeAccountTools(includePeers = false, onlyMissingVersions = false) {
     const links = this.scope(!includePeers);
     await Promise.allSettled(links.map(async (link) => {
@@ -193,16 +206,7 @@ export class Gateways {
       } catch (error) {
         // Older account Gates lack POST /api/ai-tools/check; fall back to their existing inventory endpoint.
         if (link.account && error instanceof PeerApiError && error.status === 404) {
-          const localId = link.snapshot.find((server) => server.tool === 'ssh')?.id;
-          if (!localId || !identifier.test(localId)) return;
-          const inv = await peerJson<ToolInventory>(link.peer, `/api/servers/${encodeURIComponent(localId)}/ai-tools`, undefined, 30_000);
-          if (inv && Array.isArray(inv.tools)) {
-            link.toolInventory = {
-              platform: inv.platform,
-              tools: new Map(inv.tools.filter((tool) => !!tool.version).map((tool) => [tool.id, { version: tool.version, latest: tool.latest }])),
-            };
-            this.rev++;
-          }
+          await this.refreshLinkInventory(link);
         }
       }
     }));
@@ -288,6 +292,17 @@ export class Gateways {
         link.monitorEtag = response.headers.get('etag') ?? undefined;
         link.error = undefined;
         this.rev++;
+        if (link.account && link.toolInventory) {
+          const doneIds = (link.snapshot.find((server) => server.tool === 'ssh')?.installableTools ?? [])
+            .filter((tool) => tool.job?.phase === 'done' && tool.job.id)
+            .map((tool) => tool.job!.id);
+          link.doneToolJobs ??= new Set();
+          let newlyCompleted = false;
+          for (const id of doneIds) {
+            if (!link.doneToolJobs.has(id)) { link.doneToolJobs.add(id); newlyCompleted = true; }
+          }
+          if (newlyCompleted) void this.refreshLinkInventory(link).catch(() => {});
+        }
       })().catch((error: Error) => {
         if (link.error !== error.message) { link.error = error.message; this.rev++; }
       })
