@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { Client } from 'ssh2';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as transport from '../ssh.js';
-import { resolveTool, resolveTools, toolCommand } from '../agents/executable.js';
+import { interactiveProxyEnv, resolveTool, resolveTools, toolCommand } from '../agents/executable.js';
 
 const ssh = {} as Client;
 let fixture: string;
@@ -32,8 +32,16 @@ beforeEach(() => {
       [ "$REQUIRE_TTY" -eq 0 ] || exit 1
       printf 'Interactive startup output\\n'
       PATH="$INTERACTIVE_BIN:$RUNTIME_BIN:$PATH"
+      [ -n "$ILC_HTTPS_PROXY" ] && export https_proxy="$ILC_HTTPS_PROXY"
+      [ -n "$ILC_ALL_PROXY" ] && export ALL_PROXY="$ILC_ALL_PROXY"
+    elif [ "$1" = '-ic' ]; then
+      [ "$REQUIRE_TTY" -eq 0 ] || exit 1
+      printf 'Interactive bashrc output\\n'
+      [ -n "$IC_HTTP_PROXY" ] && export http_proxy="$IC_HTTP_PROXY"
+      [ -n "$IC_NO_PROXY" ] && export no_proxy="$IC_NO_PROXY"
     else
       PATH="$LOGIN_BIN:$PATH"
+      [ -n "$LC_HTTPS_PROXY" ] && export HTTPS_PROXY="$LC_HTTPS_PROXY"
     fi
     export PATH
     exec sh -c "$2"`);
@@ -87,4 +95,30 @@ it('checks installer defaults only after both shell paths and respects explicit 
   expect(tools.get('codex')?.file).toBe(path.join(interactive, 'codex'));
   expect(tools.get('claude')?.file).toBe(path.join(bin, 'claude'));
   expect(tools.has('/missing/claude')).toBe(false);
+});
+
+it('reads proxy environment variables from interactive login, interactive non-login, and login fallback shells', async () => {
+  env.ILC_HTTPS_PROXY = 'http://127.0.0.1:7890';
+  env.ILC_ALL_PROXY = 'socks5://127.0.0.1:7891';
+  expect(await interactiveProxyEnv(ssh)).toEqual({
+    https_proxy: 'http://127.0.0.1:7890',
+    ALL_PROXY: 'socks5://127.0.0.1:7891',
+  });
+
+  // When -ilc has no proxy (e.g. bash ~/.profile does not source ~/.bashrc), fall back to -ic.
+  delete env.ILC_HTTPS_PROXY;
+  delete env.ILC_ALL_PROXY;
+  env.IC_HTTP_PROXY = 'http://proxy.internal:8080';
+  env.IC_NO_PROXY = 'localhost,127.0.0.1';
+  expect(await interactiveProxyEnv(ssh)).toEqual({
+    http_proxy: 'http://proxy.internal:8080',
+    no_proxy: 'localhost,127.0.0.1',
+  });
+
+  // When interactive startup fails without a TTY, fall back to plain login shell -lc.
+  env.REQUIRE_TTY = '1';
+  env.LC_HTTPS_PROXY = 'http://login-proxy:3128';
+  expect(await interactiveProxyEnv(ssh)).toEqual({
+    HTTPS_PROXY: 'http://login-proxy:3128',
+  });
 });

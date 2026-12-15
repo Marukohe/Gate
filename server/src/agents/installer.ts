@@ -3,12 +3,20 @@ import type { Client } from 'ssh2';
 import { posix } from 'node:path';
 import { platformKey } from '../node-release.js';
 import type { Database } from '../db.js';
+import { connectLocal } from '../local.js';
+import { log } from '../logger.js';
 import { connectSsh, execRemote, quote } from '../ssh.js';
 import type { MonitorTool, Server, ToolInventory, ToolJob, ToolStatus } from '../types.js';
 import type { AgentAdapter, InstallRecipe } from './backend.js';
-import { resolveTools, toolCommand, toolShell } from './executable.js';
+import { hasProxyEnv, interactiveProxyEnv, resolveTools, toolCommand, toolShell } from './executable.js';
 import { cachedReleaseVersion, installationScript, isNewerVersion, latestRelease, refreshCachedRelease, type InstallPlan } from './install-package.js';
 import type { AgentService } from './service.js';
+
+function sanitizeError(message: string) {
+  const redacted = message.replace(/([a-z][a-z0-9+.-]*:\/\/)([^@\s/]+)@/gi, '$1***@');
+  const lines = redacted.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return (lines.at(-1) ?? '').slice(-300);
+}
 
 type Supported = AgentAdapter & { installer: InstallRecipe };
 type Binary = { file: string; path: string };
@@ -45,7 +53,7 @@ async function version(ssh: Client, binary: Binary) {
   return match[1];
 }
 
-async function inspect(ssh: Client, target: Target, system: string, setupOnly: boolean): Promise<ToolStatus> {
+async function inspect(ssh: Client, target: Target, system: string, setupOnly: boolean, proxyEnv?: Record<string, string>): Promise<ToolStatus> {
   const { adapter: { tool, installer }, previous, binary } = target;
   const status: ToolStatus = { id: tool.id, name: tool.name, source: installer.source, hint: installer.hint,
     state: 'missing', connectionId: previous?.id };
@@ -70,7 +78,7 @@ async function inspect(ssh: Client, target: Target, system: string, setupOnly: b
     return { ...status, state: 'error', error: 'Could not verify the tool. Check its path and runtime.' };
   }
   if (setupOnly) return status;
-  const release = await latestRelease(installer, system, status.version).catch(() => undefined);
+  const release = await latestRelease(installer, system, status.version, proxyEnv).catch(() => undefined);
   if (isNewerVersion(release?.version, status.version)) status.latest = release?.version;
   return status;
 }
@@ -190,6 +198,11 @@ export class ToolManager {
       if (item.version) bucket.versions.add(item.version);
     }
     const adapters = (this.agents.adapters ?? []).filter(supported);
+    let proxyEnv: Record<string, string> | undefined;
+    if (!hasProxyEnv(process.env) && process.platform !== 'win32') {
+      const local = connectLocal();
+      try { proxyEnv = await interactiveProxyEnv(local); } finally { local.end(); }
+    }
     let changed = false;
     await Promise.all(adapters.flatMap((adapter) => {
       const bucket = byTool.get(adapter.tool.id);
@@ -201,7 +214,7 @@ export class ToolManager {
           .map((pkg) => ({ sys: platforms[0], ver: versions.find((v) => (typeof adapter.installer.npm === 'function' ? adapter.installer.npm(v) : adapter.installer.npm) === pkg) ?? '0.0.0' }));
       return pairs.map(async ({ sys, ver }) => {
         const before = cachedReleaseVersion(adapter.installer, sys, ver);
-        const after = await refreshCachedRelease(adapter.installer, sys, ver, force);
+        const after = await refreshCachedRelease(adapter.installer, sys, ver, force, proxyEnv);
         if (after && after !== before) changed = true;
       });
     }));
@@ -239,7 +252,8 @@ export class ToolManager {
       const adapters = this.agents.adapters.filter(supported).filter(adapter =>
         !setupOnly || !connections.some(server => server.tool === adapter.tool.id));
       const targets = await locate(ssh, adapters, connections);
-      const tools = await Promise.all(targets.map(target => inspect(ssh, target, system, setupOnly)));
+      const proxyEnv = setupOnly ? undefined : await interactiveProxyEnv(ssh);
+      const tools = await Promise.all(targets.map(target => inspect(ssh, target, system, setupOnly, proxyEnv)));
       const installed = tools.filter((tool): tool is ToolStatus & { version: string } => !!tool.version)
         .map((tool): [string, string] => [tool.id, tool.version]);
       if (installed.length) this.recordVersions(account.id, system, installed, !setupOnly);
@@ -275,7 +289,9 @@ export class ToolManager {
     void this.install(account, adapter, job, action).then(() => {
       job.phase = 'done';
       this.rev++;
-    }).catch(() => {
+    }).catch((error: unknown) => {
+      const detail = sanitizeError(error instanceof Error ? error.message : String(error));
+      log.error('AI tool action failed', { tool, action, phase: job.phase, ...(detail ? { detail } : {}) });
       // Native installers can print proxy URLs and credentials. Never relay their output.
       job.error = job.phase === 'checking' ? 'Check SSH, tool paths and release availability. Updates require an idle tool.'
         : job.phase === 'installing' ? 'Installation failed. Check network access, write permissions and the installer requirements.'
@@ -300,12 +316,13 @@ export class ToolManager {
       const system = await platform(ssh);
       if (!idle() || (!binary && previous?.executablePath?.startsWith('/'))) throw new Error();
       if (action === 'connect' && !binary) throw new Error();
-      const plan: InstallPlan = { main: !binary, file: binary?.file, runtimePath: target.runtimePath };
+      const proxyEnv = action === 'connect' ? undefined : await interactiveProxyEnv(ssh);
+      const plan: InstallPlan = { main: !binary, file: binary?.file, runtimePath: target.runtimePath, env: proxyEnv };
       let before: string | undefined;
       if (action === 'update') {
         if (!binary) throw new Error();
         before = await version(ssh, binary);
-        const release = await latestRelease(installer, system, before);
+        const release = await latestRelease(installer, system, before, proxyEnv);
         plan.pkg = release.pkg;
         plan.main = isNewerVersion(release.version, before);
         if (!plan.main) throw new Error();

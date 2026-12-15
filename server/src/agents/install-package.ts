@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { checksums, nodeVersion } from '../node-release.js';
 import { quote } from '../ssh.js';
 import type { CliInstaller, InstallRecipe } from './backend.js';
+import { hasProxyEnv, PROXY_ENV_NAMES } from './executable.js';
 
 const run = promisify(execFile);
 const RELEASE_CACHE_TTL = 6 * 60 * 60 * 1000;
@@ -27,24 +28,31 @@ export function isNewerVersion(candidate: string | undefined, current: string | 
   return false;
 }
 
-async function fetchJsonText(url: string, timeoutMs = 8000): Promise<string> {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw Object.assign(new Error('Release lookup failed.'), { status: response.status });
+async function fetchJsonText(url: string, timeoutMs = 8000, proxyEnv?: Record<string, string>): Promise<string> {
+  if (!hasProxyEnv(proxyEnv)) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw Object.assign(new Error('Release lookup failed.'), { status: response.status });
+      }
+      return await response.text();
+    } catch (error) {
+      if ((error as { status?: number }).status) throw error;
     }
-    return await response.text();
-  } catch (error) {
-    if ((error as { status?: number }).status) throw error;
-    // Node's fetch ignores HTTPS_PROXY/ALL_PROXY; fall back to curl when network lookup itself fails.
-    const { stdout } = await run('curl', ['--fail', '--silent', '--show-error', '--max-time', String(Math.ceil(timeoutMs / 1000)), url]);
-    return stdout;
   }
+  // Node/Bun fetch ignores shell proxy variables (including ALL_PROXY); use curl with the resolved proxy env.
+  const env = proxyEnv && Object.keys(proxyEnv).length ? { ...process.env, ...proxyEnv } : process.env;
+  const { stdout } = await run(
+    'curl',
+    ['--fail', '--silent', '--show-error', '--max-time', String(Math.ceil(timeoutMs / 1000)), url],
+    { env },
+  );
+  return stdout;
 }
 
-async function releaseVersion(url: string) {
-  const raw = await fetchJsonText(url);
+async function releaseVersion(url: string, proxyEnv?: Record<string, string>) {
+  const raw = await fetchJsonText(url, 8000, proxyEnv);
   const { version } = JSON.parse(raw) as { version?: unknown };
   if (typeof version !== 'string' || !parseSemver(version)) throw new Error('Invalid release version.');
   return version;
@@ -56,9 +64,9 @@ export function releaseUrl(recipe: InstallRecipe, platform: string, current = '0
   return { url, pkg };
 }
 
-export async function latestRelease(recipe: InstallRecipe, platform: string, current: string) {
+export async function latestRelease(recipe: InstallRecipe, platform: string, current: string, proxyEnv?: Record<string, string>) {
   const { url, pkg } = releaseUrl(recipe, platform, current);
-  const version = await releaseVersion(url);
+  const version = await releaseVersion(url, proxyEnv);
   releaseCache.set(url, { version, checkedAt: Date.now() });
   return { version, pkg };
 }
@@ -68,13 +76,19 @@ export function cachedReleaseVersion(recipe: InstallRecipe, platform: string, cu
   return releaseCache.get(url)?.version;
 }
 
-export async function refreshCachedRelease(recipe: InstallRecipe, platform: string, current = '0.0.0', force = false): Promise<string | undefined> {
+export async function refreshCachedRelease(
+  recipe: InstallRecipe,
+  platform: string,
+  current = '0.0.0',
+  force = false,
+  proxyEnv?: Record<string, string>,
+): Promise<string | undefined> {
   const { url } = releaseUrl(recipe, platform, current);
   const existing = releaseCache.get(url);
   if (!force && existing && Date.now() - existing.checkedAt < RELEASE_CACHE_TTL) return existing.version;
   let pending = releaseInFlight.get(url);
   if (!pending) {
-    pending = releaseVersion(url).then((version) => {
+    pending = releaseVersion(url, proxyEnv).then((version) => {
       releaseCache.set(url, { version, checkedAt: Date.now() });
       return version;
     }).finally(() => { releaseInFlight.delete(url); });
@@ -144,6 +158,7 @@ export type InstallPlan = {
   file?: string;
   pkg?: string;
   runtimePath?: string;
+  env?: Record<string, string>;
 };
 
 export function installationScript(platform: string, recipe: InstallRecipe, plan: InstallPlan) {
@@ -153,6 +168,12 @@ export function installationScript(platform: string, recipe: InstallRecipe, plan
     'temp=$(mktemp -d)',
     `trap 'rm -rf "$temp"' EXIT`,
   ];
+  if (plan.env) {
+    for (const name of PROXY_ENV_NAMES) {
+      const value = plan.env[name];
+      if (value && !/[\r\n\0]/.test(value)) commands.push(`export ${name}=${quote(value)}`);
+    }
+  }
   if (plan.runtimePath) commands.push(`export PATH=${quote(plan.runtimePath)}:"$PATH"`);
   if (plan.main) {
     if (recipe.script.needsNode) commands.push(npmRuntime(platform));

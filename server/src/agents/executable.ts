@@ -7,8 +7,49 @@ export interface Executable {
   path: string;
 }
 
-const shell = (script: string, interactive = false) =>
-  `"$SHELL" ${interactive ? '-ilc' : '-lc'} ${quote(`sh -c ${quote(script)}`)}`;
+const shell = (script: string, interactive = false, login = true) =>
+  `"$SHELL" ${interactive ? (login ? '-ilc' : '-ic') : '-lc'} ${quote(`sh -c ${quote(script)}`)}`;
+
+export const PROXY_ENV_NAMES = [
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+] as const;
+
+export function hasProxyEnv(env?: Record<string, string | undefined>) {
+  return !!env && PROXY_ENV_NAMES.some((name) => name.toLowerCase() !== 'no_proxy' && Boolean(env[name]));
+}
+
+function parseProxyEnv(output: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const record of output.split('\0')) {
+    if (!record.startsWith('gate-proxy-')) continue;
+    const body = record.slice('gate-proxy-'.length);
+    const eq = body.indexOf('=');
+    if (eq <= 0) continue;
+    const name = body.slice(0, eq);
+    const value = body.slice(eq + 1);
+    if ((PROXY_ENV_NAMES as readonly string[]).includes(name) && value && !/[\r\n\0]/.test(value)) {
+      result[name] = value;
+    }
+  }
+  return result;
+}
+
+// Users typically export http_proxy/https_proxy/ALL_PROXY in ~/.bashrc or ~/.zshrc, which non-interactive
+// login shells skip. Probe interactive login first, then interactive non-login (for bash configs where
+// ~/.profile does not source ~/.bashrc), falling back to a plain login shell if interactive startup fails.
+export async function interactiveProxyEnv(ssh: Client): Promise<Record<string, string>> {
+  const script = PROXY_ENV_NAMES
+    .map((name) => `[ -n "\${${name}:-}" ] && printf '\\0gate-proxy-${name}=%s\\0' "\${${name}}"`)
+    .join('\n') + '\ntrue';
+  try {
+    const first = parseProxyEnv(await execRemote(ssh, shell(script, true, true), 5_000));
+    if (Object.keys(first).length) return first;
+    return parseProxyEnv(await execRemote(ssh, shell(script, true, false), 5_000).catch(() => ''));
+  } catch {
+    return parseProxyEnv(await execRemote(ssh, shell(script, false, true), 5_000).catch(() => ''));
+  }
+}
 
 async function lookup(ssh: Client, names: string[], interactive: boolean, defaults?: Map<string, Executable>) {
   const checks = (kind: string) => names.map((name, index) =>

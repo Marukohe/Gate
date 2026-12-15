@@ -11,6 +11,7 @@ import * as executables from '../agents/executable.js';
 
 beforeEach(() => {
   vi.spyOn(transport, 'connectSsh').mockResolvedValue({ end: vi.fn() } as unknown as Client);
+  vi.spyOn(executables, 'interactiveProxyEnv').mockResolvedValue({});
 });
 afterEach(() => {
   clearReleaseCache();
@@ -289,5 +290,41 @@ it('detects Antigravity login via login --status and Pi login via --list-models'
     const signedOut = await manager.inventory(account.id, true);
     expect(signedOut.tools.find(t => t.id === 'agy')).toMatchObject({ state: 'signin', signedIn: false });
     expect(signedOut.tools.find(t => t.id === 'pi')).toMatchObject({ state: 'installed', signedIn: false });
+  } finally { agents.close(); db.close(); }
+});
+
+it('exports interactive shell proxy variables into tool installation scripts', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const opencode = agents.adapters.find(a => a.tool.id === 'opencode')!.installer!;
+    const script = installationScript('linux-x64', opencode, {
+      main: true,
+      env: {
+        http_proxy: 'http://127.0.0.1:7890',
+        https_proxy: 'http://127.0.0.1:7890',
+        ALL_PROXY: 'socks5://127.0.0.1:7891',
+        NO_PROXY: 'localhost,127.0.0.1',
+      },
+    });
+    const probe = `
+      curl() { printf '%s|%s|%s|%s' "$http_proxy" "$https_proxy" "$ALL_PROXY" "$NO_PROXY" > "$6"; }
+      bash() { cat "$1"; }
+    `;
+    expect(execFileSync('/bin/sh', ['-c', probe + script], { encoding: 'utf8' }))
+      .toBe('http://127.0.0.1:7890|http://127.0.0.1:7890|socks5://127.0.0.1:7891|localhost,127.0.0.1');
+
+    const account = db.saveSshAccount(settings, new Map());
+    const manager = new ToolManager(db, agents);
+    const file = '/home/me/.opencode/bin/opencode';
+    vi.spyOn(executables, 'interactiveProxyEnv').mockResolvedValue({ https_proxy: 'http://10.0.0.1:7890' });
+    vi.spyOn(executables, 'resolveTools').mockResolvedValueOnce(new Map())
+      .mockResolvedValueOnce(new Map([['opencode', binary(file)]]));
+    const remote = vi.spyOn(transport, 'execRemote').mockResolvedValueOnce('Linux x86_64')
+      .mockResolvedValueOnce('').mockResolvedValueOnce('v2.5.1');
+    const job = manager.start(account.id, 'opencode', 'install');
+    await vi.waitFor(() => expect(job.phase).toBe('done'));
+    expect(remote.mock.calls[1][1]).toContain('export https_proxy=');
+    expect(remote.mock.calls[1][1]).toContain('http://10.0.0.1:7890');
   } finally { agents.close(); db.close(); }
 });
