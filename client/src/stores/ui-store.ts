@@ -59,6 +59,8 @@ export const useUIStore = create<{
   sidebarWidths: SidebarWidths; setSidebarWidths: (widths: SidebarWidths) => void;
   saveSidebarWidths: () => void;
   pinnedRows: number; setPinnedRows: (rows: number) => void; savePinnedRows: () => void;
+  desktopNotifications: boolean; setDesktopNotifications: (enabled: boolean) => void;
+  notificationSound: boolean; setNotificationSound: (enabled: boolean) => void;
   skippedToolUpdates: Record<string, string>;
   skipToolUpdate: (key: string, version: string) => void;
   clearSkippedToolUpdate: (key: string) => void;
@@ -79,6 +81,16 @@ export const useUIStore = create<{
   pinnedRows: clampPinnedRows(Number(localStorage.getItem('gate-pinned-rows') ?? pinnedRowLimits.default)),
   setPinnedRows: (rows) => set({ pinnedRows: clampPinnedRows(rows) }),
   savePinnedRows: () => localStorage.setItem('gate-pinned-rows', String(get().pinnedRows)),
+  desktopNotifications: localStorage.getItem('gate-desktop-notifications') === 'true',
+  setDesktopNotifications: (desktopNotifications) => {
+    localStorage.setItem('gate-desktop-notifications', String(desktopNotifications));
+    set({ desktopNotifications });
+  },
+  notificationSound: localStorage.getItem('gate-notification-sound') === 'true',
+  setNotificationSound: (notificationSound) => {
+    localStorage.setItem('gate-notification-sound', String(notificationSound));
+    set({ notificationSound });
+  },
   sidebarWidths: readSidebarWidths(),
   setSidebarWidths: (widths) => set({ sidebarWidths: widths }),
   saveSidebarWidths: () => localStorage.setItem('gate-sidebar-widths', JSON.stringify(get().sidebarWidths)),

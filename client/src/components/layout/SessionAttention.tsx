@@ -1,12 +1,22 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from 'radix-ui';
-import { Activity, CircleAlert, X } from 'lucide-react';
+import { Activity, CheckCircle2, CircleAlert, X } from 'lucide-react';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { useUIStore } from '@/stores/ui-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { needsAttention, otherSessions, type AttentionSession, type SessionTarget } from '@/lib/attention';
+import {
+  attentionLabel,
+  detectSessionNotice,
+  playNotificationChime,
+  sendBrowserNotification,
+  snapshotOf,
+  type SessionNotice,
+  type SessionNoticeKind,
+  type SessionSnapshot,
+} from '@/lib/notifications';
 import { ToolTag } from '@/components/monitor/ToolTag';
 
-const noticeState = ({ session }: AttentionSession) => needsAttention(session) ? session.attentionReason || session.state : '';
 const pairKey = (serverId: string, threadId: string) => `${serverId}\0${threadId}`;
 
 export const SessionAttention = memo(function SessionAttention({ current, onOpen }: {
@@ -15,8 +25,10 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
   const servers = useMonitorStore((state) => state.servers);
   const error = useMonitorStore((state) => state.error);
   const [panel, setPanel] = useState<'waiting' | 'running' | null>(null);
-  const [notices, setNotices] = useState<AttentionSession[]>([]);
-  const previous = useRef(new Map<string, string>());
+  const [notices, setNotices] = useState<SessionNotice[]>([]);
+  const previous = useRef(new Map<string, SessionSnapshot>());
+  const onOpenRef = useRef(onOpen);
+  useEffect(() => { onOpenRef.current = onOpen; }, [onOpen]);
   const [lastCurrent, setLastCurrent] = useState(current);
   // Visiting a thread consumes its notice, including navigation through Next or browser Back.
   if (lastCurrent !== current) {
@@ -45,43 +57,62 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
   useEffect(() => {
     for (const item of otherSessions(useMonitorStore.getState().servers, null)) {
       const key = pairKey(item.serverId, item.threadId);
-      if (item.session.state !== 'unknown' && !previous.current.has(key)) previous.current.set(key, noticeState(item));
+      if (item.session.state !== 'unknown' && !previous.current.has(key)) previous.current.set(key, snapshotOf(item));
     }
     return useMonitorStore.subscribe((state, prev) => {
       if (state.servers === prev.servers && state.error === prev.error) return;
       const { servers, error } = state;
       if (!servers || error) { setNotices((old) => old.length ? [] : old); return; }
-      const incoming: AttentionSession[] = [];
-      let available: Map<string, AttentionSession> | null = null;
+      const { desktopNotifications, notificationSound } = useUIStore.getState();
+      const incoming: SessionNotice[] = [];
+      const latestByKey = new Map<string, AttentionSession>();
+      let chimeKind: SessionNoticeKind | null = null;
       const all = otherSessions(servers, null);
       for (let i = 0; i < all.length; i++) {
         const item = all[i];
         if (item.session.state === 'unknown') continue;
         const key = pairKey(item.serverId, item.threadId);
+        latestByKey.set(key, item);
         const before = previous.current.get(key);
-        const after = noticeState(item);
-        previous.current.set(key, after);
-        if (!current || (current.serverId === item.serverId && current.threadId === item.threadId)) continue;
-        if (after) (available ??= new Map()).set(key, item);
+        previous.current.set(key, snapshotOf(item));
         // First observation and reconnection establish a baseline, rather than a new alert.
-        if (before !== undefined && after && before !== after) incoming.push(item);
+        const detected = detectSessionNotice(before, item);
+        if (!detected) continue;
+        const isCurrent = !!current && current.serverId === item.serverId && current.threadId === item.threadId;
+        if (!isCurrent || document.hidden) {
+          if (desktopNotifications) {
+            sendBrowserNotification(
+              { ...detected, title: item.session.name },
+              (serverId, threadId) => onOpenRef.current(serverId, threadId),
+              notificationSound,
+            );
+          }
+          if (notificationSound) chimeKind = detected.kind === 'attention' ? 'attention' : (chimeKind ?? 'completed');
+        }
+        if (current && !isCurrent) incoming.push(detected);
       }
+      if (chimeKind) playNotificationChime(chimeKind);
       setNotices((old) => {
         if (!old.length && !incoming.length) return old;
-        const kept = available ? old.filter((item) => {
-          const latest = available!.get(pairKey(item.serverId, item.threadId));
-          return latest && noticeState(latest) === noticeState(item);
-        }) : [];
+        const incomingKeys = new Set(incoming.map((item) => pairKey(item.serverId, item.threadId)));
+        const kept = old.filter((item) => {
+          const key = pairKey(item.serverId, item.threadId);
+          if (incomingKeys.has(key)) return false;
+          const latest = latestByKey.get(key);
+          if (!latest) return false;
+          if (item.kind === 'completed') return latest.session.state !== 'running' && !attentionLabel(latest);
+          return attentionLabel(latest) === attentionLabel(item);
+        });
         if (!incoming.length && kept.length === old.length) return old;
         return [...kept, ...incoming].slice(-4);
       });
     });
   }, [current]);
   const notice = error ? undefined : notices.find((item) => item.serverId !== current?.serverId || item.threadId !== current?.threadId);
-  const noticeId = notice ? `${pairKey(notice.serverId, notice.threadId)}:${noticeState(notice)}` : '';
+  const noticeId = notice?.noticeKey ?? '';
   useEffect(() => {
     if (!noticeId) return;
-    const timer = setTimeout(() => setNotices((old) => old.filter((item) => `${pairKey(item.serverId, item.threadId)}:${noticeState(item)}` !== noticeId)), 8000);
+    const timer = setTimeout(() => setNotices((old) => old.filter((item) => item.noticeKey !== noticeId)), 8000);
     return () => clearTimeout(timer);
   }, [noticeId]);
   const open = (item: SessionTarget) => {
@@ -142,8 +173,10 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
     </div>
     {notice && <div role="status" aria-live="polite" style={noticeAt ?? undefined}
       className={`fixed z-40 rounded-xl border bg-card p-3 text-card-foreground shadow-lg ${noticeAt ? '' : 'right-4 top-20 w-[calc(100%-2rem)] max-w-sm'}`}>
-      <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><div className="flex min-w-0 items-center gap-2"><p className="truncate text-sm font-semibold">{notice.session.name}</p><ToolTag name={notice.toolName} /></div>
-        <p className="mt-1 break-words text-xs text-muted-foreground">{notice.serverName} · {notice.session.attentionReason || (notice.session.state === 'error' ? 'Session error' : 'Waiting for you')}</p></div>
+      <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><div className="flex min-w-0 items-center gap-2">
+        {notice.kind === 'completed' && <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />}
+        <p className="truncate text-sm font-semibold">{notice.session.name}</p><ToolTag name={notice.toolName} /></div>
+        <p className="mt-1 break-words text-xs text-muted-foreground">{notice.serverName} · {notice.message}</p></div>
         <button type="button" aria-label="Dismiss session notice" className="rounded p-1 hover:bg-accent" onClick={() => setNotices((old) => old.filter((item) => item !== notice))}><X className="size-4" /></button></div>
       <button type="button" className="mt-2 text-xs font-semibold underline" onClick={() => open(notice)}>View session</button>
     </div>}
