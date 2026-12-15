@@ -2453,7 +2453,7 @@ try {
   await page.getByRole('button', { name: 'Edit Imported host', exact: true }).click();
   await page.getByRole('button', { name: 'AI tools', exact: true }).click();
   await toolDialog.getByText('v1.2.3', { exact: true }).first().waitFor();
-  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 2);
+  assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 1);
   await page.keyboard.press('Escape');
   const agyPath = page.getByLabel('Antigravity (agy) executable', { exact: true });
   assert.equal(await agyPath.isVisible(), false);
