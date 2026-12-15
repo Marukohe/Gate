@@ -465,9 +465,20 @@ export class PiBackend extends EventEmitter implements AgentBackend {
     const cwd = sessionFilePath(typeof target === 'string' ? await this.workingDirectory(serverId, target) : target.cwd, '.');
     return (await this.connection(this.entry(serverId))).shell(cwd, command);
   }
-  hasActiveWork() {
-    return [...this.entries.values()].some((entry) => [...entry.records.values()].some(({ worker }) =>
-      worker && (worker.turn || this.activeRequests(worker).length)));
+  hasActiveWork(id?: string) {
+    const entries = id ? [this.entries.get(id)].filter((entry): entry is Entry => !!entry) : [...this.entries.values()];
+    return entries.some((entry) => [...entry.records.values()].some(({ worker, opening }) =>
+      opening || (worker && (worker.turn || this.activeRequests(worker).length))));
+  }
+  signedIn(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry || this.hasActiveWork(id)) return;
+    // Detach idle RPC workers so the next turn launches an updated Pi CLI or refreshed auth state.
+    for (const record of entry.records.values()) {
+      if (record.worker && !record.worker.turn && !record.opening && !this.activeRequests(record.worker).length) {
+        this.detach(record);
+      }
+    }
   }
   private dispose(entry: Entry) {
     entry.controller.abort(); for (const record of entry.records.values()) this.detach(record); entry.connection?.close();

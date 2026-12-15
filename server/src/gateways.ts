@@ -156,6 +156,21 @@ export class Gateways {
     const link = this.links.get(accountId);
     return link?.account ? link.snapshot.find((server) => server.tool === 'ssh')?.installableTools : undefined;
   }
+  observedTools() {
+    const tools: { id: string; version?: string; platform?: string }[] = [];
+    for (const link of this.links.values()) {
+      for (const server of link.snapshot) {
+        if (!server.installableTools?.length) continue;
+        for (const item of server.installableTools) tools.push(item);
+      }
+    }
+    return tools;
+  }
+  async probeAccountTools(includePeers = false) {
+    const links = this.scope(!includePeers);
+    await Promise.allSettled(links.map((link) => peerJson(link.peer, '/api/ai-tools/check?local=1', {})));
+    if (links.length) await this.monitor(!includePeers);
+  }
 
   private owner(id: string) {
     const delimiter = id.indexOf('~');

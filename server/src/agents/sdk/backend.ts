@@ -159,6 +159,15 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const entries = id ? [this.entry(id)] : [...this.entries.values()];
     return entries.some((entry) => entry.requests.size > 0 || [...entry.cache.values()].some((cache) => cache.turnId));
   }
+  signedIn(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry || this.hasActiveWork(id)) return;
+    // Close idle SDK child processes so the next turn picks up newly signed-in credentials or an updated CLI binary.
+    for (const live of entry.live.values()) this.closeLive(live);
+    entry.live.clear();
+    entry.executable = undefined;
+    entry.models = undefined;
+  }
 
   async refresh(id: string) {
     const entry = this.entry(id);

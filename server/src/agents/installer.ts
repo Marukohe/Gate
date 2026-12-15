@@ -4,16 +4,17 @@ import { posix } from 'node:path';
 import { platformKey } from '../node-release.js';
 import type { Database } from '../db.js';
 import { connectSsh, execRemote, quote } from '../ssh.js';
-import type { Server, ToolInventory, ToolJob, ToolStatus } from '../types.js';
+import type { MonitorTool, Server, ToolInventory, ToolJob, ToolStatus } from '../types.js';
 import type { AgentAdapter, InstallRecipe } from './backend.js';
 import { resolveTools, toolCommand, toolShell } from './executable.js';
-import { installationScript, latestRelease, type InstallPlan } from './install-package.js';
+import { cachedReleaseVersion, installationScript, isNewerVersion, latestRelease, refreshCachedRelease, type InstallPlan } from './install-package.js';
 import type { AgentService } from './service.js';
 
 type Supported = AgentAdapter & { installer: InstallRecipe };
 type Binary = { file: string; path: string };
 type Target = { adapter: Supported; previous?: Server; binary?: Binary; runtimePath?: string };
 const supported = (adapter: AgentAdapter): adapter is Supported => !!adapter.installer;
+const VERSION_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 
 async function locate(ssh: Client, adapters: Supported[], connections: Server[]): Promise<Target[]> {
   const targets = adapters.map(adapter => {
@@ -42,9 +43,6 @@ async function version(ssh: Client, binary: Binary) {
   return match[1];
 }
 
-const newer = (candidate: string | undefined, current: string | undefined) =>
-  !!candidate && !!current && candidate.localeCompare(current, 'en', { numeric: true }) > 0;
-
 async function inspect(ssh: Client, target: Target, system: string, setupOnly: boolean): Promise<ToolStatus> {
   const { adapter: { tool, installer }, previous, binary } = target;
   const status: ToolStatus = { id: tool.id, name: tool.name, source: installer.source, hint: installer.hint,
@@ -71,12 +69,14 @@ async function inspect(ssh: Client, target: Target, system: string, setupOnly: b
   }
   if (setupOnly) return status;
   const release = await latestRelease(installer, system, status.version).catch(() => undefined);
-  if (newer(release?.version, status.version)) status.latest = release?.version;
+  if (isNewerVersion(release?.version, status.version)) status.latest = release?.version;
   return status;
 }
 
 export class ToolManager {
   private jobs = new Map<string, { tool: string; job: ToolJob }>();
+  private versions = new Map<string, { platform: string; tools: Map<string, string>; checkedAt: number }>();
+  private probing = new Map<string, Promise<void>>();
   private rev = 1;
   constructor(private db: Database, private agents: AgentService) {}
 
@@ -96,10 +96,128 @@ export class ToolManager {
     return this.db.listServers().filter(s => s.sshAccountId === account.id);
   }
 
-  catalog(id: string) {
+  private recordVersions(accountId: string, system: string, entries: Iterable<[string, string]>, replace = false) {
+    const previous = this.versions.get(accountId);
+    const nextTools = replace ? new Map<string, string>() : new Map(previous?.tools);
+    for (const [toolId, ver] of entries) nextTools.set(toolId, ver);
+    let changed = !previous || previous.platform !== system || previous.tools.size !== nextTools.size;
+    if (!changed && previous) {
+      for (const [toolId, ver] of nextTools) {
+        if (previous.tools.get(toolId) !== ver) { changed = true; break; }
+      }
+    }
+    this.versions.set(accountId, { platform: system, tools: nextTools, checkedAt: Date.now() });
+    if (changed) this.rev++;
+  }
+
+  catalog(id: string): MonitorTool[] {
     const active = this.jobs.get(id);
-    return (this.agents.adapters ?? []).filter(supported).map(({ tool: { id, name } }) =>
-      ({ id, name, job: active?.tool === id ? active.job : undefined }));
+    const snapshot = this.versions.get(id);
+    return (this.agents.adapters ?? []).filter(supported).map(({ tool: { id: toolId, name } }) => {
+      const installed = snapshot?.tools.get(toolId);
+      const job = active?.tool === toolId ? active.job : undefined;
+      return {
+        id: toolId,
+        name,
+        ...(job ? { job } : {}),
+        ...(installed ? { version: installed } : {}),
+        ...(snapshot?.platform ? { platform: snapshot.platform } : {}),
+      };
+    });
+  }
+
+  enrichTools(tools: MonitorTool[] | undefined): MonitorTool[] | undefined {
+    if (!tools?.length) return tools;
+    let changed = false;
+    const enriched = tools.map((item) => {
+      if (!item.version) return item;
+      const adapter = (this.agents.adapters ?? []).find(a => a.tool.id === item.id);
+      if (!adapter || !supported(adapter)) return item;
+      const latest = cachedReleaseVersion(adapter.installer, item.platform || 'linux-x64', item.version);
+      const effectiveLatest = isNewerVersion(latest, item.version)
+        ? (isNewerVersion(item.latest, latest) ? item.latest : latest)
+        : (isNewerVersion(item.latest, item.version) ? item.latest : undefined);
+      if (effectiveLatest === item.latest) return item;
+      changed = true;
+      return effectiveLatest ? { ...item, latest: effectiveLatest } : { ...item, latest: undefined };
+    });
+    return changed ? enriched : tools;
+  }
+
+  async probeInstalled(accountId?: string): Promise<void> {
+    const accounts = accountId
+      ? [this.db.getServer(accountId)].filter((server): server is Server => server?.tool === 'ssh' && server.authType === 'local')
+      : this.db.listServers().filter((server) => server.tool === 'ssh' && server.authType === 'local');
+    await Promise.all(accounts.map((account) => {
+      let pending = this.probing.get(account.id);
+      if (!pending) {
+        pending = (async () => {
+          const connections = this.connections(account);
+          const connectedAdapters = (this.agents.adapters ?? []).filter(supported)
+            .filter((adapter) => connections.some((server) => server.tool === adapter.tool.id));
+          if (!connectedAdapters.length) return;
+          const ssh = await connectSsh(account, AbortSignal.timeout(25_000));
+          try {
+            const system = await platform(ssh);
+            const targets = await locate(ssh, connectedAdapters, connections);
+            const detected: [string, string][] = [];
+            await Promise.all(targets.map(async (target) => {
+              if (!target.binary) return;
+              const ver = await version(ssh, target.binary).catch(() => undefined);
+              if (ver) detected.push([target.adapter.tool.id, ver]);
+            }));
+            this.recordVersions(account.id, system, detected, true);
+          } catch { /* Background probes never fail monitor traffic. */ }
+          finally { ssh.end(); }
+        })().finally(() => { this.probing.delete(account.id); });
+        this.probing.set(account.id, pending);
+      }
+      return pending;
+    }));
+  }
+
+  async refreshLatestReleases(
+    observed: Iterable<{ id: string; version?: string; platform?: string }> = [],
+    force = false,
+  ): Promise<void> {
+    const byTool = new Map<string, { platforms: Set<string>; versions: Set<string> }>();
+    for (const item of observed) {
+      let bucket = byTool.get(item.id);
+      if (!bucket) { bucket = { platforms: new Set(), versions: new Set() }; byTool.set(item.id, bucket); }
+      if (item.platform) bucket.platforms.add(item.platform);
+      if (item.version) bucket.versions.add(item.version);
+    }
+    const adapters = (this.agents.adapters ?? []).filter(supported);
+    let changed = false;
+    await Promise.all(adapters.flatMap((adapter) => {
+      const bucket = byTool.get(adapter.tool.id);
+      const platforms = bucket?.platforms.size ? [...bucket.platforms] : ['linux-x64'];
+      const versions = bucket?.versions.size ? [...bucket.versions] : ['0.0.0'];
+      const pairs = adapter.installer.manifest
+        ? platforms.map((sys) => ({ sys, ver: versions[0] }))
+        : [...new Set(versions.map((ver) => typeof adapter.installer.npm === 'function' ? adapter.installer.npm(ver) : adapter.installer.npm))]
+          .map((pkg) => ({ sys: platforms[0], ver: versions.find((v) => (typeof adapter.installer.npm === 'function' ? adapter.installer.npm(v) : adapter.installer.npm) === pkg) ?? '0.0.0' }));
+      return pairs.map(async ({ sys, ver }) => {
+        const before = cachedReleaseVersion(adapter.installer, sys, ver);
+        const after = await refreshCachedRelease(adapter.installer, sys, ver, force);
+        if (after && after !== before) changed = true;
+      });
+    }));
+    if (changed) this.rev++;
+  }
+
+  startVersionMonitor(options: { isAccount: boolean; observedTools?: () => { id: string; version?: string; platform?: string }[] }) {
+    let closed = false;
+    const tick = () => {
+      if (closed) return;
+      if (options.isAccount) void this.probeInstalled().catch(() => {});
+      else void this.refreshLatestReleases(options.observedTools?.() ?? []).catch(() => {});
+    };
+    const initial = setTimeout(tick, options.isAccount ? 10_000 : 15_000);
+    initial.unref();
+    const interval = setInterval(tick, VERSION_CHECK_INTERVAL);
+    interval.unref();
+    return () => { closed = true; clearTimeout(initial); clearInterval(interval); };
   }
 
   async inventory(id: string, setupOnly = false): Promise<ToolInventory> {
@@ -112,6 +230,9 @@ export class ToolManager {
         !setupOnly || !connections.some(server => server.tool === adapter.tool.id));
       const targets = await locate(ssh, adapters, connections);
       const tools = await Promise.all(targets.map(target => inspect(ssh, target, system, setupOnly)));
+      const installed = tools.filter((tool): tool is ToolStatus & { version: string } => !!tool.version)
+        .map((tool): [string, string] => [tool.id, tool.version]);
+      if (installed.length) this.recordVersions(account.id, system, installed, !setupOnly);
       return { platform: system, tools };
     } finally { ssh.end(); }
   }
@@ -176,7 +297,7 @@ export class ToolManager {
         before = await version(ssh, binary);
         const release = await latestRelease(installer, system, before);
         plan.pkg = release.pkg;
-        plan.main = newer(release.version, before);
+        plan.main = isNewerVersion(release.version, before);
         if (!plan.main) throw new Error();
       }
       let resolved = target;
@@ -190,10 +311,12 @@ export class ToolManager {
       job.phase = 'verifying'; this.rev++;
       if (!resolved.binary?.file.startsWith('/') || !idle()) throw new Error();
       const after = await version(ssh, resolved.binary);
-      if (before && plan.main && !newer(after, before)) throw new Error();
+      if (before && plan.main && !isNewerVersion(after, before)) throw new Error();
       if (!idle()) throw new Error();
       this.db.attachInstalledTool(account, tool.id, resolved.binary.file, previous);
+      this.recordVersions(account.id, system, [[tool.id, after]]);
       this.agents.sync(this.db.agentServers());
+      if (action === 'update' && previous) this.agents.signedIn(previous.id);
     } finally { ssh.end(); }
   }
 }

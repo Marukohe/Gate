@@ -1,21 +1,95 @@
+import { execFile } from 'node:child_process';
 import { posix } from 'node:path';
+import { promisify } from 'node:util';
 import { checksums, nodeVersion } from '../node-release.js';
 import { quote } from '../ssh.js';
 import type { CliInstaller, InstallRecipe } from './backend.js';
 
+const run = promisify(execFile);
+const RELEASE_CACHE_TTL = 6 * 60 * 60 * 1000;
+const releaseCache = new Map<string, { version: string; checkedAt: number }>();
+const releaseInFlight = new Map<string, Promise<string>>();
+
+export function parseSemver(value: string | undefined): [number, number, number] | null {
+  if (!value) return null;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(value.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export function isNewerVersion(candidate: string | undefined, current: string | undefined): boolean {
+  const next = parseSemver(candidate);
+  const prev = parseSemver(current);
+  if (!next || !prev) return false;
+  for (let i = 0; i < 3; i++) {
+    if (next[i] !== prev[i]) return next[i] > prev[i];
+  }
+  return false;
+}
+
+async function fetchJsonText(url: string, timeoutMs = 8000): Promise<string> {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw Object.assign(new Error('Release lookup failed.'), { status: response.status });
+    }
+    return await response.text();
+  } catch (error) {
+    if ((error as { status?: number }).status) throw error;
+    // Node's fetch ignores HTTPS_PROXY/ALL_PROXY; fall back to curl when network lookup itself fails.
+    const { stdout } = await run('curl', ['--fail', '--silent', '--show-error', '--max-time', String(Math.ceil(timeoutMs / 1000)), url]);
+    return stdout;
+  }
+}
+
 async function releaseVersion(url: string) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: 'error' });
-  if (!response.ok) throw new Error('Release lookup failed.');
-  const { version } = await response.json() as { version: string };
-  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release version.');
+  const raw = await fetchJsonText(url);
+  const { version } = JSON.parse(raw) as { version?: unknown };
+  if (typeof version !== 'string' || !parseSemver(version)) throw new Error('Invalid release version.');
   return version;
 }
 
-export async function latestRelease(recipe: InstallRecipe, platform: string, current: string) {
-  const npm = (name: string) => releaseVersion('https://registry.npmjs.org/' + name + '/latest');
+export function releaseUrl(recipe: InstallRecipe, platform: string, current = '0.0.0') {
   const pkg = typeof recipe.npm === 'function' ? recipe.npm(current) : recipe.npm;
-  const version = await (recipe.manifest ? releaseVersion(recipe.manifest(platform)) : npm(pkg!));
+  const url = recipe.manifest ? recipe.manifest(platform) : `https://registry.npmjs.org/${pkg!}/latest`;
+  return { url, pkg };
+}
+
+export async function latestRelease(recipe: InstallRecipe, platform: string, current: string) {
+  const { url, pkg } = releaseUrl(recipe, platform, current);
+  const version = await releaseVersion(url);
+  releaseCache.set(url, { version, checkedAt: Date.now() });
   return { version, pkg };
+}
+
+export function cachedReleaseVersion(recipe: InstallRecipe, platform: string, current = '0.0.0'): string | undefined {
+  const { url } = releaseUrl(recipe, platform, current);
+  return releaseCache.get(url)?.version;
+}
+
+export async function refreshCachedRelease(recipe: InstallRecipe, platform: string, current = '0.0.0', force = false): Promise<string | undefined> {
+  const { url } = releaseUrl(recipe, platform, current);
+  const existing = releaseCache.get(url);
+  if (!force && existing && Date.now() - existing.checkedAt < RELEASE_CACHE_TTL) return existing.version;
+  let pending = releaseInFlight.get(url);
+  if (!pending) {
+    pending = releaseVersion(url).then((version) => {
+      releaseCache.set(url, { version, checkedAt: Date.now() });
+      return version;
+    }).finally(() => { releaseInFlight.delete(url); });
+    releaseInFlight.set(url, pending);
+  }
+  try {
+    return await pending;
+  } catch {
+    return existing?.version;
+  }
+}
+
+export function clearReleaseCache() {
+  releaseCache.clear();
+  releaseInFlight.clear();
 }
 
 // Pi's launcher looks here for its standalone Node.

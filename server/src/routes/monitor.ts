@@ -34,9 +34,10 @@ export function registerMonitorRoutes(router: Router, { db, agents, gateways, ma
     let entry = monitorCache.get(cacheKey);
     if (!entry || !versionKey || entry.versionKey !== versionKey) {
       const snapshot = agents.monitor();
+      const enrich = (tools: ReturnType<typeof manager.catalog> | undefined) => manager.enrichTools?.(tools) ?? tools;
       const accountRows = db.monitorAccounts().map(account => ({
         ...account,
-        installableTools: gateways?.accountTools(account.id) ?? manager.catalog(account.id),
+        installableTools: enrich(gateways?.accountTools(account.id) ?? manager.catalog(account.id)),
         tool: 'ssh', state: 'connected', sessions: [], hasMore: false,
         ...accounts?.status(account.id),
       }));
@@ -54,8 +55,12 @@ export function registerMonitorRoutes(router: Router, { db, agents, gateways, ma
           hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0,
         };
       })];
+      const remoteServers = (remote?.servers ?? []).map((server) =>
+        server.installableTools?.length
+          ? { ...server, installableTools: enrich(server.installableTools) }
+          : server);
       const json = JSON.stringify({
-        servers: [...local, ...remote?.servers ?? []],
+        servers: [...local, ...remoteServers],
         gateways: remote?.gateways ?? [],
         simpleMode: db.simpleMode(),
         pinnedSessions: isLocal ? undefined : db.pinnedSessions(),

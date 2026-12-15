@@ -9,6 +9,21 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
   router.post('/servers/:id/ai-tools/:tool', (req, res) => {
     res.status(202).json(manager.start(req.params.id, req.params.tool, req.body?.action));
   });
+  router.post('/ai-tools/check', async (req, res) => {
+    const localOnly = req.query.local === '1';
+    await Promise.all([
+      manager.probeInstalled?.(),
+      gateways?.probeAccountTools(!localOnly),
+    ]);
+    if (!localOnly) {
+      const observed = [
+        ...db.monitorAccounts().flatMap((account) => manager.catalog(account.id)),
+        ...(gateways?.observedTools() ?? []),
+      ];
+      await manager.refreshLatestReleases?.(observed, true);
+    }
+    res.json({ checked: true });
+  });
   router.get('/tools', (_req, res) => res.json({ tools: agents.tools() }));
   router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
   router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));

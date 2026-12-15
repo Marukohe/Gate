@@ -1,12 +1,13 @@
 import { lazy, memo, Suspense, useCallback, useId, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Archive, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
+import { Archive, ArrowUpCircle, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { useUIStore } from '@/stores/ui-store';
 import { groupServers, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
+import { serverToolUpdates, type ToolUpdateItem } from '@/lib/tool-updates';
 import { PinnedSessions } from './PinnedSessions';
 import { SessionLink } from './SessionLink';
 import { SessionPinButton } from './SessionPinButton';
@@ -38,7 +39,13 @@ function sameServerGroup(a: ServerGroup, b: ServerGroup) {
   if (a.accounts.length !== b.accounts.length || a.connections.length !== b.connections.length || a.sessions.length !== b.sessions.length) return false;
   for (let i = 0; i < a.accounts.length; i++) {
     const x = a.accounts[i], y = b.accounts[i];
-    if (x.id !== y.id || x.username !== y.username || (x.installableTools?.length ?? 0) !== (y.installableTools?.length ?? 0)) return false;
+    if (x.id !== y.id || x.username !== y.username || x.state !== y.state || x.error !== y.error) return false;
+    const xt = x.installableTools ?? [], yt = y.installableTools ?? [];
+    if (xt.length !== yt.length) return false;
+    for (let j = 0; j < xt.length; j++) {
+      if (xt[j].id !== yt[j].id || xt[j].version !== yt[j].version || xt[j].latest !== yt[j].latest ||
+          xt[j].job?.id !== yt[j].job?.id || xt[j].job?.phase !== yt[j].job?.phase || xt[j].job?.error !== yt[j].job?.error) return false;
+    }
   }
   for (let i = 0; i < a.connections.length; i++) {
     const x = a.connections[i], y = b.connections[i];
@@ -60,6 +67,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
   })));
   const collapsedServers = useUIStore((state) => state.collapsedServers);
   const toggleServerCollapsed = useUIStore((state) => state.toggleServerCollapsed);
+  const skippedToolUpdates = useUIStore((state) => state.skippedToolUpdates);
   const [installAccount, setInstallAccount] = useState<string>();
   const [filterServer, setFilterServer] = useState<string | null>(null);
   const sessionsId = useId();
@@ -109,9 +117,10 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
       <h2 className="font-medium">Your servers. Your sessions.</h2><p className="mt-2 text-sm text-muted-foreground">Add a server below to see its sessions.</p></div>}
     {filtered.map((server, index) => {
       const serverSelected = current && server.connections.some((c) => c.id === current.serverId) ? currentKey : null;
+      const toolUpdates = serverToolUpdates(server, skippedToolUpdates);
       return <ServerSection key={server.key} server={server} contentId={`${sessionsId}-${index}`}
         expanded={filtering || !collapsedSet?.has(server.key)} filtering={filtering} stale={!!error}
-        selectedKey={serverSelected} onToggleCollapse={toggleServerCollapsed} onFilter={setFilterServer}
+        selectedKey={serverSelected} toolUpdates={toolUpdates} onToggleCollapse={toggleServerCollapsed} onFilter={setFilterServer}
         onInstall={setInstallAccount} onOpen={openSession} onNew={onNew} onEditServer={onEditServer} />;
     })}
     {servers && !error && filtering && !filtered.length && <p role="status" className="py-12 text-center text-sm text-muted-foreground">
@@ -125,11 +134,11 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
 }
 
 const ServerSection = memo(function ServerSection({
-  server, contentId, expanded, filtering, stale, selectedKey,
+  server, contentId, expanded, filtering, stale, selectedKey, toolUpdates,
   onToggleCollapse, onFilter, onInstall, onOpen, onNew, onEditServer,
 }: {
   server: ServerGroup; contentId: string; expanded: boolean; filtering: boolean; stale: boolean;
-  selectedKey: string | null;
+  selectedKey: string | null; toolUpdates: ToolUpdateItem[];
   onToggleCollapse: (key: string) => void; onFilter: (key: string) => void; onInstall: (id: string) => void;
   onOpen: (session: ServerSession) => void; onNew: (key: string) => void; onEditServer: (id: string) => void;
 }) {
@@ -154,6 +163,10 @@ const ServerSection = memo(function ServerSection({
       </h2>
       {server.connections.length > 0 && <Button variant="ghost" size="icon-sm" aria-label={`Filter sessions on ${name}`} title="Session filters"
         className={server.connections.some((c) => c.hasFilters) ? 'text-primary bg-accent' : ''} onClick={() => onFilter(server.key)}><Filter /></Button>}
+      {toolUpdates.length > 0 && <Button variant="ghost" size="icon-sm" className="text-amber-600 dark:text-amber-400"
+        aria-label={`Update AI tools on ${name}`}
+        title={`Updates available: ${toolUpdates.map((item) => `${item.toolName} v${item.version} → v${item.latest}`).join(', ')}`}
+        onClick={() => onInstall(toolUpdates[0].accountId)}><ArrowUpCircle /></Button>}
       <Button variant="ghost" size="icon-sm" aria-label={`Edit ${name}`} onClick={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 /></Button>
       {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
     </div>
@@ -184,7 +197,10 @@ const ServerSection = memo(function ServerSection({
   prev.selectedKey === next.selectedKey && prev.contentId === next.contentId &&
   prev.onToggleCollapse === next.onToggleCollapse && prev.onFilter === next.onFilter &&
   prev.onInstall === next.onInstall && prev.onOpen === next.onOpen && prev.onNew === next.onNew &&
-  prev.onEditServer === next.onEditServer && sameServerGroup(prev.server, next.server));
+  prev.onEditServer === next.onEditServer &&
+  prev.toolUpdates.length === next.toolUpdates.length &&
+  prev.toolUpdates.every((item, i) => item.key === next.toolUpdates[i]?.key && item.latest === next.toolUpdates[i]?.latest && item.version === next.toolUpdates[i]?.version) &&
+  sameServerGroup(prev.server, next.server));
 
 const ProjectSessions = memo(function ProjectSessions({ project, selectedKey, filtering, stale, onOpen, onArchive }: {
   project: ProjectGroup<ServerSession>; selectedKey: string | null; filtering: boolean; stale: boolean;

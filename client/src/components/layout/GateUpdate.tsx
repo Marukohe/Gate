@@ -1,11 +1,15 @@
-import { useEffect, useEffectEvent, useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { Download, LoaderCircle, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
+import { groupServers } from '@/lib/server-groups';
+import { collectToolUpdates, isToolJobActive, type ToolUpdateItem } from '@/lib/tool-updates';
+import { useMonitorStore } from '@/stores/monitor-store';
 import { useSessionViewStore } from '@/stores/session-view-store';
-import type { Gateway, GateUpdateStatus } from '@shared/types';
+import { useUIStore } from '@/stores/ui-store';
+import type { Gateway, GateUpdateStatus, ToolJob } from '@shared/types';
 
 const unsentWork = ({ views, drafts }: ReturnType<typeof useSessionViewStore.getState>) =>
   Object.values(views).some((view) => view.text || view.images.length || view.busy) ||
@@ -157,7 +161,167 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
   </section>;
 }
 
+const toolProgress: Record<ToolJob['phase'], string> = {
+  checking: 'Checking…',
+  installing: 'Installing…',
+  verifying: 'Verifying…',
+  done: '',
+  failed: '',
+};
+
+function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
+  const skipToolUpdate = useUIStore((state) => state.skipToolUpdate);
+  const clearSkippedToolUpdate = useUIStore((state) => state.clearSkippedToolUpdate);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState('');
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [queued, setQueued] = useState<ToolUpdateItem[]>([]);
+  const startingAccounts = useRef(new Set<string>());
+
+  const activeAccounts = useMemo(() => {
+    const busy = new Set<string>();
+    for (const item of updates) {
+      if (isToolJobActive(item.job)) busy.add(item.accountId);
+    }
+    return busy;
+  }, [updates]);
+
+  const startOne = useEffectEvent(async (item: ToolUpdateItem) => {
+    startingAccounts.current.add(item.accountId);
+    clearSkippedToolUpdate(item.key);
+    setRowErrors((current) => {
+      if (!(item.key in current)) return current;
+      const next = { ...current };
+      delete next[item.key];
+      return next;
+    });
+    try {
+      const path = `/servers/${encodeURIComponent(item.accountId)}/ai-tools/${encodeURIComponent(item.toolId)}`;
+      await post<ToolJob>(path, { action: 'update' });
+      await useMonitorStore.getState().refresh();
+    } catch (error) {
+      setRowErrors((current) => ({ ...current, [item.key]: (error as Error).message }));
+    } finally {
+      startingAccounts.current.delete(item.accountId);
+    }
+  });
+
+  // Run queued updates sequentially per SSH account because ToolManager serializes installs per account.
+  useEffect(() => {
+    if (!queued.length) return;
+    const ready: ToolUpdateItem[] = [];
+    const claimedAccounts = new Set<string>();
+    for (const item of queued) {
+      if (activeAccounts.has(item.accountId) || startingAccounts.current.has(item.accountId) || claimedAccounts.has(item.accountId)) continue;
+      claimedAccounts.add(item.accountId);
+      ready.push(item);
+    }
+    if (!ready.length) return;
+    const readyKeys = new Set(ready.map((item) => item.key));
+    setQueued((current) => current.filter((item) => !readyKeys.has(item.key)));
+    for (const item of ready) void startOne(item);
+  }, [queued, activeAccounts]);
+
+  const updatable = updates.filter((item) =>
+    !item.busy && !isToolJobActive(item.job) && !queued.some((q) => q.key === item.key) &&
+    !!item.version && !!item.latest && item.latest !== item.version);
+  const chosen = updatable.filter((item) => selected.includes(item.key));
+
+  async function checkTools() {
+    if (checking) return;
+    setChecking(true);
+    setCheckError('');
+    try {
+      await post('/ai-tools/check', {});
+      await useMonitorStore.getState().refresh();
+    } catch (error) {
+      setCheckError((error as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  function updateSelected() {
+    if (!chosen.length) return;
+    setSelected((current) => current.filter((key) => !chosen.some((item) => item.key === key)));
+    setQueued((current) => {
+      const existing = new Set(current.map((item) => item.key));
+      return [...current, ...chosen.filter((item) => !existing.has(item.key))];
+    });
+  }
+
+  return <section aria-label="AI tool updates" className="space-y-2">
+    <h3 className="text-sm font-medium">AI tools</h3>
+    {updates.length > 0 ? <ul className="max-h-[40dvh] divide-y overflow-y-auto rounded-lg border">
+      {updates.map((item) => {
+        const running = isToolJobActive(item.job);
+        const isQueued = queued.some((entry) => entry.key === item.key);
+        const canSelect = !item.busy && !running && !isQueued && !!item.version && !!item.latest && item.latest !== item.version;
+        const checked = selected.includes(item.key);
+        const error = rowErrors[item.key] || item.job?.error;
+        const phase = running && item.job ? toolProgress[item.job.phase] : isQueued ? 'Queued…' : '';
+        return <li key={item.key} className="px-3 py-2.5">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5">
+            <Checkbox className="mt-0.5" aria-label={`${item.toolName} on ${item.serverName}`}
+              disabled={!canSelect && !checked} checked={checked}
+              onChange={(event) => {
+                setSelected((current) => event.target.checked ? [...current, item.key] : current.filter((key) => key !== item.key));
+              }} />
+            <div className="min-w-0 break-words text-sm">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium leading-5">
+                <span>{item.toolName}</span>
+                {item.version && item.latest && item.latest !== item.version && (
+                  <span className="inline-flex rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal text-muted-foreground">
+                    v{item.version} → v{item.latest}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                {item.serverName}{item.gatewayName ? ` · ${item.gatewayName}` : ''}
+                {phase ? <span className="ml-2 inline-flex items-center gap-1" role="status">
+                  <LoaderCircle className="size-3 animate-spin" />{phase}
+                </span> : item.busy ? ' · Busy (waiting for active session)'
+                  : item.skipped ? ' · Skipped' : ''}
+              </div>
+              {error && !phase && <p className="mt-0.5 text-xs text-destructive" role="alert">{error}</p>}
+            </div>
+            {!phase && item.version && item.latest && item.latest !== item.version && (
+              item.skipped ? <Button size="xs" variant="ghost" onClick={() => clearSkippedToolUpdate(item.key)}>Restore</Button>
+                : <Button size="xs" variant="ghost" onClick={() => {
+                  setSelected((current) => current.filter((key) => key !== item.key));
+                  skipToolUpdate(item.key, item.latest);
+                }}>Skip</Button>
+            )}
+          </div>
+        </li>;
+      })}
+    </ul> : <p className="rounded-lg border px-3 py-2.5 text-xs text-muted-foreground">All connected AI tools are up to date.</p>}
+    {checkError && <p role="alert" className="break-words text-xs text-destructive">{checkError}</p>}
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkTools()}>
+        {checking ? <><LoaderCircle className="size-3.5 animate-spin" />Checking…</> : 'Check tools'}
+      </Button>
+      {updates.length > 0 && <Button size="sm" disabled={!chosen.length} onClick={updateSelected}>
+        Update selected{chosen.length ? ` (${chosen.length})` : ''}
+      </Button>}
+    </div>
+  </section>;
+}
+
 export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
+  const servers = useMonitorStore((state) => state.servers);
+  const skippedToolUpdates = useUIStore((state) => state.skippedToolUpdates);
+  const groups = useMemo(() => groupServers(servers ?? []), [servers]);
+  const hasToolAccounts = useMemo(
+    () => groups.some((group) => group.accounts.some((account) => !!account.installableTools?.length)),
+    [groups],
+  );
+  const toolUpdates = useMemo(() => collectToolUpdates(groups, skippedToolUpdates), [groups, skippedToolUpdates]);
+  const unskippedToolUpdates = useMemo(
+    () => toolUpdates.filter((item) => !item.skipped && !!item.version && !!item.latest && item.latest !== item.version),
+    [toolUpdates],
+  );
   const [status, setStatus] = useState<GateUpdateStatus | null>();
   const [readFailed, setReadFailed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -206,12 +370,21 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
   const message = status && progress[status.phase];
   const available = status && availableVersion(status);
   const busy = !!message || !!requested || sending;
+  const hasBadge = !!available || unskippedToolUpdates.length > 0;
+  const triggerTitle = available && unskippedToolUpdates.length
+    ? `Update Gate · Gate v${available} and ${unskippedToolUpdates.length} AI tool update${unskippedToolUpdates.length > 1 ? 's' : ''} available`
+    : unskippedToolUpdates.length
+      ? `Update Gate · ${unskippedToolUpdates.length} AI tool update${unskippedToolUpdates.length > 1 ? 's' : ''} available`
+      : available ? `Update Gate · v${available} available` : 'Update Gate';
   return <Dialog open={open} onOpenChange={(next) => {
     setOpen(next);
     if (next && status && !busy && !installed) void perform('check');
   }}>
     <DialogTrigger asChild>
-      <Button variant="ghost" size="icon-sm" title="Update Gate" aria-label="Update Gate"><Download /></Button>
+      <Button variant="ghost" size="icon-sm" className="relative" title={triggerTitle} aria-label="Update Gate">
+        <Download />
+        {hasBadge && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-amber-500" />}
+      </Button>
     </DialogTrigger>
     <DialogContent className="max-h-[min(42rem,calc(100dvh-2rem))] min-w-0 grid-cols-1 overflow-y-auto p-4 sm:p-5">
       <DialogHeader className="pr-6 text-left">
@@ -246,6 +419,7 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
         {status === null && <p className="text-xs text-muted-foreground">Start this instance with the installed <code>gate</code> command to enable web updates.</p>}
       </section>
       {!!gateways.length && <GatewayUpdates gateways={gateways} />}
+      {(hasToolAccounts || toolUpdates.length > 0) && <ToolUpdatesSection updates={toolUpdates} />}
     </DialogContent>
   </Dialog>;
 }

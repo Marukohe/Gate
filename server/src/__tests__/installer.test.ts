@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { platformKey } from '../node-release.js';
 import { createDb } from '../db.js';
 import { createAgentService } from '../agents/registry.js';
-import { installationScript } from '../agents/install-package.js';
+import { clearReleaseCache, installationScript, isNewerVersion } from '../agents/install-package.js';
 import { ToolManager } from '../agents/installer.js';
 import * as transport from '../ssh.js';
 import * as executables from '../agents/executable.js';
@@ -13,6 +13,7 @@ beforeEach(() => {
   vi.spyOn(transport, 'connectSsh').mockResolvedValue({ end: vi.fn() } as unknown as Client);
 });
 afterEach(() => {
+  clearReleaseCache();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -192,4 +193,45 @@ it('preserves account preferences and rejects stale activation after edits', () 
     expect(platformKey('Darwin', 'arm64')).toBe('darwin-arm64');
     expect(() => platformKey('Linux', 'riscv64')).toThrow('Install requires');
   } finally { db.close(); }
+});
+
+it('compares strict SemVer and enriches cached account tool versions from main Gate release cache', async () => {
+  expect(isNewerVersion('0.10.0', '0.9.9')).toBe(true);
+  expect(isNewerVersion('1.2.3', '1.2.3')).toBe(false);
+  expect(isNewerVersion('1.2.3-beta.1', '1.2.3')).toBe(false);
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const localAccount = db.ensureLocalAccount('LocalBox', 'me');
+    db.attachInstalledTool(localAccount, 'codex', '/usr/local/bin/codex');
+    db.attachInstalledTool(localAccount, 'claude', '/usr/local/bin/claude');
+    const manager = new ToolManager(db, agents);
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([
+      ['/usr/local/bin/codex', binary('/usr/local/bin/codex')],
+      ['/usr/local/bin/claude', binary('/usr/local/bin/claude')],
+    ]));
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Linux x86_64';
+      if (command.includes('codex')) return 'codex-cli 0.171.0';
+      if (command.includes('claude')) return '2.1.337 (Claude Code)';
+      return '';
+    });
+    const revBefore = manager.version();
+    await manager.probeInstalled();
+    expect(manager.version()).toBeGreaterThan(revBefore);
+    const catalog = manager.catalog(localAccount.id);
+    expect(catalog.find(t => t.id === 'codex')).toMatchObject({ version: '0.171.0', platform: 'linux-x64' });
+    expect(catalog.find(t => t.id === 'claude')).toMatchObject({ version: '2.1.337', platform: 'linux-x64' });
+
+    vi.stubGlobal('fetch', async (url: string | URL) => {
+      const target = String(url);
+      if (target.includes('@openai/codex')) return Response.json({ version: '0.175.0' });
+      if (target.includes('@anthropic-ai/claude-code')) return Response.json({ version: '2.1.337' });
+      return Response.json({ version: '1.0.0' });
+    });
+    await manager.refreshLatestReleases(catalog, true);
+    const enriched = manager.enrichTools(catalog)!;
+    expect(enriched.find(t => t.id === 'codex')?.latest).toBe('0.175.0');
+    expect(enriched.find(t => t.id === 'claude')?.latest).toBeUndefined();
+  } finally { agents.close(); db.close(); }
 });

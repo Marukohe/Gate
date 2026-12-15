@@ -130,6 +130,13 @@ const checkTasks = () => {
 };
 const scheduleTimer = setInterval(checkTasks, 1_000);
 const stopToolDiscovery = startToolDiscovery(db, agents);
+const stopVersionMonitor = manager.startVersionMonitor({
+  isAccount: process.env.GATE_ACCOUNT === '1',
+  observedTools: () => [
+    ...db.monitorAccounts().flatMap((account) => manager.catalog(account.id)),
+    ...gateways.observedTools(),
+  ],
+});
 const started = () => {
   console.log(`Gate running on ${socketPath ?? `http://${host}:${port}`}\nAccess token: ${source}`);
   updates.ready();
@@ -145,6 +152,7 @@ function shutdown() {
   if (closing) return;
   closing = true;
   stopToolDiscovery();
+  stopVersionMonitor();
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
   clearInterval(heartbeat); clearInterval(terminalHeartbeat);
   htmlPreviewServer?.close();

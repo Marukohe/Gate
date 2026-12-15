@@ -58,8 +58,16 @@ export interface SessionUsage { contextTokens?: number; contextWindow?: number; 
 // label names a window that is not time-based (for example credits); detail adds the native amounts.
 export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number; label?: string; detail?: string }
 export interface UsageBucket { id: string; name?: string; windows: UsageWindow[] }
+export interface MonitorTool {
+  id: string;
+  name: string;
+  job?: ToolJob;
+  version?: string;
+  latest?: string;
+  platform?: string;
+}
 export interface MonitorServer {
-  installableTools?: { id: string; name: string; job?: ToolJob }[];
+  installableTools?: MonitorTool[];
   id: string; name: string; host: string; username: string;
   port?: number; createdAt?: number;
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;
