@@ -206,16 +206,24 @@ export class ToolManager {
     if (changed) this.rev++;
   }
 
-  startVersionMonitor(options: { isAccount: boolean; observedTools?: () => { id: string; version?: string; platform?: string }[] }) {
+  startVersionMonitor(options: {
+    isAccount: boolean;
+    observedTools?: () => { id: string; version?: string; platform?: string }[];
+    probeMissingAccounts?: () => Promise<void>;
+  }) {
     let closed = false;
-    const tick = () => {
+    const tick = async () => {
       if (closed) return;
-      if (options.isAccount) void this.probeInstalled().catch(() => {});
-      else void this.refreshLatestReleases(options.observedTools?.() ?? []).catch(() => {});
+      if (options.isAccount) {
+        await this.probeInstalled().catch(() => {});
+        return;
+      }
+      await options.probeMissingAccounts?.().catch(() => {});
+      if (!closed) await this.refreshLatestReleases(options.observedTools?.() ?? []).catch(() => {});
     };
-    const initial = setTimeout(tick, options.isAccount ? 10_000 : 15_000);
+    const initial = setTimeout(() => void tick(), options.isAccount ? 10_000 : 15_000);
     initial.unref();
-    const interval = setInterval(tick, VERSION_CHECK_INTERVAL);
+    const interval = setInterval(() => void tick(), VERSION_CHECK_INTERVAL);
     interval.unref();
     return () => { closed = true; clearTimeout(initial); clearInterval(interval); };
   }

@@ -132,6 +132,7 @@ const scheduleTimer = setInterval(checkTasks, 1_000);
 const stopToolDiscovery = startToolDiscovery(db, agents);
 const stopVersionMonitor = manager.startVersionMonitor({
   isAccount: process.env.GATE_ACCOUNT === '1',
+  probeMissingAccounts: () => gateways.probeAccountTools(false, true),
   observedTools: () => [
     ...db.monitorAccounts().flatMap((account) => manager.catalog(account.id)),
     ...gateways.observedTools(),

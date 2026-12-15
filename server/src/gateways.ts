@@ -6,7 +6,7 @@ import { Router, type RequestHandler } from 'express';
 import { WebSocket } from 'ws';
 import { validToken } from './auth.js';
 import type { Database, GatewayConnection } from './db.js';
-import type { Gateway, GatewayStatus, GateUpdateStatus, MonitorServer, PublicServer, ScheduledPrompt, Server, ServerEvent } from './types.js';
+import type { Gateway, GatewayStatus, GateUpdateStatus, MonitorServer, MonitorTool, PublicServer, ScheduledPrompt, Server, ServerEvent, ToolInventory } from './types.js';
 
 const protocol = 1;
 const publicGateway = ({ id, name, url }: GatewayConnection): Gateway => ({ id, name, url });
@@ -30,13 +30,13 @@ class PeerApiError extends Error {
   }
 }
 
-async function peerJson<T>(peer: Pick<GatewayConnection, 'url' | 'token'>, path: string, body?: object) {
+async function peerJson<T>(peer: Pick<GatewayConnection, 'url' | 'token'>, path: string, body?: object, timeout = 3_000) {
   let response: globalThis.Response;
   try {
     response = await fetch(peer.url + path, {
       headers: { Authorization: `Bearer ${peer.token}`, ...(body && { 'Content-Type': 'application/json' }) },
       method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
-      redirect: 'error', signal: AbortSignal.timeout(3_000),
+      redirect: 'error', signal: AbortSignal.timeout(timeout),
     });
     if (response.ok) return await response.json() as T;
   } catch { throw new Error('Could not reach the Gate API.'); }
@@ -56,6 +56,7 @@ interface Link {
   monitorEtag?: string;
   snapshot: MonitorServer[];
   settings: PublicServer[];
+  toolInventory?: { platform: string; tools: Map<string, { version?: string; latest?: string }> };
   error?: string;
 }
 
@@ -152,13 +153,26 @@ export class Gateways {
     const localId = link?.account ? link.snapshot.find((server) => server.tool === 'ssh')?.id : undefined;
     return link && localId && identifier.test(localId) ? { link, localId } : undefined;
   }
-  accountTools(accountId: string) {
+  accountTools(accountId: string): MonitorTool[] | undefined {
     const link = this.links.get(accountId);
-    return link?.account ? link.snapshot.find((server) => server.tool === 'ssh')?.installableTools : undefined;
+    const tools = link?.account ? link.snapshot.find((server) => server.tool === 'ssh')?.installableTools : undefined;
+    if (!tools || !link?.toolInventory) return tools;
+    const { platform, tools: fallback } = link.toolInventory;
+    return tools.map((item) => {
+      if (item.version) return item;
+      const detected = fallback.get(item.id);
+      if (!detected?.version) return item;
+      return { ...item, version: detected.version, ...(detected.latest ? { latest: detected.latest } : {}), platform: item.platform ?? platform };
+    });
   }
   observedTools() {
     const tools: { id: string; version?: string; platform?: string }[] = [];
     for (const link of this.links.values()) {
+      if (link.account) {
+        const accountTools = this.accountTools(link.peer.id);
+        if (accountTools) for (const item of accountTools) tools.push(item);
+        continue;
+      }
       for (const server of link.snapshot) {
         if (!server.installableTools?.length) continue;
         for (const item of server.installableTools) tools.push(item);
@@ -166,9 +180,32 @@ export class Gateways {
     }
     return tools;
   }
-  async probeAccountTools(includePeers = false) {
+  async probeAccountTools(includePeers = false, onlyMissingVersions = false) {
     const links = this.scope(!includePeers);
-    await Promise.allSettled(links.map((link) => peerJson(link.peer, '/api/ai-tools/check?local=1', {})));
+    await Promise.allSettled(links.map(async (link) => {
+      if (onlyMissingVersions && link.account) {
+        const existing = this.accountTools(link.peer.id);
+        if (existing?.some((item) => !!item.version)) return;
+      }
+      try {
+        await peerJson(link.peer, '/api/ai-tools/check?local=1', {}, 25_000);
+        link.toolInventory = undefined;
+      } catch (error) {
+        // Older account Gates lack POST /api/ai-tools/check; fall back to their existing inventory endpoint.
+        if (link.account && error instanceof PeerApiError && error.status === 404) {
+          const localId = link.snapshot.find((server) => server.tool === 'ssh')?.id;
+          if (!localId || !identifier.test(localId)) return;
+          const inv = await peerJson<ToolInventory>(link.peer, `/api/servers/${encodeURIComponent(localId)}/ai-tools`, undefined, 30_000);
+          if (inv && Array.isArray(inv.tools)) {
+            link.toolInventory = {
+              platform: inv.platform,
+              tools: new Map(inv.tools.filter((tool) => !!tool.version).map((tool) => [tool.id, { version: tool.version, latest: tool.latest }])),
+            };
+            this.rev++;
+          }
+        }
+      }
+    }));
     if (links.length) await this.monitor(!includePeers);
   }
 
