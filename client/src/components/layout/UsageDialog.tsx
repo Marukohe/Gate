@@ -133,7 +133,7 @@ export function UsageDialog({ groups, onClose }: { groups: ServerGroup[]; onClos
 
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
     <DialogContent showCloseButton={false}
-      className="flex max-h-[88dvh] flex-col gap-3 rounded-3xl bg-muted/40 p-4 shadow-xl sm:max-w-md sm:p-5 dark:bg-background">
+      className="flex max-h-[88dvh] flex-col gap-3 rounded-3xl bg-muted p-4 shadow-xl sm:max-w-md sm:p-5 dark:bg-background">
       <div className="grid grid-cols-[2.25rem_1fr_auto] items-center gap-2">
         <button type="button" aria-label="Refresh all usage" title="Refresh all usage"
           disabled={!visibleIds.length || anyLoading}
@@ -174,7 +174,7 @@ export function UsageDialog({ groups, onClose }: { groups: ServerGroup[]; onClos
         ) : renderedSections.map((section) => (
           <section key={section.key} className="space-y-2.5" aria-label={section.label}>
             {activeGroup === 'all' && renderedSections.length > 1 && (
-              <h3 className="px-1 text-xs font-medium text-muted-foreground">{section.label}</h3>
+              <h3 className="px-1 text-xs font-semibold text-foreground/70">{section.label}</h3>
             )}
             {section.cards.map(({ connection, name }) => {
               const state = states[connection.id] ?? { loading: true, buckets: null, error: '' };
