@@ -65,3 +65,55 @@ it('shows account Gate connections as the parent SSH account and routes their re
     } finally { parent.close(); }
   } finally { gateways.close(); db.close(); }
 });
+
+it('retries idempotent GET once when a peer drops a pooled connection, but never replays failed POST writes', async () => {
+  let getAttempts = 0;
+  let postAttempts = 0;
+  const peer = express();
+  peer.get('/api/monitor', (_req, res) => res.json({
+    servers: [{ id: 'conn-1', name: 'office', host: 'office', port: 22, username: 'me', tool: 'codex', state: 'connected', sessions: [], hasMore: false }],
+  }));
+  peer.get('/api/servers/:id/sessions/:thread', (_req, res) => {
+    getAttempts++;
+    // Simulate a keep-alive close race on the first attempt of the second GET.
+    if (getAttempts === 2) { res.socket?.destroy(); return; }
+    res.json({ ok: true, attempts: getAttempts });
+  });
+  peer.post('/api/servers/:id/sessions/:thread/input', (_req, res) => {
+    postAttempts++;
+    res.socket?.destroy();
+  });
+  http = createServer(peer);
+  new WebSocketServer({ server: http });
+  await new Promise<void>((resolve) => http!.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+  const db = createDb(':memory:');
+  const gateways = new Gateways(db, () => {});
+  try {
+    const account = db.createServer({ name: 'office', host: 'office', port: 22, username: 'me', authType: 'privateKey', tool: 'ssh' });
+    gateways.attachAccount({ id: account.id, name: 'office', url, instanceId: 'office-id', token: 't' }, () => db.getServer(account.id));
+    await gateways.monitor();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api', gateways.router());
+    const parent = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => parent.once('listening', resolve));
+    try {
+      const base = `http://127.0.0.1:${(parent.address() as AddressInfo).port}/api`;
+      // First GET warms the keep-alive pool.
+      expect((await fetch(`${base}/servers/conn-1/sessions/x`)).status).toBe(200);
+      // Second GET hits the dropped socket on attempt 2, retries once on a fresh socket (attempt 3), and succeeds.
+      const retried = await fetch(`${base}/servers/conn-1/sessions/x`);
+      expect(retried.status).toBe(200);
+      expect(await retried.json()).toEqual({ ok: true, attempts: 3 });
+      // POST write must never be replayed on disconnect.
+      const failedPost = await fetch(`${base}/servers/conn-1/sessions/x/input`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'hello' }),
+      });
+      expect(failedPost.status).toBe(502);
+      expect(postAttempts).toBe(1);
+    } finally { parent.close(); }
+  } finally { gateways.close(); db.close(); }
+});

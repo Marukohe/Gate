@@ -43,6 +43,9 @@ app.use('/api', access.router);
 app.use(express.json({ limit: INPUT_BODY_LIMIT }));
 const agents = createAgentService(db);
 const http = createServer(app);
+// Keep idle peer/browser HTTP connections alive well past the 5s session poll interval to avoid keep-alive close races.
+http.keepAliveTimeout = 65_000;
+http.headersTimeout = 70_000;
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const terminalWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 const scheduledPrompts = createScheduleRunner(db, agents);

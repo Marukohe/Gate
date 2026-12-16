@@ -412,18 +412,30 @@ export class Gateways {
           ? { 'Accept-Encoding': 'gzip' } : { 'Accept-Encoding': 'identity' }),
         ...(body !== undefined ? { 'Content-Length': String(Buffer.byteLength(body)) } : {}),
       };
+      const isRead = req.method === 'GET' || req.method === 'HEAD';
       const transport = target.protocol === 'https:' ? https : http;
-      const agent = target.protocol === 'https:' ? this.httpsAgent : this.httpAgent;
-      const upstreamReq = transport.request(target, { method: req.method, headers, agent });
-      const cancel = () => upstreamReq.destroy();
-      const timeout = setTimeout(cancel, 90_000);
+      const pooledAgent = target.protocol === 'https:' ? this.httpsAgent : this.httpAgent;
+      let activeReq: http.ClientRequest | undefined;
+      const cancel = () => { if (!res.writableEnded) activeReq?.destroy(); };
+      const timeout = setTimeout(() => activeReq?.destroy(), 90_000);
       res.once('close', cancel);
+      const sendUpstream = (usePool: boolean) => new Promise<http.IncomingMessage>((resolve, reject) => {
+        // Use a fresh connection for writes so a half-closed keep-alive socket cannot interrupt a non-idempotent request.
+        const upstreamReq = transport.request(target, { method: req.method, headers, agent: usePool ? pooledAgent : false });
+        activeReq = upstreamReq;
+        upstreamReq.once('response', resolve);
+        upstreamReq.once('error', reject);
+        if (body !== undefined) upstreamReq.end(body); else upstreamReq.end();
+      });
       try {
-        const upstream = await new Promise<http.IncomingMessage>((resolve, reject) => {
-          upstreamReq.once('response', resolve);
-          upstreamReq.once('error', reject);
-          if (body !== undefined) upstreamReq.end(body); else upstreamReq.end();
-        });
+        let upstream: http.IncomingMessage;
+        try {
+          upstream = await sendUpstream(isRead);
+        } catch (error) {
+          // Idempotent reads retry once on a fresh socket if a pooled keep-alive connection was closed by the peer.
+          if (!isRead || res.destroyed) throw error;
+          upstream = await sendUpstream(false);
+        }
         const status = upstream.statusCode ?? 502;
         if (status === 401 || status === 403) {
           upstream.resume();

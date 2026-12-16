@@ -57,6 +57,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const canRename = capabilities?.rename !== false || displayRename;
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
   const [error, setError] = useState(initialError);
+  const [refreshError, setRefreshError] = useState('');
+  const bannerError = error || refreshError;
   const [offline, setOffline] = useState(!!saved.detail);
   const [directoryError, setDirectoryError] = useState('');
   const timeline = useMemo(() => reconcileMessages(detail?.items ?? [], pending), [detail?.items, pending]);
@@ -191,6 +193,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (!alive.current || current !== revision.current) return;
       setOffline(false);
       setDirectoryError('');
+      setRefreshError('');
       // An unchanged HTTP page has nothing to merge, even if newer WebSocket items are already visible.
       if (next === snapshot.current) return;
       snapshot.current = next;
@@ -214,7 +217,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } catch (e) {
       if (alive.current && current === revision.current) {
         if (e instanceof ApiError && e.status === 409) setDirectoryError(previous => previous || e.message);
-        else setError((e as Error).message);
+        else setRefreshError((e as Error).message);
         setOffline(true);
       }
     }
@@ -485,15 +488,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
           <span>Working…</span>
         </div>}
-      {!detail && !pending.length && !error && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
+      {!detail && !pending.length && !bannerError && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
       {detail && !visibleItems?.length && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
     </div></div>
     <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"><div className="mx-auto max-w-3xl space-y-3">
       {detail?.requests.map((request) => <ApprovalRequest key={request.id} request={request} onAnswer={async (value) => {
         try { await post(`${base}/requests/${encodeURIComponent(request.id)}`, value); } finally { await refresh(); }
       }} />)}
-      {error && <div role="alert" className="flex items-start gap-2 text-sm text-destructive"><p className="min-w-0 flex-1 break-words">{error}</p>
-        <button className="shrink-0 text-xs underline" onClick={() => setError('')}>Dismiss</button></div>}
+      {bannerError && <div role="alert" className="flex items-start gap-2 text-sm text-destructive"><p className="min-w-0 flex-1 break-words">{bannerError}</p>
+        <button className="shrink-0 text-xs underline" onClick={() => { setError(''); setRefreshError(''); }}>Dismiss</button></div>}
       {directoryError && <div className="space-y-2">
         <p role="alert" className="text-sm text-destructive">{directoryError}</p>
         <FolderPicker serverId={serverId} path={detail?.session.cwd ?? ''} recent={[]} disabled={busy}
