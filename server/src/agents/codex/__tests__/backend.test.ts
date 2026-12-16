@@ -243,6 +243,57 @@ it('recovers a native question behind newer tool output without reviving it from
   expect(reason()).toBeUndefined();
 });
 
+it('clears async questions on final_answer, turn/completed, input, idle refresh, and older turn boundaries', async () => {
+  await service.refresh(server.id);
+  const session = () => service.monitor().servers[0].sessions[0];
+  const complete = (item: object) => peer.emit('event', { method: 'item/completed', params: { threadId: native.id, item } });
+
+  // 1. A terminal non-async final_answer supersedes an earlier mid-turn async question.
+  complete({ id: 'q1', type: 'agentMessage', delivery: 'async', questions: [{ title: 'Continue?' }] });
+  expect(session().attentionReason).toBe('Waiting for your answer');
+  complete({ id: 'a1', type: 'agentMessage', phase: 'final_answer', delivery: null, text: 'Done.' });
+  expect(session().attentionReason).toBeUndefined();
+
+  // 2. turn/completed clears a pending async question.
+  complete({ id: 'q2', type: 'agentMessage', delivery: 'async', questions: [{ title: 'Ship?' }] });
+  expect(session().attentionReason).toBe('Waiting for your answer');
+  peer.emit('event', { method: 'turn/completed', params: { threadId: native.id, turn: { id: 'turn' } } });
+  expect(session().attentionReason).toBeUndefined();
+
+  // 3. Steering or replying via Gate clears a pending async question immediately.
+  complete({ id: 'q3', type: 'agentMessage', delivery: 'async', questions: [{ title: 'Target?' }] });
+  expect(session().attentionReason).toBe('Waiting for your answer');
+  await service.input(server.id, native.id, 'Use staging', 'turn');
+  expect(session().attentionReason).toBeUndefined();
+
+  // 4. Refreshing a thread that is no longer running clears stale async questions so the next turn starts clean.
+  complete({ id: 'q4', type: 'agentMessage', delivery: 'async', questions: [{ title: 'Approve?' }] });
+  expect(session().attentionReason).toBe('Waiting for your answer');
+  const baseRequest = peer.request.getMockImplementation()!;
+  let status: object = { type: 'idle' };
+  peer.request.mockImplementation(async (method, params) => {
+    if (method === 'thread/list') return { data: [{ ...native, status }], nextCursor: null };
+    if (method === 'thread/items/list' && params?.cursor) {
+      return { data: [{ turnId: 'older-turn', item: { id: 'old-q', type: 'agentMessage', delivery: 'async', questions: [{ title: 'Old?' }] } }], nextCursor: null };
+    }
+    return baseRequest(method, params);
+  });
+  await service.refresh(server.id);
+  expect(session()).toMatchObject({ state: 'idle' });
+  expect(session().attentionReason).toBeUndefined();
+  status = { type: 'active', activeFlags: [] };
+  await service.refresh(server.id);
+  expect(session()).toMatchObject({ state: 'running' });
+  expect(session().attentionReason).toBeUndefined();
+
+  // 5. History recovery stops at the current turn boundary and never revives an earlier turn's async question.
+  peer.emit('disconnected');
+  await service.refresh(server.id);
+  await service.detail(server.id, native.id);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(session().attentionReason).toBeUndefined();
+});
+
 it('shows native turn failures instead of leaving an unexplained empty response', async () => {
   const request = peer.request.getMockImplementation()!;
   peer.request.mockImplementation(async (method: string) => method === 'thread/turns/list'

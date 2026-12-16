@@ -10,13 +10,16 @@ import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
 const compact = (text: unknown, length = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
-// An async question can be delivered while Codex keeps working. Only native user input clears the reminder.
+// An async question can be delivered while Codex keeps working. Clear it on user input, a terminal final answer, or turn completion.
 function questionState(item: any): boolean | undefined {
   if (item?.type === 'userMessage') return false;
+  if (item?.type === 'agentMessage' && item.phase === 'final_answer' && item.delivery !== 'async') return false;
   if (item?.type === 'agentMessage' && item.delivery === 'async' && Array.isArray(item.questions) && item.questions.length) return true;
 }
 function withQuestion(session: Session, pending?: boolean | 'reading'): Session {
-  return pending === true && !session.attentionReason ? { ...session, attentionReason: 'Waiting for your answer' } : session;
+  return pending === true && session.state === 'running' && !session.attentionReason
+    ? { ...session, attentionReason: 'Waiting for your answer' }
+    : session;
 }
 export function sessionFromThread(thread: any): Session {
   const flags = thread.status?.activeFlags ?? [];
@@ -132,12 +135,19 @@ export class CodexService extends EventEmitter implements AgentBackend {
       }
       entry.requests.set(request.id, { request, message });
     } else if (message.method === 'serverRequest/resolved') entry.requests.delete(String(p.requestId));
-    if (message.method === 'turn/completed') for (const [id, value] of entry.requests) {
-      if (value.request.threadId === threadId && value.request.turnId === p.turn?.id) entry.requests.delete(id);
+    if (message.method === 'turn/completed') {
+      for (const [id, value] of entry.requests) {
+        if (value.request.threadId === threadId && value.request.turnId === p.turn?.id) entry.requests.delete(id);
+      }
+      if (threadId && entry.questions.get(threadId)) entry.questions.set(threadId, false);
     }
     if (['item/started', 'item/completed'].includes(message.method!)) {
       const pending = questionState(p.item);
-      if (pending !== undefined && threadId) entry.questions.set(threadId, pending);
+      if (pending !== undefined && threadId) {
+        const previous = entry.questions.get(threadId);
+        entry.questions.set(threadId, pending);
+        if ((previous === true) !== pending) this.rev++;
+      }
       const item = itemFromCodex(p.item);
       if (item) this.publish({ serverId, threadId, type: 'item', item });
     } else if (['item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta'].includes(message.method!)) {
@@ -163,8 +173,15 @@ export class CodexService extends EventEmitter implements AgentBackend {
         }
         if (entry.rpc !== rpc) throw new Error('Disconnected from Codex; reconnecting automatically.');
         const nextSessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) ?? session.cwd }));
+        let questionsCleared = false;
+        for (const session of nextSessions) {
+          if (session.state !== 'running' && entry.questions.get(session.id) === true) {
+            entry.questions.set(session.id, false);
+            questionsCleared = true;
+          }
+        }
         const nextHasMore = !!response.nextCursor;
-        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined;
+        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || questionsCleared;
         entry.sessions = nextSessions;
         entry.hasMore = nextHasMore; entry.error = undefined;
         if (changed) this.rev++;
@@ -204,13 +221,23 @@ export class CodexService extends EventEmitter implements AgentBackend {
     await pending;
     return rpc;
   }
-  private async restoreQuestion(entry: Entry, rpc: CodexRpc, threadId: string, page: { data: { item: unknown }[]; nextCursor?: string }) {
+  private async restoreQuestion(
+    entry: Entry,
+    rpc: CodexRpc,
+    threadId: string,
+    activeTurnId: string,
+    page: { data: { turnId?: string; item: unknown }[]; nextCursor?: string },
+  ) {
     if (entry.rpc !== rpc || entry.questions.has(threadId)) return;
     entry.questions.set(threadId, 'reading');
     try {
       while (entry.rpc === rpc && entry.questions.get(threadId) === 'reading') {
-        for (const { item } of page.data) {
-          const pending = questionState(item);
+        for (const itemEntry of page.data) {
+          if (itemEntry.turnId && itemEntry.turnId !== activeTurnId) {
+            entry.questions.set(threadId, false);
+            return;
+          }
+          const pending = questionState(itemEntry.item);
           if (pending === undefined) continue;
           entry.questions.set(threadId, pending);
           if (pending) this.rev++;
@@ -235,14 +262,22 @@ export class CodexService extends EventEmitter implements AgentBackend {
       rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
     ]);
     const latest = turns.data[0];
-    if (!cursor) void this.restoreQuestion(entry, rpc, threadId, history);
+    const activeTurnId: string | null = latest?.status === 'inProgress' ? latest.id : null;
+    if (!cursor) {
+      if (activeTurnId) void this.restoreQuestion(entry, rpc, threadId, activeTurnId, history);
+      else {
+        const wasPending = entry.questions.get(threadId) === true;
+        entry.questions.set(threadId, false);
+        if (wasPending) this.rev++;
+      }
+    }
     const items: Item[] = history.data.map((v: any) => itemFromCodex(v.item)).filter(Boolean).reverse();
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     return { session: withQuestion({ ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) }, entry.questions.get(threadId)), items,
       toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true },
       usage: entry.usage.get(threadId),
-      nextCursor: history.nextCursor, turnId: latest?.status === 'inProgress' ? latest.id : null,
+      nextCursor: history.nextCursor, turnId: activeTurnId,
       requests: [...entry.requests.values()].map((v) => v.request).filter((r) => r.threadId === threadId) };
   }
   async directory(serverId: string, threadId: string, directory: string) {
@@ -323,8 +358,14 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const rpc = await this.subscribe(entry, threadId);
     // Writes are never replayed on reconnect; the native backend arbitrates concurrent clients.
     const input = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => ({ type: 'image', url }))];
-    return rpc.request(turnId ? 'turn/steer' : 'turn/start', { threadId, input,
+    const response = await rpc.request(turnId ? 'turn/steer' : 'turn/start', { threadId, input,
       ...(turnId ? { expectedTurnId: turnId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) });
+    if (entry.questions.get(threadId)) {
+      const wasPending = entry.questions.get(threadId) === true;
+      entry.questions.set(threadId, false);
+      if (wasPending) this.rev++;
+    }
+    return response;
   }
   async startTrackedTurn(serverId: string, threadId: string, prompt: string) {
     const turnId: unknown = (await this.input(serverId, threadId, prompt))?.turn?.id;
