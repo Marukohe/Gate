@@ -141,6 +141,15 @@ const stopVersionMonitor = manager.startVersionMonitor({
     ...gateways.observedTools(),
   ],
 });
+let usageWarmInitial: NodeJS.Timeout | undefined;
+let usageWarmInterval: NodeJS.Timeout | undefined;
+if (process.env.GATE_ACCOUNT === '1') {
+  const warmUsage = () => { if (!updates.draining) void agents.warmAccountUsage(); };
+  usageWarmInitial = setTimeout(warmUsage, 15_000);
+  usageWarmInitial.unref();
+  usageWarmInterval = setInterval(warmUsage, 10 * 60_000);
+  usageWarmInterval.unref();
+}
 const started = () => {
   console.log(`Gate running on ${socketPath ?? `http://${host}:${port}`}\nAccess token: ${source}`);
   updates.ready();
@@ -157,6 +166,7 @@ function shutdown() {
   closing = true;
   stopToolDiscovery();
   stopVersionMonitor();
+  clearTimeout(usageWarmInitial); clearInterval(usageWarmInterval);
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
   clearInterval(heartbeat); clearInterval(terminalHeartbeat);
   htmlPreviewServer?.close();

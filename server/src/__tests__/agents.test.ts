@@ -72,3 +72,48 @@ it('checks native idle state and coordinates scheduled submissions with concurre
   expect(claim).toHaveBeenCalledOnce();
   service.close();
 });
+
+it('caches and deduplicates accountUsage reads, supports force refresh, and pre-warms connected tools', async () => {
+  let resolveFirst!: (buckets: { id: string; windows: { usedPercent: number }[] }[]) => void;
+  const accountUsage = vi.fn()
+    .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve; }))
+    .mockResolvedValueOnce([{ id: 'codex', windows: [{ usedPercent: 10 }] }])
+    .mockResolvedValueOnce([{ id: 'codex', windows: [{ usedPercent: 5 }] }]);
+  const backend = Object.assign(new EventEmitter(), {
+    sync: vi.fn(),
+    close: vi.fn(),
+    signedIn: vi.fn(),
+    monitor: () => ({ servers: [{ id: 's1', state: 'connected', sessions: [], hasMore: false }] }),
+    accountUsage,
+  });
+  const service = new AgentService([{
+    tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
+    createBackend: () => backend as unknown as AgentBackend,
+  }], 'codex');
+  try {
+    service.sync([{ id: 's1' } as Server]);
+    // Concurrent reads share one in-flight call.
+    const a = service.accountUsage('s1');
+    const b = service.accountUsage('s1');
+    expect(accountUsage).toHaveBeenCalledTimes(1);
+    resolveFirst([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
+    expect(await a).toEqual([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
+    expect(await b).toEqual([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
+
+    // Subsequent normal read and warmAccountUsage hit cache without spawning another read.
+    expect(await service.accountUsage('s1')).toEqual([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
+    await service.warmAccountUsage();
+    expect(accountUsage).toHaveBeenCalledTimes(1);
+
+    // Explicit force refresh bypasses cache.
+    expect(await service.accountUsage('s1', { force: true })).toEqual([{ id: 'codex', windows: [{ usedPercent: 10 }] }]);
+    expect(accountUsage).toHaveBeenCalledTimes(2);
+
+    // signedIn invalidates the cached usage so the next read fetches fresh data.
+    service.signedIn('s1');
+    expect(await service.accountUsage('s1')).toEqual([{ id: 'codex', windows: [{ usedPercent: 5 }] }]);
+    expect(accountUsage).toHaveBeenCalledTimes(3);
+  } finally {
+    service.close();
+  }
+});

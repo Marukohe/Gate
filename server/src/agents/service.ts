@@ -2,13 +2,18 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { imageInputs } from '../images.js';
 import type { AgentAdapter, AgentBackend, ShellTarget } from './backend.js';
-import type { Item, Server, ServerEvent, ToolDefinition } from '../types.js';
+import type { Item, Server, ServerEvent, ToolDefinition, UsageBucket } from '../types.js';
+
+const USAGE_FRESH_TTL = 5 * 60_000;
+const USAGE_STALE_TTL = 30 * 60_000;
 
 export class AgentService extends EventEmitter implements AgentBackend {
   private owners = new Map<string, AgentBackend>();
   private readonly registrations = new Map<string, { tool: ToolDefinition; backend: AgentBackend }>();
   private readonly pendingInput = new Map<string, number>();
   private readonly automaticSubmissions = new Map<string, 'scheduled prompt' | 'todo task'>();
+  private readonly usageCache = new Map<string, { buckets: UsageBucket[]; fetchedAt: number }>();
+  private readonly usageInFlight = new Map<string, Promise<UsageBucket[]>>();
   private runningShells = 0;
   private rev = 1;
 
@@ -39,10 +44,13 @@ export class AgentService extends EventEmitter implements AgentBackend {
       if (group) group.push(server); else byTool.set(toolId, [server]);
     }
     this.owners = owners;
+    for (const id of [...this.usageCache.keys()]) if (!owners.has(id)) this.usageCache.delete(id);
+    for (const id of [...this.usageInFlight.keys()]) if (!owners.has(id)) this.usageInFlight.delete(id);
     this.rev++;
     for (const [toolId, { backend }] of this.registrations) backend.sync(byTool.get(toolId) ?? []);
   }
   signedIn(id: string) {
+    this.usageCache.delete(id);
     if (this.canReconnect([id])) this.owners.get(id)?.signedIn?.(id);
   }
   canReconnect(ids: string[]) {
@@ -89,7 +97,40 @@ export class AgentService extends EventEmitter implements AgentBackend {
     if (!backend.selectModel) throw new Error('This tool applies model changes with the next message.');
     return backend.selectModel(id, session, model);
   }
-  async accountUsage(id: string) { return await this.backend(id).accountUsage?.(id) ?? []; }
+  private fetchAccountUsage(id: string, read: (serverId: string) => Promise<UsageBucket[]>): Promise<UsageBucket[]> {
+    const active = this.usageInFlight.get(id);
+    if (active) return active;
+    const pending = read(id).then((buckets) => {
+      if (this.owners.has(id)) this.usageCache.set(id, { buckets, fetchedAt: Date.now() });
+      return buckets;
+    }).finally(() => {
+      if (this.usageInFlight.get(id) === pending) this.usageInFlight.delete(id);
+    });
+    this.usageInFlight.set(id, pending);
+    return pending;
+  }
+  async accountUsage(id: string, options?: { force?: boolean }): Promise<UsageBucket[]> {
+    const backend = this.backend(id);
+    const read = backend.accountUsage?.bind(backend);
+    if (!read) return [];
+    const cached = this.usageCache.get(id);
+    if (!options?.force && cached) {
+      const age = Date.now() - cached.fetchedAt;
+      if (age < USAGE_FRESH_TTL) return cached.buckets;
+      if (age < USAGE_STALE_TTL) {
+        if (!this.usageInFlight.has(id)) void this.fetchAccountUsage(id, read).catch(() => {});
+        return cached.buckets;
+      }
+    }
+    return this.fetchAccountUsage(id, read);
+  }
+  async warmAccountUsage(): Promise<void> {
+    const targets = this.monitor().servers.filter((server) => server.state === 'connected' && server.supportsUsage);
+    for (const server of targets) {
+      if (!this.owners.has(server.id)) continue;
+      await this.accountUsage(server.id).catch(() => {});
+    }
+  }
   async input(id: string, session: string, text: string, turn?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string) {
     const backend = this.backend(id);
     if (text.trimStart().startsWith('!')) {
@@ -190,5 +231,10 @@ export class AgentService extends EventEmitter implements AgentBackend {
     try { return await this.backend(id).shell(id, target, command); }
     finally { this.runningShells--; }
   }
-  close() { this.owners.clear(); for (const { backend } of this.registrations.values()) backend.close(); }
+  close() {
+    this.owners.clear();
+    this.usageCache.clear();
+    this.usageInFlight.clear();
+    for (const { backend } of this.registrations.values()) backend.close();
+  }
 }

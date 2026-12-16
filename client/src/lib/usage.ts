@@ -2,6 +2,9 @@ import { api } from './api';
 import type { UsageBucket } from '@shared/types';
 
 export const WEEKLY_MINUTES = 7 * 24 * 60;
+const MEMORY_TTL = 2 * 60_000;
+const STORAGE_KEY = 'gate-usage-cache';
+const STORAGE_MAX_AGE = 30 * 60_000;
 
 interface QuotaEntry {
   expiresAt: number;
@@ -9,25 +12,66 @@ interface QuotaEntry {
   data?: UsageBucket[];
 }
 
+interface StoredQuota {
+  buckets: UsageBucket[];
+  savedAt: number;
+}
+
 const quotaCache = new Map<string, QuotaEntry>();
+
+function readStoredMap(): Record<string, StoredQuota> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, StoredQuota> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredQuota(serverId: string, buckets: UsageBucket[]) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const now = Date.now();
+    const map = readStoredMap();
+    const next: Record<string, StoredQuota> = {};
+    for (const [id, entry] of Object.entries(map)) {
+      if (entry && Array.isArray(entry.buckets) && typeof entry.savedAt === 'number' && now - entry.savedAt < STORAGE_MAX_AGE) {
+        next[id] = entry;
+      }
+    }
+    next[serverId] = { buckets, savedAt: now };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch { /* Ignore quota/storage errors. */ }
+}
 
 export const remainingPercent = (usedPercent: number) =>
   Math.max(0, Math.min(100, 100 - Math.round(usedPercent)));
 
 export function peekQuota(serverId: string): UsageBucket[] | undefined {
-  return quotaCache.get(serverId)?.data;
+  const mem = quotaCache.get(serverId)?.data;
+  if (mem) return mem;
+  const stored = readStoredMap()[serverId];
+  if (stored && Array.isArray(stored.buckets) && Date.now() - stored.savedAt < STORAGE_MAX_AGE) {
+    return stored.buckets;
+  }
+  return undefined;
 }
 
 export function readQuota(serverId: string, force = false): Promise<UsageBucket[]> {
   const cached = quotaCache.get(serverId);
   if (!force && cached && cached.expiresAt > Date.now()) return cached.request;
+  const path = `/servers/${encodeURIComponent(serverId)}/usage${force ? '?refresh=1' : ''}`;
   const entry: QuotaEntry = {
     expiresAt: Infinity,
-    data: cached?.data,
-    request: api<{ buckets: UsageBucket[] }>(`/servers/${encodeURIComponent(serverId)}/usage`)
+    data: cached?.data ?? peekQuota(serverId),
+    request: api<{ buckets: UsageBucket[] }>(path)
       .then(({ buckets }) => {
         entry.data = buckets;
-        entry.expiresAt = Date.now() + 30_000;
+        entry.expiresAt = Date.now() + MEMORY_TTL;
+        writeStoredQuota(serverId, buckets);
         return buckets;
       })
       .catch((error: unknown) => {

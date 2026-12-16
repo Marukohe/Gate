@@ -36,7 +36,8 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
   });
   router.get('/servers/:id/models', async (req, res) =>
     res.json({ models: await agents.models(req.params.id, typeof req.query.session === 'string' ? req.query.session : undefined) }));
-  router.get('/servers/:id/usage', async (req, res) => res.json({ buckets: await agents.accountUsage(req.params.id) }));
+  router.get('/servers/:id/usage', async (req, res) =>
+    res.json({ buckets: await agents.accountUsage(req.params.id, { force: req.query.refresh === '1' }) }));
   router.get('/servers/:id/folders', async (req, res) => {
     const path = req.query.path === undefined ? '.' : filePath(req.query.path);
     if (path !== '.' && !path.startsWith('/')) throw new Error('Use an absolute working directory');
