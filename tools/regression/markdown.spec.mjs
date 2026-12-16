@@ -48,3 +48,32 @@ test('fenced Markdown tables preserve columns, source lines and copied text', as
   await expect(code).toHaveText('A | B\nplain text');
   await expect(table).toHaveCount(0);
 });
+
+test('renders inline and display LaTeX math with KaTeX while leaving code blocks untouched', async ({ page, gate }) => {
+  await gate.open(page);
+  await expect.poll(() => gate.sockets.clients.size).toBe(1);
+  gate.native.peer.emit('event', {
+    method: 'item/completed',
+    params: {
+      threadId: 'native',
+      item: {
+        id: 'math-msg',
+        type: 'agentMessage',
+        text: [
+          'Inline $E = mc^2$ and \\(\\alpha + \\beta\\).',
+          '',
+          '$$\\text{波动} = \\frac{\\max(\\text{各轮分数}) - \\min(\\text{各轮分数})}{\\text{median}(\\text{各轮分数})} \\times 100\\%$$',
+          '',
+          '```tex',
+          '$$raw_code$$',
+          '```',
+        ].join('\n'),
+      },
+    },
+  });
+  const message = page.locator('[data-message-id="math-msg"]');
+  await expect(message.locator('.katex-display')).toHaveCount(1);
+  await expect(message.locator('.katex')).toHaveCount(3);
+  await expect(message.locator('.katex-display')).toContainText('波动');
+  await expect(message.locator('pre code')).toContainText('$$raw_code$$');
+});

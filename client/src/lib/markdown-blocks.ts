@@ -17,6 +17,7 @@ export function splitStableMarkdownBlocks(text: string): string[] {
   let current: string[] = [];
   let fenceChar = '';
   let fenceLen = 0;
+  let inDisplayMath = false;
   let inHtmlComment = false;
   let inList = false;
 
@@ -41,6 +42,12 @@ export function splitStableMarkdownBlocks(text: string): string[] {
       continue;
     }
 
+    if (inDisplayMath) {
+      current.push(line);
+      if (/^[ ]{0,3}\$\$[ \t]*$/.test(line)) inDisplayMath = false;
+      continue;
+    }
+
     if (inHtmlComment) {
       current.push(line);
       if (line.includes('-->')) inHtmlComment = false;
@@ -59,6 +66,12 @@ export function splitStableMarkdownBlocks(text: string): string[] {
         current.push(line);
         continue;
       }
+    }
+
+    if (/^[ ]{0,3}\$\$[ \t]*$/.test(line)) {
+      inDisplayMath = true;
+      current.push(line);
+      continue;
     }
 
     if (line.includes('<!--') && !line.includes('-->')) {

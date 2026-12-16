@@ -26,8 +26,8 @@ export default defineConfig({
         navigateFallback: '/index.html',
         // File previews/downloads are server responses, including when opened as a new page.
         navigateFallbackDenylist: [/^\/api(?:\/|\?|$)/, /^\/ws(?:\/|\?|$)/],
-        // Load the terminal WASM, diagram renderer, and on-demand syntax grammars only on first use.
-        globIgnores: ['**/TerminalPane-*.js', '**/mermaid.min-*.js', '**/assets/prism/**'],
+        // Load the terminal WASM, diagram renderer, math fonts, and on-demand syntax grammars only on first use.
+        globIgnores: ['**/TerminalPane-*.js', '**/mermaid.min-*.js', '**/math-plugins-*.js', '**/KaTeX_*.ttf', '**/KaTeX_*.woff', '**/assets/prism/**'],
       },
     }),
   ],
