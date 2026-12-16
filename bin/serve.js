@@ -140,8 +140,9 @@ export function serve(prefix) {
   }
   function launch() {
     const directory = standalone && activeDirectory();
+    const isBun = Boolean(directory) || 'Bun' in globalThis;
     const child = fork(directory ? path.join(directory, 'server/dist/index.js') : entry, [], {
-      ...(directory ? { execPath: path.join(directory, binary), execArgv: [] } : {}),
+      ...(directory ? { execPath: path.join(directory, binary), execArgv: ['--smol'] } : isBun ? { execArgv: ['--smol'] } : {}),
       cwd,
       env: { ...process.env, GATE_UPDATE_WORKER: '1', ...(proofKey ? { GATE_INSTANCE_KEY: proofKey } : {}) },
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],

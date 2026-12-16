@@ -1,15 +1,19 @@
 import type { Router } from 'express';
 import type { Item, ServerEvent, Session, SessionDetail } from '../types.js';
-import { fastEtag, filePath, sendCachedJson, text, type RouteContext } from './helpers.js';
+import { fastEtag, fastHash, filePath, sendCachedJson, text, type RouteContext } from './helpers.js';
 
-const DETAIL_CACHE_MAX = 64;
+const DETAIL_CACHE_MAX = 12;
+const DETAIL_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+const DETAIL_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const DETAIL_CACHE_TTL = 2 * 60_000;
 
-// Immutable value snapshot so backends/fixtures mutating detail or session objects in place never cause false cache hits.
-type ItemSnap = readonly [string, Item['kind'], string, string | undefined, string | undefined, readonly string[] | undefined];
+// Compact immutable fingerprint so backends/fixtures mutating objects in place never cause false cache hits,
+// without retaining a duplicate full copy of every item's text and base64 images in memory.
+type ItemSnap = readonly [string, Item['kind'], number, string, string | undefined, string | undefined, string | undefined];
 type DetailSnap = {
   session: Session;
   items: ItemSnap[];
-  requestsJson: string;
+  requestsHash: string;
   historyVersion: string | undefined;
   turnId: string | null;
   nextCursor: string | null;
@@ -17,8 +21,8 @@ type DetailSnap = {
   statusNote: string | undefined;
   renameScope: SessionDetail['renameScope'];
   nativeName: string | undefined;
-  usageJson: string;
-  capabilitiesJson: string;
+  usageHash: string;
+  capabilitiesHash: string;
   displayName: string | undefined;
   nativeRename: boolean;
 };
@@ -27,13 +31,23 @@ type CachedDetail = {
   json: string;
   etag: string;
   gzip?: Buffer;
+  bytes: number;
+  lastUsed: number;
 };
 
 function snapshotDetail(detail: SessionDetail, displayName: string | undefined, nativeRename: boolean): DetailSnap {
   return {
     session: { ...detail.session },
-    items: detail.items.map(i => [i.id, i.kind, i.text, i.title, i.status, i.images ? [...i.images] : undefined]),
-    requestsJson: detail.requests.length ? JSON.stringify(detail.requests) : '',
+    items: detail.items.map((item) => [
+      item.id,
+      item.kind,
+      item.text.length,
+      fastHash(item.text),
+      item.title,
+      item.status,
+      item.images?.length ? fastHash(item.images.join('\0')) : undefined,
+    ]),
+    requestsHash: detail.requests.length ? fastHash(JSON.stringify(detail.requests)) : '',
     historyVersion: detail.historyVersion,
     turnId: detail.turnId,
     nextCursor: detail.nextCursor,
@@ -41,8 +55,8 @@ function snapshotDetail(detail: SessionDetail, displayName: string | undefined, 
     statusNote: detail.statusNote,
     renameScope: detail.renameScope,
     nativeName: detail.nativeName,
-    usageJson: detail.usage ? JSON.stringify(detail.usage) : '',
-    capabilitiesJson: detail.capabilities ? JSON.stringify(detail.capabilities) : '',
+    usageHash: detail.usage ? fastHash(JSON.stringify(detail.usage)) : '',
+    capabilitiesHash: detail.capabilities ? fastHash(JSON.stringify(detail.capabilities)) : '',
     displayName,
     nativeRename,
   };
@@ -53,7 +67,7 @@ function sameSnap(a: DetailSnap, b: DetailSnap): boolean {
       a.historyVersion !== b.historyVersion || a.turnId !== b.turnId || a.nextCursor !== b.nextCursor ||
       a.toolName !== b.toolName || a.statusNote !== b.statusNote ||
       a.renameScope !== b.renameScope || a.nativeName !== b.nativeName ||
-      a.requestsJson !== b.requestsJson || a.usageJson !== b.usageJson || a.capabilitiesJson !== b.capabilitiesJson) return false;
+      a.requestsHash !== b.requestsHash || a.usageHash !== b.usageHash || a.capabilitiesHash !== b.capabilitiesHash) return false;
   const sa = a.session, sb = b.session;
   if (sa.id !== sb.id || sa.name !== sb.name || sa.cwd !== sb.cwd || sa.projectPath !== sb.projectPath ||
       sa.preview !== sb.preview || sa.state !== sb.state || sa.updatedAt !== sb.updatedAt ||
@@ -62,15 +76,34 @@ function sameSnap(a: DetailSnap, b: DetailSnap): boolean {
   if (a.items.length !== b.items.length) return false;
   for (let i = 0; i < a.items.length; i++) {
     const x = a.items[i], y = b.items[i];
-    if (x[0] !== y[0] || x[1] !== y[1] || x[2] !== y[2] || x[3] !== y[3] || x[4] !== y[4]) return false;
-    if ((x[5]?.length ?? 0) !== (y[5]?.length ?? 0)) return false;
-    if (x[5] && y[5] && x[5].some((src, idx) => src !== y[5]![idx])) return false;
+    if (x[0] !== y[0] || x[1] !== y[1] || x[2] !== y[2] || x[3] !== y[3] ||
+        x[4] !== y[4] || x[5] !== y[5] || x[6] !== y[6]) return false;
   }
   return true;
 }
 
+function entryBytes(entry: { json: string; gzip?: Buffer }) {
+  return Buffer.byteLength(entry.json) + (entry.gzip?.byteLength ?? 0);
+}
+
 export function registerSessionRoutes(router: Router, { db, agents }: RouteContext) {
   const detailCache = new Map<string, CachedDetail>();
+  let cacheBytes = 0;
+  const removeCached = (key: string) => {
+    const existing = detailCache.get(key);
+    if (!existing) return;
+    detailCache.delete(key);
+    cacheBytes = Math.max(0, cacheBytes - existing.bytes);
+  };
+  const pruneExpired = (now: number) => {
+    for (const [key, value] of detailCache) {
+      if (now - value.lastUsed > DETAIL_CACHE_TTL) removeCached(key);
+    }
+  };
+  const sweep = setInterval(() => {
+    if (detailCache.size) pruneExpired(Date.now());
+  }, 60_000);
+  sweep.unref();
   router.post('/servers/:id/sessions', async (req, res) => {
     const cwd = filePath(req.body.cwd);
     if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
@@ -86,12 +119,17 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     const name = db.sessionDisplayName(id, thread);
     const nativeRename = agents.supportsNativeRename(id);
     const snap = snapshotDetail(detail, name, nativeRename);
+    const now = Date.now();
+    pruneExpired(now);
     const cacheKey = `${id}\0${thread}\0${cursor ?? ''}`;
-    let entry = detailCache.get(cacheKey);
+    const entry = detailCache.get(cacheKey);
     if (entry && sameSnap(entry.snap, snap)) {
-      detailCache.delete(cacheKey);
-      detailCache.set(cacheKey, entry);
+      removeCached(cacheKey);
+      entry.lastUsed = now;
       sendCachedJson(req, res, entry);
+      entry.bytes = entryBytes(entry);
+      detailCache.set(cacheKey, entry);
+      cacheBytes += entry.bytes;
       return;
     }
     let payload: unknown = detail;
@@ -102,16 +140,22 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
       };
     } else if (name !== undefined) payload = { ...detail, session: { ...detail.session, name } };
     const json = JSON.stringify(payload);
-    entry = entry && entry.json === json
-      ? { ...entry, snap }
-      : { snap, json, etag: fastEtag(json) };
-    detailCache.delete(cacheKey);
-    if (detailCache.size >= DETAIL_CACHE_MAX) {
-      const oldest = detailCache.keys().next().value;
-      if (oldest !== undefined) detailCache.delete(oldest);
+    const etag = entry && entry.json === json ? entry.etag : fastEtag(json);
+    const fresh: CachedDetail = entry && entry.json === json
+      ? { ...entry, snap, lastUsed: now }
+      : { snap, json, etag, bytes: 0, lastUsed: now };
+    removeCached(cacheKey);
+    sendCachedJson(req, res, fresh);
+    fresh.bytes = entryBytes(fresh);
+    if (fresh.bytes <= DETAIL_CACHE_MAX_ENTRY_BYTES) {
+      while (detailCache.size >= DETAIL_CACHE_MAX || (detailCache.size > 0 && cacheBytes + fresh.bytes > DETAIL_CACHE_MAX_BYTES)) {
+        const oldest = detailCache.keys().next().value;
+        if (oldest === undefined) break;
+        removeCached(oldest);
+      }
+      detailCache.set(cacheKey, fresh);
+      cacheBytes += fresh.bytes;
     }
-    detailCache.set(cacheKey, entry);
-    sendCachedJson(req, res, entry);
   });
   router.post('/servers/:id/sessions/:thread/recover', async (req, res) => {
     const cwd = filePath(req.body.cwd);

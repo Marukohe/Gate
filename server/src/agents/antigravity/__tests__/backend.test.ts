@@ -186,3 +186,29 @@ it('browses saved session directories without loading history or starting a prom
   expect(peer.listDirectory).toHaveBeenCalledWith('/repo/src');
   expect(peer.request.mock.calls.map(([method]) => method)).toEqual(['session/list']);
 });
+
+it('evicts oldest idle ACP transcript caches beyond the LRU cap and reloads them on demand', async () => {
+  const ids = Array.from({ length: 8 }, (_, index) => `s${index}`);
+  const baseRequest = peer.request.getMockImplementation()!;
+  peer.request.mockImplementation(async (method: string, params?: any) => {
+    if (method === 'session/list') {
+      return { sessions: ids.map((sessionId) => ({ sessionId, cwd: '/repo', updatedAt: '2026-12-01T00:00:00Z' })) };
+    }
+    if (method === 'session/load') {
+      emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `loaded ${params.sessionId}` } });
+      return { configOptions: [] };
+    }
+    return baseRequest(method, params);
+  });
+  await service.refresh(server.id);
+  for (const id of ids) await service.detail(server.id, id);
+  const loadCalls = () => peer.request.mock.calls.filter(([method, p]) => method === 'session/load' && p?.sessionId === 's0').length;
+  expect(loadCalls()).toBe(1);
+  // s0 was the oldest idle cache (8 loaded > cap of 6), so reopening s0 reloads it cleanly.
+  await service.detail(server.id, 's0');
+  expect(loadCalls()).toBe(2);
+  // Most recently used s7 stayed cached without another session/load.
+  const s7Before = peer.request.mock.calls.filter(([method, p]) => method === 'session/load' && p?.sessionId === 's7').length;
+  await service.detail(server.id, 's7');
+  expect(peer.request.mock.calls.filter(([method, p]) => method === 'session/load' && p?.sessionId === 's7').length).toBe(s7Before);
+});

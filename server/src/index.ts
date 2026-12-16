@@ -111,6 +111,11 @@ const pulse = (hub: WebSocketServer, timeout: number) => {
 };
 const heartbeat = setInterval(() => pulse(wss, 60_000), 30_000);
 const terminalHeartbeat = setInterval(() => pulse(terminalWss, 45_000), 15_000);
+const bunGc = (globalThis as { Bun?: { gc?: (sync?: boolean) => void } }).Bun?.gc;
+const gcTimer = bunGc ? setInterval(() => {
+  if (process.memoryUsage().rss > 64 * 1024 * 1024) bunGc(false);
+}, 5 * 60_000) : undefined;
+gcTimer?.unref();
 for (const hub of hubs) hub.on('connection', (client, req) => {
   lastPong.set(client, Date.now());
   client.on('error', () => client.terminate());
@@ -168,7 +173,7 @@ function shutdown() {
   stopVersionMonitor();
   clearTimeout(usageWarmInitial); clearInterval(usageWarmInterval);
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
-  clearInterval(heartbeat); clearInterval(terminalHeartbeat);
+  clearInterval(heartbeat); clearInterval(terminalHeartbeat); clearInterval(gcTimer);
   htmlPreviewServer?.close();
   terminals.close(); accountGates.close(); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {

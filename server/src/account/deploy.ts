@@ -203,7 +203,7 @@ fi
 echo $$ > ${quote(root + '/gate.pid')}
 release=$(cat ${quote(root + '/release')})
 exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=1 GATE_PREVIEW_PORT=off \\
-  ${quote(root + '/releases/')}"$release/runtime" ${quote(root + '/releases/')}"$release/server/dist/index.js" >>${quote(root + '/gate.log')} 2>&1
+  ${quote(root + '/releases/')}"$release/runtime" --smol ${quote(root + '/releases/')}"$release/server/dist/index.js" >>${quote(root + '/gate.log')} 2>&1
 GATE_START
 chmod 700 ${quote(start + '.new')}
 mv ${quote(start + '.new')} ${quote(start)}

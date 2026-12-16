@@ -61,10 +61,13 @@ export function scheduleSettings(body: Record<string, unknown>): ScheduleSetting
   return { cwd, prompt, time, timeZone, weekday };
 }
 
-export function fastEtag(payload: string) {
+export function fastHash(payload: string) {
   const bun = (globalThis as { Bun?: { hash(input: string): number | bigint } }).Bun;
-  const digest = bun ? bun.hash(payload).toString(36) : createHash('sha1').update(payload).digest('base64url').slice(0, 16);
-  return `W/"${payload.length.toString(16)}-${digest}"`;
+  return bun ? bun.hash(payload).toString(36) : createHash('sha1').update(payload).digest('base64url').slice(0, 16);
+}
+
+export function fastEtag(payload: string) {
+  return `W/"${payload.length.toString(16)}-${fastHash(payload)}"`;
 }
 
 export function sendCachedJson(req: Request, res: Response, entry: { json: string; etag: string; gzip?: Buffer }) {

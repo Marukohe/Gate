@@ -12,6 +12,8 @@ export function migrateDatabase(db: GateSqlite): string {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec('PRAGMA busy_timeout = 5000');
+  db.exec('PRAGMA cache_size = -512');
+  db.exec('PRAGMA wal_autocheckpoint = 200');
   db.exec('PRAGMA temp_store = MEMORY');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec('CREATE TABLE IF NOT EXISTS gate_identity (singleton INTEGER PRIMARY KEY, id TEXT NOT NULL)');

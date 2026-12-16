@@ -199,3 +199,25 @@ it('auto-approves Claude Code tool calls and ExitPlanMode without prompting the 
     expect((await backend.detail('c', 's1')).requests).toEqual([]);
   } finally { backend.close(); }
 });
+
+it('evicts oldest idle SDK transcript caches beyond the LRU cap while keeping unsent drafts', async () => {
+  const ids = Array.from({ length: 8 }, (_, index) => `s${index}`);
+  const { sdk } = fakeSdk(async function* () { yield { type: 'result', subtype: 'success' }; });
+  sdk.listSessions = vi.fn(async () => ids.map((sessionId) => ({ sessionId, cwd: '/repo', lastModified: 1000, summary: sessionId })));
+  sdk.getSessionMessages = vi.fn(async (id: string) => [{ type: 'assistant', uuid: `${id}-a1`, message: { content: [{ type: 'text', text: `msg ${id}` }] } }]);
+  const backend = createClaudeBackend(undefined, async () => sdk);
+  backend.sync([{ ...server, tool: 'claude' }]);
+  try {
+    await backend.refresh('c');
+    const draft = await backend.create('c', '/repo');
+    for (const id of ids) await backend.detail('c', id);
+    const s0Calls = () => (sdk.getSessionMessages as ReturnType<typeof vi.fn>).mock.calls.filter(([id]) => id === 's0').length;
+    expect(s0Calls()).toBe(1);
+    // s0 was evicted past the 6-session idle LRU cap and reloads cleanly on demand.
+    await backend.detail('c', 's0');
+    expect(s0Calls()).toBe(2);
+    // Unsent draft stayed pinned in cache and never calls getSessionMessages.
+    expect((await backend.detail('c', draft.id)).items).toEqual([]);
+    expect((sdk.getSessionMessages as ReturnType<typeof vi.fn>).mock.calls.filter(([id]) => id === draft.id)).toHaveLength(0);
+  } finally { backend.close(); }
+});

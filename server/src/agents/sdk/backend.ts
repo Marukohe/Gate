@@ -55,6 +55,8 @@ export interface SdkFlavor {
 
 const statusNote = 'Live status covers turns started through Gate. Other terminal clients do not report activity here.';
 const idleClose = 10 * 60_000;
+const SDK_CACHE_MAX_IDLE = 6;
+const SDK_CACHE_IDLE_TTL = 5 * 60_000;
 const allowOnce = (input: Record<string, unknown>): PermissionResult => ({ behavior: 'allow', updatedInput: input });
 const deny = (message: string): PermissionResult => ({ behavior: 'deny', message });
 
@@ -77,7 +79,7 @@ class Inbox implements AsyncIterable<unknown> {
 
 type Pending = { request: Request; choices: Map<string, PermissionChoice>; input: Record<string, unknown>; resolve: (result: PermissionResult) => void };
 type Live = { query: SdkQuery; inbox: Inbox; model?: string; effort?: string; idle?: NodeJS.Timeout; closed: boolean };
-type Cache = { transcript: Transcript; version: string; loadedAt: number; turnId: string | null; contextWindow?: number; resultTokens?: number; live?: { at: number; usage?: Partial<SessionUsage> }; dirty: boolean };
+type Cache = { transcript: Transcript; version: string; loadedAt: number; lastAccessedAt: number; turnId: string | null; contextWindow?: number; resultTokens?: number; live?: { at: number; usage?: Partial<SessionUsage> }; dirty: boolean; unsent?: boolean };
 type Entry = {
   settings: Server; signature: string; executable?: Promise<Executable>; sessions: Session[]; cache: Map<string, Cache>;
   loading: Map<string, Promise<Cache>>; live: Map<string, Live>; requests: Map<string, Pending>;
@@ -204,6 +206,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
         const changed = !sameSessionList(entry.sessions, sessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || !entry.listed;
         entry.sessions = sessions;
         entry.hasMore = nextHasMore; entry.error = undefined; entry.listed = true;
+        this.pruneCache(entry);
         if (changed) this.rev++;
       } catch (error) {
         const message = (error as Error).message;
@@ -227,9 +230,27 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     }) };
   }
 
+  private pruneCache(entry: Entry) {
+    const now = Date.now();
+    const idle: [string, number][] = [];
+    for (const [id, cache] of entry.cache) {
+      if (cache.turnId || cache.unsent || entry.live.has(id) || entry.loading.has(id)) continue;
+      if ([...entry.requests.values()].some((pending) => pending.request.threadId === id)) continue;
+      if (now - cache.lastAccessedAt > SDK_CACHE_IDLE_TTL) {
+        entry.cache.delete(id);
+        continue;
+      }
+      idle.push([id, cache.lastAccessedAt]);
+    }
+    if (idle.length > SDK_CACHE_MAX_IDLE) {
+      idle.sort((a, b) => a[1] - b[1]);
+      for (const [id] of idle.slice(0, idle.length - SDK_CACHE_MAX_IDLE)) entry.cache.delete(id);
+    }
+  }
+
   private async load(entry: Entry, id: string): Promise<Cache> {
     const cached = entry.cache.get(id);
-    if (cached && (!cached.dirty || cached.turnId)) return cached;
+    if (cached && (!cached.dirty || cached.turnId)) { cached.lastAccessedAt = Date.now(); return cached; }
     if (entry.loading.has(id)) return entry.loading.get(id)!;
     const pending = (async () => {
       if (!entry.sessions.some((session) => session.id === id)) await this.refresh(entry.settings.id);
@@ -238,9 +259,11 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const transcript = new Transcript();
       for (const message of messages) transcript.apply(message);
       if (transcript.model && !session.model) session.model = transcript.model;
-      const cache: Cache = { transcript, version: randomUUID(), loadedAt: Date.now(), turnId: null, dirty: false, contextWindow: cached?.contextWindow };
+      const now = Date.now();
+      const cache: Cache = { transcript, version: randomUUID(), loadedAt: now, lastAccessedAt: now, turnId: null, dirty: false, contextWindow: cached?.contextWindow };
       transcript.onItem = (item: Item) => this.publish(entry, id, item);
       entry.cache.set(id, cache);
+      this.pruneCache(entry);
       return cache;
     })();
     entry.loading.set(id, pending);
@@ -250,6 +273,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   async detail(serverId: string, id: string, cursor?: string): Promise<SessionDetail> {
     const entry = this.entry(serverId);
     const cache = await this.load(entry, id);
+    cache.lastAccessedAt = Date.now();
     if (cursor && !/^\d+$/.test(cursor)) throw new Error('Invalid history cursor');
     if (!cursor) await this.refreshLiveUsage(entry, id, cache);
     const items = cache.transcript.items;
@@ -281,8 +305,9 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const session: Session = { id: randomUUID(), name: cwd.split('/').filter(Boolean).at(-1) || 'New session', cwd,
       projectPath: entry.projects.get(cwd) || cwd, preview: '', updatedAt: Date.now(), state: 'idle', canInput: true };
     entry.sessions.unshift(session);
+    const now = Date.now();
     const transcript = new Transcript((item) => this.publish(entry, session.id, item));
-    entry.cache.set(session.id, { transcript, version: randomUUID(), loadedAt: Date.now(), turnId: null, dirty: false });
+    entry.cache.set(session.id, { transcript, version: randomUUID(), loadedAt: now, lastAccessedAt: now, turnId: null, dirty: false, unsent: true });
     this.rev++;
     return session;
   }
@@ -456,7 +481,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     for (const pending of entry.requests.values()) if (pending.request.threadId === id) pending.resolve(deny('The turn ended.'));
     if (session) { session.state = progress.status === 'done' || stopped ? 'idle' : 'error'; session.updatedAt = Date.now(); }
     const live = entry.live.get(id);
-    if (live) { clearTimeout(live.idle); live.idle = setTimeout(() => { if (!entry.cache.get(id)?.turnId) { this.closeLive(live); entry.live.delete(id); } }, idleClose); live.idle.unref?.(); }
+    if (live) { clearTimeout(live.idle); live.idle = setTimeout(() => { if (!entry.cache.get(id)?.turnId) { this.closeLive(live); entry.live.delete(id); this.pruneCache(entry); } }, idleClose); live.idle.unref?.(); }
     this.publish(entry, id);
   }
 
@@ -468,6 +493,8 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     if (turnId || cache.turnId) throw new Error(`${this.flavor.tool.name} cannot accept updates during a running turn. Wait for it to finish or stop it first.`);
     const active = randomUUID();
     cache.turnId = active;
+    cache.lastAccessedAt = Date.now();
+    cache.unsent = false;
     const session = this.session(entry, id);
     session.state = 'running';
     let live: Live;

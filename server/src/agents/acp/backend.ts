@@ -9,12 +9,15 @@ import { connectionKey } from '../../ssh.js';
 import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, ToolDefinition } from '../../types.js';
 
 const statusNote = 'Live status covers work started through this Gate connection. ACP does not report activity in other terminal clients.';
+const ACP_CACHE_MAX_IDLE = 6;
+const ACP_CACHE_IDLE_TTL = 5 * 60_000;
 const choices = (option: any): any[] => (option?.options ?? []).flatMap((entry: any) => entry.options ?? [entry]);
 const compact = (value: unknown, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const time = (value: unknown) => typeof value === 'string' ? Date.parse(value) || 0 : 0;
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 type Cache = { items: Item[]; index: Map<string, number>; version: string; config: any[]; legacyModels: any; turnId: string | null;
-  replaying: boolean; sequence: number; lastMessage?: string; skipUserEcho: boolean; dirty: boolean; usage?: SessionUsage };
+  replaying: boolean; sequence: number; lastMessage?: string; skipUserEcho: boolean; dirty: boolean; usage?: SessionUsage;
+  lastAccessedAt: number; pinned?: boolean };
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: AcpRpc; connecting?: Promise<AcpRpc>;
   sessions: Session[]; cache: Map<string, Cache>; loading: Map<string, Promise<Cache>>; requests: Map<string, { request: Request; message: AcpMessage }>;
   missingDirectories: Set<string>;
@@ -229,6 +232,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined;
         entry.sessions = nextSessions;
         entry.hasMore = nextHasMore; entry.error = undefined;
+        this.pruneCache(entry);
         if (changed) this.rev++;
       } catch (error) {
         const message = (error as Error).message;
@@ -251,10 +255,28 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         hasMore: entry.hasMore, sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
     }) };
   }
-  private fresh(): Cache { return { items: [], index: new Map(), version: randomUUID(), config: [], legacyModels: null, turnId: null, replaying: true, sequence: 0, skipUserEcho: false, dirty: false }; }
+  private fresh(): Cache { return { items: [], index: new Map(), version: randomUUID(), config: [], legacyModels: null, turnId: null, replaying: true, sequence: 0, skipUserEcho: false, dirty: false, lastAccessedAt: Date.now() }; }
+  private pruneCache(entry: Entry) {
+    const now = Date.now();
+    const idle: [string, number][] = [];
+    for (const [id, cache] of entry.cache) {
+      if (cache.turnId || cache.replaying || cache.pinned || entry.loading.has(id)) continue;
+      if ([...entry.requests.values()].some((pending) => pending.request.threadId === id)) continue;
+      if (now - cache.lastAccessedAt > ACP_CACHE_IDLE_TTL) {
+        entry.cache.delete(id);
+        continue;
+      }
+      idle.push([id, cache.lastAccessedAt]);
+    }
+    if (idle.length > ACP_CACHE_MAX_IDLE) {
+      idle.sort((a, b) => a[1] - b[1]);
+      for (const [id] of idle.slice(0, idle.length - ACP_CACHE_MAX_IDLE)) entry.cache.delete(id);
+    }
+  }
   private async load(entry: Entry, id: string, chosenDirectory?: string): Promise<Cache> {
     if (entry.loading.has(id)) return entry.loading.get(id)!;
-    const cached = entry.cache.get(id); if (cached && !cached.dirty) return cached;
+    const cached = entry.cache.get(id);
+    if (cached && !cached.dirty) { cached.lastAccessedAt = Date.now(); return cached; }
     const pending = (async () => {
       const rpc = await this.connection(entry);
       if (!entry.sessions.some((session) => session.id === id)) await this.refresh(entry.settings.id);
@@ -288,7 +310,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
           current.projectPath = entry.projects.get(cwd) || cwd;
           entry.missingDirectories.delete(id);
         }
-        cache.replaying = false; cache.lastMessage = undefined; return cache;
+        cache.replaying = false; cache.lastMessage = undefined; cache.lastAccessedAt = Date.now();
+        this.pruneCache(entry);
+        return cache;
       } catch (error) {
         if (entry.cache.get(id) === cache) entry.cache.delete(id);
         if (entry.rpc === rpc && recovery?.isDirectoryError(error)) {
@@ -310,6 +334,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
   }
   async detail(serverId: string, id: string, cursor?: string): Promise<SessionDetail> {
     const entry = this.entry(serverId); const cache = await this.load(entry, id);
+    cache.lastAccessedAt = Date.now();
     if (cursor && !/^\d+$/.test(cursor)) throw new Error('Invalid history cursor');
     const end = cursor ? Math.min(Number(cursor), cache.items.length) : cache.items.length; const start = Math.max(0, end - 50);
     return { session: { ...this.session(entry, id) }, items: cache.items.slice(start, end), nextCursor: start ? String(start) : null,
@@ -326,7 +351,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     const result = await rpc.request('session/new', { cwd, mcpServers: [] });
     this.behavior.directoryRecovery?.remember(serverId, result.sessionId, cwd);
     const session: Session = { id: result.sessionId, name: cwd.split('/').at(-1) || 'New session', cwd, preview: '', updatedAt: Date.now(), state: 'idle', canInput: true };
-    entry.sessions.unshift(session); const cache = this.fresh(); cache.replaying = false; entry.cache.set(session.id, cache);
+    entry.sessions.unshift(session); const cache = this.fresh(); cache.replaying = false; cache.pinned = true; entry.cache.set(session.id, cache);
     this.configure(entry, session.id, result); this.rev++; return session;
   }
   async fork(serverId: string, id: string) {
@@ -341,7 +366,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     this.behavior.directoryRecovery?.remember(serverId, result.sessionId, cwd);
     // The fork is already open in this agent process, and some agents reject session/load for it.
     // It holds the same native history, so show the source's loaded items until the next native replay.
-    const cache = this.fresh(); cache.replaying = false;
+    const cache = this.fresh(); cache.replaying = false; cache.pinned = true;
     cache.items = history.items.map(item => ({ ...item })); cache.index = new Map(history.index); cache.sequence = history.sequence;
     entry.cache.set(result.sessionId, cache);
     const session: Session = { id: result.sessionId, name: source.name, cwd, preview: source.preview, updatedAt: Date.now(), state: 'idle', canInput: true };
