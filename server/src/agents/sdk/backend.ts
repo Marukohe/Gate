@@ -87,9 +87,10 @@ type Entry = {
 
 export class SdkBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
+  readonly supportsUsage: boolean;
   private rev = 1;
   private sdk?: Promise<SdkModule>;
-  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore) { super(); }
+  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore) { super(); this.supportsUsage = !!flavor.accountUsage; }
 
   private module() { return this.sdk ??= this.flavor.load(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {

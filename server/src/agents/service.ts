@@ -54,7 +54,14 @@ export class AgentService extends EventEmitter implements AgentBackend {
     if (!backend) throw new Error('Server not found');
     return backend;
   }
-  monitor() { return { servers: [...this.registrations.values()].flatMap(({ backend }) => backend.monitor().servers) }; }
+  monitor() {
+    return {
+      servers: [...this.registrations.values()].flatMap(({ backend }) => {
+        const supportsUsage = backend.supportsUsage ?? !!backend.accountUsage;
+        return backend.monitor().servers.map((server) => ({ ...server, supportsUsage }));
+      }),
+    };
+  }
   monitorVersion(): number | undefined {
     let total = this.rev;
     for (const { backend } of this.registrations.values()) {

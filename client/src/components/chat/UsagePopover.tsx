@@ -2,46 +2,11 @@ import { useEffect, useState } from 'react';
 import { Gauge } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
+import { readQuota, remainingPercent, weeklySummary, windowName } from '@/lib/usage';
 import type { SessionUsage, UsageBucket } from '@shared/types';
 
 const tokens = new Intl.NumberFormat();
 const resetTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const quotaCache = new Map<string, { expiresAt: number; request: Promise<UsageBucket[]> }>();
-const weeklyMinutes = 7 * 24 * 60;
-const remainingPercent = (usedPercent: number) => Math.max(0, 100 - Math.round(usedPercent));
-
-function readQuota(serverId: string) {
-  const cached = quotaCache.get(serverId);
-  if (cached && cached.expiresAt > Date.now()) return cached.request;
-  const request = api<{ buckets: UsageBucket[] }>(`/servers/${encodeURIComponent(serverId)}/usage`)
-    .then(({ buckets }) => {
-      quotaCache.set(serverId, { expiresAt: Date.now() + 30_000, request });
-      return buckets;
-    }).catch((error: unknown) => {
-      quotaCache.delete(serverId);
-      throw error;
-    });
-  quotaCache.set(serverId, { expiresAt: Infinity, request });
-  return request;
-}
-
-function windowName(minutes: number | undefined) {
-  if (!minutes) return 'Usage window';
-  if (minutes % 1440 === 0) return `${minutes / 1440}d window`;
-  if (minutes % 60 === 0) return `${minutes / 60}h window`;
-  return `${minutes}m window`;
-}
-
-function weeklySummary(buckets: UsageBucket[]) {
-  const account = buckets.find(({ id }) => id === 'codex' || id === 'claude');
-  const remaining = (account ? [account] : buckets).flatMap(({ windows }) =>
-    windows.filter(({ durationMinutes }) => durationMinutes === weeklyMinutes).map(({ usedPercent }) => remainingPercent(usedPercent)));
-  if (!remaining.length) return '';
-  const min = Math.min(...remaining);
-  const max = Math.max(...remaining);
-  return `${min === max ? min : `${min}–${max}`}% left`;
-}
 
 export function UsagePopover({ serverId, usage }: { serverId: string; usage?: SessionUsage }) {
   const [buckets, setBuckets] = useState<UsageBucket[] | null>(null);

@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { parseRoute } from '@/hooks/use-hash-route';
 import { useEvents } from '@/hooks/use-events';
 import { useViewport } from '@/hooks/use-viewport';
-import { ArrowLeft, CalendarClock, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Gauge, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -37,6 +37,7 @@ const FileBrowser = lazy(() => import('@/components/files/FileBrowser').then((m)
 const GitPanel = lazy(() => import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel })));
 const GlobalSearch = lazy(() => import('@/components/layout/GlobalSearch').then((m) => ({ default: m.GlobalSearch })));
 const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').then((m) => ({ default: m.SchedulesDialog })));
+const UsageDialog = lazy(() => import('@/components/layout/UsageDialog').then((m) => ({ default: m.UsageDialog })));
 const GatewayDialog = lazy(() => import('@/components/server/GatewayDialog').then((m) => ({ default: m.GatewayDialog })));
 const ServerDialog = lazy(() => import('@/components/server/ServerDialog').then((m) => ({ default: m.ServerDialog })));
 const NewConversation = lazy(() => import('@/components/chat/NewConversation').then((m) => ({ default: m.NewConversation })));
@@ -89,6 +90,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [sessionTitleTarget, setSessionTitleTarget] = useState<HTMLDivElement | null>(null);
   const [dialog, setDialog] = useState(false);
   const [showGateways, setShowGateways] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [schedules, setSchedules] = useState<ScheduleTarget | 'list' | null>(null);
   const [editing, setEditing] = useState<Server | null>(null);
@@ -311,6 +313,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         onEditServer={editServer} />
       <div className="sidebar-footer">
         <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Usage overview" title="Usage" onClick={() => setShowUsage(true)}><Gauge /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
         <Popover.Root onOpenChange={(isOpen) => { if (isOpen) { setNotifySupport(notificationSupport()); setNotifyNote(''); } }}>
@@ -470,6 +473,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
       }} /></Suspense>}
+    {showUsage && <Suspense fallback={null}><UsageDialog groups={groups} onClose={() => setShowUsage(false)} /></Suspense>}
     {showGateways && <Suspense fallback={null}><GatewayDialog gateways={gateways}
       onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} /></Suspense>}
     {schedules && <Suspense fallback={null}><SchedulesDialog initial={schedules === 'list' ? null : schedules} groups={groups} onClose={() => setSchedules(null)}

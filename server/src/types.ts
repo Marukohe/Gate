@@ -57,7 +57,7 @@ export interface ModelOption {
 export interface SessionUsage { contextTokens?: number; contextWindow?: number; totalTokens?: number; contextPercent?: number }
 // label names a window that is not time-based (for example credits); detail adds the native amounts.
 export interface UsageWindow { usedPercent: number; durationMinutes?: number; resetsAt?: number; label?: string; detail?: string }
-export interface UsageBucket { id: string; name?: string; windows: UsageWindow[] }
+export interface UsageBucket { id: string; name?: string; plan?: string; windows: UsageWindow[] }
 export interface MonitorTool {
   id: string;
   name: string;
@@ -72,6 +72,7 @@ export interface MonitorServer {
   port?: number; createdAt?: number;
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;
   tool?: string; toolName?: string; statusNote?: string;
+  supportsUsage?: boolean;
   gatewayId?: string; gatewayName?: string;
 }
 export interface Item {
