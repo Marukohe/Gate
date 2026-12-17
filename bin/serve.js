@@ -68,14 +68,19 @@ export function serve(prefix) {
     if (!['idle', 'failed'].includes(status.phase) || !release || compareVersions(release.version, status.version) <= 0) return;
     publish({ phase: 'installing', error: undefined });
     installation = new AbortController();
-    const timeout = setTimeout(() => installation.abort(), 300_000);
+    const timeoutError = new Error('Update timed out after 5 minutes while downloading or installing. Check your network or proxy settings.');
+    const timeout = setTimeout(() => installation.abort(timeoutError), 300_000);
     try {
       const candidate = await stageRelease(prefix, release, installation.signal);
       if (stopping) { await clean(candidate); return; }
       staged = candidate;
       publish({ phase: 'waiting' });
       send({ type: 'gate:prepare-update' });
-    } catch (error) { fail(error); }
+    } catch (error) {
+      const reason = installation.signal.aborted && installation.signal.reason instanceof Error
+        ? installation.signal.reason : error;
+      fail(reason);
+    }
     finally { clearTimeout(timeout); installation = undefined; }
   }
   function restart() {

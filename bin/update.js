@@ -1,10 +1,13 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
-import { standalone, installRoot, releaseInfo, runningInstance, updateRunning, unpackRelease, selectDirectory } from './standalone.js';
-import { homedir } from 'node:os';
+import { standalone, installRoot, releaseInfo, runningInstance, updateRunning, unpackRelease, selectDirectory, hasProxyEnv, resolveProxyEnv } from './standalone.js';
+import { devNull, homedir } from 'node:os';
+
+const run = promisify(execFile);
 
 const releases = 'https://github.com/Marukohe/Gate/releases';
 export const packageDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -33,32 +36,61 @@ export function installPrefix() {
 export async function latestRelease() {
   if (standalone) return releaseInfo();
   const latestAsset = `${releases}/latest/download/gate.tgz`;
-  // GitHub points the public download at a versioned URL without a REST API request.
-  const response = await fetch(latestAsset, {
-    method: 'HEAD',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(15000),
-  });
-  if (response.status < 300 || response.status >= 400) {
-    throw new Error(`GitHub release check returned HTTP ${response.status}.`);
+  const proxyEnv = await resolveProxyEnv();
+  const env = Object.keys(proxyEnv).length ? { ...process.env, ...proxyEnv } : process.env;
+  let status;
+  let location = '';
+  const curlHead = async () => {
+    const { stdout } = await run('curl', [
+      '--head', '--silent', '--show-error', '--max-time', '15',
+      '--output', devNull, '--write-out', '%{http_code}\n%{redirect_url}',
+      latestAsset,
+    ], { env });
+    const [codeLine = '', loc = ''] = stdout.split(/\r?\n/);
+    return { status: Number(codeLine.trim()), location: loc.trim() };
+  };
+  if (hasProxyEnv(env)) {
+    try {
+      ({ status, location } = await curlHead());
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
-  const asset = new URL(response.headers.get('location') ?? '', latestAsset).href;
+  if (!status) {
+    try {
+      // GitHub points the public download at a versioned URL without a REST API request.
+      const response = await fetch(latestAsset, {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15000),
+      });
+      status = response.status;
+      location = response.headers.get('location') ?? '';
+    } catch (error) {
+      ({ status, location } = await curlHead().catch(() => { throw error; }));
+    }
+  }
+  if (status < 300 || status >= 400) {
+    throw new Error(`GitHub release check returned HTTP ${status}.`);
+  }
+  const asset = new URL(location, latestAsset).href;
   const downloads = `${releases}/download/`;
   const latest = asset.startsWith(downloads) && /^v(\d+\.\d+\.\d+)\/gate\.tgz$/.exec(asset.slice(downloads.length))?.[1];
   if (!latest) throw new Error('GitHub returned an unexpected release URL.');
   return { version: latest, asset };
 }
 
-export function installRelease(prefix, { asset }, signal) {
+export async function installRelease(prefix, { asset }, signal) {
   const args = ['install', '--global', '--prefix', prefix, '--no-audit', '--no-fund', asset];
   const nodeDir = path.dirname(process.execPath);
+  const proxyEnv = await resolveProxyEnv();
   // On Windows, invoke npm's JS entry point directly to avoid passing paths through cmd.exe.
   const command = windows ? process.execPath : 'npm';
   if (windows) args.unshift(path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'));
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       stdio: 'inherit', signal,
-      env: { ...process.env, PATH: [nodeDir, process.env.PATH].filter(Boolean).join(path.delimiter) },
+      env: { ...process.env, ...proxyEnv, PATH: [nodeDir, process.env.PATH].filter(Boolean).join(path.delimiter) },
     });
     let failure;
     child.once('error', (error) => { failure = error; });

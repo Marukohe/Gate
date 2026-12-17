@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,195 @@ const manifest = fileURLToPath(new URL('../standalone.json', import.meta.url));
 export const standalone = existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8'));
 export const installRoot = path.resolve(path.dirname(manifest), '../..');
 export const binary = process.platform === 'win32' ? 'runtime.exe' : 'runtime';
+
+const PROXY_ENV_NAMES = [
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+];
+const FETCH_STALL_MS = 30_000;
+
+export function hasProxyEnv(env = process.env) {
+  return Boolean(env && PROXY_ENV_NAMES.some(name => name.toLowerCase() !== 'no_proxy' && Boolean(env[name])));
+}
+
+function parseProxyEnv(output) {
+  const result = {};
+  for (const record of output.split('\0')) {
+    if (!record.startsWith('gate-proxy-')) continue;
+    const body = record.slice('gate-proxy-'.length);
+    const eq = body.indexOf('=');
+    if (eq <= 0) continue;
+    const name = body.slice(0, eq);
+    const value = body.slice(eq + 1);
+    if (PROXY_ENV_NAMES.includes(name) && value && !/[\r\n\0]/.test(value)) {
+      result[name] = value;
+    }
+  }
+  return result;
+}
+
+// Services started by launchd/systemd rarely inherit proxy exports from ~/.zshrc or ~/.bashrc.
+// Probe the user's shell once per update attempt when process.env has no proxy configured.
+export async function resolveProxyEnv(env = process.env) {
+  if (hasProxyEnv(env) || process.platform === 'win32') return {};
+  const userShell = env.SHELL || '/bin/sh';
+  const script = PROXY_ENV_NAMES
+    .map(name => `[ -n "\${${name}:-}" ] && printf '\\0gate-proxy-${name}=%s\\0' "\${${name}}"`)
+    .join('\n') + '\ntrue';
+  const attempts = userShell.endsWith('/sh') ? [['-lc', script]] : [['-ilc', script], ['-ic', script], ['-lc', script]];
+  for (const args of attempts) {
+    try {
+      const { stdout } = await run(userShell, args, { env, timeout: 3_000, maxBuffer: 64 * 1024 });
+      const found = parseProxyEnv(stdout);
+      if (Object.keys(found).length) return found;
+    } catch { /* Try the next shell mode or continue without shell proxy env. */ }
+  }
+  return {};
+}
+
+function redactUrls(message) {
+  return String(message ?? '').replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1***@');
+}
+
+function abortReason(signal, fallback) {
+  if (signal?.aborted) {
+    if (signal.reason instanceof Error) return signal.reason;
+    if (typeof signal.reason === 'string' && signal.reason) return new Error(signal.reason);
+  }
+  return fallback;
+}
+
+async function sha256File(file) {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(file), hash);
+  return hash.digest('hex');
+}
+
+async function fetchToFile(url, destination, signal) {
+  const attempt = new AbortController();
+  let stalled = false;
+  let stallTimer;
+  const resetStall = () => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      stalled = true;
+      attempt.abort(new Error('Download stalled without receiving data.'));
+    }, FETCH_STALL_MS);
+  };
+  const onOuterAbort = () => attempt.abort(signal?.reason);
+  if (signal?.aborted) throw abortReason(signal, new Error('Download aborted.'));
+  signal?.addEventListener('abort', onOuterAbort, { once: true });
+  resetStall();
+  try {
+    const res = await fetch(url, { signal: attempt.signal });
+    if (!res.ok || !res.body) {
+      await res.body?.cancel().catch(() => {});
+      throw Object.assign(new Error('Release download returned HTTP ' + res.status), { status: res.status });
+    }
+    const reader = res.body.getReader();
+    const body = Readable.from((async function* () {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          resetStall();
+          yield value;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    })());
+    await pipeline(body, createWriteStream(destination, { flags: 'w', mode: 0o600 }), { signal: attempt.signal });
+  } catch (error) {
+    if (signal?.aborted) throw abortReason(signal, error);
+    if (stalled) throw new Error('Download stalled without receiving data.');
+    throw error;
+  } finally {
+    clearTimeout(stallTimer);
+    signal?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+async function curlToFile(url, destination, env, signal) {
+  const args = [
+    '--fail', '--silent', '--show-error', '--location',
+    '--retry', '2', '--retry-delay', '2',
+    '--connect-timeout', '20',
+    '--speed-time', '30', '--speed-limit', '1024',
+    '--output', destination, url,
+  ];
+  try {
+    await run('curl', args, { env, signal });
+  } catch (error) {
+    if (signal?.aborted) throw abortReason(signal, error);
+    const detail = redactUrls((error.stderr || error.message || '').trim().split('\n').at(-1));
+    throw Object.assign(new Error(detail || 'curl download failed.'), { code: error.code });
+  }
+}
+
+export async function downloadFile(url, destination, signal, options = {}) {
+  const baseEnv = options.env ?? process.env;
+  const proxyEnv = options.proxyEnv ?? await resolveProxyEnv(baseEnv);
+  const env = Object.keys(proxyEnv).length ? { ...baseEnv, ...proxyEnv } : baseEnv;
+  if (hasProxyEnv(env)) {
+    try {
+      await curlToFile(url, destination, env, signal);
+      return;
+    } catch (error) {
+      if (signal?.aborted || error.code !== 'ENOENT') throw error;
+    }
+  }
+  try {
+    await fetchToFile(url, destination, signal);
+  } catch (error) {
+    if (signal?.aborted || error.status) throw error;
+    try {
+      await curlToFile(url, destination, env, signal);
+    } catch (curlError) {
+      if (signal?.aborted) throw abortReason(signal, curlError);
+      throw new Error(`${redactUrls(error.message)}; curl: ${curlError.message}`);
+    }
+  }
+}
+
+export async function downloadText(url, timeoutMs = 15_000, options = {}) {
+  const baseEnv = options.env ?? process.env;
+  const proxyEnv = options.proxyEnv ?? await resolveProxyEnv(baseEnv);
+  const env = Object.keys(proxyEnv).length ? { ...baseEnv, ...proxyEnv } : baseEnv;
+  const curlFetch = async () => {
+    const marker = '\nGATE_HTTP_STATUS:';
+    const { stdout } = await run('curl', [
+      '--silent', '--show-error', '--location',
+      '--max-time', String(Math.ceil(timeoutMs / 1000)),
+      '--write-out', `${marker}%{http_code}`,
+      url,
+    ], { env, maxBuffer: 1024 * 1024 });
+    const split = stdout.lastIndexOf(marker);
+    if (split === -1) throw new Error('Unexpected response from curl.');
+    const body = stdout.slice(0, split);
+    const status = Number(stdout.slice(split + marker.length).trim());
+    return { status, body };
+  };
+  if (hasProxyEnv(env)) {
+    try {
+      return await curlFetch();
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw new Error(redactUrls((error.stderr || error.message || '').trim().split('\n').at(-1)));
+    }
+  }
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    return { status: res.status, body: await res.text() };
+  } catch (error) {
+    try {
+      return await curlFetch();
+    } catch (curlError) {
+      const detail = redactUrls((curlError.stderr || curlError.message || '').trim().split('\n').at(-1));
+      throw new Error(`${redactUrls(error.message)}; curl: ${detail}`);
+    }
+  }
+}
+
 export function activeDirectory() {
   const name = readFileSync(path.join(installRoot, 'current'), 'utf8').trim();
   if (!/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/.test(name)) throw new Error('Invalid active Gate version.');
@@ -25,10 +214,10 @@ export async function selectDirectory(directory) {
 }
 export async function releaseInfo() {
   const base = process.env.GATE_RELEASE_BASE || 'https://github.com/Marukohe/Gate/releases/latest/download';
-  const res = await fetch(base + '/' + standalone.asset + '.json', { signal: AbortSignal.timeout(15000) });
-  if (res.status === 404) throw new Error('The latest release has no standalone build for ' + standalone.asset + ' yet.');
-  if (!res.ok) throw new Error('Release lookup returned HTTP ' + res.status);
-  const { version, sha256 } = await res.json();
+  const { status, body } = await downloadText(base + '/' + standalone.asset + '.json', 15_000);
+  if (status === 404) throw new Error('The latest release has no standalone build for ' + standalone.asset + ' yet.');
+  if (status < 200 || status >= 300) throw new Error('Release lookup returned HTTP ' + status);
+  const { version, sha256 } = JSON.parse(body);
   if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid release metadata.');
   const pinned = base === 'https://github.com/Marukohe/Gate/releases/latest/download'
     ? base.replace('latest/download', 'download/v' + version) : base;
@@ -39,13 +228,8 @@ export async function unpackRelease(release, signal) {
   const installed = await mkdtemp(path.join(installRoot, 'versions', 'build.'));
   const archive = path.join(installed, 'archive');
   try {
-    const res = await fetch(release.asset, { signal });
-    if (!res.ok || !res.body) throw new Error('Release download returned HTTP ' + res.status);
-    const body = Readable.fromWeb(res.body);
-    const hash = createHash('sha256');
-    body.on('data', bytes => hash.update(bytes));
-    await pipeline(body, createWriteStream(archive, { flags: 'wx' }), { signal });
-    if (hash.digest('hex') !== release.sha256) throw new Error('Release checksum mismatch.');
+    await downloadFile(release.asset, archive, signal);
+    if (await sha256File(archive) !== release.sha256) throw new Error('Release checksum mismatch.');
     await run('tar', ['-xzf', archive, '-C', installed], { signal });
     await rm(archive);
     const meta = JSON.parse(await readFile(path.join(installed, 'standalone.json'), 'utf8'));
@@ -54,7 +238,7 @@ export async function unpackRelease(release, signal) {
     return { installed, root: installed, previous, version: release.version };
   } catch (error) {
     await rm(installed, { recursive: true, force: true });
-    throw error;
+    throw abortReason(signal, error);
   }
 }
 
