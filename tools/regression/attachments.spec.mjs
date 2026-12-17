@@ -21,7 +21,9 @@ test('uploads arbitrary files alongside pasted images and preserves drafts on up
   await composer.evaluate((input, bytes) => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([Uint8Array.from(bytes)], 'pasted.png', { type: 'image/png' }));
-    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+    input.dispatchEvent(event);
   }, [...pngBytes]);
   await expect(attachments.getByRole('img', { name: 'pasted.png' })).toBeVisible();
 
