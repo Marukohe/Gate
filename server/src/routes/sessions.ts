@@ -38,15 +38,18 @@ type CachedDetail = {
 function snapshotDetail(detail: SessionDetail, displayName: string | undefined, nativeRename: boolean): DetailSnap {
   return {
     session: { ...detail.session },
-    items: detail.items.map((item) => [
-      item.id,
-      item.kind,
-      item.text.length,
-      fastHash(item.text),
-      item.title,
-      item.status,
-      item.images?.length ? fastHash(item.images.join('\0')) : undefined,
-    ]),
+    items: detail.items.map((item) => {
+      const content = item.text ?? '';
+      return [
+        item.id,
+        item.kind,
+        content.length,
+        fastHash(content),
+        item.title,
+        item.status,
+        item.images?.length ? fastHash(item.images.join('\0')) : undefined,
+      ];
+    }),
     requestsHash: detail.requests.length ? fastHash(JSON.stringify(detail.requests)) : '',
     historyVersion: detail.historyVersion,
     turnId: detail.turnId,
