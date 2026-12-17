@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import type { Client } from 'ssh2';
-import { listRemoteDirectory, listRemoteFolders, previewSessionFile, readRemoteFile, sessionFilePath } from '../session-files.js';
+import { listRemoteDirectory, listRemoteFolders, previewSessionFile, readRemoteFile, sanitizeUploadFilename, sessionFilePath, writeRemoteUpload } from '../session-files.js';
 import { messageUrl } from '../../../client/src/lib/message-url.js';
 
 it('routes local markdown URLs to the session while preserving web links and rejecting unsafe schemes', () => {
@@ -116,4 +116,39 @@ it('classifies file previews as inert UTF-8 text, images, or downloads', () => {
   for (const data of [Buffer.from([0, 255]), Buffer.from([255]), Buffer.alloc(1024 * 1024 + 1, 65)]) {
     expect(previewSessionFile('/repo/data', data)).toMatchObject({ kind: 'download', size: data.length });
   }
+});
+
+it('sanitizes uploaded filenames while preserving extensions and Unicode names', () => {
+  expect(sanitizeUploadFilename('../../etc/passwd')).toBe('passwd');
+  expect(sanitizeUploadFilename('C:\\Users\\demo\\report 2026.csv')).toBe('report 2026.csv');
+  expect(sanitizeUploadFilename('..hidden\0name.txt')).toBe('hiddenname.txt');
+  expect(sanitizeUploadFilename('季度报表.pdf')).toBe('季度报表.pdf');
+  expect(sanitizeUploadFilename('...')).toBe('file');
+  const longName = `${'a'.repeat(140)}.jsonl`;
+  const trimmed = sanitizeUploadFilename(longName);
+  expect(trimmed.length).toBe(120);
+  expect(trimmed.endsWith('.jsonl')).toBe(true);
+});
+
+it('uploads non-empty bounded files to ~/.gate/uploads with user-private permissions', async () => {
+  const createdDirs: string[] = [];
+  let written: { path: string; data: Buffer; options: { mode?: number; flag?: string } } | undefined;
+  const sftp = Object.assign(new EventEmitter(), {
+    end: vi.fn(),
+    realpath: vi.fn((_path, callback) => callback(undefined, '/home/demo')),
+    stat: vi.fn((_path, callback) => callback(new Error('ENOENT'))),
+    mkdir: vi.fn((dir, _attrs, callback) => { createdDirs.push(dir); callback(); }),
+    writeFile: vi.fn((path, data, options, callback) => { written = { path, data, options }; callback(); }),
+  });
+  const ssh = Object.assign(new EventEmitter(), { sftp: (callback: (err: Error | undefined, s: typeof sftp) => void) => callback(undefined, sftp) }) as unknown as Client;
+  const payload = Buffer.from('col1,col2\n1,2\n');
+  const result = await writeRemoteUpload(ssh, '../metrics.csv', payload);
+  expect(createdDirs).toEqual(['/home/demo/.gate', '/home/demo/.gate/uploads']);
+  expect(result.name).toBe('metrics.csv');
+  expect(result.size).toBe(payload.length);
+  expect(result.path).toMatch(/^\/home\/demo\/\.gate\/uploads\/\d{14}-[0-9a-f]{6}-metrics\.csv$/);
+  expect(written).toEqual({ path: result.path, data: payload, options: { mode: 0o600, flag: 'wx' } });
+  expect(sftp.end).toHaveBeenCalledOnce();
+  await expect(writeRemoteUpload(ssh, 'empty.txt', Buffer.alloc(0))).rejects.toThrow('Empty');
+  await expect(writeRemoteUpload(ssh, 'huge.bin', Buffer.alloc(10 * 1024 * 1024 + 1))).rejects.toThrow('10 MB');
 });

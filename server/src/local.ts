@@ -105,7 +105,7 @@ class LocalSftp extends EventEmitter {
     fs.stat(path).then(stat => done(undefined, attributes(stat)), error => done(sftpError(error), undefined!));
   }
   realpath(path: string, done: Callback<string>) {
-    fs.realpath(path).then(real => done(undefined, real), error => done(sftpError(error), undefined!));
+    fs.realpath(path === '.' ? homedir() : path).then(real => done(undefined, real), error => done(sftpError(error), undefined!));
   }
   opendir(path: string, done: Callback<Buffer>) {
     fs.opendir(path).then(dir => {
@@ -144,6 +144,11 @@ class LocalSftp extends EventEmitter {
     if (entry) entry.dir.close().then(() => done(), () => done()); else done();
   }
   createReadStream(path: string) { return createReadStream(path); }
+  mkdir(path: string, attrs: { mode?: number } | ((error?: Error) => void), done?: (error?: Error) => void) {
+    const callback = typeof attrs === 'function' ? attrs : done!;
+    const mode = typeof attrs === 'function' ? 0o700 : attrs?.mode ?? 0o700;
+    fs.mkdir(path, { recursive: true, mode }).then(() => callback(), error => callback(sftpError(error)));
+  }
   writeFile(path: string, data: Buffer | string, options: { mode?: number; flag?: string }, done: (error?: Error) => void) {
     fs.writeFile(path, data, { mode: options.mode, flag: options.flag }).then(() => done(), error => done(sftpError(error)));
   }

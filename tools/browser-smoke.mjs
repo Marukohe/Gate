@@ -1777,8 +1777,8 @@ try {
   await page.getByText('Earlier context.', { exact: true }).waitFor();
   // Attachments are drafts scoped to a session, then become native user-message content.
   const imageComposer = page.getByLabel('Message', { exact: true });
-  const imageInput = page.getByLabel('Image files', { exact: true });
-  const previews = page.getByLabel('Image attachments', { exact: true });
+  const imageInput = page.getByLabel('Attachment files', { exact: true });
+  const previews = page.getByLabel('Attachments', { exact: true });
   await imageInput.setInputFiles(imageFile);
   await previews.getByRole('img', { name: imageFile.name }).waitFor();
   await page.waitForFunction(() => !document.querySelector('textarea').disabled);
@@ -1791,7 +1791,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('textarea').disabled);
   await imageComposer.fill('!pwd');
   assert.equal(await page.getByRole('button', { name: 'Run shell command', exact: true }).isDisabled(), true);
-  await page.getByText('Remove image attachments before running a shell command.', { exact: true }).waitFor();
+  await page.getByText('Remove attachments before running a shell command.', { exact: true }).waitFor();
   await imageComposer.fill('Review this screenshot.');
   for (const width of [1365, 390, 320]) { await page.setViewportSize({ width, height: 844 }); await bounded(); }
   await shot('image-attachments-mobile');
@@ -1898,7 +1898,7 @@ try {
   await page.getByRole('button', { name: 'Stop current turn' }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await page.reload();
-  await page.getByRole('button', { name: 'Attach images', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Attach files', exact: true }).waitFor();
   await page.getByRole('img', { name: 'Attached image 1', exact: true }).nth(1).waitFor();
   assert.equal(await page.getByRole('img', { name: 'Attached image 1', exact: true }).count(), 2, 'Native history restores sent attachments');
   await page.getByRole('button', { name: 'Earlier messages' }).click();

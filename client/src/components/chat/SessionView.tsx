@@ -1,11 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, Image as ImageIcon, LoaderCircle, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, FileText, LoaderCircle, Paperclip, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
-import { clipboardImages, readImages } from '@/lib/image-attachments';
+import { clipboardFiles, formatFileSize, readFileBase64, readImages, stageFiles } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '@shared/images';
 import { useEvents } from '@/hooks/use-events';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
@@ -38,13 +38,14 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const { model, effort, serviceTier, busy, shellRuns, pending, images, isShell, hasInput } = useSessionViewStore(useShallow(state => {
+  const { model, effort, serviceTier, busy, shellRuns, pending, images, attachedFiles, isShell, hasInput } = useSessionViewStore(useShallow(state => {
     const view = state.views[key] ?? emptyView;
     const text = view.text.trim();
     const isShell = text.startsWith('!');
-    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, pending: view.pending, images: view.images,
+    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, pending: view.pending, images: view.images, attachedFiles: view.attachedFiles,
       isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
+  const hasAttachments = images.length > 0 || attachedFiles.length > 0;
   const simpleMode = useMonitorStore(state => state.simpleMode);
   const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);
@@ -293,17 +294,22 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     else return;
     lastScrollTop.current = node.scrollTop;
   }, [detail, pending, shellRuns, visible, simpleMode]);
-  const canAttach = !!detail?.session.canInput && !offline && capabilities?.images !== false;
+  const supportsImages = capabilities?.images !== false;
+  const canAttach = !!detail?.session.canInput && !offline;
   const attach = useCallback(async (files: File[]) => {
     const draft = useSessionViewStore.getState().views[key] ?? emptyView;
     if (!files.length || draft.busy || !canAttach) return;
+    const imageFiles = supportsImages ? files.filter((file) => IMAGE_TYPES.includes(file.type)) : [];
+    const otherFiles = supportsImages ? files.filter((file) => !IMAGE_TYPES.includes(file.type)) : files;
     update(key, { busy: true }); setError('');
     try {
-      update(key, { images: [...draft.images, ...await readImages(files, draft.images)] });
+      const nextImages = imageFiles.length ? [...draft.images, ...await readImages(imageFiles, draft.images)] : draft.images;
+      const nextFiles = otherFiles.length ? [...draft.attachedFiles, ...stageFiles(otherFiles, draft.attachedFiles)] : draft.attachedFiles;
+      update(key, { images: nextImages, attachedFiles: nextFiles });
     }
     catch (e) { if (alive.current) setError((e as Error).message); }
     finally { update(key, { busy: false }); }
-  }, [key, canAttach, update]);
+  }, [key, canAttach, supportsImages, update]);
   useLayoutEffect(() => {
     if (visible && !busy && focusAfterPaste.current) {
       focusAfterPaste.current = false;
@@ -319,7 +325,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       // Leave other editors and dialogs alone; ordinary text keeps the browser's normal paste behavior.
       if (target?.closest('#session-sidebar, #session-tools, [role="dialog"], [role="alertdialog"]') || document.querySelector('[role="dialog"][data-state="open"]')) return;
       if (target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]') && target !== messageInput.current) return;
-      const files = clipboardImages(event.clipboardData);
+      const files = clipboardFiles(event.clipboardData);
       if (!files.length) return;
       event.preventDefault();
       focusAfterPaste.current = true;
@@ -333,7 +339,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     const text = draftText();
     const isShell = text.trimStart().startsWith('!');
     const command = isShell ? text.trimStart().slice(1).trim() : '';
-    if ((!text.trim() && !images.length) || (isShell && (!command || images.length)) ||
+    if ((!text.trim() && !hasAttachments) || (isShell && (!command || hasAttachments)) ||
       (!isShell && runningInputBlocked) || useSessionViewStore.getState().views[key]?.busy || offline || !detail?.session.canInput) return;
     setBusy(true); setError('');
     if (isShell) {
@@ -345,12 +351,29 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       finally { setBusy(false); }
       return;
     }
+    let promptText = text;
+    if (attachedFiles.length) {
+      const uploaded: { path: string; name: string }[] = [];
+      try {
+        for (const entry of attachedFiles) {
+          const data = await readFileBase64(entry.file);
+          const result = await post<{ path: string; name: string }>(`${base}/files/upload`, { name: entry.name, data });
+          uploaded.push(result);
+        }
+      } catch (e) {
+        if (alive.current) setError((e as Error).message);
+        setBusy(false);
+        return;
+      }
+      const list = uploaded.map((item) => `- ${item.path} (${item.name})`).join('\n');
+      promptText = text.trim() ? `${text}\n\nAttached files:\n${list}` : `Attached files:\n${list}`;
+    }
     const urls = images.length ? images.map(image => image.url) : undefined;
-    const message = pendingMessage(text, urls, detail.items.at(-1)?.id);
+    const message = pendingMessage(promptText, urls, detail.items.at(-1)?.id);
     follow.current = true;
-    update(key, { text: '', images: [], pending: [...pending, message] });
+    update(key, { text: '', images: [], attachedFiles: [], pending: [...pending, message] });
     try {
-      await post(`${base}/input`, { text, images: urls,
+      await post(`${base}/input`, { text: promptText, images: urls,
         turnId: detail?.turnId, ...(!detail?.turnId && model ? { model } : {}),
         ...(!detail?.turnId && effortOverride ? { effort: effortOverride } : {}),
         ...(!detail?.turnId && speedOverride ? { serviceTier: speedOverride } : {}) });
@@ -358,7 +381,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } catch (e) {
       const current = useSessionViewStore.getState().views[key].pending;
       const remaining = current.filter(entry => entry.item !== message.item);
-      if (remaining.length < current.length) update(key, { text, images, pending: remaining });
+      if (remaining.length < current.length) update(key, { text, images, attachedFiles, pending: remaining });
       setError((e as Error).message);
     } finally {
       await refresh();
@@ -543,28 +566,38 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       <form onSubmit={send} className="space-y-2"
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
         onDrop={(event) => { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
-        {!!images.length && <div aria-label="Image attachments" className="flex gap-2 overflow-x-auto py-1">
+        {hasAttachments && <div aria-label="Attachments" className="flex items-center gap-2 overflow-x-auto py-1">
           {images.map((image) => <div key={image.id} className="relative shrink-0 rounded-lg border bg-muted/30 p-1" title={image.name}>
             <img src={image.url} alt={image.name} className="size-16 rounded object-contain" />
             <button type="button" aria-label={`Remove ${image.name}`} disabled={busy}
               onClick={() => update(key, { images: images.filter((entry) => entry.id !== image.id) })}
               className="absolute right-0 top-0 rounded-full border bg-background p-0.5 shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3.5" /></button>
           </div>)}
+          {attachedFiles.map((entry) => <div key={entry.id} className="flex max-w-52 shrink-0 items-center gap-2 rounded-lg border bg-muted/30 px-2.5 py-2 text-xs" title={entry.name}>
+            <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{entry.name}</p>
+              <p className="text-[11px] text-muted-foreground tabular-nums">{formatFileSize(entry.size)}</p>
+            </div>
+            <button type="button" aria-label={`Remove ${entry.name}`} disabled={busy}
+              onClick={() => update(key, { attachedFiles: attachedFiles.filter((item) => item.id !== entry.id) })}
+              className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3.5" /></button>
+          </div>)}
         </div>}
-        {isShell && !!images.length && <p role="status" className="text-xs text-muted-foreground">Remove image attachments before running a shell command.</p>}
+        {isShell && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before running a shell command.</p>}
         <div className="flex items-end gap-2 max-[359px]:gap-1.5">
-        <input ref={fileInput} type="file" aria-label="Image files" accept={IMAGE_TYPES.join(',')} multiple hidden
+        <input ref={fileInput} type="file" aria-label="Attachment files" multiple hidden
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-        {capabilities?.images !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"
-          disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><ImageIcon className="size-4" /></Button>}
+        <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"
+          disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         <SessionMessageInput viewKey={key} ref={messageInput} disabled={busy || !detail?.session.canInput || offline} />
         {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
-          disabled={busy || offline || !detail?.session.canInput || isShell || !!images.length} onClick={() => {
+          disabled={busy || offline || !detail?.session.canInput || isShell || hasAttachments} onClick={() => {
             if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });
           }}><CalendarClock /></Button>}
         {!isShell && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
         <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : detail?.turnId ? 'Send update' : 'Send message'}
-          disabled={busy || offline || !detail?.session.canInput || (isShell ? !hasInput || !!images.length : runningInputBlocked || !hasInput && !images.length)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>
+          disabled={busy || offline || !detail?.session.canInput || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>
         </div>
       </form>
     </div></div>

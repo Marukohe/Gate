@@ -1,10 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
 import type { Response } from 'express';
 import type { Client, FileEntryWithStats, SFTPWrapper } from 'ssh2';
 import type { DirectoryListing, FilePreview, FolderListing } from './types.js';
 import { renderFileSource } from './file-source.js';
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = MAX_FILE_BYTES;
 
 // Each operation closes only its own SFTP channel, never the shared SSH/tool connection.
 function withSftp<T>(ssh: Client, operation: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
@@ -60,6 +62,65 @@ export function readRemoteFile(ssh: Client, path: string, maxBytes = MAX_FILE_BY
       stream.on('end', () => resolve(Buffer.concat(chunks)));
     });
   }));
+}
+
+export function sanitizeUploadFilename(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('Invalid file name.');
+  const base = value.replace(/\\/g, '/').split('/').pop() ?? '';
+  const cleaned = base
+    .replace(/\p{Cc}/gu, '')
+    .replace(/^\.+/, '')
+    .replace(/[^A-Za-z0-9._\-\u00a0-\uffff ]+/g, '_')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return 'file';
+  if (cleaned.length <= 120) return cleaned;
+  const dot = cleaned.lastIndexOf('.');
+  if (dot > 0 && cleaned.length - dot <= 16) {
+    const ext = cleaned.slice(dot);
+    return cleaned.slice(0, 120 - ext.length) + ext;
+  }
+  return cleaned.slice(0, 120);
+}
+
+function ensureRemoteDir(sftp: SFTPWrapper, dir: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    sftp.stat(dir, (statErr, stat) => {
+      if (!statErr) {
+        if (stat.isDirectory()) resolve();
+        else reject(new Error(`Upload path is not a directory: ${dir}`));
+        return;
+      }
+      sftp.mkdir(dir, { mode: 0o700 }, (mkdirErr) => {
+        if (!mkdirErr) { resolve(); return; }
+        sftp.stat(dir, (retryErr, retryStat) => {
+          if (!retryErr && retryStat.isDirectory()) resolve();
+          else reject(mkdirErr);
+        });
+      });
+    });
+  });
+}
+
+export function writeRemoteUpload(ssh: Client, rawName: string, data: Buffer): Promise<{ path: string; name: string; size: number }> {
+  if (!data.length) return Promise.reject(new Error('Empty files cannot be uploaded.'));
+  if (data.length > MAX_UPLOAD_BYTES) return Promise.reject(new Error('Each file must be 10 MB or smaller.'));
+  const name = sanitizeUploadFilename(rawName);
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const storedName = `${stamp}-${randomBytes(3).toString('hex')}-${name}`;
+  return withSftp(ssh, async (sftp) => {
+    const home = await new Promise<string>((resolve, reject) =>
+      sftp.realpath('.', (error, resolved) => error ? reject(error) : resolve(resolved)));
+    const gateDir = posix.join(home, '.gate');
+    const uploadsDir = posix.join(gateDir, 'uploads');
+    await ensureRemoteDir(sftp, gateDir);
+    await ensureRemoteDir(sftp, uploadsDir);
+    const targetPath = posix.join(uploadsDir, storedName);
+    await new Promise<void>((resolve, reject) => {
+      sftp.writeFile(targetPath, data, { mode: 0o600, flag: 'wx' }, (error) => error ? reject(error) : resolve());
+    });
+    return { path: targetPath, name, size: data.length };
+  });
 }
 
 const MAX_DIRECTORY_ENTRIES = 1000;
