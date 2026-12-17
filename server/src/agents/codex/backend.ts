@@ -140,6 +140,9 @@ export class CodexService extends EventEmitter implements AgentBackend {
         if (value.request.threadId === threadId && value.request.turnId === p.turn?.id) entry.requests.delete(id);
       }
       if (threadId && entry.questions.get(threadId)) entry.questions.set(threadId, false);
+      void this.refresh(serverId);
+    } else if (message.method === 'turn/started' || message.method === 'thread/status/changed') {
+      void this.refresh(serverId);
     }
     if (['item/started', 'item/completed'].includes(message.method!)) {
       const pending = questionState(p.item);
@@ -365,6 +368,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       entry.questions.set(threadId, false);
       if (wasPending) this.rev++;
     }
+    if (!turnId) entry.checkedAt = 0;
     return response;
   }
   async startTrackedTurn(serverId: string, threadId: string, prompt: string) {

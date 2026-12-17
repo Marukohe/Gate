@@ -34,9 +34,7 @@ test('uploads arbitrary files alongside pasted images and preserves drafts on up
 
   // Failed upload keeps text, image, and file drafts without starting a turn.
   await composer.fill('Analyze both attachments');
-  await page.route('**/files/upload', route => route.fulfill({
-    status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Upload disk full' }),
-  }));
+  gate.native.uploadError = 'Upload disk full';
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await expect(page.getByRole('alert').getByText('Upload disk full')).toBeVisible();
   expect(gate.native.writes).toHaveLength(0);
@@ -44,8 +42,8 @@ test('uploads arbitrary files alongside pasted images and preserves drafts on up
   await expect(attachments.getByText('report.csv', { exact: true })).toBeVisible();
   await expect(attachments.getByRole('img', { name: 'pasted.png' })).toBeVisible();
 
-  // Unroute and send: file uploads to ~/.gate/uploads and both file path & image reach turn/start.
-  await page.unroute('**/files/upload');
+  // Clear simulated error and send: file uploads to ~/.gate/uploads and both file path & image reach turn/start.
+  gate.native.uploadError = '';
   let uploadedPath = '';
   try {
     await page.getByRole('button', { name: 'Send message', exact: true }).click();

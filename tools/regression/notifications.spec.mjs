@@ -44,6 +44,7 @@ test('settings notification toggles and task completion alerts work in foregroun
   await page.getByLabel('Message', { exact: true }).fill('Run background check');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Stop current turn', exact: true })).toBeVisible();
+  gate.native.peer.emit('event', { method: 'turn/started', params: { threadId: gate.native.thread.id } });
   await expect(page.getByRole('button', { name: 'Running sessions', exact: true })).toContainText('1');
 
   // Simulate switching away to another tab, then completing the turn over WS.

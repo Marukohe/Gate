@@ -23,6 +23,7 @@ class NativeSession {
     status: { type: 'idle' }, canAcceptDirectInput: true };
   turns = [];
   disconnectOnStart = false;
+  uploadError = '';
   startAcknowledgement;
   files = new Map();
 
@@ -115,6 +116,12 @@ export const test = base.extend({
     });
     try {
       app.use('/api', access.router, express.json({ limit: INPUT_BODY_LIMIT }), htmlPreview.router, gateways.router());
+      app.use('/api', (req, res, next) => {
+        if (native.uploadError && req.method === 'POST' && req.path.endsWith('/files/upload')) {
+          return res.status(500).json({ error: native.uploadError });
+        }
+        next();
+      });
       app.get('/api/update', (_req, res) => res.json(null));
       app.use('/api', routes(db, agents, undefined, undefined, gateways));
       app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
