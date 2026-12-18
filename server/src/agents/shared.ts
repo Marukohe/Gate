@@ -1,5 +1,7 @@
 import type { Session } from '../types.js';
 
+export const MAX_LISTED_SESSIONS = 500;
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

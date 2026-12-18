@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { AcpConnector, AcpMessage, AcpRpc } from './connection.js';
 import { SessionDirectoryRequired, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
-import { recordBounded, sameSessionList } from '../shared.js';
+import { MAX_LISTED_SESSIONS, recordBounded, sameSessionList } from '../shared.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
@@ -200,8 +200,8 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
           records.push(...(response.sessions ?? [])); cursor = response.nextCursor || undefined;
           if (cursor && seen.has(cursor)) throw new Error('ACP returned a repeated session cursor');
           if (cursor) seen.add(cursor);
-        } while (cursor && records.length < 100);
-        const listed = records.slice(0, 100).map(record => ({
+        } while (cursor && records.length < MAX_LISTED_SESSIONS);
+        const listed = records.slice(0, MAX_LISTED_SESSIONS).map(record => ({
           record,
           cwd: this.behavior.directoryRecovery?.directory(id, record.sessionId)
             ?? (typeof record.cwd === 'string' && record.cwd.startsWith('/') ? record.cwd : undefined),
@@ -228,7 +228,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         // Newly created empty sessions may not appear in the native list until their first prompt.
         for (const old of entry.sessions) if (entry.cache.has(old.id) && !sessions.some((session) => session.id === old.id)) sessions.push(old);
         const nextSessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) || session.cwd }));
-        const nextHasMore = !!cursor || records.length > 100;
+        const nextHasMore = !!cursor || records.length > MAX_LISTED_SESSIONS;
         const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined;
         entry.sessions = nextSessions;
         entry.hasMore = nextHasMore; entry.error = undefined;

@@ -404,3 +404,21 @@ it('forks through native thread/fork without starting a turn and lists the copy 
   expect((await service.detail(server.id, 'native')).capabilities?.fork).toBe(true);
   expect(peer.request.mock.calls.some(([method]) => method === 'turn/start' || method === 'turn/steer')).toBe(false);
 });
+
+it('paginates Codex thread/list across cursors while filtering child subagent threads', async () => {
+  const second = { ...native, id: 'page-two', name: 'Older work', updatedAt: 1699999000 };
+  const child = { ...native, id: 'child-agent', parentThreadId: 'native' };
+  const request = peer.request.getMockImplementation()!;
+  peer.request.mockImplementation(async (method: string, params?: any) => {
+    if (method === 'thread/list') {
+      if (!params?.cursor) return { data: [native, child], nextCursor: 'cursor-2' };
+      if (params.cursor === 'cursor-2') return { data: [second, native], nextCursor: null };
+    }
+    return request(method, params);
+  });
+  await service.refresh(server.id);
+  expect(peer.request).toHaveBeenCalledWith('thread/list', { limit: 100, sortKey: 'updated_at' });
+  expect(peer.request).toHaveBeenCalledWith('thread/list', { limit: 100, sortKey: 'updated_at', cursor: 'cursor-2' });
+  expect(service.monitor().servers[0].sessions.map(item => item.id)).toEqual(['native', 'page-two']);
+  expect(service.monitor().servers[0].hasMore).toBe(false);
+});

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Client } from 'ssh2';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
-import { recordBounded, sameSessionList } from '../shared.js';
+import { MAX_LISTED_SESSIONS, recordBounded, sameSessionList } from '../shared.js';
 import { interactivePath, mergePath, resolveTool, toolCommand, type Executable } from '../executable.js';
 import { imageInputs } from '../../images.js';
 import { toolEnvironment } from '../../local.js';
@@ -179,8 +179,8 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       try {
         if (entry.settings.authType !== 'local') throw new Error(`${this.flavor.tool.name} runs through the Gate on its SSH account.`);
         await this.executable(entry);
-        const records = await (await this.module()).listSessions({ limit: 101 });
-        const listed = records.slice(0, 100).filter((record) => typeof record?.sessionId === 'string');
+        const records = await (await this.module()).listSessions({ limit: MAX_LISTED_SESSIONS + 1 });
+        const listed = records.slice(0, MAX_LISTED_SESSIONS).filter((record) => typeof record?.sessionId === 'string');
         const directories = [...new Set(listed.map((record) => record.cwd).filter((cwd): cwd is string => typeof cwd === 'string' && cwd.startsWith('/') && !cwd.includes('\0')))];
         const unknown = directories.filter((cwd) => !entry.projects.has(cwd));
         if (unknown.length) {
@@ -202,7 +202,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
         });
         // A new session appears in the native list only after its first saved message.
         for (const old of entry.sessions) if (!sessions.some((session) => session.id === old.id) && (entry.cache.has(old.id) || entry.live.has(old.id))) sessions.push(old);
-        const nextHasMore = records.length > 100;
+        const nextHasMore = records.length > MAX_LISTED_SESSIONS;
         const changed = !sameSessionList(entry.sessions, sessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || !entry.listed;
         entry.sessions = sessions;
         entry.hasMore = nextHasMore; entry.error = undefined; entry.listed = true;

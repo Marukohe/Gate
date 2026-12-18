@@ -5,7 +5,7 @@ import { describeRequest, decision } from './requests.js';
 import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
 import { accountUsage, sessionUsage, type NativeRateLimits } from './usage.js';
-import { sameSessionList } from '../shared.js';
+import { MAX_LISTED_SESSIONS, sameSessionList } from '../shared.js';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
@@ -165,8 +165,27 @@ export class CodexService extends EventEmitter implements AgentBackend {
     entry.refreshing = (async () => {
       try {
         const rpc = await this.connection(entry);
-        const response = await rpc.request('thread/list', { limit: 100, sortKey: 'updated_at' });
-        const sessions: Session[] = response.data.filter((t: any) => !t.parentThreadId).map(sessionFromThread);
+        const sessions: Session[] = [];
+        const seenIds = new Set<string>();
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        let pages = 0;
+        let truncated = false;
+        do {
+          const response = await rpc.request('thread/list', {
+            limit: 100, sortKey: 'updated_at', ...(cursor ? { cursor } : {}),
+          });
+          for (const thread of response.data ?? []) {
+            if (thread.parentThreadId || seenIds.has(thread.id)) continue;
+            if (sessions.length >= MAX_LISTED_SESSIONS) { truncated = true; break; }
+            seenIds.add(thread.id);
+            sessions.push(sessionFromThread(thread));
+          }
+          cursor = response.nextCursor || undefined;
+          pages++;
+          if (cursor && seenCursors.has(cursor)) break;
+          if (cursor) seenCursors.add(cursor);
+        } while (cursor && !truncated && sessions.length < MAX_LISTED_SESSIONS && pages < 10);
         const directories = [...new Set(sessions.map((s) => s.cwd).filter((cwd) => cwd.startsWith('/') && !cwd.includes('\0')))];
         if (Date.now() - entry.projectsCheckedAt > 60_000 || directories.some((cwd) => !entry.projects.has(cwd))) {
           // Metadata failure must not hide native sessions or change their execution state.
@@ -183,7 +202,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
             questionsCleared = true;
           }
         }
-        const nextHasMore = !!response.nextCursor;
+        const nextHasMore = truncated || Boolean(cursor);
         const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || questionsCleared;
         entry.sessions = nextSessions;
         entry.hasMore = nextHasMore; entry.error = undefined;

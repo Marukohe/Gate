@@ -12,7 +12,7 @@ import { SessionManager, SettingsManager, getAgentDir } from '@earendil-works/pi
 export default async function () {
   const directory = process.env.PI_CODING_AGENT_SESSION_DIR || SettingsManager.create(process.cwd(), getAgentDir()).getSessionDir();
   const sessions = directory ? await SessionManager.listAll(directory) : await SessionManager.listAll();
-  const result = { hasMore: sessions.length > 100, sessions: sessions.slice(0, 100).map((session) => ({
+  const result = { hasMore: sessions.length > 500, sessions: sessions.slice(0, 500).map((session) => ({
     path: session.path, cwd: session.cwd, name: session.name?.slice(0, 1000),
     preview: session.firstMessage.slice(0, 240), updatedAt: session.modified.getTime(),
   })) };
