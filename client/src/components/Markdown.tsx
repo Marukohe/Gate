@@ -5,6 +5,7 @@ import { CodeBlock } from './chat/CodeBlock';
 import { MermaidBlock } from './chat/MermaidBlock';
 import { ScrollableTable } from './chat/ScrollableTable';
 import { Button } from './ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
 import { messageUrl } from '@/lib/message-url';
 import { splitStableMarkdownBlocks } from '@/lib/markdown-blocks';
 import { hasMathSyntax, normalizeMathDelimiters } from '@/lib/markdown-math';
@@ -46,6 +47,29 @@ function isPlainParagraph(text: string) {
     !/^\d+\./.test(text) && !text.includes('www.') && !text.includes('http');
 }
 
+function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const [open, setOpen] = useState(false);
+  const label = alt || 'Session image';
+  return <>
+    <img
+      src={src}
+      alt={label}
+      loading="lazy"
+      className="markdown-image"
+      onClick={(event) => {
+        if (!src || event.currentTarget.closest('a')) return;
+        setOpen(true);
+      }}
+    />
+    {src && open && <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="sm:max-w-4xl" aria-describedby={undefined}>
+        <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
+        <img src={src} alt={`${label}, full size`} className="max-h-[80dvh] w-full object-contain" />
+      </DialogContent>
+    </Dialog>}
+  </>;
+}
+
 // Stable renderers preserve code blocks and table state while surrounding views update.
 const components: Components = {
   code({ className, children, ...props }) {
@@ -61,7 +85,7 @@ const components: Components = {
   pre({ children }) { return <>{children}</>; },
   table({ children }) { return <ScrollableTable>{children}</ScrollableTable>; },
   a({ href, children }) { return <a href={href} target={href?.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>; },
-  img({ src, alt }) { return <img src={src} alt={alt || 'Session image'} loading="lazy" />; },
+  img({ src, alt }) { return <MarkdownImage src={src} alt={alt} />; },
 };
 
 // Fenced examples are inert. Render table formatting without fetching images,

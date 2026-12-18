@@ -77,3 +77,27 @@ test('renders inline and display LaTeX math with KaTeX while leaving code blocks
   await expect(message.locator('.katex-display')).toContainText('波动');
   await expect(message.locator('pre code')).toContainText('$$raw_code$$');
 });
+
+test('constrains large Markdown images inline and opens a full-size preview on click', async ({ page, gate }) => {
+  const tallSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="750" height="1624"><rect width="750" height="1624" fill="#1f2937"/></svg>';
+  gate.native.files.set('/repo/phone.svg', tallSvg);
+  await gate.open(page);
+  await expect.poll(() => gate.sockets.clients.size).toBe(1);
+  gate.native.peer.emit('event', {
+    method: 'item/completed',
+    params: {
+      threadId: 'native',
+      item: { id: 'img-msg', type: 'agentMessage', text: 'Preview:\n\n![Phone screenshot](phone.svg)' },
+    },
+  });
+  const img = page.locator('[data-message-id="img-msg"]').getByRole('img', { name: 'Phone screenshot', exact: true });
+  await expect(img).toBeVisible();
+  await expect.poll(async () => img.evaluate(el => el.complete && el.naturalHeight > 0)).toBe(true);
+  const box = await img.boundingBox();
+  expect(box.height).toBeLessThanOrEqual(321);
+  expect(box.width).toBeLessThanOrEqual(385);
+  await img.click();
+  const dialog = page.getByRole('dialog', { name: 'Phone screenshot', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('img', { name: 'Phone screenshot, full size', exact: true })).toBeVisible();
+});
