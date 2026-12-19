@@ -49,5 +49,9 @@ it('downloads and verifies release builds, and falls back to builds placed in th
     writeFileSync(join(cache, version, 'gate-bun-other-target.json'), JSON.stringify({ sha256 }));
     writeFileSync(join(cache, version, 'gate-bun-other-target.tar.gz'), 'tampered');
     await expect(standaloneArchive('other-target', cache)).rejects.toThrow('Could not download');
+    // Stale local dist/standalone builds from an older version must not override the current release.
+    writeFileSync(join(cache, 'gate-bun-test-target.json'), JSON.stringify({ version: '1.0.0', sha256: '0'.repeat(64) }));
+    writeFileSync(join(cache, 'gate-bun-test-target.tar.gz'), 'stale-build');
+    expect((await standaloneArchive('test-target', cache)).sha256).toBe(sha256);
   } finally { server.close(); rmSync(cache, { recursive: true, force: true }); }
 });

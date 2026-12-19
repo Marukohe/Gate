@@ -70,9 +70,20 @@ async function download(url: string, destination: string, timeout: number) {
 // Without network access, a build and its manifest placed in the cache directory are used after verification.
 export async function standaloneArchive(target: string, cacheDir: string): Promise<Archive> {
   const name = `gate-bun-${target}.tar.gz`;
-  const local = [process.env.GATE_STANDALONE_DIR, fileURLToPath(new URL('../../../dist/standalone/', import.meta.url))]
-    .filter((dir): dir is string => !!dir).map((dir) => join(dir, name)).find((file) => existsSync(file));
-  if (local) return { file: local, sha256: await sha256(local) };
+  const localDirs = [process.env.GATE_STANDALONE_DIR, fileURLToPath(new URL('../../../dist/standalone/', import.meta.url))]
+    .filter((dir): dir is string => !!dir);
+  for (const dir of localDirs) {
+    const candidate = join(dir, name);
+    if (!existsSync(candidate)) continue;
+    const localManifest = join(dir, `gate-bun-${target}.json`);
+    if (existsSync(localManifest)) {
+      try {
+        const meta = JSON.parse(await readFile(localManifest, 'utf8')) as { version?: unknown };
+        if (typeof meta.version === 'string' && meta.version !== version) continue;
+      } catch { /* Ignore unreadable local manifest. */ }
+    }
+    return { file: candidate, sha256: await sha256(candidate) };
+  }
   if (newer(firstAccountRelease, version)) {
     throw new Error(`Gate ${version} has no release build that runs as an account Gate. Build one with python3 packaging/build.py dist/standalone --targets ${target}.`);
   }
