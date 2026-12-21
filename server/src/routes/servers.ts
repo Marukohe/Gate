@@ -1,8 +1,11 @@
+import { createRequire } from 'node:module';
 import type { Router } from 'express';
 import { publicServer } from '../db.js';
 import { isRecord } from '../agents/shared.js';
 import type { Server } from '../types.js';
 import { filePath, text, type RouteContext } from './helpers.js';
+
+const { version } = createRequire(import.meta.url)('../../../package.json');
 
 export function registerServerRoutes(router: Router, { db, agents, hosts, discover, gateways, manager, sync }: RouteContext) {
   router.get('/servers/:id/ai-tools', async (req, res) => res.json(await manager.inventory(req.params.id, req.query.setup === '1')));
@@ -24,6 +27,10 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
     }
     res.json({ checked: true });
   });
+  // Transport support here describes this Gate. Session-specific actions are advertised by the owner.
+  router.get('/info', (_req, res) => res.json({
+    version, apiVersion: 1, capabilities: { events: true, files: true, git: true, terminal: true },
+  }));
   router.get('/tools', (_req, res) => res.json({ tools: agents.tools() }));
   router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
   router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));

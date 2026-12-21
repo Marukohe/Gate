@@ -29,6 +29,13 @@ afterEach(async () => { await new Promise<void>((resolve) => http.close(() => re
 const send = (path: string, body: object, method = 'POST') => fetch(origin + path,
   { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
+it('reports the client protocol independently of the release version', async () => {
+  expect(await (await fetch(origin + '/info')).json()).toEqual({
+    version: expect.stringMatching(/^\d+\.\d+\.\d+/), apiVersion: 1,
+    capabilities: { events: true, files: true, git: true, terminal: true },
+  });
+});
+
 it('lists local SSH hosts and imports resolved fields without connecting to a tool', async () => {
   hosts.list.mockResolvedValue(['development']);
   hosts.resolve.mockResolvedValue({ alias: 'development', host: '127.0.0.1', port: 2222, username: 'tester', identityFiles: ['/keys/test'] });
