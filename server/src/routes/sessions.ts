@@ -110,10 +110,18 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
   router.post('/servers/:id/sessions', async (req, res) => {
     const cwd = filePath(req.body.cwd);
     if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
-    const prompt = text(req.body.prompt, 'first message');
+    const prompt = req.body.prompt === undefined || (typeof req.body.prompt === 'string' && !req.body.prompt.trim())
+      ? '' : text(req.body.prompt, 'first message');
+    const images = req.body.images;
+    if (!prompt && (!Array.isArray(images) || !images.length)) throw new Error('Invalid first message');
+    const model = req.body.model === undefined ? undefined : text(req.body.model, 'model', 200);
+    const effort = req.body.effort === undefined ? undefined : text(req.body.effort, 'reasoning effort', 50);
+    const serviceTier = req.body.serviceTier === undefined ? undefined : text(req.body.serviceTier, 'inference speed', 80);
     const session = await agents.create(req.params.id, cwd);
-    try { await agents.input(req.params.id, session.id, prompt); res.status(201).json({ session }); }
-    catch (error) { res.status(201).json({ session, error: (error as Error).message }); }
+    try {
+      await agents.input(req.params.id, session.id, prompt, undefined, model, effort, images, serviceTier);
+      res.status(201).json({ session });
+    } catch (error) { res.status(201).json({ session, error: (error as Error).message }); }
   });
   router.get('/servers/:id/sessions/:thread', async (req, res) => {
     const { id, thread } = req.params;

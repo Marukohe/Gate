@@ -335,6 +335,15 @@ it('validates before creation and returns the created native thread when its fir
   expect(response.status).toBe(201);
   expect(await response.json()).toEqual({ session: { id: 'native' }, error: 'Connection lost; check before retrying' });
   expect(codex.create).toHaveBeenCalledTimes(1); expect(codex.input).toHaveBeenCalledTimes(1);
+
+  codex.create.mockResolvedValue({ id: 'native-2' });
+  codex.input.mockResolvedValue({ ok: true });
+  const withMedia = await send('/servers/server/sessions', {
+    cwd: '/repo', prompt: '', images: ['data:image/png;base64,AA=='],
+    model: 'gpt-5', effort: 'high', serviceTier: 'fast',
+  });
+  expect(withMedia.status).toBe(201);
+  expect(codex.input).toHaveBeenLastCalledWith('server', 'native-2', '', undefined, 'gpt-5', 'high', ['data:image/png;base64,AA=='], 'fast');
 });
 
 
