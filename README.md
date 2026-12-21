@@ -21,6 +21,7 @@ No task orchestrator, hook observer, transcript scanner, or per-message CLI wrap
 - [How It Works](#how-it-works)
 - [Security & Data Storage](#security--data-storage)
 - [Development](#development)
+- [License](#license)
 
 ---
 
@@ -308,3 +309,7 @@ Set `GATE_RELEASE_BASE` to a local HTTP server serving `dist/standalone` when te
 
 Stack: React, TypeScript, Vite, Tailwind, Ghostty Web (client) · Bun / Node.js, Express, `ssh2`, `ws`, SQLite (server).  
 Read [AGENTS.md](AGENTS.md) and [LESSONS.md](LESSONS.md) before making changes.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

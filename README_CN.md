@@ -21,6 +21,7 @@ Gate 是一个面向多台 SSH 服务器的浏览器控制台，用于统一监�
 - [工作方式](#工作方式)
 - [安全与数据存储](#安全与数据存储)
 - [开发](#开发)
+- [许可证](#许可证)
 
 ---
 
@@ -308,3 +309,7 @@ python3 packaging/build.py dist/standalone --targets linux-arm64,darwin-arm64,da
 
 技术栈：React、TypeScript、Vite、Tailwind、Ghostty Web（前端）· Bun / Node.js、Express、`ssh2`、`ws`、SQLite（后端）。  
 修改代码前请阅读 [AGENTS.md](AGENTS.md) 和 [LESSONS.md](LESSONS.md)。
+
+## 许可证
+
+本项目基于 [Apache License 2.0](LICENSE) 开源。
