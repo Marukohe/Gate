@@ -24,6 +24,7 @@ import { log } from './logger.js';
 import { removeStaleSocket } from './account/socket.js';
 import { AccountGates, accountCacheDir } from './account/manager.js';
 import { adoptionRouter } from './account/adopt-route.js';
+import { ApnsPushService } from './apns.js';
 
 const app = express();
 const dataDir = process.env.GATE_DATA_DIR || path.join(os.homedir(), '.gate');
@@ -59,7 +60,15 @@ const broadcast = (event: object, relayed = false) => {
   }
 };
 agents.on('event', broadcast);
-const gateways = new Gateways(db, (event, local) => broadcast(event, !local));
+let apns: ApnsPushService | undefined;
+const gateways = new Gateways(db, (event, local) => {
+  broadcast(event, !local);
+  apns?.notifyEvent();
+});
+apns = process.env.GATE_ACCOUNT === '1' ? undefined : new ApnsPushService(dataDir, db, agents, gateways);
+if (apns) {
+  agents.on('event', () => apns?.notifyEvent());
+}
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
 accountGates.start();
 const manager = new ToolManager(db, agents);
@@ -92,6 +101,7 @@ const htmlPreviewServer = previewEnabled ? createHtmlPreviewServer(
 // Match both local and relayed reads before either router writes the response.
 app.get(['/api/monitor', '/api/servers/:id/sessions/:thread'], compression({ level: 1, threshold: '4kb' }));
 if (htmlPreviewServer) app.use('/api', htmlPreviewServer.router);
+if (apns) app.use('/api', apns.router());
 app.use('/api', accountGates.router());
 if (process.env.GATE_ACCOUNT === '1') app.use('/api', adoptionRouter(db, agents));
 app.use('/api', gateways.router());
@@ -158,6 +168,7 @@ if (process.env.GATE_ACCOUNT === '1') {
 const started = () => {
   console.log(`Gate running on ${socketPath ?? `http://${host}:${port}`}\nAccess token: ${source}`);
   updates.ready();
+  apns?.start();
   checkTasks();
 };
 if (socketPath) {
@@ -175,6 +186,7 @@ function shutdown() {
   clearInterval(scheduleTimer); scheduledPrompts.close(); todos.close();
   clearInterval(heartbeat); clearInterval(terminalHeartbeat); clearInterval(gcTimer);
   htmlPreviewServer?.close();
+  apns?.stop();
   terminals.close(); accountGates.close(); gateways.close(); agents.close(); db.close();
   for (const hub of hubs) {
     for (const client of hub.clients) client.terminate();
