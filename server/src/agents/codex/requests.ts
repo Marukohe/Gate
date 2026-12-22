@@ -9,6 +9,28 @@ interface CodexQuestionInput {
   isSecret?: unknown;
 }
 
+function elicitationProperties(params: Record<string, unknown>): Record<string, Record<string, unknown>> {
+  const schema = isRecord(params.requestedSchema) ? params.requestedSchema : null;
+  const props = schema && isRecord(schema.properties) ? schema.properties : null;
+  if (!props) return {};
+  const result: Record<string, Record<string, unknown>> = {};
+  for (const [key, value] of Object.entries(props)) {
+    if (isRecord(value)) result[key] = value;
+  }
+  return result;
+}
+
+function elicitationOptions(prop: Record<string, unknown>): string[] {
+  if (Array.isArray(prop.enum)) return prop.enum.map(String);
+  if (Array.isArray(prop.oneOf)) {
+    return prop.oneOf
+      .map((entry) => isRecord(entry) ? String(entry.const ?? entry.title ?? '') : '')
+      .filter(Boolean);
+  }
+  if (prop.type === 'boolean') return ['true', 'false'];
+  return [];
+}
+
 export function describeRequest(message: RpcMessage): Request {
   const p = isRecord(message.params) ? message.params : {};
   const threadId = typeof p.threadId === 'string' ? p.threadId : '';
@@ -46,11 +68,79 @@ export function describeRequest(message: RpcMessage): Request {
       choices: ['accept', 'decline'],
     };
   }
+  if (message.method === 'mcpServer/elicitation/request') {
+    const serverName = typeof p.serverName === 'string' ? p.serverName : '';
+    const prompt = typeof p.message === 'string' ? p.message : '';
+    const mode = typeof p.mode === 'string' ? p.mode : '';
+    if (mode === 'url') {
+      const url = typeof p.url === 'string' ? p.url : '';
+      return {
+        ...base,
+        title: serverName ? `${serverName} requires browser verification` : 'Respond in the Codex terminal',
+        detail: [prompt, url].filter(Boolean).join('\n') || base.detail,
+      };
+    }
+    const properties = elicitationProperties(p);
+    const entries = Object.entries(properties);
+    // Codex uses form-mode elicitation with an empty schema for MCP tool call confirmations.
+    if (!entries.length) {
+      return {
+        ...base, kind: 'approval',
+        title: serverName ? `Allow ${serverName} tool call?` : 'Allow this MCP request?',
+        detail: [prompt, serverName && `Server: ${serverName}`].filter(Boolean).join('\n') || base.detail,
+        choices: ['accept', 'decline', 'cancel'],
+      };
+    }
+    return {
+      ...base, kind: 'question',
+      title: serverName ? `${serverName} needs your input` : 'MCP server needs your input',
+      detail: prompt,
+      questions: entries.map(([key, prop]) => ({
+        id: key,
+        text: [typeof prop.title === 'string' ? prop.title : key, typeof prop.description === 'string' ? prop.description : '']
+          .filter(Boolean).join(' — '),
+        options: elicitationOptions(prop),
+        secret: false,
+      })),
+    };
+  }
   return base;
 }
 
 export function decision(request: Request, params: Record<string, unknown>, value: unknown): object {
   const input = isRecord(value) ? value : {};
+  if (request.method === 'mcpServer/elicitation/request') {
+    if (request.kind === 'approval') {
+      const chosen = typeof input.decision === 'string' ? input.decision : '';
+      if (!request.choices.includes(chosen)) throw new Error('Choose an offered decision');
+      return { action: chosen, content: chosen === 'accept' ? {} : null, _meta: null };
+    }
+    if (request.kind === 'question') {
+      const rawAnswers = isRecord(input.answers) ? input.answers : {};
+      const properties = elicitationProperties(params);
+      const content: Record<string, unknown> = {};
+      for (const q of request.questions) {
+        const text = rawAnswers[q.id];
+        if (typeof text !== 'string' || !text.trim() || text.length > 10_000) throw new Error('Answer every question');
+        const type = properties[q.id]?.type;
+        if (type === 'boolean') {
+          if (text !== 'true' && text !== 'false') throw new Error(`Choose true or false for ${q.id}`);
+          content[q.id] = text === 'true';
+        } else if (type === 'number' || type === 'integer') {
+          const num = Number(text);
+          if (!Number.isFinite(num) || (type === 'integer' && !Number.isInteger(num))) {
+            throw new Error(`Enter a valid ${type} for ${q.id}`);
+          }
+          content[q.id] = num;
+        } else if (type === 'array') {
+          content[q.id] = [text];
+        } else {
+          content[q.id] = text;
+        }
+      }
+      return { action: 'accept', content, _meta: null };
+    }
+  }
   if (request.kind === 'approval' || request.kind === 'permissions') {
     const chosen = typeof input.decision === 'string' ? input.decision : '';
     if (!request.choices.includes(chosen)) throw new Error('Choose an offered decision');

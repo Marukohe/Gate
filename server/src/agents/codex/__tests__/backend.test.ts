@@ -422,3 +422,62 @@ it('paginates Codex thread/list across cursors while filtering child subagent th
   expect(service.monitor().servers[0].sessions.map(item => item.id)).toEqual(['native', 'page-two']);
   expect(service.monitor().servers[0].hasMore).toBe(false);
 });
+
+it('auto-approves MCP tool call elicitations, answers form elicitations interactively, and surfaces URL elicitations', async () => {
+  await service.refresh(server.id);
+
+  // 1. Empty-schema form elicitation (Codex MCP tool call approval) is auto-approved immediately.
+  peer.emit('event', {
+    id: 41, method: 'mcpServer/elicitation/request',
+    params: {
+      threadId: 'native', turnId: 'turn', serverName: 'home-assistant', environmentId: null,
+      mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call' },
+      message: 'Allow home-assistant to call update_entity?',
+      requestedSchema: { type: 'object', properties: {} },
+    },
+  });
+  expect(peer.send).toHaveBeenCalledWith({ id: 41, result: { action: 'accept', content: {}, _meta: null } });
+  expect((await service.detail(server.id, 'native')).requests).toHaveLength(0);
+
+  // 2. Form elicitation with fields remains interactive and coerces typed answers.
+  peer.emit('event', {
+    id: 42, method: 'mcpServer/elicitation/request',
+    params: {
+      threadId: 'native', turnId: 'turn', serverName: 'home-assistant', environmentId: null,
+      mode: 'form', _meta: null,
+      message: 'Configure TV entity',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', title: 'Display name' },
+          retries: { type: 'integer', title: 'Retries' },
+          enabled: { type: 'boolean', title: 'Enabled' },
+        },
+      },
+    },
+  });
+  const formReq = (await service.detail(server.id, 'native')).requests.find((r) => r.id === '42');
+  expect(formReq).toMatchObject({ kind: 'question', title: 'home-assistant needs your input', detail: 'Configure TV entity' });
+  expect(formReq?.questions.map((q) => [q.id, q.options])).toEqual([['name', []], ['retries', []], ['enabled', ['true', 'false']]]);
+  await service.answer(server.id, 'native', '42', { answers: { name: 'Living Room TV', retries: '3', enabled: 'true' } });
+  expect(peer.send).toHaveBeenCalledWith({
+    id: 42,
+    result: { action: 'accept', content: { name: 'Living Room TV', retries: 3, enabled: true }, _meta: null },
+  });
+
+  // 3. URL elicitation is not auto-approved and shows the message and URL.
+  peer.emit('event', {
+    id: 43, method: 'mcpServer/elicitation/request',
+    params: {
+      threadId: 'native', turnId: 'turn', serverName: 'github', environmentId: null,
+      mode: 'url', _meta: null, message: 'Complete sign-in in your browser',
+      url: 'https://github.com/login/oauth/authorize', elicitationId: 'el-1',
+    },
+  });
+  const urlReq = (await service.detail(server.id, 'native')).requests.find((r) => r.id === '43');
+  expect(urlReq).toMatchObject({
+    kind: 'unsupported',
+    title: 'github requires browser verification',
+    detail: 'Complete sign-in in your browser\nhttps://github.com/login/oauth/authorize',
+  });
+});
