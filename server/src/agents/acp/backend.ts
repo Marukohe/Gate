@@ -33,6 +33,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     private readonly behavior: {
       // true prefers allow_always; a function picks a native option ID or leaves the request to the user.
       autoApprove?: boolean | ((options: AcpPermissionOption[]) => string | undefined); historyNote?: string; promptError?: (message: string) => string | undefined;
+      afterReplay?: (rpc: AcpRpc, sessionId: string, items: Item[]) => Promise<void>;
       directoryRecovery?: {
         directory(serverId: string, sessionId: string): string | undefined;
         lookup?(rpc: AcpRpc, sessionId: string): Promise<string | undefined>;
@@ -302,6 +303,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       try {
         const result = await rpc.request('session/load', { sessionId: id, cwd, mcpServers: [] });
         if (entry.rpc !== rpc) throw new Error('ACP disconnected during history load');
+        await this.behavior.afterReplay?.(rpc, id, cache.items).catch(() => {});
         this.configure(entry, id, result); this.session(entry, id).state = 'saved'; this.rev++;
         if (recovery && cwd) {
           recovery.remember(entry.settings.id, id, cwd);

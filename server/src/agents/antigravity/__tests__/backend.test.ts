@@ -212,3 +212,38 @@ it('evicts oldest idle ACP transcript caches beyond the LRU cap and reloads them
   await service.detail(server.id, 's7');
   expect(peer.request.mock.calls.filter(([method, p]) => method === 'session/load' && p?.sessionId === 's7').length).toBe(s7Before);
 });
+
+it('hydrates historical image attachments from agy transcript.jsonl after session/load replay', async () => {
+  const baseRequest = peer.request.getMockImplementation()!;
+  peer.request.mockImplementation(async (method: string, params?: any) => {
+    if (method === 'session/load') {
+      emit({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Check screenshot' } });
+      emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Looks good' } });
+      emit({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Second check' } });
+      return { configOptions: [] };
+    }
+    return baseRequest(method, params);
+  });
+  const transcriptLines = [
+    JSON.stringify({
+      type: 'USER_INPUT',
+      content: '<USER_REQUEST>\nCheck screenshot\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>',
+      media: [{ mime_type: 'image/jpeg', uri: '/home/u/.gemini/antigravity-cli/brain/native/.user_uploaded/a.jpg' }],
+    }),
+    JSON.stringify({
+      type: 'USER_INPUT',
+      content: '<USER_REQUEST>\nSecond check\n</USER_REQUEST>',
+      media: [
+        { mime_type: 'image/png', uri: '/home/u/.gemini/antigravity-cli/brain/native/.user_uploaded/b.png' },
+        { mime_type: 'application/pdf', uri: '/home/u/doc.pdf' },
+      ],
+    }),
+  ].join('\n');
+  peer.shell.mockResolvedValueOnce({ stdout: transcriptLines, stderr: '', exitCode: 0, timedOut: false, truncated: false });
+
+  await service.refresh(server.id);
+  const detail = await service.detail(server.id, 'native');
+  const users = detail.items.filter((item) => item.kind === 'user');
+  expect(users[0].images).toEqual(['/home/u/.gemini/antigravity-cli/brain/native/.user_uploaded/a.jpg']);
+  expect(users[1].images).toEqual(['/home/u/.gemini/antigravity-cli/brain/native/.user_uploaded/b.png']);
+});
