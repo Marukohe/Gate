@@ -60,14 +60,13 @@ const broadcast = (event: object, relayed = false) => {
   }
 };
 agents.on('event', broadcast);
-let apns: ApnsPushService | undefined;
 const gateways = new Gateways(db, (event, local) => {
   broadcast(event, !local);
   apns?.notifyEvent();
 });
-apns = process.env.GATE_ACCOUNT === '1' ? undefined : new ApnsPushService(dataDir, db, agents, gateways);
+const apns = process.env.GATE_ACCOUNT === '1' ? undefined : new ApnsPushService(dataDir, db, agents, gateways);
 if (apns) {
-  agents.on('event', () => apns?.notifyEvent());
+  agents.on('event', () => apns.notifyEvent());
 }
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
 accountGates.start();

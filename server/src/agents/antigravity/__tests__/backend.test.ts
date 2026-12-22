@@ -9,7 +9,7 @@ const config = [
   { id: 'model', category: 'model', currentValue: 'vision', options: [{ value: 'vision', name: 'Vision' }] },
   { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
 ];
-let peer: EventEmitter & { listDirectory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; runTool: ReturnType<typeof vi.fn>;
+let peer: EventEmitter & { listDirectory: ReturnType<typeof vi.fn>; shell: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; runTool: ReturnType<typeof vi.fn>;
   projectPaths: (paths: string[]) => Promise<string[]> };
 let service: AgyService;
 let resolvePrompt: (value: unknown) => void;
