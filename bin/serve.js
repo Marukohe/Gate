@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compareVersions, installRelease, installedVersion, latestRelease, packageDir } from './update.js';
 
 import { randomBytes } from 'node:crypto';
-import { standalone, unpackRelease, selectDirectory, activeDirectory, binary } from './standalone.js';
+import { standalone, unpackRelease, selectDirectory, activeDirectory, stableRuntimePath, syncStableRuntime } from './standalone.js';
 import { writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 
 const entry = fileURLToPath(new URL('../server/dist/index.js', import.meta.url));
@@ -147,7 +147,7 @@ export function serve(prefix) {
     const directory = standalone && activeDirectory();
     const isBun = Boolean(directory) || 'Bun' in globalThis;
     const child = fork(directory ? path.join(directory, 'server/dist/index.js') : entry, [], {
-      ...(directory ? { execPath: path.join(directory, binary), execArgv: ['--smol'] } : isBun ? { execArgv: ['--smol'] } : {}),
+      ...(directory ? { execPath: stableRuntimePath(directory), execArgv: ['--smol'] } : isBun ? { execArgv: ['--smol'] } : {}),
       cwd,
       env: { ...process.env, GATE_UPDATE_WORKER: '1', ...(proofKey ? { GATE_INSTANCE_KEY: proofKey } : {}) },
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
@@ -201,5 +201,9 @@ export function serve(prefix) {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  launch();
+  if (standalone) {
+    void syncStableRuntime(activeDirectory()).catch(() => {}).finally(() => { if (!stopping) launch(); });
+  } else {
+    launch();
+  }
 }

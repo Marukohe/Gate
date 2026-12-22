@@ -23,13 +23,31 @@ if [ ! -f "$root/current" ]; then
     basename "$dir" > "$dir/pointer"
     if ln "$dir/pointer" "$root/current" 2>/dev/null; then trap - EXIT; else rm -rf "$dir"; trap - EXIT; fi
 fi
+# Keep a stable runtime path so macOS privacy permissions persist across Gate updates.
+active_dir="$root/versions/$(cat "$root/current")"
+if [ -x "$active_dir/runtime" ]; then
+    mkdir -p "$root/bin"
+    dst="$root/bin/gate-runtime"
+    if command -v sha256sum >/dev/null; then
+        s1=$(sha256sum "$active_dir/runtime"); s2=$([ -x "$dst" ] && sha256sum "$dst" || true)
+    else
+        s1=$(shasum -a 256 "$active_dir/runtime"); s2=$([ -x "$dst" ] && shasum -a 256 "$dst" || true)
+    fi
+    if [ "${s1%% *}" != "${s2%% *}" ]; then
+        cp "$active_dir/runtime" "$dst.tmp.$$"
+        chmod 755 "$dst.tmp.$$"
+        mv -f "$dst.tmp.$$" "$dst"
+    fi
+fi
 # The stable launcher resolves the active version after each update.
 cat > "$root/gate.tmp.$$" <<'LAUNCH'
 #!/bin/sh
 set -eu
 root=$(dirname "$(readlink "$0" || echo "$0")")
 dir="$root/versions/$(cat "$root/current")"
-exec "$dir/runtime" "$dir/bin/gate.js" "$@"
+rt="$root/bin/gate-runtime"
+[ -x "$rt" ] || rt="$dir/runtime"
+exec "$rt" "$dir/bin/gate.js" "$@"
 LAUNCH
 chmod 755 "$root/gate.tmp.$$"
 mv -f "$root/gate.tmp.$$" "$root/gate"

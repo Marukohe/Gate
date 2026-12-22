@@ -180,8 +180,9 @@ export async function deployAccountGate(ssh: Client, options: { cacheDir?: strin
     if (!mac) await stop(ssh, root, socket);
   }
   const directory = posix.join(root, 'releases', release);
+  const runtimeBin = posix.join(root, 'bin', 'gate-runtime');
   const upload = posix.join(root, `upload.${randomUUID()}.tar.gz`);
-  await execRemote(ssh, `umask 077 && mkdir -p ${quote(root + '/releases')} ${quote(data)} && chmod 700 ${quote(root)}`);
+  await execRemote(ssh, `umask 077 && mkdir -p ${quote(root + '/releases')} ${quote(root + '/bin')} ${quote(data)} && chmod 700 ${quote(root)}`);
   try {
     if (await execRemote(ssh, `test -x ${quote(directory + '/runtime')} && echo ok || true`) !== 'ok') {
       await uploadFile(ssh, archive.file, upload);
@@ -197,6 +198,19 @@ mv "$tmp" ${quote(directory)}
 trap - EXIT`, 120_000);
     }
   } finally { await execRemote(ssh, `rm -f ${quote(upload)}`).catch(() => {}); }
+  // Keep a stable executable path across Gate updates so macOS TCC privacy permissions stay bound to one entry.
+  // Only replace gate-runtime when the bundled Bun binary actually changes.
+  await execRemote(ssh, `set -eu
+umask 077
+src=${quote(directory + '/runtime')}
+dst=${quote(runtimeBin)}
+src_sum=$( (sha256sum "$src" 2>/dev/null || shasum -a 256 "$src") | cut -d' ' -f1)
+dst_sum=$([ -x "$dst" ] && (sha256sum "$dst" 2>/dev/null || shasum -a 256 "$dst") | cut -d' ' -f1 || true)
+if [ "$src_sum" != "$dst_sum" ]; then
+  cp "$src" "$dst.new"
+  chmod 700 "$dst.new"
+  mv -f "$dst.new" "$dst"
+fi`, 30_000);
   const start = posix.join(root, 'start.sh');
   // The release file records what the running process uses; the parent restarts it for updates.
   await execRemote(ssh, `set -eu
@@ -213,8 +227,10 @@ if [ -z "\${SHELL:-}" ]; then
 fi
 echo $$ > ${quote(root + '/gate.pid')}
 release=$(cat ${quote(root + '/release')})
+runtime=${quote(runtimeBin)}
+[ -x "$runtime" ] || runtime=${quote(root + '/releases/')}"$release/runtime"
 exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=1 GATE_PREVIEW_PORT=off \\
-  ${quote(root + '/releases/')}"$release/runtime" --smol ${quote(root + '/releases/')}"$release/server/dist/index.js" >>${quote(root + '/gate.log')} 2>&1
+  "$runtime" --smol ${quote(root + '/releases/')}"$release/server/dist/index.js" >>${quote(root + '/gate.log')} 2>&1
 GATE_START
 chmod 700 ${quote(start + '.new')}
 mv ${quote(start + '.new')} ${quote(start)}

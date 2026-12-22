@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
@@ -207,7 +207,36 @@ export function activeDirectory() {
   if (!/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/.test(name)) throw new Error('Invalid active Gate version.');
   return path.join(installRoot, 'versions', name);
 }
+export function stableRuntimePath(directory, root = installRoot) {
+  if (process.platform === 'win32') return path.join(directory, binary);
+  const stable = path.join(root, 'bin', 'gate-runtime');
+  return existsSync(stable) ? stable : path.join(directory, binary);
+}
+// Keep a stable executable path across Gate updates so macOS TCC permissions stay bound to one entry.
+// Only replace gate-runtime when the bundled Bun binary actually changes.
+export async function syncStableRuntime(directory, root = installRoot) {
+  const source = path.join(directory, binary);
+  if (process.platform === 'win32') return source;
+  const targetDir = path.join(root, 'bin');
+  const target = path.join(targetDir, 'gate-runtime');
+  await mkdir(targetDir, { recursive: true, mode: 0o700 });
+  const sourceHash = await sha256File(source);
+  const targetHash = existsSync(target) ? await sha256File(target).catch(() => '') : '';
+  if (sourceHash !== targetHash) {
+    const temp = `${target}.${randomUUID()}`;
+    try {
+      await copyFile(source, temp);
+      await chmod(temp, 0o755);
+      await rename(temp, target);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => {});
+      throw error;
+    }
+  }
+  return target;
+}
 export async function selectDirectory(directory) {
+  await syncStableRuntime(directory);
   const pointer = path.join(installRoot, 'current.' + randomUUID());
   await writeFile(pointer, path.basename(directory), { mode: 0o600 });
   await rename(pointer, path.join(installRoot, 'current'));

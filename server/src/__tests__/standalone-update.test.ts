@@ -1,12 +1,12 @@
 import { once } from 'node:events';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 // @ts-expect-error bin/standalone.js is plain ESM without TypeScript declarations
-import { downloadFile, downloadText, hasProxyEnv, resolveProxyEnv } from '../../../bin/standalone.js';
+import { downloadFile, downloadText, hasProxyEnv, resolveProxyEnv, stableRuntimePath, syncStableRuntime } from '../../../bin/standalone.js';
 
 it('detects proxy settings and resolves them from the user shell when process.env has none', async () => {
   expect(hasProxyEnv({})).toBe(false);
@@ -110,5 +110,43 @@ it('downloads files over HTTP, routes proxied downloads through curl, redacts cr
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps a stable gate-runtime inode across Gate versions until the runtime binary changes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gate-stable-rt-'));
+  const v1 = join(root, 'versions', 'build.v1');
+  const v2 = join(root, 'versions', 'build.v2');
+  const v3 = join(root, 'versions', 'build.v3');
+  mkdirSync(v1, { recursive: true });
+  mkdirSync(v2, { recursive: true });
+  mkdirSync(v3, { recursive: true });
+  try {
+    writeFileSync(join(v1, 'runtime'), 'bun-1.4.5-binary', { mode: 0o755 });
+    writeFileSync(join(v2, 'runtime'), 'bun-1.4.5-binary', { mode: 0o755 });
+    writeFileSync(join(v3, 'runtime'), 'bun-1.5.0-binary', { mode: 0o755 });
+
+    // Before sync, falls back to the version-local runtime.
+    expect(stableRuntimePath(v1, root)).toBe(join(v1, 'runtime'));
+
+    const synced1 = await syncStableRuntime(v1, root);
+    expect(synced1).toBe(join(root, 'bin', 'gate-runtime'));
+    expect(stableRuntimePath(v1, root)).toBe(synced1);
+    const stat1 = statSync(synced1);
+
+    // Next Gate release with identical Bun bytes must leave gate-runtime untouched (same inode & mtime).
+    const synced2 = await syncStableRuntime(v2, root);
+    expect(synced2).toBe(synced1);
+    const stat2 = statSync(synced2);
+    expect(stat2.ino).toBe(stat1.ino);
+    expect(stat2.mtimeMs).toBe(stat1.mtimeMs);
+
+    // Upgrading Bun replaces gate-runtime atomically at the same path.
+    const synced3 = await syncStableRuntime(v3, root);
+    expect(synced3).toBe(synced1);
+    expect(readFileSync(synced3, 'utf8')).toBe('bun-1.5.0-binary');
+    expect(statSync(synced3).ino).not.toBe(stat1.ino);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
