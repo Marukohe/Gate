@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import type { Client } from 'ssh2';
-import { listRemoteDirectory, listRemoteFolders, previewSessionFile, readRemoteFile, sanitizeUploadFilename, sessionFilePath, writeRemoteUpload } from '../session-files.js';
+import { createRemoteFolder, listRemoteDirectory, listRemoteFolders, previewSessionFile, readRemoteFile, sanitizeUploadFilename, sessionFilePath, writeRemoteUpload } from '../session-files.js';
 import { messageUrl } from '../../../client/src/lib/message-url.js';
 
 it('routes local markdown URLs to the session while preserving web links and rejecting unsafe schemes', () => {
@@ -72,6 +72,34 @@ it('resolves the SSH home and lists only selectable folders without a session', 
   expect(await listRemoteFolders(client, '.')).toEqual({ path: '/remote/account', folders: ['folder ', 'linked'], truncated: false });
   expect(sftp.realpath).toHaveBeenCalledExactlyOnceWith('.', expect.any(Function));
   expect(sftp.end).toHaveBeenCalledOnce();
+});
+
+it('creates a new remote folder and rejects invalid names or duplicates', async () => {
+  const existing = new Set(['/remote/workspace', '/remote/workspace/existing']);
+  const mkdir = vi.fn((_path: string, _attrs: { mode?: number }, callback: (err?: Error) => void) => callback());
+  const sftp = Object.assign(new EventEmitter(), {
+    end: vi.fn(),
+    realpath: vi.fn((path: string, callback: (err: Error | undefined, real: string) => void) => callback(undefined, path)),
+    stat: vi.fn((path: string, callback: (err?: Error, stats?: ReturnType<typeof attrs>) => void) => {
+      if (existing.has(path)) callback(undefined, attrs('directory'));
+      else callback(Object.assign(new Error('ENOENT'), { code: 2 }));
+    }),
+    mkdir,
+  });
+  const ssh = Object.assign(new EventEmitter(), {
+    end: vi.fn(),
+    sftp: (callback: (err: Error | undefined, s: typeof sftp) => void) => callback(undefined, sftp),
+  }) as unknown as Client;
+
+  expect(await createRemoteFolder(ssh, '/remote/workspace', '  my-project  ')).toEqual({
+    path: '/remote/workspace/my-project',
+    name: 'my-project',
+  });
+  expect(mkdir).toHaveBeenCalledWith('/remote/workspace/my-project', { mode: 0o755 }, expect.any(Function));
+  await expect(createRemoteFolder(ssh, '/remote/workspace', 'existing')).rejects.toThrow('already exists');
+  for (const bad of ['', '   ', '.', '..', 'a/b', 'a\\b', 'bad\nname']) {
+    await expect(createRemoteFolder(ssh, '/remote/workspace', bad)).rejects.toThrow();
+  }
 });
 
 it('lists only one remote directory, resolves link types, and preserves special filenames', async () => {

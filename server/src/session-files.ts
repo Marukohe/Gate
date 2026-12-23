@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
 import type { Response } from 'express';
-import type { Client, FileEntryWithStats, SFTPWrapper } from 'ssh2';
+import type { Client, FileEntryWithStats, SFTPWrapper, Stats } from 'ssh2';
 import type { DirectoryListing, FilePreview, FolderListing } from './types.js';
 import { renderFileSource } from './file-source.js';
 
@@ -126,6 +126,34 @@ export function writeRemoteUpload(ssh: Client, rawName: string, data: Buffer): P
 const MAX_DIRECTORY_ENTRIES = 1000;
 export function listRemoteDirectory(ssh: Client, path: string): Promise<Pick<DirectoryListing, 'entries' | 'truncated'>> {
   return withSftp(ssh, (sftp) => readDirectory(sftp, path));
+}
+
+export function sanitizeFolderName(raw: unknown): string {
+  if (typeof raw !== 'string') throw new Error('Folder name is required.');
+  const name = raw.trim();
+  if (!name || name.length > 255) throw new Error('Enter a valid folder name.');
+  if (name === '.' || name === '..' || /[/\\\0\r\n]/.test(name)) {
+    throw new Error('Folder name cannot contain slashes or special path characters.');
+  }
+  return name;
+}
+
+export async function createRemoteFolder(ssh: Client, parent: string, rawName: string): Promise<{ path: string; name: string }> {
+  const name = sanitizeFolderName(rawName);
+  return withSftp(ssh, async (sftp) => {
+    const resolvedParent = await new Promise<string>((resolve, reject) =>
+      sftp.realpath(parent, (error, resolved) => error ? reject(error) : resolve(resolved)));
+    const parentStat = await new Promise<Stats>((resolve, reject) =>
+      sftp.stat(resolvedParent, (error, stats) => error ? reject(error) : resolve(stats)));
+    if (!parentStat.isDirectory()) throw new Error('Parent path is not a directory.');
+    const target = posix.join(resolvedParent, name);
+    const exists = await new Promise<boolean>((resolve) =>
+      sftp.stat(target, (error) => resolve(!error)));
+    if (exists) throw new Error('A file or folder with that name already exists.');
+    await new Promise<void>((resolve, reject) =>
+      sftp.mkdir(target, { mode: 0o755 }, (error) => error ? reject(error) : resolve()));
+    return { path: target, name };
+  });
 }
 
 export function listRemoteFolders(ssh: Client, directory: string): Promise<FolderListing> {

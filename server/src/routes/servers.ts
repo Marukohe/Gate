@@ -2,6 +2,8 @@ import { createRequire } from 'node:module';
 import type { Router } from 'express';
 import { publicServer } from '../db.js';
 import { isRecord } from '../agents/shared.js';
+import { createRemoteFolder } from '../session-files.js';
+import { connectSsh } from '../ssh.js';
 import type { Server } from '../types.js';
 import { filePath, text, type RouteContext } from './helpers.js';
 
@@ -50,6 +52,17 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
     if (path !== '.' && !path.startsWith('/')) throw new Error('Use an absolute working directory');
     res.set('Cache-Control', 'no-store');
     res.json(await agents.folders(req.params.id, path));
+  });
+  router.post('/servers/:id/folders', async (req, res) => {
+    const server = db.getServer(req.params.id);
+    if (!server) throw new Error('Server not found');
+    const parent = filePath(req.body?.parent);
+    if (!parent.startsWith('/')) throw new Error('Use an absolute working directory');
+    const name = text(req.body?.name, 'folder name', 255);
+    const ssh = await connectSsh(server, AbortSignal.timeout(20_000));
+    try {
+      res.status(201).json(await createRemoteFolder(ssh, parent, name));
+    } finally { ssh.end(); }
   });
 
   const sshSettings = (raw: unknown, existing?: Server) => {
