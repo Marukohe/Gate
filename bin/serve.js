@@ -193,14 +193,32 @@ export function serve(prefix) {
     if (status.phase === 'waiting') send({ type: 'gate:prepare-update' });
   }, 1_000);
   wait.unref();
-  const shutdown = () => {
-    if (stopping) return;
+  let stoppingAt = 0;
+  let forceKill;
+  const shutdown = (signal) => {
+    if (stopping) {
+      if (Date.now() - stoppingAt > 250) {
+        clearTimeout(forceKill);
+        try { worker?.kill('SIGKILL'); } catch { /* exited */ }
+        process.exit(signal === 'SIGINT' ? 130 : 143);
+      }
+      return;
+    }
     stopping = true;
+    stoppingAt = Date.now();
     installation?.abort();
-    worker?.kill('SIGTERM');
+    if (worker && worker.exitCode === null && worker.signalCode === null) {
+      try { worker.kill('SIGTERM'); } catch { /* exited */ }
+      forceKill = setTimeout(() => {
+        try { worker?.kill('SIGKILL'); } catch { /* exited */ }
+        process.exit(0);
+      }, 5_000);
+      forceKill.unref();
+      worker.once('close', () => clearTimeout(forceKill));
+    }
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
   if (standalone) {
     void syncStableRuntime(activeDirectory()).catch(() => {}).finally(() => { if (!stopping) launch(); });
   } else {

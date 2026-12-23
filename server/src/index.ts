@@ -175,10 +175,15 @@ if (socketPath) {
   const umask = process.umask(0o077);
   http.listen(socketPath, () => { process.umask(umask); fs.chmodSync(socketPath, 0o600); started(); });
 } else http.listen(port, host, started);
-let closing = false;
-function shutdown() {
-  if (closing) return;
-  closing = true;
+let closingAt = 0;
+function shutdown(signal?: NodeJS.Signals) {
+  if (closingAt) {
+    if ((signal === 'SIGINT' || signal === 'SIGTERM') && Date.now() - closingAt > 250) {
+      process.exit(signal === 'SIGINT' ? 130 : 143);
+    }
+    return;
+  }
+  closingAt = Date.now();
   stopToolDiscovery();
   stopVersionMonitor();
   clearTimeout(usageWarmInitial); clearInterval(usageWarmInterval);
@@ -191,8 +196,12 @@ function shutdown() {
     for (const client of hub.clients) client.terminate();
     hub.close();
   }
-  http.close(() => process.exit(0));
-  if (updates.draining) http.closeAllConnections();
+  const forceExit = setTimeout(() => process.exit(0), 3_000);
+  forceExit.unref();
+  http.close(() => { clearTimeout(forceExit); process.exit(0); });
+  http.closeIdleConnections?.();
+  http.closeAllConnections?.();
 }
-process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
-if (process.send) process.on('disconnect', shutdown);
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+if (process.send) process.on('disconnect', () => shutdown());
