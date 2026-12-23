@@ -2,7 +2,7 @@
 // so the remote host needs neither internet access nor a JavaScript runtime.
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
@@ -11,6 +11,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import type { Client } from 'ssh2';
+import { hasProxyEnv, interactiveProxyEnv } from '../agents/executable.js';
+import { connectLocal, LocalClient } from '../local.js';
 import { execRemote, quote } from '../ssh.js';
 import { socketJson } from './remote.js';
 // Read the version at runtime: Node rejects JSON imports without an import attribute, which Bun accepts.
@@ -46,29 +48,144 @@ async function sha256(file: string) {
 
 // Prefer a build next to this Gate (source checkouts and offline installs), then the matching release asset.
 const run = promisify(execFile);
+const defaultInstallDir = fileURLToPath(new URL('../../../', import.meta.url));
+const standaloneEntries = ['runtime', 'package.json', 'standalone.json', 'bin', 'server', 'client', 'node_modules'] as const;
+const FETCH_STALL_MS = 30_000;
+const isLoopbackUrl = (url: string) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url);
 
-// Node's fetch ignores proxy settings; curl honors HTTPS_PROXY and ALL_PROXY, as npm honors its own proxy config.
-// Try fetch first and fall back to curl when the network request itself fails.
-async function download(url: string, destination: string, timeout: number) {
+async function resolveLocalProxyEnv(): Promise<Record<string, string>> {
+  if (hasProxyEnv(process.env) || process.platform === 'win32') return {};
+  const local = connectLocal();
+  try { return await interactiveProxyEnv(local); }
+  catch { return {}; }
+  finally { local.end(); }
+}
+
+async function fetchToFile(url: string, destination: string, timeout: number) {
+  const controller = new AbortController();
+  const overall = setTimeout(() => controller.abort(new Error(`Download timed out after ${Math.ceil(timeout / 1000)}s.`)), timeout);
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetStall = () => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => controller.abort(new Error('Download stalled without receiving data.')), Math.min(FETCH_STALL_MS, timeout));
+  };
+  resetStall();
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+    const response = await fetch(url, { signal: controller.signal });
     if (!response.ok || !response.body) {
       await response.body?.cancel();
       throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     }
-    await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(destination, { mode: 0o600 }));
+    const reader = response.body.getReader();
+    const body = Readable.from((async function* () {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          resetStall();
+          yield value;
+        }
+      } finally { reader.releaseLock(); }
+    })());
+    await pipeline(body, createWriteStream(destination, { mode: 0o600 }), { signal: controller.signal });
   } catch (error) {
-    if ((error as { status?: number }).status) throw error;
-    await run('curl', ['--fail', '--silent', '--show-error', '--location', '--max-time', String(Math.ceil(timeout / 1000)), '--output', destination, url])
-      .catch((failure: Error & { stderr?: string }) => {
-        throw new Error(`${(error as Error).message}; curl: ${(failure.stderr || failure.message).trim().split('\n').at(-1)}`);
-      });
+    if (controller.signal.aborted && controller.signal.reason instanceof Error) throw controller.signal.reason;
+    throw error;
+  } finally {
+    clearTimeout(overall);
+    clearTimeout(stallTimer);
   }
 }
 
-// Prefer a build next to this Gate (source checkouts and offline installs), then the matching release asset.
-// Without network access, a build and its manifest placed in the cache directory are used after verification.
-export async function standaloneArchive(target: string, cacheDir: string): Promise<Archive> {
+async function curlToFile(url: string, destination: string, timeout: number, env: NodeJS.ProcessEnv) {
+  await run('curl', [
+    '--fail', '--silent', '--show-error', '--location',
+    '--retry', '2', '--retry-delay', '2',
+    '--connect-timeout', '20',
+    '--speed-time', '30', '--speed-limit', '1024',
+    '--max-time', String(Math.ceil(timeout / 1000)),
+    '--output', destination, url,
+  ], { env }).catch((failure: Error & { stderr?: string; code?: string }) => {
+    const detail = (failure.stderr || failure.message).trim().split('\n').at(-1);
+    throw Object.assign(new Error(detail || 'curl download failed.'), { code: failure.code });
+  });
+}
+
+// Node's fetch ignores proxy settings; curl honors HTTPS_PROXY and ALL_PROXY (including exports from ~/.zshrc / ~/.bashrc).
+// When a proxy is configured for a non-loopback URL, use curl first; otherwise try fetch with stall detection and fall back to curl.
+async function download(url: string, destination: string, timeout: number, proxyEnv?: Record<string, string>) {
+  const env = proxyEnv && Object.keys(proxyEnv).length ? { ...process.env, ...proxyEnv } : process.env;
+  if (!isLoopbackUrl(url) && hasProxyEnv(env)) {
+    try {
+      await curlToFile(url, destination, timeout, env);
+      return;
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'ENOENT') throw error;
+    }
+  }
+  try {
+    await fetchToFile(url, destination, timeout);
+  } catch (error) {
+    if ((error as { status?: number }).status) throw error;
+    await curlToFile(url, destination, timeout, env).catch((curlError: Error) => {
+      throw new Error(`${(error as Error).message}; curl: ${curlError.message}`);
+    });
+  }
+}
+
+// When this Gate is itself a standalone installation for the same OS/arch, reuse its files directly
+// instead of re-downloading the release archive from GitHub.
+export async function localStandaloneRoot(target: string, installDir = defaultInstallDir): Promise<string | undefined> {
+  const manifestPath = join(installDir, 'standalone.json');
+  const runtimePath = join(installDir, 'runtime');
+  const serverEntry = join(installDir, 'server', 'dist', 'index.js');
+  if (!existsSync(manifestPath) || !existsSync(runtimePath) || !existsSync(serverEntry)) return undefined;
+  try {
+    const meta = JSON.parse(await readFile(manifestPath, 'utf8')) as { asset?: unknown; version?: unknown };
+    if (meta.asset === `gate-bun-${target}` && meta.version === version) return installDir;
+  } catch { /* Ignore unreadable standalone manifest. */ }
+  return undefined;
+}
+
+async function localInstallRelease(installDir: string): Promise<string> {
+  const hash = createHash('sha256');
+  hash.update(version + '\0');
+  for (const rel of ['runtime', 'server/dist/index.js', 'package.json']) {
+    hash.update(rel + '\0' + await sha256(join(installDir, rel)) + '\n');
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+async function packLocalStandalone(installDir: string, directory: string, name: string, manifest: string): Promise<Archive> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const file = join(directory, name);
+  if (existsSync(file) && existsSync(manifest)) {
+    try {
+      const meta = JSON.parse(await readFile(manifest, 'utf8')) as { version?: unknown; sha256?: unknown };
+      if (meta.version === version && typeof meta.sha256 === 'string' && /^[a-f0-9]{64}$/.test(meta.sha256) && await sha256(file) === meta.sha256) {
+        return { file, sha256: meta.sha256 };
+      }
+    } catch { /* Rebuild local standalone archive below. */ }
+  }
+  const entries = standaloneEntries.filter((entry) => existsSync(join(installDir, entry)));
+  const partial = `${file}.${randomUUID()}`;
+  const partialManifest = `${manifest}.${randomUUID()}`;
+  try {
+    await run('tar', ['-czf', partial, '-C', installDir, ...entries], { timeout: 120_000 });
+    const digest = await sha256(partial);
+    await writeFile(partialManifest, JSON.stringify({ version, sha256: digest }) + '\n', { mode: 0o600 });
+    await rename(partial, file);
+    await rename(partialManifest, manifest);
+    return { file, sha256: digest };
+  } finally {
+    await rm(partial, { force: true }).catch(() => {});
+    await rm(partialManifest, { force: true }).catch(() => {});
+  }
+}
+
+// Prefer a build next to this Gate (source checkouts and offline installs), then a matching standalone install,
+// then the matching release asset. Without network access, a verified build in the cache directory is reused.
+export async function standaloneArchive(target: string, cacheDir: string, options: { installDir?: string } = {}): Promise<Archive> {
   const name = `gate-bun-${target}.tar.gz`;
   const localDirs = [process.env.GATE_STANDALONE_DIR, fileURLToPath(new URL('../../../dist/standalone/', import.meta.url))]
     .filter((dir): dir is string => !!dir);
@@ -84,19 +201,22 @@ export async function standaloneArchive(target: string, cacheDir: string): Promi
     }
     return { file: candidate, sha256: await sha256(candidate) };
   }
-  if (newer(firstAccountRelease, version)) {
-    throw new Error(`Gate ${version} has no release build that runs as an account Gate. Build one with python3 packaging/build.py dist/standalone --targets ${target}.`);
-  }
   const directory = join(cacheDir, version);
   const file = join(directory, name);
   const manifest = join(directory, `gate-bun-${target}.json`);
+  const localInstall = await localStandaloneRoot(target, options.installDir);
+  if (localInstall) return packLocalStandalone(localInstall, directory, name, manifest);
+  if (newer(firstAccountRelease, version)) {
+    throw new Error(`Gate ${version} has no release build that runs as an account Gate. Build one with python3 packaging/build.py dist/standalone --targets ${target}.`);
+  }
   const base = (process.env.GATE_RELEASE_BASE || 'https://github.com/Marukohe/Gate/releases/download/v' + version).replace(/\/$/, '');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const offline = (cause: Error) => new Error(`Could not download Gate ${version} for ${target} from ${base} (${cause.message}). ` +
     `Check this machine's network or HTTPS_PROXY, or place ${name} and gate-bun-${target}.json from the release in ${directory}.`);
+  const proxyEnv = isLoopbackUrl(base) ? {} : await resolveLocalProxyEnv();
   const partialManifest = `${manifest}.${randomUUID()}`;
   try {
-    await download(`${base}/gate-bun-${target}.json`, partialManifest, 15_000);
+    await download(`${base}/gate-bun-${target}.json`, partialManifest, 15_000, proxyEnv);
     await rename(partialManifest, manifest);
   } catch (error) {
     await rm(partialManifest, { force: true });
@@ -108,7 +228,7 @@ export async function standaloneArchive(target: string, cacheDir: string): Promi
   if (existsSync(file) && await sha256(file) === expected) return { file, sha256: expected };
   const partial = `${file}.${randomUUID()}`;
   try {
-    await download(`${base}/${name}`, partial, 300_000).catch((error: Error) => { throw offline(error); });
+    await download(`${base}/${name}`, partial, 300_000, proxyEnv).catch((error: Error) => { throw offline(error); });
     if (await sha256(partial) !== expected) throw new Error('The downloaded Gate build failed checksum verification.');
     await rename(partial, file);
   } finally { await rm(partial, { force: true }); }
@@ -163,13 +283,14 @@ echo 'The previous account Gate did not stop.' >&2; exit 1`, 20_000);
 
 // Reuse a running Gate on the parent's build, otherwise install that build when it is missing and start it
 // detached from SSH. An older running build keeps serving until it is idle.
-export async function deployAccountGate(ssh: Client, options: { cacheDir?: string; known?: Pick<AccountGate, 'token'> } = {}) {
+export async function deployAccountGate(ssh: Client, options: { cacheDir?: string; known?: Pick<AccountGate, 'token'>; installDir?: string } = {}) {
   const target = await accountTarget(ssh);
   const mac = target.startsWith('darwin-');
   const { root, socket, data } = await accountPaths(ssh);
   if (mac) await execRemote(ssh, `launchctl print "gui/$(id -u)" >/dev/null 2>&1 || { echo 'Sign in to the Mac desktop with this SSH account, then retry.' >&2; exit 1; }`);
-  const archive = await standaloneArchive(target, options.cacheDir ?? join(homedir(), '.gate/cache/standalone'));
-  const release = archive.sha256.slice(0, 16);
+  const localInstall = (ssh as unknown) instanceof LocalClient ? await localStandaloneRoot(target, options.installDir) : undefined;
+  const archive = localInstall ? undefined : await standaloneArchive(target, options.cacheDir ?? join(homedir(), '.gate/cache/standalone'), { installDir: options.installDir });
+  const release = localInstall ? await localInstallRelease(localInstall) : archive!.sha256.slice(0, 16);
   const running = await execRemote(ssh, `cat ${quote(posix.join(root, 'release'))} 2>/dev/null || true`);
   const saved = options.known?.token || await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
   const current = saved ? await identify(ssh, socket, saved, running).catch(() => undefined) : undefined;
@@ -181,23 +302,40 @@ export async function deployAccountGate(ssh: Client, options: { cacheDir?: strin
   }
   const directory = posix.join(root, 'releases', release);
   const runtimeBin = posix.join(root, 'bin', 'gate-runtime');
-  const upload = posix.join(root, `upload.${randomUUID()}.tar.gz`);
   await execRemote(ssh, `umask 077 && mkdir -p ${quote(root + '/releases')} ${quote(root + '/bin')} ${quote(data)} && chmod 700 ${quote(root)}`);
-  try {
-    if (await execRemote(ssh, `test -x ${quote(directory + '/runtime')} && echo ok || true`) !== 'ok') {
-      await uploadFile(ssh, archive.file, upload);
-      await execRemote(ssh, `set -eu
+  if (await execRemote(ssh, `test -x ${quote(directory + '/runtime')} && echo ok || true`) !== 'ok') {
+    if (localInstall) {
+      // Copy directly from this machine's standalone installation without downloading or re-archiving.
+      const tmp = join(root, 'releases', `unpack.${randomUUID()}`);
+      await mkdir(tmp, { recursive: true, mode: 0o700 });
+      try {
+        for (const entry of standaloneEntries) {
+          const src = join(localInstall, entry);
+          if (existsSync(src)) await cp(src, join(tmp, entry), { recursive: true, verbatimSymlinks: true });
+        }
+        await execRemote(ssh, `${quote(posix.join(tmp, 'runtime'))} --version >/dev/null`, 30_000);
+        await rename(tmp, directory);
+      } catch (error) {
+        await rm(tmp, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+    } else {
+      const upload = posix.join(root, `upload.${randomUUID()}.tar.gz`);
+      try {
+        await uploadFile(ssh, archive!.file, upload);
+        await execRemote(ssh, `set -eu
 umask 077
 actual=$( (sha256sum ${quote(upload)} 2>/dev/null || shasum -a 256 ${quote(upload)}) | cut -d' ' -f1)
-[ "$actual" = ${quote(archive.sha256)} ] || { echo 'The uploaded Gate build failed checksum verification.' >&2; exit 1; }
+[ "$actual" = ${quote(archive!.sha256)} ] || { echo 'The uploaded Gate build failed checksum verification.' >&2; exit 1; }
 tmp=$(mktemp -d ${quote(root + '/releases/unpack.XXXXXX')})
 trap 'rm -rf "$tmp"' EXIT
 tar -xzf ${quote(upload)} -C "$tmp"
 "$tmp/runtime" --version >/dev/null
 mv "$tmp" ${quote(directory)}
 trap - EXIT`, 120_000);
+      } finally { await execRemote(ssh, `rm -f ${quote(upload)}`).catch(() => {}); }
     }
-  } finally { await execRemote(ssh, `rm -f ${quote(upload)}`).catch(() => {}); }
+  }
   // Keep a stable executable path across Gate updates so macOS TCC privacy permissions stay bound to one entry.
   // Only replace gate-runtime when the bundled Bun binary actually changes.
   await execRemote(ssh, `set -eu

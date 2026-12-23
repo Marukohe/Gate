@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { standaloneArchive } from '../account/deploy.js';
+import { localStandaloneRoot, standaloneArchive } from '../account/deploy.js';
 import { version } from '../../../package.json';
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -54,4 +54,34 @@ it('downloads and verifies release builds, and falls back to builds placed in th
     writeFileSync(join(cache, 'gate-bun-test-target.tar.gz'), 'stale-build');
     expect((await standaloneArchive('test-target', cache)).sha256).toBe(sha256);
   } finally { server.close(); rmSync(cache, { recursive: true, force: true }); }
+});
+
+it('reuses a matching local standalone installation without any network download', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-standalone-local-'));
+  const cache = join(dir, 'cache');
+  const installDir = join(dir, 'install');
+  mkdirSync(join(installDir, 'server', 'dist'), { recursive: true });
+  writeFileSync(join(installDir, 'standalone.json'), JSON.stringify({ asset: 'gate-bun-test-target', version }));
+  writeFileSync(join(installDir, 'package.json'), JSON.stringify({ version }));
+  writeFileSync(join(installDir, 'runtime'), '#!/bin/sh\necho 1.4.5\n', { mode: 0o755 });
+  writeFileSync(join(installDir, 'server', 'dist', 'index.js'), '// server');
+  vi.stubEnv('GATE_STANDALONE_DIR', join(dir, 'empty'));
+  vi.stubEnv('GATE_RELEASE_BASE', 'http://127.0.0.1:1');
+  const fetchSpy = vi.fn();
+  vi.stubGlobal('fetch', fetchSpy);
+  try {
+    expect(await localStandaloneRoot('test-target', installDir)).toBe(installDir);
+    expect(await localStandaloneRoot('other-target', installDir)).toBeUndefined();
+    const first = await standaloneArchive('test-target', cache, { installDir });
+    expect(first.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    // Second call reuses the cached archive directly.
+    const second = await standaloneArchive('test-target', cache, { installDir });
+    expect(second).toEqual(first);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    // Mismatched version in standalone.json is ignored.
+    writeFileSync(join(installDir, 'standalone.json'), JSON.stringify({ asset: 'gate-bun-test-target', version: '0.0.1' }));
+    expect(await localStandaloneRoot('test-target', installDir)).toBeUndefined();
+    expect(readFileSync(first.file).length).toBeGreaterThan(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
