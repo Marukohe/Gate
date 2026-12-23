@@ -69,7 +69,7 @@ if (apns) {
   agents.on('event', () => apns.notifyEvent());
 }
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
-accountGates.start();
+if (process.env.GATE_ACCOUNT !== '1') accountGates.start();
 const manager = new ToolManager(db, agents);
 const terminals = new Terminals(db, agents, gateways, manager);
 const updates = createUpdateControl(() => manager.busy || terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy);

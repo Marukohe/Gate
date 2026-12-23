@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { parseRoute } from '@/hooks/use-hash-route';
 import { useEvents } from '@/hooks/use-events';
 import { useViewport } from '@/hooks/use-viewport';
-import { ArrowLeft, CalendarClock, Gauge, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Gauge, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Server as ServerIcon, Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -310,7 +310,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       </div>
       <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
-        onEditServer={editServer} />
+        onEditServer={editServer}
+        onAddServer={add} />
       <div className="sidebar-footer">
         <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Usage overview" title="Usage" onClick={() => setShowUsage(true)}><Gauge /></Button>
@@ -428,6 +429,15 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
             onSend={(...args) => void sendFirstMessage(draftKey, ...args)} /></Suspense>
             : <p role="status" className="p-6 text-sm text-muted-foreground">{snapshot ? 'Server unavailable.' : 'Connecting to your server…'}</p>
+          : snapshot?.length === 0 ? <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <ServerIcon className="mb-1 size-8 text-muted-foreground/50" />
+            <h1 className="text-lg font-medium tracking-tight">Add your first server</h1>
+            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+              Connect this machine without SSH, or add a remote SSH server to start managing your AI sessions.
+            </p>
+            <Button className="mt-2" onClick={add}><Plus />Add server</Button>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          </main>
           : <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <MessageSquare className="mb-1 size-7 text-muted-foreground/50" />
             <h1 className="text-lg font-medium tracking-tight">Choose a session</h1>

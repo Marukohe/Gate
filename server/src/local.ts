@@ -1,7 +1,7 @@
 // A local stand-in for the parts of the ssh2 client Gate uses, so an account Gate runs tools on its own machine.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { createReadStream, promises as fs, type Stats } from 'node:fs';
+import { createReadStream, createWriteStream, promises as fs, type Stats } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { Duplex, PassThrough } from 'node:stream';
@@ -144,6 +144,9 @@ class LocalSftp extends EventEmitter {
     if (entry) entry.dir.close().then(() => done(), () => done()); else done();
   }
   createReadStream(path: string) { return createReadStream(path); }
+  createWriteStream(path: string, options?: { mode?: number; flags?: string }) {
+    return createWriteStream(path, { mode: options?.mode, flags: options?.flags });
+  }
   mkdir(path: string, attrs: { mode?: number } | ((error?: Error) => void), done?: (error?: Error) => void) {
     const callback = typeof attrs === 'function' ? attrs : done!;
     const mode = typeof attrs === 'function' ? 0o700 : attrs?.mode ?? 0o700;

@@ -1,6 +1,6 @@
 export interface Server {
   id: string; name: string; host: string; port: number; username: string;
-  // `local` runs tools on Gate's own machine; only an account Gate creates it, never the browser.
+  // `local` connects to Gate's own machine without SSH (hosted directly inside GATE_ACCOUNT=1, or via AccountGates on a parent Gate).
   authType: 'password' | 'privateKey' | 'local'; password?: string; privateKeyPath?: string;
   defaultWorkingDir?: string; tool?: string; executablePath?: string; codexPath?: string; createdAt: number;
   sshAccountId?: string;
@@ -9,6 +9,7 @@ export type PublicServer = Omit<Server, 'password'> & { hasPassword: boolean; ga
 export interface Gateway { id: string; name: string; url: string }
 export interface GatewayStatus extends Gateway { error?: string }
 export interface SshHost { alias: string; host: string; port: number; username: string; identityFiles: string[] }
+export interface LocalHostInfo { hostname: string; username: string; added: boolean }
 export interface ToolDefinition { id: string; name: string; executable: string; description: string }
 export interface ToolInventory {
   platform: string;

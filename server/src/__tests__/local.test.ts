@@ -1,7 +1,9 @@
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import type { ClientChannel } from 'ssh2';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { connectSsh, execRemote, runShell } from '../ssh.js';
@@ -49,6 +51,16 @@ describe('local client', () => {
         { name: 'a.txt', kind: 'file', symlink: false, size: 5 },
       ]);
       expect(await listRemoteFolders(client, join(dir, 'link', '..'))).toMatchObject({ folders: ['folder', 'link'] });
+      const uploaded = join(dir, 'upload.bin');
+      await new Promise<void>((resolve, reject) => {
+        client.sftp((error, sftp) => {
+          if (error) { reject(error); return; }
+          pipeline(createReadStream(join(dir, 'a.txt')), sftp.createWriteStream(uploaded, { mode: 0o600, flags: 'wx' }))
+            .then(() => { sftp.end(); resolve(); }, (err) => { sftp.end(); reject(err); });
+        });
+      });
+      expect(await readFile(uploaded, 'utf8')).toBe('hello');
+      expect((await stat(uploaded)).mode & 0o777).toBe(0o600);
     } finally { client.end(); }
   });
 

@@ -6,7 +6,7 @@ import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { useUIStore } from '@/stores/ui-store';
-import { groupServers, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
+import { endpointLabel, groupServers, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { serverToolUpdates, type ToolUpdateItem } from '@/lib/tool-updates';
 import { PinnedSessions } from './PinnedSessions';
 import { SessionLink } from './SessionLink';
@@ -55,8 +55,9 @@ function sameServerGroup(a: ServerGroup, b: ServerGroup) {
   return true;
 }
 
-export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFilter, onStatusFilter }: {
+export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServer, statusFilter, onStatusFilter }: {
   onOpen: (serverId: string, sessionId: string) => void; onNew: (serverKey: string) => void; onEditServer: (id: string) => void;
+  onAddServer?: () => void;
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
 }) {
   const { servers, gateways, error, refresh } = useMonitorStore(useShallow((state) => ({
@@ -114,7 +115,10 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, statusFil
       className="break-words px-2 py-2 text-xs text-destructive">{gateway.name} · {gateway.error}</p>)}
     {!servers && !error && <p className="py-12 text-center text-sm text-muted-foreground">Connecting to your servers…</p>}
     {servers?.length === 0 && <div className="monitor-empty"><ServerIcon className="mx-auto mb-4 size-7 text-muted-foreground" />
-      <h2 className="font-medium">Your servers. Your sessions.</h2><p className="mt-2 text-sm text-muted-foreground">Add a server below to see its sessions.</p></div>}
+      <h2 className="font-medium">Your servers. Your sessions.</h2>
+      <p className="mt-2 text-sm text-muted-foreground">Connect this machine or an SSH server to see its sessions.</p>
+      {onAddServer && <Button className="mt-5" onClick={onAddServer}><Plus />Add server</Button>}
+    </div>}
     {filtered.map((server, index) => {
       const serverSelected = current && server.connections.some((c) => c.id === current.serverId) ? currentKey : null;
       const toolUpdates = serverToolUpdates(server, skippedToolUpdates);
@@ -150,7 +154,7 @@ const ServerSection = memo(function ServerSection({
       <h2 className="min-w-0 flex-1">
         <button type="button" className="server-group-toggle" aria-expanded={expanded} aria-controls={contentId}
           aria-label={`${filtering ? 'Matching sessions on' : expanded ? 'Collapse' : 'Expand'} ${name}`}
-          title={`${[...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', ')}@${server.host}:${server.port}`}
+          title={endpointLabel([...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', '), server.host, server.port)}
           disabled={filtering} onClick={() => onToggleCollapse(server.key)}>
           <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} />
           <ServerIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />

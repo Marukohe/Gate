@@ -20,10 +20,13 @@ export function routes(
   discover = discoverTools,
   gateways?: Gateways,
   manager = new ToolManager(db, agents),
-  accounts?: Pick<AccountGates, 'status' | 'version'>,
+  accounts?: Pick<AccountGates, 'status' | 'version'> & { reconcile?: () => void },
 ) {
   const router = Router();
-  const sync = () => agents.sync(db.agentServers());
+  const sync = () => {
+    agents.sync(db.agentServers());
+    accounts?.reconcile?.();
+  };
   sync();
   const ctx: RouteContext = { db, agents, hosts, discover, gateways, manager, accounts, sync };
   registerServerRoutes(router, ctx);

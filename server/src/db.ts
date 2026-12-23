@@ -87,6 +87,7 @@ export function createDb(file: string) {
   let simpleModeCache: boolean | undefined;
   let pinsCache: string[] | undefined;
   let accountsCache: Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[] | undefined;
+  let hostedLocalAccountId: string | undefined;
   const visibilityOwnersCache = new Map<string, string[]>();
   const visibilityCache = new Map<string, { settings: VisibilitySettings; archivedIds: ReadonlySet<string> }>();
   const displayNamesCache = new Map<string, Map<string, string>>();
@@ -148,15 +149,16 @@ export function createDb(file: string) {
     todos,
     accountGates: createAccountGateStore(db),
     sessionSettings: createSessionSettingsStore(db),
-    // A Gate runs native tools only for its own local account; each SSH account is served by its account Gate.
+    // A Gate runs native tools only for its own hosted local account (when GATE_ACCOUNT=1);
+    // every saved SSH or local-machine account on a parent Gate is served by its account Gate.
+    hostedLocalAccountId: () => hostedLocalAccountId,
     agentServers() {
-      const servers = store.listServers();
-      const local = new Set(servers.filter((server) => server.tool === 'ssh' && server.authType === 'local').map((server) => server.id));
-      return servers.filter((server) => server.tool !== 'ssh' && !!server.sshAccountId && local.has(server.sshAccountId));
+      if (!hostedLocalAccountId) return [];
+      return store.listServers().filter((server) => server.tool !== 'ssh' && server.sshAccountId === hostedLocalAccountId);
     },
     exportAccount: (accountId: string) => exportAccount(db, accountId),
     adoptAccount(bundle: AdoptionBundle) {
-      const account = store.listServers().find((server) => server.tool === 'ssh' && server.authType === 'local');
+      const account = hostedLocalAccountId ? store.getServer(hostedLocalAccountId) : undefined;
       if (!account) throw new Error('This Gate does not host an SSH account.');
       adoptAccount(db, account, bundle);
       invalidateServers();
@@ -334,8 +336,12 @@ export function createDb(file: string) {
     ensureLocalAccount(name: string, username: string) {
       return db.transaction(() => {
         const existing = store.listServers().find((server) => server.tool === 'ssh' && server.authType === 'local');
-        if (existing) return existing;
+        if (existing) {
+          hostedLocalAccountId = existing.id;
+          return existing;
+        }
         const account = store.createServer({ name, host: 'localhost', port: 0, username, authType: 'local', tool: 'ssh' });
+        hostedLocalAccountId = account.id;
         queueDiscovery.run(account.id);
         return account;
       }).immediate();
@@ -387,7 +393,9 @@ export function createDb(file: string) {
         const profile = sshProfile(settings);
         if (accountId && rawServer(accountId)?.tool !== 'ssh') throw new Error('Server no longer exists');
         if (servers.some((server) => server.tool === 'ssh' && server.id !== accountId && sshProfile(server) === profile)) {
-          throw new Error('This SSH account is already in Gate. Edit it from the sidebar.');
+          throw new Error(settings.authType === 'local'
+            ? 'This machine is already in Gate. Edit it from the sidebar.'
+            : 'This SSH account is already in Gate. Edit it from the sidebar.');
         }
         const account = accountId ? rawServer(accountId)! : store.createServer({ ...settings, tool: 'ssh' });
         store.updateServer(account.id, settings);

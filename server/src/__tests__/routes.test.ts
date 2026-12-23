@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import os from 'node:os';
 import express from 'express';
 import type { Server as HttpServer } from 'node:http';
 import { createDb } from '../db.js';
@@ -39,12 +40,54 @@ it('reports the client protocol independently of the release version', async () 
 it('lists local SSH hosts and imports resolved fields without connecting to a tool', async () => {
   hosts.list.mockResolvedValue(['development']);
   hosts.resolve.mockResolvedValue({ alias: 'development', host: '127.0.0.1', port: 2222, username: 'tester', identityFiles: ['/keys/test'] });
-  expect(await (await fetch(origin + '/ssh/hosts')).json()).toEqual({ hosts: ['development'] });
+  expect(await (await fetch(origin + '/ssh/hosts')).json()).toEqual({
+    hosts: ['development'],
+    local: process.platform === 'linux' || process.platform === 'darwin'
+      ? { hostname: os.hostname(), username: os.userInfo().username, added: false }
+      : null,
+  });
   expect(await (await fetch(origin + '/ssh/hosts/development')).json()).toMatchObject({ port: 2222, identityFiles: ['/keys/test'] });
   expect(hosts.resolve).toHaveBeenCalledWith('development'); expect(codex.create).not.toHaveBeenCalled();
   hosts.resolve.mockRejectedValue(new Error('Host is no longer configured'));
   expect((await fetch(origin + '/ssh/hosts/deleted')).status).toBe(400);
   expect(db.listServers()).toEqual([]);
+});
+
+it('adds and edits this machine without SSH via the account Gate path while keeping /servers SSH-only', async () => {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return;
+  discover.mockResolvedValue(['codex']);
+  // Direct tool connections on /servers must still reject authType: 'local'.
+  expect((await send('/servers', { name: 'Bad', host: 'localhost', port: 0, username: 'root', authType: 'local', tool: 'codex' })).status).toBe(400);
+
+  // Client-supplied host/port/username are ignored for local machine accounts.
+  const created = await send('/ssh/accounts', { name: 'This Mac', authType: 'local', host: 'evil.example', port: 2222, username: 'root' });
+  expect(created.status).toBe(201);
+  const account = await created.json();
+  expect(account).toMatchObject({
+    tool: 'ssh', name: 'This Mac', authType: 'local', host: 'localhost', port: 0, username: os.userInfo().username, hasPassword: false,
+  });
+  // Parent Gate never runs tools in-process for a local machine account; its account Gate hosts them.
+  expect(codex.sync.mock.lastCall?.[0]).toEqual([]);
+  expect(db.agentServers()).toEqual([]);
+  hosts.list.mockResolvedValue([]);
+  expect((await (await fetch(origin + '/ssh/hosts')).json()).local).toMatchObject({ added: true });
+
+  // Duplicate local account is rejected.
+  const dup = await send('/ssh/accounts', { name: 'Again', authType: 'local' });
+  expect(dup.status).toBe(400);
+  expect((await dup.json()).error).toContain('already in Gate');
+
+  // Renaming works without SSH fields, and changing authType is rejected.
+  const renamed = await send(`/ssh/accounts/${account.id}`, { name: 'Workstation', authType: 'local' }, 'PUT');
+  expect(renamed.status).toBe(200);
+  expect(await renamed.json()).toMatchObject({ name: 'Workstation', authType: 'local', host: 'localhost', port: 0 });
+  expect((await send(`/ssh/accounts/${account.id}`, { name: 'Switch', authType: 'password', host: 'a', port: 22, username: 'u', password: 'p' }, 'PUT')).status).toBe(400);
+
+  // Inside an account Gate (ensureLocalAccount called), local host addition is unavailable.
+  expect((await fetch(origin + `/servers/${account.id}`, { method: 'DELETE' })).status).toBe(204);
+  db.ensureLocalAccount('Box', os.userInfo().username);
+  expect((await (await fetch(origin + '/ssh/hosts')).json()).local).toBeNull();
+  expect((await send('/ssh/accounts', { name: 'Nested', authType: 'local' })).status).toBe(400);
 });
 
 it('exposes registered tools, persists separate tool connections, and preserves legacy executable settings', async () => {

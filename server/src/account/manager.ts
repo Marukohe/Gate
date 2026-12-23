@@ -19,6 +19,7 @@ export class AccountGates {
   private entries = new Map<string, Entry>();
   private setups = new Map<string, Setup>();
   private timer?: NodeJS.Timeout;
+  private started = false;
   private closed = false;
 
   private rev = 1;
@@ -27,15 +28,17 @@ export class AccountGates {
   version() { return this.rev; }
 
   start() {
+    this.started = true;
     this.reconcile();
     this.timer = setInterval(() => this.reconcile(), 5_000);
     this.timer.unref();
   }
 
-  // Profiles for the same SSH user and endpoint reach the same machine account, so they share one account Gate.
+  // Profiles for the same user and endpoint reach the same machine account, so they share one account Gate.
   // The oldest profile deploys it and is the only one joined as a peer.
   private groups() {
-    const accounts = this.db.listServers().filter((server) => server.tool === 'ssh' && server.authType !== 'local')
+    const hosted = this.db.hostedLocalAccountId();
+    const accounts = this.db.listServers().filter((server) => server.tool === 'ssh' && server.id !== hosted)
       .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     const groups = new Map<string, Server[]>();
     for (const account of accounts) {
@@ -46,8 +49,8 @@ export class AccountGates {
   }
 
   // Accounts without an adopted Gate are set up in the background, with backoff after failures.
-  private reconcile() {
-    if (this.closed) return;
+  reconcile() {
+    if (this.closed || !this.started) return;
     const groups = this.groups();
     this.primaries = new Map(groups.flatMap((group) => group.map((account) => [account.id, group[0].id] as const)));
     const ids = new Set(groups.map((group) => group[0].id));

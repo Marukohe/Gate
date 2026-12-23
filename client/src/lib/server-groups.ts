@@ -2,6 +2,10 @@ import type { MonitorServer, Session } from '@shared/types';
 
 export const serverKey = (server: { host: string; port?: number; gatewayId?: string }) =>
   JSON.stringify([server.gatewayId ?? '', server.host.trim().toLowerCase(), server.port ?? 22]);
+export const isLocalEndpoint = (server: { host: string; port?: number }) =>
+  server.port === 0 && server.host.trim().toLowerCase() === 'localhost';
+export const endpointLabel = (username: string, host: string, port?: number) =>
+  isLocalEndpoint({ host, port }) ? `This machine · ${username}` : `${username}@${host}:${port ?? 22}`;
 export const toolName = (connection: Pick<MonitorServer, 'tool' | 'toolName'>) => connection.toolName || connection.tool || 'Codex';
 export function connectionLabel(connection: MonitorServer, connections: MonitorServer[]) {
   const peers = connections.filter((other) => toolName(other) === toolName(connection));

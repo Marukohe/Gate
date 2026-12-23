@@ -17,7 +17,7 @@ export interface RouteContext {
   discover: typeof discoverTools;
   gateways?: Gateways;
   manager: ToolManager;
-  accounts?: Pick<AccountGates, 'status' | 'version'>;
+  accounts?: Pick<AccountGates, 'status' | 'version'> & { reconcile?: () => void };
   sync: () => void;
 }
 

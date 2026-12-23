@@ -155,9 +155,10 @@ export class ToolManager {
   }
 
   async probeInstalled(accountId?: string): Promise<void> {
-    const accounts = accountId
-      ? [this.db.getServer(accountId)].filter((server): server is Server => server?.tool === 'ssh' && server.authType === 'local')
-      : this.db.listServers().filter((server) => server.tool === 'ssh' && server.authType === 'local');
+    const hostedId = this.db.hostedLocalAccountId();
+    const accounts = !hostedId ? []
+      : accountId && accountId !== hostedId ? []
+      : [this.db.getServer(hostedId)].filter((server): server is Server => server?.tool === 'ssh' && server.authType === 'local');
     await Promise.all(accounts.map((account) => {
       let pending = this.probing.get(account.id);
       if (!pending) {

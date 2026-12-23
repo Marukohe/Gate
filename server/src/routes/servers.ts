@@ -1,10 +1,11 @@
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import type { Router } from 'express';
 import { publicServer } from '../db.js';
 import { isRecord } from '../agents/shared.js';
 import { createRemoteFolder } from '../session-files.js';
 import { connectSsh } from '../ssh.js';
-import type { Server } from '../types.js';
+import type { LocalHostInfo, Server } from '../types.js';
 import { filePath, text, type RouteContext } from './helpers.js';
 
 const { version } = createRequire(import.meta.url)('../../../package.json');
@@ -33,8 +34,16 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
   router.get('/info', (_req, res) => res.json({
     version, apiVersion: 1, capabilities: { events: true, files: true, git: true, terminal: true },
   }));
+  const localHostInfo = (): LocalHostInfo | null => {
+    if (db.hostedLocalAccountId() || process.env.GATE_ACCOUNT === '1') return null;
+    if (process.platform !== 'linux' && process.platform !== 'darwin') return null;
+    const username = os.userInfo().username;
+    const added = db.listServers().some((server) => server.tool === 'ssh' && server.authType === 'local');
+    return { hostname: os.hostname(), username, added };
+  };
+
   router.get('/tools', (_req, res) => res.json({ tools: agents.tools() }));
-  router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list() }));
+  router.get('/ssh/hosts', async (_req, res) => res.json({ hosts: await hosts.list(), local: localHostInfo() }));
   router.get('/ssh/hosts/:alias', async (req, res) => res.json(await hosts.resolve(req.params.alias)));
   router.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
@@ -100,9 +109,33 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
     };
   };
 
+  const accountSettings = (raw: unknown, existing?: Server) => {
+    const body = isRecord(raw) ? raw : {};
+    if (body.authType === 'local' || existing?.authType === 'local') {
+      if (existing && existing.authType !== 'local') throw new Error('Cannot change an SSH account to this machine.');
+      if (existing?.authType === 'local' && body.authType !== undefined && body.authType !== 'local') {
+        throw new Error('Cannot change this machine account to SSH.');
+      }
+      if (db.hostedLocalAccountId() || process.env.GATE_ACCOUNT === '1') throw new Error('Invalid authentication method');
+      if (process.platform !== 'linux' && process.platform !== 'darwin') {
+        throw new Error('Local machine accounts are supported on Linux and macOS.');
+      }
+      return {
+        name: text(body.name, 'name', 200),
+        host: 'localhost',
+        username: existing?.username ?? os.userInfo().username,
+        port: 0,
+        authType: 'local' as const,
+        password: '',
+        privateKeyPath: '',
+      };
+    }
+    return sshSettings(body, existing);
+  };
+
   async function saveAccount(raw: unknown, existing?: Server) {
     const body = isRecord(raw) ? raw : {};
-    const ssh = sshSettings(body, existing);
+    const ssh = accountSettings(body, existing);
     const children = existing ? db.listServers().filter((server) => server.sshAccountId === existing.id) : [];
     const overrides = new Map<string, string>();
     const manual = new Map<string, string>();

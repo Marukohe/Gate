@@ -3,6 +3,7 @@ import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
+import { endpointLabel } from '@/lib/server-groups';
 import { useMonitorStore } from '@/stores/monitor-store';
 import type { ToolInventory, ToolJob, ToolStatus } from '@shared/types';
 
@@ -97,7 +98,7 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
     <DialogContent className={`max-h-[90dvh] overflow-y-auto rounded-2xl ${login ? 'sm:max-w-3xl' : ''}`}>
       <DialogHeader className="min-w-0 pr-6 text-left">
         <DialogTitle>{login ? `Sign in · ${login.name}` : 'AI tools'}</DialogTitle>
-        <DialogDescription className="break-all">{account && `${account.username}@${account.host}:${account.port ?? 22}`}
+        <DialogDescription className="break-all">{account && endpointLabel(account.username, account.host, account.port)}
           {account?.gatewayName && ` · ${account.gatewayName}`}{inventory && ` · ${inventory.platform}`}</DialogDescription>
       </DialogHeader>
       {unavailable ? <p role="alert" className="text-sm">This SSH account is unavailable.</p> : login && terminal ? <>
