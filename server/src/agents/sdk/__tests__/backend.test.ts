@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as executables from '../../executable.js';
 import { SdkBackend, allowOnce, deny, type SdkFlavor, type SdkModule } from '../backend.js';
+import { Transcript } from '../transcript.js';
 import { createClaudeBackend } from '../../claude/index.js';
 import { createQoderBackend } from '../../qoder/index.js';
 import type { Server } from '../../../types.js';
@@ -220,4 +221,34 @@ it('evicts oldest idle SDK transcript caches beyond the LRU cap while keeping un
     expect((await backend.detail('c', draft.id)).items).toEqual([]);
     expect((sdk.getSessionMessages as ReturnType<typeof vi.fn>).mock.calls.filter(([id]) => id === draft.id)).toHaveLength(0);
   } finally { backend.close(); }
+});
+
+it('ignores synthetic and meta skill prompt injections while keeping real user turns and tool results', () => {
+  const transcript = new Transcript();
+  expect(transcript.apply({ type: 'user', uuid: 'u1', message: { content: 'Build a site' } })).toBe(true);
+  expect(transcript.apply({
+    type: 'assistant',
+    uuid: 'a1',
+    message: { content: [{ type: 'tool_use', id: 'toolu_skill', name: 'Skill', input: { skill: 'frontend-design' } }] },
+  })).toBe(true);
+  expect(transcript.apply({
+    type: 'user',
+    uuid: 'meta1',
+    isSynthetic: true,
+    message: { content: [{ type: 'text', text: 'Base directory for this skill: /home/u/.claude/skills/frontend-design\n# Frontend Design' }] },
+  })).toBe(false);
+  expect(transcript.apply({
+    type: 'user',
+    uuid: 'meta2',
+    isMeta: true,
+    sourceToolUseID: 'toolu_skill',
+    message: { content: [{ type: 'text', text: 'Injected skill prompt' }] },
+  })).toBe(false);
+  expect(transcript.apply({
+    type: 'user',
+    uuid: 'tr1',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_skill', content: 'Launching skill: frontend-design' }] },
+  })).toBe(true);
+  expect(transcript.items.filter((item) => item.kind === 'user').map((item) => item.text)).toEqual(['Build a site']);
+  expect(transcript.items.find((item) => item.id === 'tool-toolu_skill')).toMatchObject({ status: 'completed', text: 'Launching skill: frontend-design' });
 });

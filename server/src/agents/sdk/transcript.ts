@@ -72,8 +72,11 @@ export class Transcript {
     const content = message.message?.content;
     let changed = false;
     if (message.type === 'user') {
+      // Claude Code injects skill instructions and internal prompts as synthetic/meta user messages.
+      // Keep any tool_result blocks they might carry, but never display injected prompts as user input.
+      const synthetic = Boolean(message.isSynthetic || message.isMeta || message.sourceToolUseID);
       if (typeof content === 'string') {
-        if (!content.trim()) return false;
+        if (synthetic || !content.trim()) return false;
         this.set({ id: uuid, kind: 'user', text: limit(content, 200_000) });
         return true;
       }
@@ -81,8 +84,8 @@ export class Transcript {
       const text: string[] = [];
       const images: string[] = [];
       for (const block of content) {
-        if (block?.type === 'text' && typeof block.text === 'string') text.push(block.text);
-        else if (block?.type === 'image') { const url = imageUrl(block); if (url) images.push(url); }
+        if (!synthetic && block?.type === 'text' && typeof block.text === 'string') text.push(block.text);
+        else if (!synthetic && block?.type === 'image') { const url = imageUrl(block); if (url) images.push(url); }
         else if (block?.type === 'tool_result') {
           const id = `tool-${block.tool_use_id}`;
           const previous = this.get(id);
