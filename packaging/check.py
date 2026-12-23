@@ -13,11 +13,12 @@ import time
 archive = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    app = root / "versions" / "fixture"
+    install = root / ".local" / "share" / "gate"
+    app = install / "versions" / "fixture"
     app.mkdir(parents=True)
     with tarfile.open(archive) as tar:
         tar.extractall(app, filter="data")
-    (root / "current").write_text(app.name)
+    (install / "current").write_text(app.name)
     runtime = app / ("runtime.exe" if os.name == "nt" else "runtime")
     env = dict(os.environ, GATE_DATA_DIR=str(root / "data"), GATE_TOKEN="package-check")
     with socket.socket() as sock:
@@ -44,6 +45,14 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(0.05)
         else:
             raise RuntimeError("Gate worker did not become ready")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            conn.request("GET", "/spa-fallback-check")
+            response = conn.getresponse()
+            body = response.read().decode("utf-8", errors="ignore")
+            assert response.status == 200 and "<html" in body.lower(), f"Expected SPA fallback HTML, got {response.status}"
+        finally:
+            conn.close()
         assert "already running" in subprocess.check_output(args, env=env, text=True, timeout=5)
     finally:
         if os.name == "nt" and process.poll() is None:

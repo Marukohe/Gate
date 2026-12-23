@@ -138,7 +138,7 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
   app.use(compression({ filter: (req, res) => !req.headers.range && compression.filter(req, res) }));
   app.use('/assets', express.static(path.join(clientDist, 'assets'), { maxAge: '1y', immutable: true }));
   app.use(express.static(clientDist));
-  app.get('/{*path}', (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
+  app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: clientDist }));
 }
 const checkTasks = () => {
   if (updates.draining) return;
