@@ -8,20 +8,54 @@ case $(uname -s) in Linux) os=linux;; Darwin) os=darwin;; *) echo "Unsupported O
 case $(uname -m) in x86_64) arch=x64;; aarch64|arm64) arch=arm64;; *) echo "Unsupported CPU" >&2; exit 1;; esac
 target=gate-bun-$os-$arch
 mkdir -p "$root/versions" "$bindir"
-if [ ! -f "$root/current" ]; then
+was_installed=0
+updated=0
+prev_name=""
+prev_ver=""
+if [ -f "$root/current" ]; then
+    was_installed=1
+    prev_name=$(cat "$root/current" 2>/dev/null || true)
+    prev_dir="$root/versions/$prev_name"
+    if [ -n "$prev_name" ] && [ -x "$prev_dir/runtime" ]; then
+        prev_ver=$("$prev_dir/runtime" "$prev_dir/bin/gate.js" --version 2>/dev/null | tr -d '\r\n' || true)
+    fi
+fi
+meta=$(curl -fLsS "$base/$target.json" 2>/dev/null || true)
+target_ver=$(printf '%s' "$meta" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+expected=$(printf '%s' "$meta" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+if [ -n "$prev_ver" ] && [ -n "$target_ver" ] && [ "$prev_ver" = "$target_ver" ]; then
+    echo "Gate v$prev_ver is already installed."
+else
+    if [ -z "$expected" ]; then
+        expected=$(curl -fLsS "$base/$target.tar.gz.sha256")
+        expected=${expected%% *}
+    fi
     dir=$(mktemp -d "$root/versions/build.XXXXXXXX")
-    trap 'rm -rf "$dir"' EXIT
+    trap 'rm -rf "$dir" "$root/current.tmp.$$"' EXIT
     curl -fLsS "$base/$target.tar.gz" -o "$dir/archive"
-    expected=$(curl -fLsS "$base/$target.tar.gz.sha256")
-    expected=${expected%% *}
     if command -v sha256sum >/dev/null; then actual=$(sha256sum "$dir/archive"); else actual=$(shasum -a 256 "$dir/archive"); fi
     [ "${actual%% *}" = "$expected" ] || { echo "Checksum mismatch" >&2; exit 1; }
     tar -xzf "$dir/archive" -C "$dir"
     rm "$dir/archive"
-    "$dir/runtime" "$dir/bin/gate.js" --version >/dev/null
-    # Link a fully staged pointer without overwriting another installation.
-    basename "$dir" > "$dir/pointer"
-    if ln "$dir/pointer" "$root/current" 2>/dev/null; then trap - EXIT; else rm -rf "$dir"; trap - EXIT; fi
+    installed_ver=$("$dir/runtime" "$dir/bin/gate.js" --version | tr -d '\r\n')
+    new_name=$(basename "$dir")
+    printf '%s\n' "$new_name" > "$root/current.tmp.$$"
+    mv -f "$root/current.tmp.$$" "$root/current"
+    trap - EXIT
+    if [ -n "$prev_ver" ]; then
+        updated=1
+        echo "Updated Gate v$prev_ver -> v$installed_ver"
+    else
+        echo "Installed Gate v$installed_ver"
+    fi
+    # Keep the previous release for rollback and remove older unused versions.
+    for entry in "$root/versions"/*; do
+        [ -d "$entry" ] || continue
+        name=$(basename "$entry")
+        if [ "$name" != "$new_name" ] && [ "$name" != "$prev_name" ]; then
+            rm -rf "$entry"
+        fi
+    done
 fi
 # Keep a stable runtime path so macOS privacy permissions persist across Gate updates.
 active_dir="$root/versions/$(cat "$root/current")"
@@ -68,4 +102,9 @@ case ":$PATH:" in
            echo "Gate will be on PATH in your next shell. In this shell use $bindir/gate."
        else echo "Launcher: $bindir/gate"; fi;;
 esac
-exec "$bindir/gate" "$@"
+if [ "$was_installed" -eq 0 ] || [ "$#" -gt 0 ]; then
+    exec "$bindir/gate" "$@"
+fi
+if [ "$updated" -eq 1 ]; then
+    echo "Restart Gate if it is already running, or run 'gate' to start."
+fi
