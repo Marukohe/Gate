@@ -68,3 +68,44 @@ test('uploads arbitrary files alongside pasted images and preserves drafts on up
     if (uploadedPath) await fs.rm(uploadedPath, { force: true });
   }
 });
+
+test('supports attaching uploaded files and pasted images to todo tasks', async ({ page, gate }) => {
+  await gate.open(page);
+  await page.getByRole('button', { name: 'Session details', exact: true }).click();
+  await page.getByRole('button', { name: 'Todo list', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Todo list', exact: true });
+  await expect(dialog).toBeVisible();
+
+  const taskInput = dialog.getByLabel('Task', { exact: true });
+  const fileInput = dialog.getByLabel('Task attachment files', { exact: true });
+  const staged = dialog.getByLabel('Task attachments', { exact: true });
+
+  await fileInput.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('todo attachment\n') });
+  await expect(staged.getByText('notes.txt', { exact: true })).toBeVisible();
+
+  await taskInput.evaluate((input, bytes) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(bytes)], 'todo-shot.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+    input.dispatchEvent(event);
+  }, [...pngBytes]);
+  await expect(staged.getByRole('img', { name: 'todo-shot.png' })).toBeVisible();
+
+  await taskInput.fill('Line one\nLine two');
+  let uploadedPath = '';
+  try {
+    await dialog.getByRole('button', { name: 'Add task', exact: true }).click();
+    const tasks = dialog.getByRole('list', { name: 'Tasks', exact: true });
+    await expect(tasks.getByRole('listitem')).toHaveCount(1);
+    await expect(tasks.getByRole('img', { name: 'Task attachment 1' })).toBeVisible();
+    const text = await tasks.getByRole('listitem').first().innerText();
+    expect(text).toContain('Line one\nLine two');
+    const match = text.match(/Attached files:\n- (\/.+\/.gate\/uploads\/[^\n]+-notes\.txt) \(notes\.txt\)/);
+    expect(match).toBeTruthy();
+    uploadedPath = match[1];
+    expect(await fs.readFile(uploadedPath, 'utf8')).toBe('todo attachment\n');
+  } finally {
+    if (uploadedPath) await fs.rm(uploadedPath, { force: true });
+  }
+});

@@ -513,7 +513,9 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     this.publish(entry, id);
     return { turnId: active };
   }
-  startTrackedTurn(serverId: string, id: string, prompt: string) { return this.input(serverId, id, prompt); }
+  startTrackedTurn(serverId: string, id: string, prompt: string, images?: string[]) {
+    return this.input(serverId, id, prompt, undefined, undefined, undefined, images);
+  }
   async turnProgress(serverId: string, id: string, turnId: string): Promise<TurnProgress | null> {
     const entry = this.entry(serverId);
     const finished = entry.finished.get(turnId);

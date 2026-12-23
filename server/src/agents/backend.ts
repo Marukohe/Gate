@@ -27,7 +27,7 @@ export interface AgentBackend {
   selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;
   accountUsage?(serverId: string): Promise<UsageBucket[]>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string): Promise<unknown>;
-  startTrackedTurn?(serverId: string, sessionId: string, prompt: string): Promise<{ turnId: string }>;
+  startTrackedTurn?(serverId: string, sessionId: string, prompt: string, images?: string[]): Promise<{ turnId: string }>;
   turnProgress?(serverId: string, sessionId: string, turnId: string): Promise<TurnProgress | null>;
   rename?(serverId: string, sessionId: string, name: string): Promise<void>;
   interrupt(serverId: string, sessionId: string, turnId: string): Promise<unknown>;

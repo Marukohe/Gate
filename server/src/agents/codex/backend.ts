@@ -390,8 +390,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (!turnId) entry.checkedAt = 0;
     return response;
   }
-  async startTrackedTurn(serverId: string, threadId: string, prompt: string) {
-    const turnId: unknown = (await this.input(serverId, threadId, prompt))?.turn?.id;
+  async startTrackedTurn(serverId: string, threadId: string, prompt: string, images?: string[]) {
+    const turnId: unknown = (await this.input(serverId, threadId, prompt, undefined, undefined, undefined, images))?.turn?.id;
     if (typeof turnId !== 'string' || !turnId) throw new Error('Codex did not confirm the turn ID.');
     return { turnId };
   }

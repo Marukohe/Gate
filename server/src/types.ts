@@ -46,6 +46,7 @@ export interface SessionTodo {
   serverId: string;
   sessionId: string;
   prompt: string;
+  images?: string[];
   status: 'queued' | 'sending' | 'running' | 'done' | 'needs_review';
   turnId: string | null;
   error: string | null;

@@ -177,10 +177,10 @@ export class AgentService extends EventEmitter implements AgentBackend {
     const backend = this.backend(id);
     return !!backend.startTrackedTurn && !!backend.turnProgress;
   }
-  todoInput(id: string, session: string, prompt: string, claim: () => boolean) {
+  todoInput(id: string, session: string, prompt: string, claim: () => boolean, images?: string[]) {
     return this.withIdleSession(id, session, 'todo task', async (backend) => {
       if (!backend.startTrackedTurn || !backend.turnProgress || !claim()) return 'unavailable' as const;
-      return backend.startTrackedTurn(id, session, prompt);
+      return backend.startTrackedTurn(id, session, prompt, images);
     });
   }
   todoProgress(id: string, session: string, turn: string) {

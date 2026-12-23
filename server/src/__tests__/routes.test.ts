@@ -232,6 +232,19 @@ it('validates an entire todo batch before saving it in order and accepts single-
   const list = await (await fetch(origin + path)).json();
   expect(list.acceptsBatch).toBe(true);
   expect(list.todos.slice(0, 3)).toEqual(payload.todos);
+
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  expect((await send(path, { prompts: ['One', 'Two'], images: [png] })).status).toBe(400);
+  expect((await send(path, { prompt: 'Bad image', images: ['data:image/png;base64,AAAA'] })).status).toBe(400);
+  const withImage = await send(path, { prompt: 'Check screenshot', images: [png] });
+  expect(withImage.status).toBe(201);
+  expect(await withImage.json()).toMatchObject({ prompt: 'Check screenshot', images: [png] });
+  const imageOnly = await send(path, { prompt: '', images: [png] });
+  expect(imageOnly.status).toBe(201);
+  expect(await imageOnly.json()).toMatchObject({ prompt: '', images: [png] });
+  const updatedList = await (await fetch(origin + path)).json();
+  expect(updatedList.todos.at(-2)).toMatchObject({ prompt: 'Check screenshot', images: [png] });
+  expect(updatedList.todos.at(-1)).toMatchObject({ prompt: '', images: [png] });
 });
 
 it('creates, edits, pauses, and removes validated schedules on the owning tool connection', async () => {

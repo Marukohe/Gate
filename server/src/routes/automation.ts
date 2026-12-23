@@ -1,4 +1,5 @@
 import type { Router } from 'express';
+import { imageInputs } from '../images.js';
 import { nextScheduledRun } from '../schedule-timing.js';
 import { scheduleSettings, text, type RouteContext } from './helpers.js';
 
@@ -15,17 +16,29 @@ export function registerAutomationRoutes(router: Router, { db, agents, gateways 
     if (!server || server.tool === 'ssh') return res.status(404).json({ error: 'Tool connection not found.' });
     if (!agents.supportsTodos(id)) return res.status(409).json({ error: 'This tool does not support todo lists.' });
     const batch: unknown = req.body?.prompts;
+    const images = imageInputs(req.body?.images);
     if (batch !== undefined && (!Array.isArray(batch) || !batch.length || batch.length > 100)) {
       throw new Error('Add between 1 and 100 tasks at a time.');
     }
-    const prompts = (batch ?? [req.body?.prompt]).map((value: unknown) => {
-      const prompt = text(value, 'task');
-      if (prompt.startsWith('!')) throw new Error('Enter an AI task without the shell prefix.');
-      return prompt;
-    });
+    if (batch !== undefined && images.length) {
+      throw new Error('Attach images to one task at a time.');
+    }
+    const prompts = batch !== undefined
+      ? batch.map((value: unknown) => {
+        const prompt = text(value, 'task');
+        if (prompt.startsWith('!')) throw new Error('Enter an AI task without the shell prefix.');
+        return prompt;
+      })
+      : [(() => {
+        const raw = req.body?.prompt;
+        if (images.length && (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim()))) return '';
+        const prompt = text(raw, 'task');
+        if (prompt.startsWith('!')) throw new Error('Enter an AI task without the shell prefix.');
+        return prompt;
+      })()];
     const sessionId = text(thread, 'session ID', 200);
     await agents.workingDirectory(id, sessionId);
-    if (batch === undefined) res.status(201).json(db.todos.add(id, sessionId, prompts[0]));
+    if (batch === undefined) res.status(201).json(db.todos.add(id, sessionId, prompts[0], images.length ? images : undefined));
     else res.status(201).json({ todos: db.todos.addMany(id, sessionId, prompts) });
   });
   router.delete('/servers/:id/sessions/:thread/todos/:todo', (req, res) => {

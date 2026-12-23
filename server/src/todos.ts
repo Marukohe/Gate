@@ -7,7 +7,7 @@ export function createTodoRunner(store: Database['todos'], agents: Pick<AgentSer
   const checking = new Set<number>();
   store.recover();
   async function run(todo: SessionTodo) {
-    const { id, serverId, sessionId, status, turnId, prompt } = todo;
+    const { id, serverId, sessionId, status, turnId, prompt, images } = todo;
     try {
       if (status === 'running' && turnId) {
         const progress = await agents.todoProgress(serverId, sessionId, turnId).catch(() => undefined);
@@ -23,7 +23,7 @@ export function createTodoRunner(store: Database['todos'], agents: Pick<AgentSer
         const result = await agents.todoInput(serverId, sessionId, prompt, () => {
           claimed = !closed && store.claim(id);
           return claimed;
-        });
+        }, images);
         if (!closed && typeof result === 'object') store.started(id, result.turnId);
       } catch (error) {
         // Before claim no prompt was sent. A failed write after claim has an uncertain outcome and must not be replayed.

@@ -76,3 +76,18 @@ it('does not replay an unconfirmed submission and checks a known native turn aft
     expect(agents.todoInput).not.toHaveBeenCalled();
   } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+it('persists and forwards image attachments when starting a todo turn', async () => {
+  const db = createDb(':memory:');
+  try {
+    const server = db.createServer(connection);
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const created = db.todos.add(server.id, 'native', 'Inspect screenshot', [png]);
+    expect(created.images).toEqual([png]);
+    expect(db.todos.list(server.id, 'native')[0].images).toEqual([png]);
+    const agents = agentsForTest();
+    const runner = createTodoRunner(db.todos, agents);
+    await runner.tick();
+    expect(agents.todoInput).toHaveBeenCalledWith(server.id, 'native', 'Inspect screenshot', expect.any(Function), [png]);
+  } finally { db.close(); }
+});

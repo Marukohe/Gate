@@ -454,8 +454,8 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     });
     return { turnId: active };
   }
-  async startTrackedTurn(serverId: string, id: string, prompt: string) {
-    return this.input(serverId, id, prompt);
+  async startTrackedTurn(serverId: string, id: string, prompt: string, images?: string[]) {
+    return this.input(serverId, id, prompt, undefined, undefined, undefined, images);
   }
   async turnProgress(serverId: string, id: string, turnId: string): Promise<TurnProgress | null> {
     const entry = this.entry(serverId);

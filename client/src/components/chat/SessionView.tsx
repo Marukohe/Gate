@@ -601,7 +601,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         </div>
       </form>
     </div></div>
-    {showTodos && <Suspense fallback={null}><TodoDialog path={`${base}/todos`} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} /></Suspense>}
+    {showTodos && <Suspense fallback={null}><TodoDialog path={`${base}/todos`} uploadPath={`${base}/files/upload`} supportsImages={capabilities?.images !== false} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} /></Suspense>}
     <RenameSessionDialog
       open={renaming} onOpenChange={setRenaming} name={name} onNameChange={setName}
       displayRename={displayRename} toolName={detail?.toolName} nativeName={detail?.nativeName}

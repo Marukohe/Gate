@@ -9,7 +9,7 @@ export interface AdoptionBundle {
   archives: { serverId: string; sessionId: string; name: string; cwd: string; archivedAt: number }[];
   displayNames: { serverId: string; sessionId: string; name: string }[];
   schedules: Record<string, unknown>[];
-  todos: { serverId: string; sessionId: string; prompt: string; status: string; turnId: string | null; error: string | null }[];
+  todos: { serverId: string; sessionId: string; prompt: string; images?: string | null; status: string; turnId: string | null; error: string | null }[];
 }
 
 const scheduleColumns = ['id', 'serverId', 'cwd', 'prompt', 'time', 'timeZone', 'weekday', 'nextRunAt', 'lastRunAt',
@@ -34,7 +34,7 @@ export function exportAccount(db: GateSqlite, accountId: string): AdoptionBundle
     displayNames: inIds('session_display_names', 'serverId, sessionId, name') as AdoptionBundle['displayNames'],
     schedules: inIds('scheduled_prompts', scheduleColumns.join(', ')) as Record<string, unknown>[],
     // Only settled or waiting todos move; the parent refuses to migrate while a turn is active.
-    todos: inIds('session_todos', 'serverId, sessionId, prompt, status, turnId, error', 'ORDER BY id') as AdoptionBundle['todos'],
+    todos: inIds('session_todos', 'serverId, sessionId, prompt, images, status, turnId, error', 'ORDER BY id') as AdoptionBundle['todos'],
   };
 }
 
@@ -69,10 +69,11 @@ export function adoptAccount(db: GateSqlite, account: Server, bundle: AdoptionBu
     for (const row of (bundle.displayNames ?? []).filter(owned)) name.run(row.serverId, row.sessionId, row.name);
     const schedule = db.prepare(`INSERT OR IGNORE INTO scheduled_prompts (${scheduleColumns.join(', ')}) VALUES (${scheduleColumns.map(() => '?').join(', ')})`);
     for (const row of (bundle.schedules ?? []).filter(owned)) schedule.run(...scheduleColumns.map((column) => row[column] ?? null));
-    const todo = db.prepare(`INSERT INTO session_todos (serverId, sessionId, prompt, status, turnId, error)
-      SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM session_todos WHERE serverId = ? AND sessionId = ? AND prompt = ?)`);
+    const todo = db.prepare(`INSERT INTO session_todos (serverId, sessionId, prompt, images, status, turnId, error)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM session_todos WHERE serverId = ? AND sessionId = ? AND prompt = ? AND COALESCE(images, '') = COALESCE(?, ''))`);
     for (const row of (bundle.todos ?? []).filter(owned)) {
-      todo.run(row.serverId, row.sessionId, row.prompt, row.status, row.turnId, row.error, row.serverId, row.sessionId, row.prompt);
+      const images = typeof row.images === 'string' ? row.images : null;
+      todo.run(row.serverId, row.sessionId, row.prompt, images, row.status, row.turnId, row.error, row.serverId, row.sessionId, row.prompt, images);
     }
   }).immediate();
 }
