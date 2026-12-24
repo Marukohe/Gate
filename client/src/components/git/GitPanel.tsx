@@ -13,6 +13,8 @@ interface ChangeSelection { change: GitChange; kind: GitDiffKind }
 const tabs = [{ id: 'history', label: 'History' }, { id: 'changes', label: 'Changes' }, { id: 'worktrees', label: 'Worktrees' }] as const;
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 const syncActions = [{ action: 'pull', label: 'Pull', Icon: ArrowDown }, { action: 'push', label: 'Push', Icon: ArrowUp }] as const;
+const isNotGitError = (message?: string) =>
+  !!message && /not a git repository|must be run in a work tree|outside a git working tree/i.test(message);
 
 function DiffBody({ diff, wrap, empty }: { diff: GitDiff; wrap: boolean; empty: string }) {
   return <>
@@ -106,11 +108,13 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
     ...(selection.change.originalPath ? { originalPath: selection.change.originalPath } : {}) });
   const status = useGitRead<GitStatus | null>(open ? `${base}/status` : null, revision);
   const { branch, upstream } = status.value ?? {};
-  const trees = useGitRead<GitWorktrees | null>(open && tab === 'worktrees' ? `${base}/worktrees` : null, revision);
-  const history = useGitRead<HistoryPage | null>(open && tab === 'history' ? `${base}/history?scope=${scope}` : null, revision);
-  const diff = useGitRead<GitDiff>(open && params ? `${base}/diff?${params}` : null, revision);
-  const commitDiff = useGitRead<GitDiff>(open && commit ? `${base}/commit?${new URLSearchParams({ hash: commit.hash })}` : null, revision);
+  const statusOutsideRepo = status.value === null || isNotGitError(status.error);
+  const trees = useGitRead<GitWorktrees | null>(open && !statusOutsideRepo && tab === 'worktrees' ? `${base}/worktrees` : null, revision);
+  const history = useGitRead<HistoryPage | null>(open && !statusOutsideRepo && tab === 'history' ? `${base}/history?scope=${scope}` : null, revision);
+  const diff = useGitRead<GitDiff>(open && !statusOutsideRepo && params ? `${base}/diff?${params}` : null, revision);
+  const commitDiff = useGitRead<GitDiff>(open && !statusOutsideRepo && commit ? `${base}/commit?${new URLSearchParams({ hash: commit.hash })}` : null, revision);
   const result = selection ? diff : commit ? commitDiff : tab === 'changes' ? status : tab === 'worktrees' ? trees : history;
+  const outsideRepo = statusOutsideRepo || result.value === null || isNotGitError(result.error);
   const selectCommit = (next: GitCommit) => {
     historyScroll.current = { top: viewport.current?.scrollTop ?? 0, left: viewport.current?.scrollLeft ?? 0 };
     setCommit(next);
@@ -158,10 +162,10 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
         disabled={!branch || !upstream || !!syncing} aria-busy={syncing === action} onClick={() => void synchronize(action, label)}>
         {syncing === action ? <LoaderCircle className="motion-safe:animate-spin" /> : <Icon />}{label}
       </Button>)}
-      <Button size="icon-sm" variant="ghost" aria-label="Refresh Git" title="Refresh Git" disabled={result.loading} onClick={refresh}><RefreshCw /></Button>
+      <Button size="icon-sm" variant="ghost" aria-label="Refresh Git" title="Refresh Git" disabled={status.loading || result.loading} onClick={refresh}><RefreshCw /></Button>
       <Button ref={close} size="icon-sm" variant="ghost" aria-label="Close Git" title="Close Git" onClick={onClose}><PanelRightClose /></Button>
     </div>
-    <div className="flex min-w-0 items-center gap-1 border-b px-2 py-2" role="group" aria-label="Git views">
+    {!outsideRepo && <div className="flex min-w-0 items-center gap-1 border-b px-2 py-2" role="group" aria-label="Git views">
       {tabs.map(({ id, label }) => <Button key={id} size="sm" variant={tab === id ? 'secondary' : 'ghost'} aria-pressed={tab === id}
         onClick={() => {
           if (tab !== id) historyScroll.current = { top: 0, left: 0 };
@@ -171,8 +175,8 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
         title={upstream ? `${branch} → ${upstream}`
           : upstream === null && branch ? `${branch} · No upstream configured` : status.value.root}>
         {upstream ?? branch ?? 'Detached HEAD'}</span>}
-    </div>
-    {tab === 'history' && !commit && history.value !== null && <div className="flex min-w-0 items-center gap-2 border-b px-2 py-1.5">
+    </div>}
+    {!outsideRepo && tab === 'history' && !commit && history.value !== null && !history.error && <div className="flex min-w-0 items-center gap-2 border-b px-2 py-1.5">
       {history.value && !history.value.scope
         ? <span className="px-1 text-xs text-muted-foreground">All branches</span>
         : <div role="group" aria-label="History scope" className="flex rounded-lg bg-muted p-0.5">
@@ -196,22 +200,29 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
       </pre>}
       {syncResult.result?.truncated && <p className="mt-1">Showing the first part of the Git output.</p>}
     </div>}
-    {(selection || commit) && <div className="flex min-w-0 items-center gap-1 border-b px-2 py-1">
+    {!outsideRepo && (selection || commit) && <div className="flex min-w-0 items-center gap-1 border-b px-2 py-1">
       <Button size="icon-sm" variant="ghost" aria-label={commit ? 'Back to history' : 'Back to changes'} title={commit ? 'Back to history' : 'Back to changes'}
         onClick={() => { setCommit(null); setSelection(null); }}><ArrowLeft /></Button>
       <span className="min-w-0 flex-1 truncate text-xs font-medium" title={selection?.change.path}>{commit ? 'Commit diff' : selection?.change.path}</span>
       <Button size="icon-sm" variant={wrap ? 'secondary' : 'ghost'} aria-label="Wrap diff" aria-pressed={wrap} onClick={toggleWrap}><WrapText /></Button>
     </div>}
     <div ref={viewport} className="min-h-0 flex-1 overflow-auto" aria-busy={result.loading}>
-      {commit && <CommitMetadata commit={commit} />}
-      {result.loading && <p role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><LoaderCircle className="size-3.5 motion-safe:animate-spin" /> Loading Git…</p>}
-      {result.error && <p role="alert" className="p-3 text-xs break-words text-destructive">{result.error}</p>}
-      {result.value === null && <p className="p-3 text-xs text-muted-foreground">This session is outside a Git working tree.</p>}
-      {selection && diff.value && <DiffBody diff={diff.value} wrap={wrap} empty="No diff for this file. Refresh the change list." />}
-      {commit && commitDiff.value && <DiffBody diff={commitDiff.value} wrap={wrap} empty="No file changes in this commit." />}
-      {tab === 'changes' && !selection && status.value && <ChangeList status={status.value} onSelect={setSelection} />}
-      {tab === 'worktrees' && trees.value && <WorktreeList data={trees.value} base={base} onCreated={refresh} onStart={onStart} />}
-      {tab === 'history' && history.value && <GitHistory key={revision} initial={history.value} base={base} hidden={!!commit} onCommit={selectCommit} />}
+      {commit && !outsideRepo && <CommitMetadata commit={commit} />}
+      {!outsideRepo && result.loading && <p role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><LoaderCircle className="size-3.5 motion-safe:animate-spin" /> Loading Git…</p>}
+      {outsideRepo ? <div className="flex h-full flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+        <GitBranch aria-hidden="true" className="mb-1 size-7 text-muted-foreground/45" />
+        <p className="text-sm font-medium">Not a Git repository</p>
+        <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+          This session is outside a Git working tree. Open a conversation in a repository to view history, changes, and worktrees.
+        </p>
+      </div> : <>
+        {result.error && <p role="alert" className="p-3 text-xs break-words text-destructive">{result.error}</p>}
+        {selection && diff.value && <DiffBody diff={diff.value} wrap={wrap} empty="No diff for this file. Refresh the change list." />}
+        {commit && commitDiff.value && <DiffBody diff={commitDiff.value} wrap={wrap} empty="No file changes in this commit." />}
+        {tab === 'changes' && !selection && status.value && <ChangeList status={status.value} onSelect={setSelection} />}
+        {tab === 'worktrees' && trees.value && <WorktreeList data={trees.value} base={base} onCreated={refresh} onStart={onStart} />}
+        {tab === 'history' && history.value && <GitHistory key={revision} initial={history.value} base={base} hidden={!!commit} onCommit={selectCommit} />}
+      </>}
     </div>
   </aside>;
 }

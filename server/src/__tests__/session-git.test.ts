@@ -59,6 +59,16 @@ it('lists staged and unstaged changes from a nested session directory, with lite
   await expect(session.diff('untracked', '../outside')).rejects.toThrow('relative');
 });
 
+it('treats filesystem-boundary non-repository errors as outside a Git working tree regardless of exit code', async () => {
+  const boundaryError = 'fatal: not a git repository (or any parent up to mount point /home)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n';
+  for (const exitCode of [128, 1, null] as const) {
+    const outside = new SessionGit(async () => ({ stdout: '', stderr: boundaryError, exitCode, timedOut: false, truncated: false }));
+    expect(await outside.status()).toBeNull();
+    expect(await outside.history(undefined, 'all')).toBeNull();
+    expect(await outside.worktrees()).toBeNull();
+  }
+});
+
 it('lists linked worktrees and creates a new branch from HEAD without changing the current branch', async () => {
   const worktree = join(directory, "feature '目录'");
   const head = git('rev-parse', 'HEAD').trim();

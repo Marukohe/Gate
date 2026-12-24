@@ -39,7 +39,7 @@ export class SessionGit {
     if (result.error) throw new Error(result.error);
     if (result.timedOut) throw new Error('Git command timed out. Refresh to check the repository state.');
     const start = result.stdout.indexOf('\0');
-    if (start < 0 && result.exitCode === 128 && /not a git repository|must be run in a work tree/.test(result.stderr)) return null;
+    if (result.exitCode !== 0 && /not a git repository|must be run in a work tree/i.test(result.stderr)) return null;
     if (result.exitCode !== 0 && !(acceptsDifference && result.exitCode === 1)) {
       throw new Error(result.stderr.trim() || (result.signal ? `Git command stopped (${result.signal}).` : 'Git command failed.'));
     }

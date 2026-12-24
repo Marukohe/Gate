@@ -58,7 +58,11 @@ export function runShell(ssh: Client, cwd: string, command: string, timeout = 60
         result.exitCode = typeof code === 'number' ? code : null;
         if (signal) result.signal = signal;
       });
-      stream.on('close', () => finish());
+      stream.on('close', (code?: number | null, signal?: string) => {
+        if (result.exitCode === null && typeof code === 'number') result.exitCode = code;
+        if (!result.signal && signal) result.signal = signal;
+        finish();
+      });
       stream.end(); // One-shot commands have no interactive stdin or PTY.
     });
   });
