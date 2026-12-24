@@ -48,22 +48,38 @@ export function SessionHeader({
       </dl>
       {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
       {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
-      <div className="flex flex-wrap gap-2 border-t pt-3">
-        {capabilities?.fork && <Button variant="ghost" size="sm" disabled={!detail || offline || !!detail.turnId || !!handoff.busy}
+      <div className="-mx-4 -mb-2 flex flex-col gap-0.5 border-t px-2 pt-2">
+        {capabilities?.fork && <Button variant="ghost" size="sm"
+          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          disabled={!detail || offline || !!detail.turnId || !!handoff.busy}
           title={detail?.turnId ? 'Fork after this turn finishes' : 'Copy this native conversation into a new session'}
           onClick={onFork}>
-          {handoff.busy === 'fork' ? <LoaderCircle className="motion-safe:animate-spin" /> : <GitFork />}Fork</Button>}
-        <Button variant="ghost" size="sm" disabled={!detail || offline || !!handoff.busy}
+          {handoff.busy === 'fork' ? <LoaderCircle className="size-4 text-muted-foreground motion-safe:animate-spin" /> : <GitFork className="size-4 text-muted-foreground" />}
+          <span>Fork</span>
+        </Button>}
+        <Button variant="ghost" size="sm"
+          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          disabled={!detail || offline || !!handoff.busy}
           title="Start a new task with an editable excerpt of this conversation"
           onClick={onContinue}>
-          {handoff.busy === 'continue' ? <LoaderCircle className="motion-safe:animate-spin" /> : <FileInput />}Continue in new task</Button>
+          {handoff.busy === 'continue' ? <LoaderCircle className="size-4 text-muted-foreground motion-safe:animate-spin" /> : <FileInput className="size-4 text-muted-foreground" />}
+          <span>Continue in new task</span>
+        </Button>
+        {handoff.error && <p role="alert" className="break-words px-2 py-1 text-xs text-destructive">{handoff.error}</p>}
+        {capabilities?.todos && <Button variant="ghost" size="sm"
+          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          onClick={onOpenTodos}>
+          <ListTodo className="size-4 text-muted-foreground" />
+          <span>Todo list</span>
+        </Button>}
+        {canRename && <Button variant="ghost" size="sm"
+          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          aria-label="Rename session" disabled={!detail || offline || savingName}
+          onClick={onOpenRename}>
+          <Pencil className="size-4 text-muted-foreground" />
+          <span>Rename</span>
+        </Button>}
       </div>
-      {handoff.error && <p role="alert" className="break-words text-xs text-destructive">{handoff.error}</p>}
-      {(capabilities?.todos || canRename) && <div className="flex flex-wrap gap-2 border-t pt-3">
-        {capabilities?.todos && <Button variant="ghost" size="sm" onClick={onOpenTodos}><ListTodo />Todo list</Button>}
-        {canRename && <Button variant="ghost" size="sm" aria-label="Rename session" disabled={!detail || offline || savingName}
-          onClick={onOpenRename}><Pencil />Rename</Button>}
-      </div>}
     </Popover.Content></Popover.Portal>
   </Popover.Root>, target);
 }
