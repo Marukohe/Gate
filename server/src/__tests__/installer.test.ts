@@ -293,6 +293,46 @@ it('detects Antigravity login via login --status and Pi login via --list-models'
   } finally { agents.close(); db.close(); }
 });
 
+it('falls back to interactive shell env for login checks, trusts live connected tools, and reconnects errored tools after terminal login', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  try {
+    const account = db.saveSshAccount(settings, new Map([['agy', 'agy']]));
+    const agyConn = db.listServers().find(s => s.tool === 'agy')!;
+    const manager = new ToolManager(db, agents);
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['agy', binary('/home/me/.local/bin/agy')]]));
+    vi.stubGlobal('fetch', async () => Response.json({ version: '1.6.4' }));
+
+    // 1. Non-interactive login shell fails checkLogin, interactive shell succeeds -> signedIn: true and triggers signedIn() on errored backend.
+    vi.spyOn(agents, 'monitor').mockReturnValue({
+      servers: [{ id: agyConn.id, name: 'Dev', host: 'dev', username: 'me', tool: 'agy', state: 'error', error: 'Sign in required', sessions: [], hasMore: false, supportsUsage: true }],
+    });
+    const signedInSpy = vi.spyOn(agents, 'signedIn');
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Linux x86_64';
+      if (command.includes('--version')) return '1.6.4';
+      if (command.includes('--status')) return command.includes('-ilc') ? 'yes' : 'no';
+      return '';
+    });
+    const recovered = await manager.inventory(account.id);
+    expect(recovered.tools.find(t => t.id === 'agy')).toMatchObject({ state: 'installed', version: '1.6.4', signedIn: true });
+    expect(signedInSpy).toHaveBeenCalledWith(agyConn.id);
+
+    // 2. A live connected tool is trusted as signed in without failing checkLogin.
+    vi.spyOn(agents, 'monitor').mockReturnValue({
+      servers: [{ id: agyConn.id, name: 'Dev', host: 'dev', username: 'me', tool: 'agy', state: 'connected', sessions: [], hasMore: false, supportsUsage: true }],
+    });
+    const checkSpy = vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Linux x86_64';
+      if (command.includes('--version')) return '1.6.4';
+      return 'no';
+    });
+    const connected = await manager.inventory(account.id);
+    expect(connected.tools.find(t => t.id === 'agy')).toMatchObject({ state: 'installed', version: '1.6.4', signedIn: true });
+    expect(checkSpy.mock.calls.some(([, command]) => command.includes('--status'))).toBe(false);
+  } finally { agents.close(); db.close(); }
+});
+
 it('exports interactive shell proxy variables into tool installation scripts', async () => {
   const db = createDb(':memory:');
   const agents = createAgentService();

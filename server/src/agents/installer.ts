@@ -6,7 +6,7 @@ import type { Database } from '../db.js';
 import { connectLocal } from '../local.js';
 import { log } from '../logger.js';
 import { connectSsh, execRemote, quote } from '../ssh.js';
-import type { MonitorTool, Server, ToolInventory, ToolJob, ToolStatus } from '../types.js';
+import type { MonitorServer, MonitorTool, Server, ToolInventory, ToolJob, ToolStatus } from '../types.js';
 import type { AgentAdapter, InstallRecipe } from './backend.js';
 import { hasProxyEnv, interactiveProxyEnv, resolveTools, toolCommand, toolShell } from './executable.js';
 import { cachedReleaseVersion, installationScript, isNewerVersion, latestRelease, refreshCachedRelease, type InstallPlan } from './install-package.js';
@@ -53,26 +53,55 @@ async function version(ssh: Client, binary: Binary) {
   return match[1];
 }
 
-async function inspect(ssh: Client, target: Target, system: string, setupOnly: boolean, proxyEnv?: Record<string, string>): Promise<ToolStatus> {
+const envExports = (env?: Record<string, string>) =>
+  env ? Object.entries(env).map(([name, value]) => `export ${name}=${quote(value)}`).join('\n') : '';
+
+async function inspect(
+  ssh: Client,
+  target: Target,
+  system: string,
+  setupOnly: boolean,
+  proxyEnv?: Record<string, string>,
+  live?: MonitorServer,
+): Promise<ToolStatus> {
   const { adapter: { tool, installer }, previous, binary } = target;
   const status: ToolStatus = { id: tool.id, name: tool.name, source: installer.source, hint: installer.hint,
     state: 'missing', connectionId: previous?.id };
   if (!binary && previous?.executablePath?.startsWith('/')) {
     return { ...status, state: 'error', error: 'Check the executable path in server settings.' };
   }
+  const connected = live?.state === 'connected' && !live.error;
   try {
     if (!binary) return status;
     status.version = await version(ssh, binary);
     status.state = 'installed';
     if (installer.checkLogin) {
-      const command = [binary.file, ...installer.checkLogin].map(quote).join(' ');
-      const result = await execRemote(ssh, toolShell(binary, `${command} </dev/null >/dev/null 2>&1 && echo yes || echo no`));
-      status.signedIn = result.split('\n').at(-1) === 'yes';
-      if (!status.signedIn) status.state = 'signin';
+      if (connected) {
+        status.signedIn = true;
+      } else {
+        const command = [binary.file, ...installer.checkLogin].map(quote).join(' ');
+        const prefix = envExports(proxyEnv);
+        const script = `${prefix ? `${prefix}\n` : ''}${command} </dev/null >/dev/null 2>&1 && echo yes || echo no`;
+        const first = await execRemote(ssh, toolShell(binary, script));
+        let signedIn = first.split('\n').at(-1) === 'yes';
+        if (!signedIn) {
+          // Retry with the user's interactive shell environment (~/.bashrc, ~/.zshrc) to match their terminal.
+          const fallback = await execRemote(ssh, toolShell(binary, script, true), 10_000).catch(() => '');
+          signedIn = fallback.split('\n').at(-1) === 'yes';
+        }
+        status.signedIn = signedIn;
+        if (!status.signedIn) status.state = 'signin';
+      }
     } else if (installer.optionalLogin) {
-      const { args, signedIn } = installer.optionalLogin;
-      status.signedIn = await execRemote(ssh, toolCommand(binary, args), 10_000)
-        .then(signedIn).catch(() => undefined);
+      if (connected) {
+        status.signedIn = true;
+      } else {
+        const { args, signedIn } = installer.optionalLogin;
+        const prefix = envExports(proxyEnv);
+        const cmd = prefix ? toolShell(binary, `${prefix}\n${[binary.file, ...args].map(quote).join(' ')}`) : toolCommand(binary, args);
+        status.signedIn = await execRemote(ssh, cmd, 10_000)
+          .then(signedIn).catch(() => undefined);
+      }
     }
   } catch {
     return { ...status, state: 'error', error: 'Could not verify the tool. Check its path and runtime.' };
@@ -254,7 +283,15 @@ export class ToolManager {
         !setupOnly || !connections.some(server => server.tool === adapter.tool.id));
       const targets = await locate(ssh, adapters, connections);
       const proxyEnv = setupOnly ? undefined : await interactiveProxyEnv(ssh);
-      const tools = await Promise.all(targets.map(target => inspect(ssh, target, system, setupOnly, proxyEnv)));
+      const live = new Map(this.agents.monitor().servers.map((server) => [server.id, server]));
+      const tools = await Promise.all(targets.map(target =>
+        inspect(ssh, target, system, setupOnly, proxyEnv, target.previous ? live.get(target.previous.id) : undefined)));
+      // If the user signed in from a terminal, recycle any idle backend stuck in an auth error state.
+      for (const tool of tools) {
+        if (tool.signedIn === true && tool.connectionId && live.get(tool.connectionId)?.state === 'error') {
+          this.agents.signedIn(tool.connectionId);
+        }
+      }
       const installed = tools.filter((tool): tool is ToolStatus & { version: string } => !!tool.version)
         .map((tool): [string, string] => [tool.id, tool.version]);
       if (installed.length) this.recordVersions(account.id, system, installed, !setupOnly);

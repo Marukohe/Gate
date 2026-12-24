@@ -113,10 +113,10 @@ export async function resolveTool(ssh: Client, name: string, runtime?: string) {
   throw new Error(`Could not find an executable for "${name}" on the remote SSH account. Set its absolute path in server settings.`);
 }
 
-export function toolShell(executable: Executable, script: string) {
+export function toolShell(executable: Executable, script: string, interactive = false) {
   // Carry the selected PATH into a non-interactive launch, including runtimes such as Node.
   const path = quote(`${posix.dirname(executable.file)}:${executable.path}`);
-  return shell(`export PATH=${path}\n${script}`);
+  return shell(`export PATH=${path}\n${script}`, interactive);
 }
 
 export function toolCommand(executable: Executable, args: string[], cwd?: string) {

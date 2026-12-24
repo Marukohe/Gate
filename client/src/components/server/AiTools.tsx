@@ -117,7 +117,7 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
             const job = jobs.find(item => item.id === tool.id)?.job;
             const phase = pending === tool.id ? 'Checking…' : job && progress[job.phase];
             const installed = tool.state === 'installed' || tool.state === 'signin';
-            const needsLogin = tool.state === 'signin' || /sign in|authenticate/i.test(current?.error ?? '');
+            const needsLogin = tool.state === 'signin' || (tool.signedIn !== true && /sign in|authenticate/i.test(current?.error ?? ''));
             const showLogin = installed && (needsLogin || tool.signedIn === false ||
               (tool.signedIn === undefined && (!tool.connectionId || current?.state === 'error')));
             return <div key={tool.id} className="py-3">
