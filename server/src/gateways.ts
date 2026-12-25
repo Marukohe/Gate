@@ -260,6 +260,25 @@ export class Gateways {
     return { path: filePath, data: Buffer.from(await response.arrayBuffer()) };
   }
 
+  // Gate's own requests to the owner of a connection. Returns undefined when this Gate runs the connection itself.
+  async call<T>(id: string, path: string, body?: object): Promise<{ value: T } | undefined> {
+    const owner = await this.ownerAfterRefresh(id);
+    if (!owner) return undefined;
+    const { link, localId } = owner;
+    let response: globalThis.Response;
+    try {
+      response = await fetch(`${link.peer.url}/api/servers/${encodeURIComponent(localId)}${path}`, {
+        headers: { Authorization: `Bearer ${link.peer.token}`, ...(body && { 'Content-Type': 'application/json' }) },
+        method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+        redirect: 'error', signal: AbortSignal.timeout(90_000),
+      });
+    } catch { throw new Error(`Could not reach ${link.peer.name}.`); }
+    if (response.ok) return { value: (response.status === 204 ? null : await response.json()) as T };
+    const failure = await response.json().catch(() => null) as { error?: unknown } | null;
+    throw new Error(typeof failure?.error === 'string' && response.status !== 401 && response.status !== 403
+      ? failure.error : new PeerApiError(response.status).message);
+  }
+
   // Peers read only local data to avoid relay loops. Account Gates serve this Gate's own connections, so they count as local.
   private scope(accountsOnly: boolean) { return [...this.links.values()].filter((link) => !accountsOnly || link.account); }
 

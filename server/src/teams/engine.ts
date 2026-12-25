@@ -1,0 +1,799 @@
+import { posix } from 'node:path';
+import type { Item, Team, TeamActivity, TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
+import { buildPrompt, deliveryTag, parseReply, type TeamAction, type TeamReply } from './protocol.js';
+import type { Delivery, TeamStore } from './store.js';
+import { endpointOf, type TeamTransport, type TurnState } from './transport.js';
+
+const TURN_LIMIT = 40;
+const CONCURRENT_TURNS = 3;
+const REVIEW_ROUNDS = 3;
+const POLL_INTERVAL = 3_000;
+// Tools can take a moment to show an accepted message or its reply in native history.
+const SETTLE_TIME = 60_000;
+const QUIET_NOTICE = 45 * 60_000;
+
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+const short = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+// The member's machine or tool is away. The turn has not started, so it can wait.
+class Unavailable extends Error {}
+
+interface Inspection { head: string | null; dirty: boolean }
+interface Watch { next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; quiet?: boolean; asked?: boolean }
+
+export class TeamEngine {
+  private readonly inFlight = new Set<string>();
+  private readonly watches = new Map<string, Watch>();
+  private readonly endpoints = new Map<string, string>();
+  private sending = 0;
+
+  constructor(private readonly store: TeamStore, private readonly transport: TeamTransport, private readonly publish: (teamId: string) => void,
+    private readonly options: { pollInterval?: number; settleTime?: number } = {}) {
+    // A message in flight during a restart may or may not have reached its tool.
+    for (const delivery of store.deliveries('sending')) {
+      if (delivery.sessionId) store.updateDelivery(delivery.id, { status: 'running' });
+      else this.stuck(delivery, 'Gate restarted while it was starting this turn.');
+    }
+  }
+
+  get busy() { return this.sending > 0; }
+
+  // Starts due work and returns when that work settles. Overlapping calls never handle the same delivery twice.
+  async tick(now = Date.now()) {
+    const running = this.store.deliveries('running');
+    const work = running.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now)
+      .map((delivery) => this.exclusive(delivery, () => this.poll(delivery)));
+    await this.learnEndpoints();
+    for (const delivery of this.startable(now)) work.push(this.exclusive(delivery, () => this.start(delivery)));
+    await Promise.all(work);
+  }
+
+  private async exclusive(delivery: Delivery, work: () => Promise<void>) {
+    this.inFlight.add(delivery.id);
+    try { await work(); } finally { this.inFlight.delete(delivery.id); }
+  }
+
+  private async learnEndpoints() {
+    const unknown = this.store.deliveries('queued').some(({ memberId }) => !this.endpoints.has(this.store.member(memberId)?.serverId ?? ''));
+    if (unknown) for (const server of await this.transport.servers().catch(() => [])) this.endpoints.set(server.id, endpointOf(server));
+  }
+
+  private startable(now: number) {
+    const active = this.store.deliveries('sending', 'running');
+    const queued = this.store.deliveries('queued').filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now);
+    const chosen: Delivery[] = [];
+    for (const delivery of queued) {
+      const team = this.store.team(delivery.teamId);
+      const member = this.store.member(delivery.memberId);
+      if (!team || !member || team.paused || member.paused) continue;
+      const task = this.store.task(delivery.taskId);
+      if (!task || task.phase === 'cancelled') { this.store.updateDelivery(delivery.id, { status: 'dropped' }); continue; }
+      const busy = [...active, ...chosen].filter(({ teamId }) => teamId === delivery.teamId);
+      if (busy.length >= CONCURRENT_TURNS) continue;
+      // Reviewers work on fixed commits, so one can serve several tasks at once. Everyone else finishes a turn first.
+      if (busy.some((other) => other.memberId === member.id && (member.role !== 'reviewer' || (other.taskId === delivery.taskId && other.lane === delivery.lane)))) continue;
+      // Turns that build or change files take turns in a shared workspace.
+      if (this.exclusiveUse(delivery) && busy.some((other) => other.taskId === delivery.taskId && this.exclusiveUse(other) &&
+        this.sharesFiles(task, other, member))) continue;
+      if (task.turns >= task.turnLimit) {
+        if (!this.store.openMessages(task.id, 'question').some(({ payload }) => payload.budget)) {
+          this.post(task, 'gate', 'question', `This task has used ${task.turns} turns. Should the team continue?`,
+            { to: 'user', payload: { open: true, budget: true, options: ['Continue', 'Stop the task'] } });
+        }
+        continue;
+      }
+      chosen.push(delivery);
+    }
+    return chosen;
+  }
+  private exclusiveUse({ purpose }: Delivery) { return purpose === 'work' || purpose === 'accept'; }
+  private sharesFiles(task: TeamTask, other: Delivery, member: TeamMember) {
+    const owner = this.store.member(other.memberId);
+    const mine = this.endpoints.get(member.serverId), theirs = owner && this.endpoints.get(owner.serverId);
+    if (mine && theirs && mine !== theirs) return false;
+    // Until the other turn has its workspace, assume it is the same one. Waiting is always safe.
+    const workspace = owner && task.workspaces.find((entry) => entry.endpoint === theirs && this.inside(owner.cwd, entry.root));
+    return !workspace || other.purpose === 'accept' || this.inside(member.cwd, workspace.root);
+  }
+
+  // --- User input -------------------------------------------------------------------------------------------------
+
+  say(team: Team, text: string, options: { taskId?: string; memberId?: string } = {}) {
+    const task = options.taskId ? this.store.task(options.taskId) : undefined;
+    if (options.taskId && task?.teamId !== team.id) throw new Error('Task not found.');
+    const members = this.activeMembers(team.id, task?.id);
+    const lead = this.lead(members);
+    const target = options.memberId ? members.find(({ id }) => id === options.memberId) : lead;
+    if (!target) throw new Error('Member not found.');
+    const current = task ?? this.store.createTask(team.id, text, TURN_LIMIT);
+    const message = this.post(current, 'user', 'message', text, { to: target.id });
+    // A finished task stays finished while the lead only answers. New assignments reopen it.
+    if (current.phase === 'cancelled') this.store.updateTask(current.id, { phase: this.store.items(current.id).length ? 'done' : 'planning' });
+    if (target.id === lead.id) {
+      const others = task ? [] : this.store.openTasks().filter((entry) => entry.teamId === team.id && entry.id !== current.id);
+      this.deliver(current, lead, 'lead', task
+        ? `The user added to this task:\n"""\n${text}\n"""\nAdjust the plan if needed.`
+        : `This is a new request.${others.length ? ' If it only adds to an open task, use merge_into with that task number and nothing else.' : ''} State your understanding and start.`,
+      { replyTo: message.id });
+    } else {
+      this.deliver(current, target, 'chat', `The user wrote to you directly:\n"""\n${text}\n"""`, { replyTo: message.id });
+    }
+    this.publish(team.id);
+    return { message, taskId: current.id };
+  }
+
+  answer(messageId: number, text: string) {
+    const message = this.store.message(messageId);
+    const task = message?.taskId ? this.store.task(message.taskId) : undefined;
+    if (!message || !task || message.kind !== 'question' || !message.payload.open) throw new Error('This question is already settled.');
+    const { payload } = message;
+    this.store.transaction(() => {
+      this.settle(message, text);
+      this.post(task, 'user', 'answer', text, { to: message.from, itemId: message.itemId, payload: { replyTo: message.id } });
+      const chosen = payload.options?.indexOf(text) ?? -1;
+      if (payload.budget) {
+        if (chosen === 1) this.cancelTask(task); else this.store.updateTask(task.id, { turnLimit: task.turns + TURN_LIMIT });
+      } else if (payload.hire) {
+        if (chosen === 0) this.hire(task, payload.hire, true);
+        this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead', `The user answered your hiring proposal for @${payload.hire.handle}: ${text}`);
+      } else if (payload.deliveryId) {
+        const delivery = this.store.delivery(payload.deliveryId);
+        const lead = this.lead(this.activeMembers(task.teamId, task.id));
+        const member = delivery && this.store.member(delivery.memberId);
+        if (chosen === 0 && delivery && member) {
+          this.deliver(task, member, delivery.purpose, delivery.event, { itemId: delivery.itemId, lane: delivery.lane, replyTo: delivery.replyTo });
+        } else {
+          this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish a turn: ${message.text}\nThe user decided: ${text}\nAdjust the plan.`, { itemId: delivery?.itemId });
+        }
+      } else {
+        const asker = this.store.member(message.from) ?? this.lead(this.activeMembers(task.teamId, task.id));
+        const item = message.itemId ? this.store.item(message.itemId) : undefined;
+        const purpose = asker.role === 'lead' ? 'lead' : item && item.assigneeId === asker.id && item.status === 'working' ? 'work' : 'chat';
+        this.deliver(task, asker, purpose, `You asked the user: ${message.text}\nThe user answered: ${text}`,
+          { itemId: message.itemId, replyTo: message.id });
+      }
+      this.advance(this.store.task(task.id)!);
+    });
+    this.publish(task.teamId);
+  }
+
+  async cancel(taskId: string) {
+    const task = this.store.task(taskId);
+    if (!task || task.phase === 'done' || task.phase === 'cancelled') return;
+    const running = this.store.deliveries('running').filter((delivery) => delivery.taskId === taskId);
+    this.store.transaction(() => { this.cancelTask(task); });
+    this.publish(task.teamId);
+    await Promise.allSettled(running.map(async ({ serverId, sessionId }) => {
+      if (!serverId || !sessionId) return;
+      const { turnId } = await this.transport.read(serverId, sessionId);
+      if (turnId) await this.transport.interrupt(serverId, sessionId, turnId);
+    }));
+  }
+  private cancelTask(task: TeamTask) {
+    for (const delivery of this.store.deliveries('queued', 'running')) {
+      if (delivery.taskId === task.id) this.store.updateDelivery(delivery.id, { status: 'dropped' });
+    }
+    for (const item of this.store.items(task.id)) if (item.status !== 'done') this.store.updateItem(item.id, { status: 'dropped' });
+    this.store.updateTask(task.id, { phase: 'cancelled', finishedAt: Date.now() });
+    for (const kind of ['question', 'doubt'] as const) for (const message of this.store.openMessages(task.id, kind)) this.settle(message, 'Task stopped');
+    this.post(task, 'gate', 'system', 'The task was stopped. Finished work stays on its branch.', { payload: { workspaces: task.workspaces } });
+  }
+
+  activity(teamId: string): TeamActivity[] {
+    return this.store.deliveries('queued', 'sending', 'running').filter((delivery) => delivery.teamId === teamId).map((delivery) => ({
+      memberId: delivery.memberId, taskId: delivery.taskId, itemId: delivery.itemId, state: delivery.status === 'queued' ? 'queued' : 'running',
+      note: this.watches.get(delivery.id)?.note, startedAt: delivery.startedAt,
+      serverId: delivery.serverId ?? this.store.member(delivery.memberId)?.serverId ?? '', sessionId: delivery.sessionId,
+    }));
+  }
+
+  // --- Turns ------------------------------------------------------------------------------------------------------
+
+  private async start(delivery: Delivery) {
+    const team = this.store.team(delivery.teamId)!;
+    const member = this.store.member(delivery.memberId)!;
+    let task = this.store.task(delivery.taskId)!;
+    try {
+      // A question can arrive before a member has started work. Keep it out of the work session, which opens in the worktree.
+      const lane = delivery.purpose === 'chat' && !this.store.session(task.id, member.id, 'main') ? 'chat' : delivery.lane;
+      const saved = this.store.session(task.id, member.id, lane);
+      const existing = saved?.serverId === member.serverId ? saved : undefined;
+      // The user may be talking to this session. Wait instead of steering their turn.
+      const endpoint = await this.endpoint(member.serverId);
+      if (existing && (await this.transport.read(existing.serverId, existing.sessionId)).busy) throw new Unavailable('Waiting for its session to become idle');
+      const place = await this.workspace(task, member, delivery, endpoint);
+      task = this.store.task(task.id)!;
+      if (this.store.delivery(delivery.id)?.status !== 'queued') return;
+      const messages = this.store.taskMessages(task.id);
+      const previous = messages.findLastIndex((entry) => entry.from === member.id);
+      const prompt = buildPrompt({ team, task, member, members: this.activeMembers(team.id, task.id), items: this.store.items(task.id),
+        messages: messages.slice(previous + 1), doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, fresh: !existing,
+        otherTasks: this.store.openTasks().filter((entry) => entry.teamId === team.id && entry.id !== task.id) });
+      if (!this.store.claim(delivery.id)) return;
+      this.store.updateTask(task.id, { turns: task.turns + 1 });
+      this.sending++;
+      try {
+        if (existing) {
+          this.store.updateDelivery(delivery.id, { ...existing, startedAt: Date.now() });
+          await this.transport.send(existing.serverId, existing.sessionId, prompt);
+        } else {
+          const { sessionId, error } = await this.transport.start(member.serverId, place.directory, prompt, { model: member.model, effort: member.effort });
+          this.store.saveSession(task.id, member.id, lane, member.serverId, sessionId);
+          this.store.updateDelivery(delivery.id, { serverId: member.serverId, sessionId, startedAt: Date.now() });
+          if (error) throw new Error(error);
+          void this.transport.rename(member.serverId, sessionId, short(`${team.name} #${task.number} @${member.handle} · ${task.title}`, 100)).catch(() => {});
+        }
+      } finally { this.sending--; }
+      this.watches.delete(delivery.id);
+      if (this.store.delivery(delivery.id)?.status === 'sending') this.store.updateDelivery(delivery.id, { status: 'running' });
+      this.publish(team.id);
+    } catch (error) {
+      if (error instanceof Unavailable) {
+        const now = Date.now();
+        this.watches.set(delivery.id, { next: now + (this.options.pollInterval ?? POLL_INTERVAL) * 4, note: error.message, changedAt: now, stamp: '' });
+        this.publish(team.id);
+      } else this.stuck(this.store.delivery(delivery.id) ?? delivery, (error as Error).message);
+    }
+  }
+
+  private async poll(delivery: Delivery) {
+    const now = Date.now();
+    const watch: Watch = this.watches.get(delivery.id) ?? { next: 0, changedAt: now, stamp: '' };
+    this.watches.set(delivery.id, watch);
+    watch.next = now + (this.options.pollInterval ?? POLL_INTERVAL);
+    let state: TurnState;
+    // An unreachable machine does not end the turn that runs there.
+    try { state = await this.transport.read(delivery.serverId!, delivery.sessionId!); } catch { return; }
+    if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
+    const sent = state.items.findLastIndex(({ kind, text }) => kind === 'user' && text.includes(deliveryTag(delivery.id)));
+    // A long turn can push the message itself onto an older history page.
+    const items = sent >= 0 ? state.items.slice(sent + 1) : state.items.some(({ kind }) => kind === 'user') ? [] : state.items;
+    this.observe(delivery, watch, state, items, now);
+    if (state.busy) { watch.idleSince = undefined; return; }
+    const next = items.findIndex(({ kind }) => kind === 'user');
+    const own = next < 0 ? items : items.slice(0, next);
+    const reply = own.filter(({ kind, text }) => kind === 'assistant' && text.trim()).map(({ text }) => text).join('\n\n');
+    watch.idleSince ??= now;
+    if (!reply) {
+      if (now - watch.idleSince < (this.options.settleTime ?? SETTLE_TIME)) return;
+      const notice = own.findLast(({ kind, text }) => kind === 'notice' && text.trim())?.text;
+      this.stuck(delivery, notice ? short(notice, 500) : 'The turn ended without a reply.');
+      return;
+    }
+    // Replies can arrive in parts. Accept one without a block only after another idle read.
+    const parsed = parseReply(reply, delivery.purpose);
+    if ('problem' in parsed && watch.idleSince === now && (this.options.pollInterval ?? POLL_INTERVAL) > 0) return;
+    await this.finish(delivery, parsed, reply);
+  }
+
+  private observe(delivery: Delivery, watch: Watch, state: TurnState, items: Item[], now: number) {
+    const last = items.findLast(({ kind }) => kind === 'tool' || kind === 'assistant');
+    const note = last ? short((last.kind === 'tool' ? last.title || last.text : last.text).replace(/```gate-team[\s\S]*/, '').replace(/\s+/g, ' ').trim(), 140) : undefined;
+    const stamp = `${items.length}:${last?.id}:${last?.text.length}`;
+    if (stamp !== watch.stamp) {
+      const changed = note !== watch.note;
+      Object.assign(watch, { stamp, note, changedAt: now, quiet: false });
+      if (changed) this.publish(delivery.teamId);
+    } else if (state.busy && !watch.quiet && now - watch.changedAt > QUIET_NOTICE) {
+      watch.quiet = true;
+      this.gateNotice(delivery, `@${this.handle(delivery.memberId)} has shown no progress for ${Math.round(QUIET_NOTICE / 60_000)} minutes. Open the session to check.`);
+    }
+    if (state.asking && !watch.asked) {
+      watch.asked = true;
+      this.gateNotice(delivery, `@${this.handle(delivery.memberId)} is waiting for an answer inside its session. Open the session to reply.`);
+    }
+  }
+  private gateNotice(delivery: Delivery, text: string) {
+    const task = this.store.task(delivery.taskId);
+    if (task) this.post(task, 'gate', 'system', text, { to: 'user', itemId: delivery.itemId, delivery });
+    this.publish(delivery.teamId);
+  }
+
+  // The turn may have run or not. Only the user can decide to send it again.
+  private stuck(delivery: Delivery, reason: string) {
+    this.watches.delete(delivery.id);
+    const task = this.store.task(delivery.taskId);
+    this.store.updateDelivery(delivery.id, { status: 'failed' });
+    if (!task || task.phase === 'cancelled') return;
+    this.post(task, 'gate', 'question', `@${this.handle(delivery.memberId)} could not finish this turn: ${reason}`, {
+      to: 'user', itemId: delivery.itemId, delivery, payload: { open: true, deliveryId: delivery.id, options: ['Try again', 'Let the lead decide'] } });
+    this.publish(delivery.teamId);
+  }
+
+  private async inspect(delivery: Delivery, workspace?: TeamWorkspace): Promise<Inspection | undefined> {
+    if (!workspace?.branch) return undefined;
+    const directory = quote(workspace.directory);
+    const result = await this.transport.shell(delivery.serverId!, delivery.sessionId!,
+      `git -C ${directory} rev-parse HEAD && git -C ${directory} status --porcelain | head -c 2000`);
+    if (result.exitCode !== 0) return undefined;
+    const [head, ...changes] = result.stdout.split('\n');
+    return { head: head.trim() || null, dirty: changes.some((line) => line.trim()) };
+  }
+
+  private async finish(delivery: Delivery, parsed: TeamReply | { problem: string }, raw: string) {
+    const task = this.store.task(delivery.taskId)!;
+    const member = this.store.member(delivery.memberId)!;
+    let inspected: Inspection | undefined;
+    if (delivery.purpose === 'work') {
+      inspected = await this.inspect(delivery, this.workspaceOf(task, member)).catch(() => undefined);
+    }
+    if (this.store.delivery(delivery.id)?.status !== 'running') return;
+    this.watches.delete(delivery.id);
+    this.store.transaction(() => {
+      this.store.updateDelivery(delivery.id, { status: 'done' });
+      if ('problem' in parsed) {
+        if (delivery.purpose === 'chat') this.apply(task, member, delivery, { say: short(raw, 1500), actions: [] }, inspected);
+        else this.nudge(task, member, delivery, parsed.problem, raw);
+      } else this.apply(task, member, delivery, parsed, inspected);
+      this.advance(this.store.task(task.id)!, delivery);
+    });
+    this.publish(delivery.teamId);
+  }
+
+  // Ask for a correction once. A second failure goes to the user so that nobody loops.
+  private nudge(task: TeamTask, member: TeamMember, delivery: Delivery, problem: string, raw = '') {
+    if (delivery.nudged) { this.stuck(delivery, `${problem}${raw ? ` It wrote: ${short(raw.replace(/\s+/g, ' '), 400)}` : ''}`); return; }
+    this.deliver(task, member, delivery.purpose, `${problem} Your last turn is not complete yet. Continue if work is left, then reply again.`,
+      { itemId: delivery.itemId, lane: delivery.lane, replyTo: delivery.replyTo, nudged: true });
+  }
+
+  // --- Replies ----------------------------------------------------------------------------------------------------
+
+  private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection) {
+    const say = (kind: TeamMessageKind, text: string, options: Parameters<TeamEngine['post']>[4] = {}) =>
+      this.post(task, member.id, kind, text, { itemId: delivery.itemId, delivery, ...options });
+    const members = this.activeMembers(task.teamId, task.id);
+    const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
+
+    // Actions everybody can use alongside their main one.
+    for (const action of reply.actions) {
+      if (action.type === 'doubt' && action.text) say('doubt', action.text, { payload: { open: true } });
+      if (action.type === 'notify' && action.text) {
+        const target = this.find(members, action.to, member.id);
+        // The recipient reads it with their next turn; a notice alone does not start one.
+        say('notify', action.text, { to: target?.id });
+      }
+      if (action.type === 'resolve') this.resolveDoubt(task, member, action, say);
+      if (action.type === 'ask_user' && action.text) {
+        say('question', action.text, { to: 'user', payload: { open: true, options: action.options } });
+      }
+    }
+    if (delivery.purpose === 'lead') { this.applyLead(task, member, delivery, reply, members, say); return; }
+
+    const main = reply.actions.find(({ type }) => ['done', 'approve', 'reject', 'ask', 'blocked'].includes(type));
+    if (delivery.purpose === 'chat') {
+      if (reply.say) this.answerTo(task, member, delivery, reply.say, say);
+      return;
+    }
+    if (!main) {
+      if (reply.actions.some(({ type }) => type === 'ask_user')) return;
+      if (reply.say) say('message', reply.say);
+      this.nudge(task, member, delivery, `Your reply had none of the actions that finish this turn (${delivery.purpose === 'work' ? 'done, ask, ask_user or blocked' : 'approve or reject'}).`);
+      return;
+    }
+    if (main.type === 'ask' || main.type === 'blocked') {
+      const lead = this.lead(members);
+      const question = main.text || reply.say;
+      const target = main.type === 'blocked' ? lead : this.find(members, main.to, member.id) ?? lead;
+      const message = say(main.type === 'ask' ? 'ask' : 'notify', question, { to: target.id });
+      if (main.type === 'ask' && target.role !== 'lead') {
+        this.deliver(task, target, 'chat', `@${member.handle} asks you: ${question}`, { replyTo: message.id });
+      } else {
+        this.deliver(task, lead, 'lead', `@${member.handle} ${main.type === 'ask' ? 'asks you' : `is blocked on [${item?.key ?? 'the acceptance check'}]`}: ${question}\n` +
+          'Reply in "say"; the member continues with your answer. Change the plan if that is the better way.', { replyTo: message.id, itemId: item?.id });
+      }
+      return;
+    }
+    if (delivery.purpose === 'accept') { this.applyAcceptance(task, member, reply, main, say); return; }
+    if (!item) return;
+    if (delivery.purpose === 'review') this.applyReview(task, item, member, reply, main, say);
+    else this.applyDone(task, item, member, delivery, reply, main, inspected, say);
+  }
+
+  private resolveDoubt(task: TeamTask, member: TeamMember, action: TeamAction, say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
+    const doubt = this.store.openMessages(task.id, 'doubt').find(({ id }) => id === action.doubt);
+    if (!doubt) return;
+    if (doubt.from === member.id) {
+      this.post(task, 'gate', 'system', `@${member.handle} raised this doubt, so somebody else has to settle it.`, { payload: { replyTo: doubt.id } });
+      return;
+    }
+    const text = action.text || 'Settled.';
+    this.settle(doubt, text);
+    say('resolved', text, { to: doubt.from, payload: { replyTo: doubt.id } });
+  }
+
+  private answerTo(task: TeamTask, member: TeamMember, delivery: Delivery, text: string,
+    say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string; itemId?: string }) => TeamMessage) {
+    const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
+    say('answer', text, { to: source?.from, itemId: source?.itemId, payload: { replyTo: source?.id } });
+    if (source) this.resume(task, source, `@${member.handle} answered: ${text}`);
+  }
+  // Continue the turn that ended with a question.
+  private resume(task: TeamTask, source: TeamMessage, event: string) {
+    const asker = this.store.member(source.from);
+    if (!asker || !['ask', 'notify'].includes(source.kind)) return;
+    const item = source.itemId ? this.store.item(source.itemId) : undefined;
+    if (asker.role === 'lead') this.deliver(task, asker, 'lead', event);
+    else if (item?.status === 'working' && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id });
+    else if (item?.status === 'review' && item.reviewerId === asker.id) this.deliver(task, asker, 'review', event, { itemId: item.id, lane: `review:${item.id}` });
+    else if (task.phase === 'accepting') this.deliver(task, asker, 'accept', event, { lane: `accept:${task.acceptRounds}` });
+  }
+
+  private applyLead(task: TeamTask, lead: TeamMember, delivery: Delivery, reply: TeamReply, members: TeamMember[],
+    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
+    const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
+    const merge = reply.actions.find(({ type }) => type === 'merge_into');
+    if (merge) {
+      const target = this.store.openTasks().find((entry) => entry.teamId === task.teamId && entry.number === merge.task && entry.id !== task.id);
+      if (!target || this.store.items(task.id).length) { this.nudge(task, lead, delivery, `Task #${merge.task ?? '?'} is not open.`); return; }
+      if (source) this.store.updateMessage(source.id, { taskId: target.id });
+      this.post(target, lead.id, 'message', reply.say || `This belongs to #${target.number}.`, { delivery });
+      this.store.updateTask(task.id, { phase: 'cancelled', finishedAt: Date.now() });
+      this.deliver(target, lead, 'lead', `The user added to this task:\n"""\n${task.request}\n"""\nAdjust the plan if needed.`, { replyTo: source?.id });
+      return;
+    }
+    const plan = reply.actions.find(({ type }) => type === 'plan');
+    if (plan) this.store.updateTask(task.id, { ...(plan.title && { title: plan.title }), ...(plan.understanding && { understanding: plan.understanding }) });
+    for (const action of reply.actions) {
+      if (action.type === 'hire') this.applyHire(task, lead, action, say);
+      if (action.type === 'remember' && action.text) {
+        const team = this.store.team(task.teamId)!;
+        this.store.updateTeam(team.id, { handbook: short(`${team.handbook.trim()}\n- ${action.text}`.trim(), 20_000) });
+        say('system', `Added to the handbook: ${action.text}`);
+      }
+      if (action.type === 'drop') {
+        const item = this.store.items(task.id).find(({ key, status }) => key === action.key && status !== 'done');
+        if (item) { this.dropItemWork(item); this.store.updateItem(item.id, { status: 'dropped' }); }
+      }
+    }
+    const assigned = this.assign(task, lead, reply.actions.filter(({ type }) => type === 'assign'));
+    if (assigned.problems.length) {
+      // The valid part of a plan stays; the lead repairs the rest.
+      this.nudge(task, lead, delivery, assigned.problems.join(' '));
+    }
+    if (assigned.items.length) {
+      const text = [plan?.understanding, reply.say].filter(Boolean).join('\n\n');
+      say('plan', text || 'Plan updated.', { payload: { items: assigned.items } });
+      if (['done', 'accepting', 'reporting', 'planning'].includes(task.phase)) this.store.updateTask(task.id, { phase: 'working' });
+    }
+    const question = reply.actions.find(({ type }) => type === 'ask');
+    if (question?.text) {
+      const target = this.find(members, question.to, lead.id);
+      if (target) {
+        const message = say('ask', question.text, { to: target.id });
+        this.deliver(task, target, 'chat', `@${lead.handle} asks you: ${question.text}`, { replyTo: message.id });
+      }
+    }
+    const answersMember = source && this.store.member(source.from) && ['ask', 'notify'].includes(source.kind);
+    const reported = reply.actions.find(({ type }) => type === 'report');
+    const report = task.phase === 'reporting' && !assigned.items.length && (!!reported || !this.pending(task).length);
+    if (reply.say && !assigned.items.length && !report) {
+      if (answersMember) this.answerTo(task, lead, delivery, reply.say, say);
+      else say('message', reply.say);
+    } else if (reply.say && answersMember) {
+      const item = source.itemId ? this.store.item(source.itemId) : undefined;
+      if (item && !assigned.items.includes(item.id)) this.resume(task, source, `@${lead.handle} answered: ${reply.say}`);
+    }
+    if (report) { this.report(task, lead, reported?.text || reply.say, delivery); return; }
+    // Nothing assigned and nothing pending: the request needed only an answer.
+    const pending = question || reply.actions.some(({ type }) => type === 'ask_user') || assigned.problems.length || this.store.openMessages(task.id, 'question').length;
+    if (task.phase === 'planning' && !this.store.items(task.id).some(({ status }) => status !== 'dropped') && !pending) {
+      if (reported || reply.actions.some(({ type }) => type === 'finish') || delivery.nudged) this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
+      else this.nudge(task, lead, delivery, 'You did not assign anything. Assign the work, or use finish if your answer was enough.');
+    }
+  }
+
+  private assign(task: TeamTask, lead: TeamMember, actions: TeamAction[]) {
+    const problems: string[] = [];
+    const items: string[] = [];
+    const members = this.activeMembers(task.teamId, task.id);
+    const known = new Set([...this.store.items(task.id).map(({ key }) => key), ...actions.map(({ key }) => key)]);
+    for (const action of actions) {
+      const target = this.find(members, action.to, lead.id);
+      const existing = this.store.items(task.id).find(({ key }) => key === action.key);
+      if (!action.key || !action.title) { problems.push('Every assignment needs a key and a title.'); continue; }
+      if (!target) { problems.push(`There is no available member "${action.to ?? ''}" for "${action.key}".`); continue; }
+      const missing = action.after.filter((key) => !known.has(key) || key === action.key);
+      if (missing.length) { problems.push(`"${action.key}" waits for unknown items: ${missing.join(', ')}.`); continue; }
+      if (existing?.status === 'done') { problems.push(`"${action.key}" is already finished. Use a new key for further work.`); continue; }
+      const values = { title: action.title, detail: action.detail ?? action.title, assigneeId: target.id, after: action.after,
+        review: action.review ?? target.role === 'developer' };
+      if (existing) {
+        this.dropItemWork(existing);
+        this.store.updateItem(existing.id, { ...values, status: 'waiting', reviewerId: undefined });
+        items.push(existing.id);
+      } else items.push(this.store.addItem(task.id, { key: action.key, ...values }).id);
+    }
+    // A cycle would wait forever.
+    const all = this.store.items(task.id).filter(({ status }) => status !== 'dropped');
+    const settled = new Set(all.filter(({ status }) => status === 'done').map(({ key }) => key));
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const item of all) if (!settled.has(item.key) && item.after.every((key) => settled.has(key) || !all.some((entry) => entry.key === key))) { settled.add(item.key); changed = true; }
+    }
+    const cycle = all.filter(({ key }) => !settled.has(key));
+    if (cycle.length) {
+      problems.push(`These items wait for each other, so their order was removed: ${cycle.map(({ key }) => key).join(', ')}.`);
+      for (const item of cycle) this.store.updateItem(item.id, { after: [] });
+    }
+    return { items, problems };
+  }
+  private dropItemWork(item: TeamItem) {
+    for (const delivery of this.store.deliveries('queued')) if (delivery.itemId === item.id) this.store.updateDelivery(delivery.id, { status: 'dropped' });
+  }
+
+  private applyDone(task: TeamTask, item: TeamItem, member: TeamMember, delivery: Delivery, reply: TeamReply, action: TeamAction,
+    inspected: Inspection | undefined, say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
+    // The lead may have moved the item to somebody else during this turn.
+    if (item.status !== 'working' || item.assigneeId !== member.id) { if (reply.say) say('message', reply.say); return; }
+    if (inspected?.dirty && !delivery.nudged) {
+      this.nudge(task, member, delivery, 'Gate found uncommitted changes in the working directory. Commit them, or remove what does not belong.');
+      return;
+    }
+    const commit = inspected?.head && inspected.head !== item.base ? inspected.head : undefined;
+    const unverified = [...action.unverified, ...(inspected?.dirty ? ['Uncommitted changes remain in the working directory.'] : [])];
+    const summary = action.summary || reply.say;
+    this.store.updateItem(item.id, { summary, commit, evidence: action.evidence, unverified });
+    const reviewer = item.review ? this.reviewer(task, item, member) : undefined;
+    say('done', reply.say || summary, { to: reviewer?.id, payload: { evidence: action.evidence, unverified, commit } });
+    if (!reviewer) {
+      if (item.review) this.post(task, 'gate', 'system', `Nobody else could review [${item.key}], so it continues without a review.`, { itemId: item.id });
+      this.store.updateItem(item.id, { status: 'done', ...(item.review && { unverified: [...unverified, 'Not reviewed by another member.'] }) });
+      return;
+    }
+    this.store.updateItem(item.id, { status: 'review', reviewerId: reviewer.id });
+    this.deliver(task, reviewer, 'review', this.reviewEvent(task, item, member, reviewer, summary, commit, action.evidence), { itemId: item.id, lane: `review:${item.id}` });
+  }
+  private reviewEvent(task: TeamTask, item: TeamItem, author: TeamMember, reviewer: TeamMember, summary: string, commit: string | undefined, evidence: string[]) {
+    const workspace = this.workspaceOf(task, author);
+    return [`Review [${item.key}] ${item.title} by @${author.handle}.`, `Assignment: ${item.detail}`, `Reported: ${summary}`,
+      evidence.length ? `Reported checks:\n${evidence.map((entry) => `- ${entry}`).join('\n')}` : 'No checks were reported.',
+      commit && workspace ? `Change: git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}` + (this.endpoints.get(author.serverId) === this.endpoints.get(reviewer.serverId) ? '' :
+        ' (if this directory does not exist on your machine, say so and list what you could not check)')
+        : 'There is no commit for this item. Check the described result directly.',
+      item.rounds ? `This is round ${item.rounds + 1}. Check that the earlier problems are fixed.` : ''].filter(Boolean).join('\n\n');
+  }
+
+  private applyReview(task: TeamTask, item: TeamItem, member: TeamMember, reply: TeamReply, action: TeamAction,
+    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
+    if (item.status !== 'review' || item.reviewerId !== member.id) { if (reply.say) say('message', reply.say); return; }
+    const assignee = this.store.member(item.assigneeId);
+    if (action.type === 'approve') {
+      say('approve', reply.say || 'Approved.', { to: item.assigneeId, payload: { evidence: action.evidence, unverified: action.unverified, commit: item.commit } });
+      this.store.updateItem(item.id, { status: 'done', unverified: [...item.unverified, ...action.unverified] });
+      return;
+    }
+    const rounds = item.rounds + 1;
+    const reasons = action.reasons.length ? action.reasons : [reply.say];
+    say('reject', reply.say || 'Changes needed.', { to: item.assigneeId, payload: { reasons, round: rounds } });
+    this.store.updateItem(item.id, { status: 'working', rounds });
+    const event = `@${member.handle} returned [${item.key}] ${item.title}:\n${reasons.map((entry) => `- ${entry}`).join('\n')}\nFix it, or explain in "say" why a point is wrong, then report done again.`;
+    if (rounds >= REVIEW_ROUNDS) {
+      const held = this.store.addDelivery({ teamId: task.teamId, taskId: task.id, itemId: item.id, memberId: item.assigneeId, purpose: 'work', lane: 'main', event });
+      this.store.updateDelivery(held.id, { status: 'dropped' });
+      this.post(task, 'gate', 'question', `@${assignee?.handle} and @${member.handle} have not agreed on [${item.key}] after ${rounds} rounds. ` +
+        `The author says: ${short(item.summary ?? 'nothing', 500)}\nThe reviewer says: ${short(reasons.join('; '), 800)}`,
+      { to: 'user', itemId: item.id, payload: { open: true, deliveryId: held.id, options: ['Try again', 'Let the lead decide'] } });
+      return;
+    }
+    if (assignee) this.deliver(task, assignee, 'work', event, { itemId: item.id });
+  }
+
+  private applyAcceptance(task: TeamTask, member: TeamMember, reply: TeamReply, action: TeamAction,
+    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
+    if (task.phase !== 'accepting') { if (reply.say) say('message', reply.say); return; }
+    const lead = this.lead(this.activeMembers(task.teamId, task.id));
+    if (action.type === 'approve') {
+      say('approve', reply.say || 'The result matches the request.', { payload: { acceptance: true, evidence: action.evidence, unverified: action.unverified } });
+      this.store.updateTask(task.id, { phase: 'reporting' });
+      this.deliver(task, lead, 'lead', `The acceptance check passed. Tell the user the result with {"type":"report","text":"what they have now"}. ` +
+        'Gate adds the branches, the checks and the list of what was not verified.');
+      return;
+    }
+    const rounds = task.acceptRounds + 1;
+    const reasons = action.reasons.length ? action.reasons : [reply.say];
+    say('reject', reply.say || 'The result does not match the request yet.', { to: lead.id, payload: { acceptance: true, reasons, round: rounds } });
+    this.store.updateTask(task.id, { phase: 'working', acceptRounds: rounds });
+    const event = `The acceptance check by @${member.handle} failed:\n${reasons.map((entry) => `- ${entry}`).join('\n')}\nAssign what is needed under new keys.`;
+    if (rounds >= REVIEW_ROUNDS) {
+      const held = this.store.addDelivery({ teamId: task.teamId, taskId: task.id, memberId: lead.id, purpose: 'lead', lane: 'main', event });
+      this.store.updateDelivery(held.id, { status: 'dropped' });
+      this.post(task, 'gate', 'question', `The result failed the acceptance check ${rounds} times. Latest reasons: ${short(reasons.join('; '), 800)}`,
+        { to: 'user', payload: { open: true, deliveryId: held.id, options: ['Try again', 'Let the lead decide'] } });
+      return;
+    }
+    this.deliver(task, lead, 'lead', event);
+  }
+
+  private report(task: TeamTask, lead: TeamMember, text: string, delivery: Delivery) {
+    const items = this.store.items(task.id).filter(({ status }) => status === 'done');
+    const acceptance = this.store.taskMessages(task.id).findLast(({ kind, payload }) => kind === 'approve' && payload.acceptance);
+    const unverified = [...new Set([...items.flatMap((entry) => entry.unverified), ...(acceptance?.payload.unverified ?? [])])];
+    this.post(task, lead.id, 'report', text || 'The task is finished.', { to: 'user', delivery,
+      payload: { items: items.map(({ id }) => id), evidence: acceptance?.payload.evidence ?? [], unverified, workspaces: task.workspaces } });
+    this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
+  }
+
+  // --- Progress ---------------------------------------------------------------------------------------------------
+
+  // Gate moves the plan forward. Members only report what they did.
+  private advance(task: TeamTask, last?: Delivery) {
+    if (task.phase === 'working') this.progress(task);
+    // Nobody is working and nobody was asked: a member forgot to act on an answer.
+    const phase = this.store.task(task.id)!.phase;
+    if (phase === 'done' || phase === 'cancelled' || this.pending(task).length || this.store.openMessages(task.id, 'question').length) return;
+    const open = this.store.items(task.id).filter(({ status }) => status !== 'done' && status !== 'dropped').map(({ key }) => key);
+    const lead = this.lead(this.activeMembers(task.teamId, task.id));
+    if (last?.nudged && last.purpose === 'lead') {
+      this.post(task, 'gate', 'question', `The task has stopped moving${open.length ? ` with unfinished items: ${open.join(', ')}` : ''}. What should the team do?`,
+        { to: 'user', payload: { open: true, options: ['Continue with your best judgement'] } });
+      return;
+    }
+    this.deliver(task, lead, 'lead', `Nobody is working on this task now.${open.length ? ` Unfinished: ${open.join(', ')}. Assign an item again with the same key to restart it, or drop it.` : ' Assign what is missing, ask the user, or report.'}`, { nudged: true });
+  }
+  private progress(task: TeamTask) {
+    const items = this.store.items(task.id).filter(({ status }) => status !== 'dropped');
+    const members = this.store.members(task.teamId, true);
+    const workspaceHead = (member: TeamMember) => {
+      const done = items.filter((entry) => entry.commit && entry.status === 'done');
+      return done.some((entry) => members.find(({ id }) => id === entry.assigneeId)?.serverId === member.serverId);
+    };
+    for (const item of items) {
+      const before = item.after.map((key) => items.find((entry) => entry.key === key)).filter((entry): entry is TeamItem => !!entry);
+      if (item.status !== 'waiting' || before.some(({ status }) => status !== 'done')) continue;
+      const assignee = members.find(({ id }) => id === item.assigneeId);
+      if (!assignee) continue;
+      this.store.updateItem(item.id, { status: 'working' });
+      const last = before.at(-1);
+      if (last) {
+        this.post(task, last.assigneeId === assignee.id ? 'gate' : last.assigneeId, 'handoff', `[${last.key}] is ready. Next: ${item.title}`, { to: assignee.id, itemId: item.id });
+      }
+      this.deliver(task, assignee, 'work', [`Your assignment [${item.key}] ${item.title}`, item.detail,
+        before.length ? `Finished before you:\n${before.map((entry) => `- [${entry.key}] ${entry.summary ?? entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n')}` : '',
+        before.some(({ commit }) => commit) && !workspaceHead(assignee) ? 'That work is on another machine, so its files may not be in your working directory.' : '',
+      ].filter(Boolean).join('\n\n'), { itemId: item.id });
+    }
+    const current = this.store.items(task.id).filter(({ status }) => status !== 'dropped');
+    if (!current.length || current.some(({ status }) => status !== 'done')) return;
+    const doubts = this.store.openMessages(task.id, 'doubt');
+    const lead = this.lead(this.activeMembers(task.teamId, task.id));
+    if (this.pending(task).length || this.store.openMessages(task.id, 'question').length) return;
+    if (doubts.length) {
+      const own = doubts.filter(({ from }) => from === lead.id);
+      if (own.length === doubts.length) {
+        // Nobody else may be left to settle the lead's own doubt, so the user decides.
+        for (const doubt of own) {
+          this.settle(doubt, 'Passed to the user');
+          this.post(task, 'gate', 'question', `@${lead.handle} doubts: ${doubt.text}\nHow should the team settle this?`, { to: 'user', payload: { open: true, options: ['Accept it as it is'] } });
+        }
+      } else this.deliver(task, lead, 'lead', 'All items are finished, but doubts are still open. Settle each one with resolve, or assign the work that settles it.');
+      return;
+    }
+    this.accept(task, current, members);
+  }
+  private pending(task: TeamTask) { return this.store.deliveries('queued', 'sending', 'running').filter((delivery) => delivery.taskId === task.id); }
+
+  private accept(task: TeamTask, items: TeamItem[], members: TeamMember[]) {
+    const involved = new Set(items.flatMap(({ assigneeId, reviewerId }) => [assigneeId, reviewerId]));
+    const builders = new Set(items.map(({ assigneeId }) => assigneeId));
+    const available = this.activeMembers(task.teamId, task.id).filter(({ paused }) => !paused);
+    const order: TeamRole[] = ['tester', 'reviewer', 'developer'];
+    const ranked = available.filter(({ role }) => role !== 'lead').sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
+    const acceptor = ranked.find(({ id }) => !involved.has(id)) ?? ranked.find(({ id }) => !builders.has(id)) ?? this.lead(available.length ? available : members);
+    if (involved.has(acceptor.id) || acceptor.role === 'lead') {
+      this.post(task, 'gate', 'system', `No uninvolved member is available, so @${acceptor.handle} checks the result in a new session.`);
+    }
+    this.store.updateTask(task.id, { phase: 'accepting' });
+    this.post(task, 'gate', 'handoff', 'All items are finished. Check the result against the original request.', { to: acceptor.id });
+    this.deliver(task, acceptor, 'accept', [
+      `The team says the task is finished. Check it against the user's words above.`,
+      `What was built:\n${items.map((entry) => `- [${entry.key}] ${entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n')}`,
+      task.workspaces.length ? `Where:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}\nIf one of these is on another machine, list it under unverified.` : '',
+    ].filter(Boolean).join('\n\n'), { lane: `accept:${task.acceptRounds}` });
+  }
+
+  // --- Members and places ----------------------------------------------------------------------------------------
+
+  private activeMembers(teamId: string, taskId?: string) {
+    return this.store.members(teamId).filter((member) => !member.taskId || member.taskId === taskId);
+  }
+  private lead(members: TeamMember[]) {
+    const lead = members.find(({ role }) => role === 'lead') ?? members[0];
+    if (!lead) throw new Error('The team has no lead.');
+    return lead;
+  }
+  // Members may be addressed by name or by duty.
+  private find(members: TeamMember[], name: string | undefined, self: string) {
+    if (!name) return undefined;
+    const wanted = name.toLowerCase();
+    return members.find(({ handle }) => handle.toLowerCase() === wanted) ?? members.find(({ id, role, paused }) => role === wanted && id !== self && !paused);
+  }
+  private handle(id: string) { return this.store.member(id)?.handle ?? 'former member'; }
+
+  private reviewer(task: TeamTask, item: TeamItem, author: TeamMember) {
+    const members = this.activeMembers(task.teamId, task.id).filter(({ id, paused }) => id !== author.id && !paused);
+    const previous = members.find(({ id }) => id === item.reviewerId);
+    const reviewers = members.filter(({ role }) => role === 'reviewer');
+    return previous ?? reviewers.find(({ serverId }) => serverId !== author.serverId) ?? reviewers[0] ??
+      members.find(({ role }) => role === 'lead') ?? members[0];
+  }
+
+  private applyHire(task: TeamTask, lead: TeamMember, action: TeamAction, say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
+    const role = (['developer', 'reviewer', 'tester'] as const).find((value) => value === action.role);
+    const all = this.store.members(task.teamId, true);
+    if (!role) return;
+    const model = this.activeMembers(task.teamId, task.id).find((entry) => entry.role === role) ??
+      this.activeMembers(task.teamId, task.id).find((entry) => entry.role === 'developer') ?? lead;
+    let handle: string = role, suffix = 2;
+    while (all.some((entry) => entry.handle === handle)) handle = `${role}-${suffix++}`;
+    const hire = { handle, role, duty: action.duty ?? role, serverId: model.serverId, cwd: model.cwd };
+    if (action.permanent || role === 'developer') {
+      say('question', `I propose a new permanent member @${handle} (${role}): ${hire.duty}`, { to: 'user', payload: { open: true, hire, options: ['Approve', 'Decline'] } });
+    } else this.hire(task, hire, false);
+  }
+  private hire(task: TeamTask, value: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string }, permanent: boolean) {
+    if (this.store.members(task.teamId, true).some(({ handle }) => handle === value.handle)) return;
+    this.store.addMember(task.teamId, value, permanent ? undefined : task.id);
+    this.post(task, 'gate', 'system', `@${value.handle} joined ${permanent ? 'the team' : 'for this task'} as ${value.role}: ${value.duty}`);
+  }
+
+  private inside(path: string, root: string) { return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`); }
+  private async endpoint(serverId: string) {
+    const server = (await this.transport.servers()).find(({ id }) => id === serverId);
+    if (!server) throw new Unavailable('Waiting for its server or tool to connect');
+    if (server.state !== 'connected') throw new Unavailable(`Waiting for ${server.name} to connect${server.error ? `: ${short(server.error, 200)}` : ''}`);
+    const endpoint = endpointOf(server);
+    this.endpoints.set(serverId, endpoint);
+    return endpoint;
+  }
+  private workspaceOf(task: TeamTask, member: TeamMember, endpoint = this.endpoints.get(member.serverId)) {
+    return task.workspaces.find((entry) => (entry.serverId === member.serverId || entry.endpoint === endpoint) && this.inside(member.cwd, entry.root));
+  }
+
+  // Developers and testers share one worktree per repository and task, so the user's checkout stays untouched.
+  private async workspace(task: TeamTask, member: TeamMember, delivery: Delivery, endpoint: string): Promise<{ directory: string; branch: string | null }> {
+    let found = this.workspaceOf(task, member, endpoint);
+    if (!found && delivery.purpose !== 'work') return { directory: member.cwd, branch: null };
+    if (!found) {
+      const repository = await this.transport.worktrees(member.serverId, member.cwd);
+      if (repository) {
+        const current = repository.worktrees.find(({ path }) => path === repository.root);
+        if (!current?.head) throw new Error(`Create a first commit in ${repository.root} so that the team can work on its own branch.`);
+        const suffix = `${task.number}-${task.id.slice(0, 4)}`;
+        const branch = `team/${suffix}`;
+        const directory = posix.join(posix.dirname(repository.root), `${posix.basename(repository.root)}-team-${suffix}`);
+        // A retry finds the worktree that an unconfirmed attempt already created.
+        if (!repository.worktrees.some(({ path }) => path === directory)) {
+          await this.transport.addWorktree(member.serverId, member.cwd, branch, directory, { head: current.head, branch: current.branch });
+        }
+        found = { serverId: member.serverId, endpoint, root: repository.root, directory, branch, base: current.head };
+        this.post(task, 'gate', 'system', `Created branch ${branch} in ${directory}, starting from ${current.branch ?? 'commit'} ${current.head.slice(0, 10)}. Your checkout stays as it is; its uncommitted changes are not included.`);
+      } else found = { serverId: member.serverId, endpoint, root: member.cwd, directory: member.cwd, branch: null, base: null };
+      const fresh = this.store.task(task.id)!;
+      // Match later lookups by the saved directory when it is a link to the repository.
+      if (!this.inside(member.cwd, found.root)) found.root = member.cwd;
+      this.store.updateTask(task.id, { workspaces: [...fresh.workspaces, found] });
+    }
+    const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
+    if (delivery.purpose === 'work' && item && !item.base && found.branch) {
+      const listed = await this.transport.worktrees(member.serverId, found.directory);
+      this.store.updateItem(item.id, { base: listed?.worktrees.find(({ path }) => path === found.directory)?.head ?? found.base ?? undefined });
+    }
+    return { directory: posix.join(found.directory, member.cwd.slice(found.root.length)), branch: found.branch };
+  }
+
+  // --- Records ----------------------------------------------------------------------------------------------------
+
+  private deliver(task: TeamTask, member: TeamMember, purpose: Delivery['purpose'], event: string,
+    options: { itemId?: string; lane?: string; replyTo?: number; nudged?: boolean } = {}) {
+    // Developers and testers keep one session per task; reviews and acceptance checks start fresh.
+    this.store.addDelivery({ teamId: task.teamId, taskId: task.id, memberId: member.id, purpose, event, lane: options.lane ?? 'main',
+      itemId: options.itemId, replyTo: options.replyTo, nudged: options.nudged });
+  }
+  private settle(message: TeamMessage, answer: string) { this.store.updateMessage(message.id, { payload: { ...message.payload, open: false, answer } }); }
+  private post(task: TeamTask, from: string, kind: TeamMessageKind, text: string,
+    options: { to?: string; itemId?: string; payload?: TeamMessagePayload; delivery?: Delivery } = {}) {
+    return this.store.addMessage({ teamId: task.teamId, taskId: task.id, itemId: options.itemId, from, to: options.to, kind, text,
+      payload: options.payload, serverId: options.delivery?.serverId, sessionId: options.delivery?.sessionId });
+  }
+}

@@ -1,0 +1,150 @@
+import type { Team, TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
+import type { Delivery, DeliveryPurpose } from './store.js';
+
+export interface TeamAction {
+  type: string; to?: string; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean;
+  understanding?: string; task?: number; doubt?: number; role?: string; duty?: string; permanent?: boolean;
+  summary?: string; evidence: string[]; unverified: string[]; reasons: string[]; options: string[];
+}
+export interface TeamReply { say: string; actions: TeamAction[] }
+
+const allowed: Record<DeliveryPurpose, string[]> = {
+  lead: ['plan', 'assign', 'drop', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt'],
+  work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve'],
+  review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked'],
+  accept: ['approve', 'reject', 'doubt', 'blocked'],
+  chat: ['doubt', 'notify', 'resolve', 'ask_user'],
+};
+
+const words = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) || undefined : undefined;
+const list = (value: unknown) => (Array.isArray(value) ? value : typeof value === 'string' ? [value] : [])
+  .map((entry) => words(entry, 1000)).filter((entry): entry is string => !!entry).slice(0, 20);
+const count = (value: unknown) => {
+  const number = Number(typeof value === 'string' ? value.replace(/^#/, '') : value);
+  return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+};
+
+export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | { problem: string } {
+  const blocks = [...text.matchAll(/^[ \t]*(`{3,})gate-team[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm)];
+  const block = blocks.at(-1);
+  if (!block) return { problem: 'Your reply did not end with a gate-team block.' };
+  let value: unknown;
+  try { value = JSON.parse(block[2]); } catch (error) { return { problem: `The gate-team block is not valid JSON: ${(error as Error).message}` }; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { problem: 'The gate-team block must contain one JSON object.' };
+  const { say, actions } = value as { say?: unknown; actions?: unknown };
+  if (actions !== undefined && !Array.isArray(actions)) return { problem: '"actions" must be a list.' };
+  const parsed: TeamAction[] = [];
+  for (const entry of actions ?? []) {
+    const source = entry as Record<string, unknown> | null;
+    const type = words(source?.type, 40);
+    if (!source || !type || !allowed[purpose].includes(type)) {
+      return { problem: `Action "${type ?? '?'}" is not available here. Use one of: ${allowed[purpose].join(', ')}.` };
+    }
+    parsed.push({
+      type, to: words(source.to, 80)?.replace(/^@/, ''), text: words(source.text, 8000), key: words(source.key, 40), title: words(source.title, 200),
+      detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
+      understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), role: words(source.role, 40),
+      duty: words(source.duty, 500), permanent: source.permanent === true, summary: words(source.summary, 4000),
+      evidence: list(source.evidence), unverified: list(source.unverified), reasons: list(source.reasons), options: list(source.options).slice(0, 6),
+    });
+  }
+  const spoken = words(say, 4000) ?? '';
+  if (!spoken && !parsed.length) return { problem: 'Say something to the team or use an action.' };
+  return { say: spoken, actions: parsed };
+}
+
+const guides: Record<DeliveryPurpose, string> = {
+  lead: `You lead. Understand the request, split it, assign it and report. Read the code when you need to, but do not edit files.
+Gate starts each assignment, hands finished work to the next person, arranges reviews and an independent acceptance check. Do not relay messages yourself.
+Actions:
+- {"type":"plan","title":"short task name","understanding":"what the user wants and what is out of scope"} — always include this in your first reply.
+- {"type":"assign","key":"api","to":"handle","title":"...","detail":"what to do and how to tell it is finished","after":["other key"],"review":true}
+  Assign the whole plan at once. Items without "after" start immediately. Repeat a key to change an unfinished item. Prefer few, self-contained items.
+- {"type":"drop","key":"api"} — cancel an unfinished item.
+- {"type":"ask","to":"handle","text":"..."} — ask a member; you are called again with the answer.
+- {"type":"ask_user","text":"...","options":["...","..."]} — only for decisions that belong to the user.
+- {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
+- {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
+- {"type":"remember","text":"..."} — add a lasting agreement or lesson to the team handbook.
+- {"type":"merge_into","task":3} — the message belongs to that open task, not to a new one.
+- {"type":"finish"} — the request needed only your answer in "say".
+- {"type":"report","text":"..."} — the final result for the user, only after Gate tells you the acceptance check passed.`,
+  work: `Do the work yourself, test it, and commit it on the current branch before you report it.
+Finish the turn with exactly one of done, ask, ask_user or blocked:
+- {"type":"done","summary":"what changed","evidence":["command and result"],"unverified":["what you did not check"]}
+- {"type":"ask","to":"handle","text":"..."} — you are called again with the answer.
+- {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
+- {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
+You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`,
+  review: `Review with fresh eyes. Do not edit files. Check the change against the assignment, read the code around it and run what helps.
+Finish with approve or reject:
+- {"type":"approve","evidence":["what you checked and the result"],"unverified":["what you could not check"]}
+- {"type":"reject","reasons":["specific problem and where it is"]} — only for problems that must be fixed.
+You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt","text":"..."}.`,
+  accept: `You did not build this. Decide whether the result does what the user asked for in their own words. Do not edit files. Run it, test it, and rely on what you observe rather than on reports.
+Finish with approve or reject:
+- {"type":"approve","evidence":["what you ran and the result"],"unverified":["what you could not check"]}
+- {"type":"reject","reasons":["what does not match the request"]}`,
+  chat: `Answer in "say". No action is needed. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
+or {"type":"notify","to":"handle","text":"..."}.`,
+};
+
+const format = `End your final reply with this block and nothing after it. It is the only part the group sees:
+\`\`\`gate-team
+{"say":"one to three short sentences for the group","actions":[]}
+\`\`\``;
+
+// The tag identifies this message in native history even when the tool rewrites item IDs.
+export const deliveryTag = (id: string) => `[team message ${id.slice(0, 8)}]`;
+
+export interface PromptContext {
+  team: Team; task: TeamTask; member: TeamMember; members: TeamMember[]; items: TeamItem[]; messages: TeamMessage[]; doubts: TeamMessage[];
+  delivery: Delivery; directory: string; branch: string | null; fresh: boolean; otherTasks: TeamTask[];
+}
+
+export function describePlan(items: TeamItem[], members: TeamMember[]) {
+  const name = (id: string) => members.find((entry) => entry.id === id)?.handle ?? 'former member';
+  return items.filter(({ status }) => status !== 'dropped').map((entry) => `- [${entry.key}] ${entry.title} — @${name(entry.assigneeId)}, ${entry.status}` +
+    (entry.after.length ? `, after ${entry.after.join(', ')}` : '') + (entry.summary ? `\n  ${entry.summary}` : '')).join('\n');
+}
+
+export function buildPrompt(context: PromptContext) {
+  const { team, task, member, members, items, messages, doubts, delivery, directory, branch, fresh, otherTasks } = context;
+  const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
+  const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
+  if (fresh) {
+    parts.push(`You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
+Team goal: ${team.goal}
+Members:
+${members.filter((entry) => !entry.paused).map((entry) => `- @${entry.handle} (${entry.role}): ${entry.duty}`).join('\n')}`);
+    if (team.handbook.trim()) parts.push(`Team handbook:\n${team.handbook.trim()}`);
+    parts.push(`The user asked, in their own words:\n"""\n${task.request}\n"""` +
+      (task.understanding && delivery.purpose !== 'accept' ? `\nThe lead's understanding: ${task.understanding}` : ''));
+    parts.push(`Working directory: ${directory}${branch ? ` (Git worktree on branch ${branch}, separate from the user's checkout; install dependencies if you need them)` : ''}
+Rules:
+- Write to the group in the language the user used.
+- Ask the user first before anything that leaves this branch or cannot be undone: publishing, releasing, pushing, merging, deploying, deleting data, messaging other people.
+- Never use interactive question tools. Questions go through the block below.
+- State only what you did or observed. List what you did not verify.`);
+  }
+  if (delivery.purpose === 'lead') {
+    if (items.length) parts.push(`Current plan:\n${describePlan(items, members)}`);
+    if (task.workspaces.length) {
+      parts.push(`Work in progress is in:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}`);
+    }
+    if (otherTasks.length) parts.push(`Other open tasks:\n${otherTasks.map((entry) => `- #${entry.number} ${entry.title}`).join('\n')}`);
+    if (!fresh && messages.length) {
+      parts.push(`In the group since your last turn:\n${messages.slice(-30).map((entry) =>
+        `- ${name(entry.from)}${entry.to ? ` to ${name(entry.to)}` : ''}: ${entry.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}`);
+    }
+  }
+  const notices = delivery.purpose === 'lead' ? [] : messages.filter(({ kind, to }) => kind === 'notify' && to === member.id);
+  if (notices.length) parts.push(`Notices for you:\n${notices.map((entry) => `- ${name(entry.from)}: ${entry.text}`).join('\n')}`);
+  if (doubts.length && delivery.purpose !== 'accept') {
+    parts.push(`Open doubts (someone other than the person who raised them must resolve them):\n${doubts.map((entry) => `- ${entry.id}: ${name(entry.from)}: ${entry.text}`).join('\n')}`);
+  }
+  parts.push(delivery.event);
+  // A session can switch purpose, for example when a developer answers a question between work turns.
+  parts.push(`${guides[delivery.purpose]}\n\n${format}`);
+  return parts.join('\n\n');
+}

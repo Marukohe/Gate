@@ -1,0 +1,350 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openSqlite, type GateSqlite } from '../sqlite.js';
+import { TeamEngine } from '../teams/engine.js';
+import { parseReply } from '../teams/protocol.js';
+import { proposeTeam } from '../teams/propose.js';
+import { createTeamStore, type TeamStore } from '../teams/store.js';
+import type { TeamTransport } from '../teams/transport.js';
+import type { Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
+
+const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
+  ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasMore: false, tool, toolName: tool, ...extra });
+
+interface Turn { handle: string; prompt: string; sessionId: string; cwd: string; fresh: boolean }
+type Reply = object | string | undefined;
+
+class FakeTransport implements TeamTransport {
+  list: MonitorServer[] = [server('claude', 'claude'), server('codex', 'codex')];
+  turns: Turn[] = [];
+  sessions = new Map<string, { cwd: string; serverId: string; items: Item[]; busy: boolean; handle: string }>();
+  worktreeCalls: string[] = [];
+  git = true;
+  head = 'a'.repeat(40);
+  dirty = false;
+  failStart = '';
+  hold = false;
+  constructor(private script: (turn: Turn) => Reply) {}
+  async servers() { return this.list; }
+  private turn(sessionId: string, prompt: string, fresh: boolean) {
+    const session = this.sessions.get(sessionId)!;
+    session.handle = /You are @(\S+),/.exec(prompt)?.[1] ?? session.handle;
+    const turn = { handle: session.handle, prompt, sessionId, cwd: session.cwd, fresh };
+    this.turns.push(turn);
+    const reply = this.script(turn);
+    session.items.push({ id: `u${session.items.length}`, kind: 'user', text: prompt });
+    session.busy = this.hold || reply === undefined;
+    if (reply !== undefined) {
+      session.items.push({ id: `a${session.items.length}`, kind: 'assistant',
+        text: typeof reply === 'string' ? reply : `Working notes.\n\n\`\`\`gate-team\n${JSON.stringify(reply)}\n\`\`\`` });
+    }
+  }
+  async start(serverId: string, cwd: string, prompt: string) {
+    if (this.failStart) throw new Error(this.failStart);
+    const sessionId = `s${this.sessions.size + 1}`;
+    this.sessions.set(sessionId, { cwd, serverId, items: [], busy: false, handle: '' });
+    this.turn(sessionId, prompt, true);
+    return { sessionId };
+  }
+  async send(_serverId: string, sessionId: string, prompt: string) { this.turn(sessionId, prompt, false); }
+  async read(_serverId: string, sessionId: string) {
+    const session = this.sessions.get(sessionId)!;
+    return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items };
+  }
+  async shell() {
+    return { stdout: `${this.head}\n${this.dirty ? ' M file\n' : ''}`, stderr: '', exitCode: 0, timedOut: false, truncated: false };
+  }
+  async worktrees(_serverId: string, cwd: string) {
+    if (!this.git) return null;
+    const root = cwd.startsWith('/repo-team') ? cwd : '/repo';
+    return { root, truncated: false, worktrees: [{ path: root, branch: 'main', head: this.head, bare: false, locked: false, prunable: false }] };
+  }
+  async addWorktree(_serverId: string, _cwd: string, branch: string, directory: string) { this.worktreeCalls.push(`${branch} ${directory}`); }
+  async interrupt() {}
+  async rename() {}
+}
+
+const members: TeamMemberInput[] = [
+  { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'claude', cwd: '/repo' },
+  { handle: 'dev', role: 'developer', duty: 'Build', serverId: 'claude', cwd: '/repo/server' },
+  { handle: 'reviewer', role: 'reviewer', duty: 'Review', serverId: 'codex', cwd: '/repo' },
+  { handle: 'tester', role: 'tester', duty: 'Test', serverId: 'claude', cwd: '/repo' },
+];
+const plan = (...assign: object[]) => ({ say: 'Starting.', actions: [{ type: 'plan', title: 'Export', understanding: 'Add export' }, ...assign.map((entry) => ({ type: 'assign', ...entry }))] });
+const isAccept = (turn: Turn) => turn.prompt.includes('You did not build this');
+const isReport = (turn: Turn) => turn.prompt.includes('The acceptance check passed');
+
+describe('team engine', () => {
+  let db: GateSqlite, store: TeamStore, team: Team;
+  beforeEach(() => {
+    db = openSqlite(':memory:');
+    db.exec('PRAGMA foreign_keys = ON');
+    store = createTeamStore(db);
+    team = store.createTeam('Gate', 'Build Gate', members);
+  });
+  afterEach(() => { db.close(); });
+  const engine = (transport: TeamTransport) => new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+  const settle = async (subject: TeamEngine, limit = 60) => {
+    for (let i = 0; i < limit; i++) {
+      await subject.tick(Date.now() + 60_000 * i);
+      if (!store.deliveries('queued', 'sending', 'running').length) return;
+    }
+    throw new Error('The team did not settle.');
+  };
+  const kinds = () => store.messages(team.id, 500).map(({ kind }) => kind);
+  const task = () => store.tasks(team.id)[0];
+
+  // Commits once per developer turn.
+  const happy = (transport: () => FakeTransport) => (turn: Turn): Reply => {
+    if (turn.handle === 'lead') return isReport(turn) ? { say: '', actions: [{ type: 'report', text: 'Export works.' }] }
+      : plan({ key: 'api', to: 'dev', title: 'API' }, { key: 'docs', to: 'dev', title: 'Docs', after: ['api'], review: false });
+    if (turn.handle === 'dev') {
+      transport().head = String(transport().turns.length % 10).repeat(40);
+      return { say: 'Built.', actions: [{ type: 'done', summary: 'Built it', evidence: ['npm test: 3 passed'], unverified: ['Windows'] }] };
+    }
+    if (isAccept(turn)) return { say: 'It works.', actions: [{ type: 'approve', evidence: ['ran export'], unverified: ['large files'] }] };
+    return { say: 'Looks right.', actions: [{ type: 'approve', evidence: ['read the diff'] }] };
+  };
+
+  it('takes one sentence through planning, review, acceptance and a report', async () => {
+    const transport: FakeTransport = new FakeTransport(happy(() => transport));
+    const subject = engine(transport);
+    subject.say(team, 'Add an export button');
+    await settle(subject);
+    expect(task()).toMatchObject({ phase: 'done', title: 'Export', understanding: 'Add export' });
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['lead', 'dev', 'reviewer', 'dev', 'tester', 'lead']);
+    expect(kinds()).toEqual(['message', 'plan', 'system', 'done', 'approve', 'handoff', 'done', 'handoff', 'approve', 'report']);
+    const report = store.messages(team.id, 500).at(-1)!;
+    expect(report.payload.unverified).toEqual(['Windows', 'large files']);
+    expect(report.payload.workspaces?.[0].branch).toMatch(/^team\/1-/);
+    // One worktree serves the task; the developer continues one session inside it.
+    expect(transport.worktreeCalls).toHaveLength(1);
+    expect(transport.turns[1].cwd).toMatch(/^\/repo-team-1-\w+\/server$/);
+    expect(transport.turns[3]).toMatchObject({ fresh: false, sessionId: transport.turns[1].sessionId });
+    // The acceptance check judges the user's words, not the lead's interpretation.
+    expect(transport.turns[4].prompt).toContain('Add an export button');
+    expect(transport.turns[4].prompt).not.toContain("lead's understanding");
+    expect(transport.turns[2].prompt).toContain('git diff');
+  });
+
+  it('returns rejected work to the author and asks the user after three rounds', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => turn.handle === 'lead' ? plan({ key: 'api', to: 'dev', title: 'API' })
+      : turn.handle === 'dev' ? { say: 'Done.', actions: [{ type: 'done', summary: 'Mine is right' }] }
+        : { say: 'No.', actions: [{ type: 'reject', reasons: ['Missing check'] }] });
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    expect(kinds().filter((kind) => kind === 'reject')).toHaveLength(3);
+    const question = store.openMessages(task().id, 'question')[0];
+    expect(question.text).toContain('Mine is right');
+    expect(question.text).toContain('Missing check');
+    expect(transport.turns.filter(({ handle }) => handle === 'dev')).toHaveLength(3);
+    // The reviewer keeps its context across rounds.
+    expect(new Set(transport.turns.filter(({ handle }) => handle === 'reviewer').map(({ sessionId }) => sessionId)).size).toBe(1);
+    subject.answer(question.id, 'Try again');
+    await subject.tick();
+    expect(transport.turns.filter(({ handle }) => handle === 'dev')).toHaveLength(4);
+  });
+
+  it('passes a question to a teammate and continues with the answer', async () => {
+    let asked = false;
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.handle === 'dev' && !asked) { asked = true; return { say: 'Checking.', actions: [{ type: 'ask', to: 'tester', text: 'Which format?' }] }; }
+      if (turn.handle === 'tester' && !isAccept(turn)) return { say: 'CSV.', actions: [] };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    expect(transport.turns.find(({ prompt }) => prompt.includes('@tester answered: CSV.'))?.handle).toBe('dev');
+    const answer = store.messages(team.id, 500).find(({ kind }) => kind === 'answer')!;
+    expect(store.member(answer.to!)?.handle).toBe('dev');
+  });
+
+  it('holds delivery until somebody else settles a doubt', async () => {
+    let raised = false;
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.handle === 'reviewer' && !raised) { raised = true; return { say: 'Fine, one doubt.', actions: [{ type: 'approve' }, { type: 'doubt', text: 'Is the encoding right?' }] }; }
+      const id = /- (\d+): @reviewer: Is the encoding/.exec(turn.prompt)?.[1];
+      if (turn.handle === 'lead' && id && !isReport(turn)) return { say: 'Checked.', actions: [{ type: 'resolve', doubt: Number(id), text: 'UTF-8 confirmed' }] };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    const all = kinds();
+    expect(all.indexOf('resolved')).toBeGreaterThan(all.indexOf('doubt'));
+    expect(all.indexOf('resolved')).toBeLessThan(all.lastIndexOf('approve'));
+  });
+
+  it('answers a plain question without starting work and keeps a finished task finished', async () => {
+    const transport = new FakeTransport(() => ({ say: 'It is ready.', actions: [{ type: 'finish' }] }));
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'How is it going?');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    subject.say(team, 'And now?', { taskId });
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    expect(transport.turns).toHaveLength(2);
+    expect(transport.worktreeCalls).toEqual([]);
+  });
+
+  it('merges a follow-up into the open task the lead names', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => turn.prompt.includes('Second') && turn.prompt.includes('new request')
+      ? { say: 'Part of #1.', actions: [{ type: 'merge_into', task: 1 }] } : happy(() => transport)(turn));
+    const subject = engine(transport);
+    subject.say(team, 'First');
+    await subject.tick(); await subject.tick();
+    subject.say(team, 'Second');
+    await settle(subject);
+    const [first, second] = store.tasks(team.id);
+    expect(second.phase).toBe('cancelled');
+    expect(store.taskMessages(first.id).some(({ text, from }) => from === 'user' && text === 'Second')).toBe(true);
+  });
+
+  it('asks once for a missing block, then asks the user instead of looping', async () => {
+    const transport = new FakeTransport(() => 'All good, I did it.');
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    expect(transport.turns).toHaveLength(2);
+    expect(store.openMessages(task().id, 'question')[0].payload.options).toEqual(['Try again', 'Let the lead decide']);
+  });
+
+  it('never resends a turn whose start could not be confirmed', async () => {
+    const transport = new FakeTransport(() => plan());
+    transport.failStart = 'Could not reach Linux.';
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await subject.tick(); await subject.tick(); await subject.tick();
+    expect(store.openMessages(task().id, 'question')).toHaveLength(1);
+    expect(store.deliveries('failed')).toHaveLength(1);
+    // A restart in the middle of a new conversation is just as uncertain.
+    store.addDelivery({ teamId: team.id, taskId: task().id, memberId: store.members(team.id)[0].id, purpose: 'lead', lane: 'main', event: 'x' });
+    store.claim(store.deliveries('queued')[0].id);
+    engine(transport);
+    expect(store.deliveries('sending')).toEqual([]);
+    expect(store.openMessages(task().id, 'question')).toHaveLength(2);
+  });
+
+  it('waits for a disconnected machine without failing the turn', async () => {
+    const transport: FakeTransport = new FakeTransport(happy(() => transport));
+    transport.list[0].state = 'error';
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await subject.tick();
+    expect(transport.turns).toEqual([]);
+    expect(subject.activity(team.id)[0]).toMatchObject({ state: 'queued', note: expect.stringContaining('Linux') });
+    transport.list[0].state = 'connected';
+    await settle(subject);
+    expect(task().phase).toBe('done');
+  });
+
+  it('lets one member at a time change a shared repository', async () => {
+    store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Build', serverId: 'codex', cwd: '/repo/client' });
+    const transport: FakeTransport = new FakeTransport((turn) => turn.handle === 'lead'
+      ? plan({ key: 'a', to: 'dev', title: 'A' }, { key: 'b', to: 'dev2', title: 'B' }) : undefined);
+    const subject = engine(transport);
+    subject.say(team, 'Do both');
+    for (let i = 0; i < 4; i++) await subject.tick();
+    expect(transport.turns.filter(({ handle }) => handle.startsWith('dev'))).toHaveLength(1);
+    // Members on another machine have their own files and work in parallel.
+    store.deleteTeam(team.id);
+    transport.list[1].host = 'mac';
+    const other = store.createTeam('Two', 'Goal', [...members, { handle: 'dev2', role: 'developer', duty: '', serverId: 'codex', cwd: '/repo' }]);
+    transport.turns = [];
+    const second = engine(transport);
+    second.say(other, 'Do both');
+    for (let i = 0; i < 4; i++) await second.tick();
+    expect(transport.turns.filter(({ handle }) => handle.startsWith('dev')).map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2']);
+  });
+
+  it('sends uncommitted work back once and reports what stays open', async () => {
+    const transport: FakeTransport = new FakeTransport(happy(() => transport));
+    transport.dirty = true;
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    expect(transport.turns.filter(({ prompt }) => prompt.includes('uncommitted changes in the working directory. Commit'))).toHaveLength(2);
+    expect(store.messages(team.id, 500).at(-1)!.payload.unverified).toContain('Uncommitted changes remain in the working directory.');
+  });
+
+  it('stops a runaway task at its turn limit until the user continues', async () => {
+    const transport: FakeTransport = new FakeTransport(happy(() => transport));
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    store.updateTask(task().id, { turnLimit: 2 });
+    for (let i = 0; i < 10; i++) await subject.tick();
+    expect(transport.turns).toHaveLength(2);
+    const [question] = store.openMessages(task().id, 'question');
+    expect(question.payload.budget).toBe(true);
+    subject.answer(question.id, 'Continue');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+  });
+
+  it('pauses, stops and hires as the user decides', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => turn.prompt.includes('Nobody') || turn.prompt.includes('hiring') ? { say: 'Ok.', actions: [{ type: 'finish' }] }
+      : { say: 'Two hires.', actions: [{ type: 'hire', role: 'reviewer', duty: 'Security' }, { type: 'hire', role: 'developer', duty: 'Android', permanent: true }, { type: 'assign', key: 'a', to: 'dev', title: 'A' }] });
+    const subject = engine(transport);
+    store.updateTeam(team.id, { paused: true });
+    subject.say(team, 'Go');
+    await subject.tick();
+    expect(transport.turns).toEqual([]);
+    store.updateTeam(team.id, { paused: false });
+    await subject.tick();
+    transport.hold = true;
+    await subject.tick();
+    const added = () => store.members(team.id).slice(4).map(({ handle, taskId }) => [handle, !!taskId]);
+    expect(added()).toEqual([['reviewer-2', true]]);
+    subject.answer(store.openMessages(task().id, 'question')[0].id, 'Approve');
+    expect(added()).toContainEqual(['developer', false]);
+    await subject.cancel(task().id);
+    expect(task().phase).toBe('cancelled');
+    expect(store.deliveries('queued', 'running')).toEqual([]);
+    store.deleteTeam(team.id);
+    expect(store.tasks(team.id)).toEqual([]);
+  });
+
+  it('repairs a plan whose items wait for each other or name nobody', async () => {
+    let first = true;
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.handle === 'lead' && first) { first = false; return plan({ key: 'a', to: 'dev', title: 'A', after: ['b'] }, { key: 'b', to: 'dev', title: 'B', after: ['a'] }, { key: 'c', to: 'nobody', title: 'C' }); }
+      if (turn.handle === 'lead' && !isReport(turn)) return { say: 'Fixed.', actions: [{ type: 'assign', key: 'c', to: 'developer', title: 'C' }] };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Go');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    expect(store.items(task().id).map(({ key, status }) => [key, status])).toEqual([['a', 'done'], ['b', 'done'], ['c', 'done']]);
+  });
+});
+
+describe('team replies', () => {
+  it('reads the last block and explains invalid ones', () => {
+    const block = (value: string) => `text\n\`\`\`gate-team\n${value}\n\`\`\`\n`;
+    expect(parseReply(block('{"say":"old"}') + block('{"say":"new","actions":[{"type":"done","evidence":"one"}]}'), 'work'))
+      .toMatchObject({ say: 'new', actions: [{ type: 'done', evidence: ['one'] }] });
+    expect(parseReply('nothing', 'work')).toHaveProperty('problem');
+    expect(parseReply(block('{oops'), 'work')).toHaveProperty('problem');
+    expect(parseReply(block('{"actions":[{"type":"assign"}]}'), 'work')).toEqual({ problem: expect.stringContaining('done, ask') });
+  });
+});
+
+describe('team proposal', () => {
+  const session = (path: string, updatedAt: number) => ({ id: path, name: '', cwd: path, preview: '', updatedAt, state: 'idle', canInput: true }) as Session;
+  it('suggests the repositories the goal names and a reviewer on another tool', () => {
+    const servers = [server('c1', 'codex', { sessions: [session('/w/gate', 1), session('/w/gate-mobile', 2), session('/w/other', 9)] }), server('c2', 'claude'),
+      server('acc', 'ssh')];
+    const proposal = proposeTeam(servers, 'Gate 的服务端和 iOS 客户端');
+    expect(proposal.members.map(({ handle, role, serverId, cwd }) => [handle, role, serverId, cwd])).toEqual([
+      ['lead', 'lead', 'c2', '/w/gate-mobile'], ['gate-mobile', 'developer', 'c2', '/w/gate-mobile'], ['gate', 'developer', 'c2', '/w/gate'],
+      ['reviewer', 'reviewer', 'c1', '/w/gate-mobile'], ['tester', 'tester', 'c2', '/w/gate-mobile'],
+    ]);
+    expect(proposeTeam(servers, 'something new').members[0].cwd).toBe('/w/other');
+    expect(proposeTeam(servers, 'x', [JSON.stringify(['["","h",22,"u"]', '/w/gate'])]).name).toBe('gate');
+  });
+});

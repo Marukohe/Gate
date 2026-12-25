@@ -12,10 +12,13 @@ import { routes } from './routes.js';
 import { INPUT_BODY_LIMIT } from './images.js';
 import { gateAuth, loadAccessToken } from './auth.js';
 import { Gateways } from './gateways.js';
+import { teamRoutes } from './routes/teams.js';
 import { ToolManager } from './agents/installer.js';
 import { Terminals } from './terminal/session.js';
 import { createScheduleRunner } from './schedules.js';
 import { createTodoRunner } from './todos.js';
+import { TeamEngine } from './teams/engine.js';
+import { createTeamTransport } from './teams/transport.js';
 import { createUpdateControl } from './update.js';
 import { startToolDiscovery } from './agents/discovery.js';
 import { createHtmlPreviewServer } from './html-preview-server.js';
@@ -70,9 +73,13 @@ if (apns) {
 }
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
 if (process.env.GATE_ACCOUNT !== '1') accountGates.start();
+const teamTransport = createTeamTransport(agents, gateways);
+// Teams belong to the Gate the user opens. Account Gates only run the members' sessions.
+const teams = process.env.GATE_ACCOUNT === '1' ? undefined
+  : new TeamEngine(db.teams, teamTransport, (teamId) => broadcast({ type: 'team', serverId: '', teamId }, true));
 const manager = new ToolManager(db, agents);
 const terminals = new Terminals(db, agents, gateways, manager);
-const updates = createUpdateControl(() => manager.busy || terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy);
+const updates = createUpdateControl(() => manager.busy || terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy || !!teams?.busy);
 app.use('/api', updates.router);
 http.on('upgrade', (req, socket, head) => {
   const [pathname, search] = (req.url ?? '').split('?', 2);
@@ -104,6 +111,7 @@ if (apns) app.use('/api', apns.router());
 app.use('/api', accountGates.router());
 if (process.env.GATE_ACCOUNT === '1') app.use('/api', adoptionRouter(db, agents));
 app.use('/api', gateways.router());
+if (teams) app.use('/api', teamRoutes(db, teams, teamTransport, (teamId) => broadcast({ type: 'team', serverId: '', teamId }, true)));
 app.use('/api', routes(db, agents, undefined, undefined, gateways, manager, accountGates));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -143,6 +151,7 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
 const checkTasks = () => {
   if (updates.draining) return;
   void scheduledPrompts.tick().catch((error: Error) => log.error('Scheduled prompt check failed', { error: error.message }));
+  void teams?.tick().catch((error: Error) => log.error('Team check failed', { error: error.message }));
   void todos.tick().catch((error: Error) => log.error('Todo check failed', { error: error.message }));
 };
 const scheduleTimer = setInterval(checkTasks, 1_000);

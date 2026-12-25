@@ -5,6 +5,7 @@ import { createAccountGateStore } from './account/store.js';
 import { createSessionSettingsStore } from './agents/sdk/settings-store.js';
 import { adoptAccount, exportAccount, finishAdoption, type AdoptionBundle } from './account/adoption.js';
 import { createTodoStore } from './todo-store.js';
+import { createTeamStore } from './teams/store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
 export type { Server } from './types.js';
 export const publicServer = ({ password, ...server }: Server): PublicServer => ({ ...server, hasPassword: !!password });
@@ -84,6 +85,7 @@ export function createDb(file: string) {
   let nextScheduleAt: number | null | undefined;
   const invalidateSchedules = () => { nextScheduleAt = undefined; };
   const todos = createTodoStore(db);
+  const teams = createTeamStore(db);
   let simpleModeCache: boolean | undefined;
   let pinsCache: string[] | undefined;
   let accountsCache: Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[] | undefined;
@@ -147,6 +149,7 @@ export function createDb(file: string) {
       monitorRev++;
     },
     todos,
+    teams,
     accountGates: createAccountGateStore(db),
     sessionSettings: createSessionSettingsStore(db),
     // A Gate runs native tools only for its own hosted local account (when GATE_ACCOUNT=1);

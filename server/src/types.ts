@@ -135,10 +135,65 @@ export interface SessionDetail {
   historyVersion?: string;
 }
 export interface ServerEvent {
-  serverId: string; threadId?: string; type: 'changed' | 'item' | 'delta' | 'disconnected';
+  serverId: string; threadId?: string; type: 'changed' | 'item' | 'delta' | 'disconnected' | 'team';
+  teamId?: string;
   item?: Item; itemId?: string; delta?: string;
 }
 
 export interface ArchivedSession { id: string; name: string; cwd: string; archivedAt: number }
 export interface VisibilitySettings { excludedDirectories: string[]; archivedSessions: ArchivedSession[] }
 export interface VisibilityOptions extends VisibilitySettings { directories: string[]; directoryScope?: 'account' | 'tool' }
+
+export type TeamRole = 'lead' | 'developer' | 'reviewer' | 'tester';
+export interface TeamMember {
+  id: string; teamId: string; handle: string; role: TeamRole; duty: string;
+  serverId: string; cwd: string; model?: string; effort?: string;
+  paused: boolean;
+  // Set for a helper that only serves one task.
+  taskId?: string;
+  // Former members stay listed so that earlier messages keep their names.
+  removed?: boolean;
+}
+export type TeamMemberInput = Pick<TeamMember, 'handle' | 'role' | 'duty' | 'serverId' | 'cwd' | 'model' | 'effort'> & { id?: string };
+export interface Team { id: string; name: string; goal: string; handbook: string; paused: boolean; createdAt: number }
+export type TeamTaskPhase = 'planning' | 'working' | 'accepting' | 'reporting' | 'done' | 'cancelled';
+export interface TeamWorkspace { serverId: string; endpoint: string; root: string; directory: string; branch: string | null; base: string | null }
+export interface TeamTask {
+  id: string; teamId: string; number: number; title: string; request: string; understanding: string;
+  phase: TeamTaskPhase; turns: number; turnLimit: number; acceptRounds: number; createdAt: number; finishedAt?: number;
+  workspaces: TeamWorkspace[];
+}
+export type TeamItemStatus = 'waiting' | 'working' | 'review' | 'done' | 'dropped';
+export interface TeamItem {
+  id: string; taskId: string; key: string; title: string; detail: string; assigneeId: string; after: string[]; review: boolean;
+  status: TeamItemStatus; rounds: number; reviewerId?: string; summary?: string; base?: string; commit?: string;
+  evidence: string[]; unverified: string[];
+}
+export type TeamMessageKind = 'message' | 'plan' | 'handoff' | 'ask' | 'answer' | 'notify' | 'done' | 'approve' | 'reject' |
+  'doubt' | 'resolved' | 'question' | 'report' | 'system';
+export interface TeamMessagePayload {
+  items?: string[]; reasons?: string[]; evidence?: string[]; unverified?: string[]; options?: string[];
+  // Doubts and questions stay open until somebody else settles them.
+  open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
+  deliveryId?: string; itemId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
+  workspaces?: TeamWorkspace[]; replyTo?: number;
+}
+// from and to hold a member ID, 'user' or 'gate'.
+export interface TeamMessage {
+  id: number; teamId: string; taskId?: string; itemId?: string; from: string; to?: string; kind: TeamMessageKind; text: string;
+  payload: TeamMessagePayload; serverId?: string; sessionId?: string; createdAt: number;
+}
+export interface TeamActivity {
+  memberId: string; taskId?: string; itemId?: string; state: 'queued' | 'running'; note?: string; startedAt?: number;
+  serverId: string; sessionId?: string;
+}
+export interface TeamSummary extends Team { running: number; needsUser: number; activeTasks: number }
+export interface TeamDetail {
+  team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];
+  hasMore: boolean;
+}
+export interface TeamProject {
+  key: string; serverName: string; path: string; name: string; suggested: boolean;
+  tools: { serverId: string; tool: string; toolName: string }[];
+}
+export interface TeamProposal { name: string; members: TeamMemberInput[]; projects: TeamProject[] }

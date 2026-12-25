@@ -1,0 +1,127 @@
+import { Router } from 'express';
+import type { Database } from '../db.js';
+import { HttpError } from '../http-error.js';
+import type { TeamEngine } from '../teams/engine.js';
+import { proposeTeam } from '../teams/propose.js';
+import type { TeamTransport } from '../teams/transport.js';
+import type { TeamDetail, TeamMemberInput, TeamRole, TeamSummary } from '../types.js';
+import { filePath, text } from './helpers.js';
+
+const roles: TeamRole[] = ['lead', 'developer', 'reviewer', 'tester'];
+const PAGE = 200;
+
+function memberInput(value: unknown): TeamMemberInput {
+  const source = (value ?? {}) as Record<string, unknown>;
+  const handle = text(source.handle, 'member name', 40).replace(/^@/, '');
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(handle) || ['user', 'gate'].includes(handle.toLowerCase())) {
+    throw new Error('Member names use letters, numbers, dashes and underscores.');
+  }
+  const role = roles.find((entry) => entry === source.role);
+  if (!role) throw new Error('Choose a role for every member.');
+  const cwd = filePath(source.cwd);
+  if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
+  return {
+    id: source.id === undefined ? undefined : text(source.id, 'member ID', 100),
+    handle, role, cwd, duty: typeof source.duty === 'string' ? source.duty.trim().slice(0, 500) : '',
+    serverId: text(source.serverId, 'tool connection', 300),
+    model: source.model ? text(source.model, 'model', 200) : undefined, effort: source.effort ? text(source.effort, 'reasoning effort', 50) : undefined,
+  };
+}
+function memberList(value: unknown) {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 20) throw new Error('A team needs between 2 and 20 members.');
+  const members = value.map(memberInput);
+  if (new Set(members.map(({ handle }) => handle.toLowerCase())).size !== members.length) throw new Error('Every member needs a different name.');
+  if (members.filter(({ role }) => role === 'lead').length !== 1) throw new Error('A team needs exactly one lead.');
+  return members;
+}
+
+export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTransport, changed: (teamId: string) => void) {
+  const router = Router();
+  const store = db.teams;
+  const team = (id: string) => {
+    const found = store.team(id);
+    if (!found) throw new HttpError(404, 'Team not found.');
+    return found;
+  };
+  router.use('/teams', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  router.get('/teams', (_req, res) => {
+    const teams: TeamSummary[] = store.teams().map((entry) => {
+      const open = store.openTasks().filter(({ teamId }) => teamId === entry.id);
+      return { ...entry, activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
+        needsUser: store.tasks(entry.id).flatMap(({ id }) => store.openMessages(id, 'question')).length };
+    });
+    res.json({ teams });
+  });
+  router.post('/teams/proposal', async (req, res) => {
+    const selected: unknown = req.body?.projects;
+    res.json(proposeTeam(await transport.servers(), text(req.body?.goal, 'team goal', 4000),
+      Array.isArray(selected) ? selected.filter((key): key is string => typeof key === 'string') : undefined));
+  });
+  router.post('/teams', (req, res) => {
+    const created = store.createTeam(text(req.body?.name, 'team name', 80), text(req.body?.goal, 'team goal', 4000), memberList(req.body?.members));
+    changed(created.id);
+    res.status(201).json(created);
+  });
+  router.get('/teams/:id', (req, res) => {
+    const found = team(req.params.id);
+    const before = Number(req.query.before) || undefined;
+    const messages = store.messages(found.id, PAGE + 1, before);
+    const hasMore = messages.length > PAGE;
+    const tasks = store.tasks(found.id);
+    res.json({ team: found, members: store.members(found.id, true), tasks, items: tasks.flatMap(({ id }) => store.items(id)),
+      messages: hasMore ? messages.slice(1) : messages, activity: engine.activity(found.id), hasMore } satisfies TeamDetail);
+  });
+  router.put('/teams/:id', (req, res) => {
+    const found = team(req.params.id);
+    const { name, goal, handbook, paused, members } = req.body ?? {};
+    const list = members === undefined ? undefined : memberList(members);
+    store.transaction(() => {
+      store.updateTeam(found.id, {
+        ...(name !== undefined && { name: text(name, 'team name', 80) }), ...(goal !== undefined && { goal: text(goal, 'team goal', 4000) }),
+        ...(typeof handbook === 'string' && { handbook: handbook.slice(0, 20_000) }), ...(typeof paused === 'boolean' && { paused }),
+      });
+      if (!list) return;
+      const current = store.members(found.id).filter(({ taskId }) => !taskId);
+      for (const entry of current) if (!list.some(({ id }) => id === entry.id)) store.updateMember(entry.id, { removed: true });
+      for (const { id, ...value } of list) {
+        if (id && current.some((entry) => entry.id === id)) store.updateMember(id, { ...value, model: value.model, effort: value.effort });
+        else store.addMember(found.id, value);
+      }
+    });
+    changed(found.id);
+    res.json(store.team(found.id));
+  });
+  router.delete('/teams/:id', async (req, res) => {
+    const found = team(req.params.id);
+    if (engine.activity(found.id).some(({ state }) => state === 'running')) throw new Error('Stop the open tasks before deleting this team.');
+    store.deleteTeam(found.id);
+    changed(found.id);
+    res.sendStatus(204);
+  });
+  router.post('/teams/:id/messages', (req, res) => {
+    const found = team(req.params.id);
+    res.status(201).json(engine.say(found, text(req.body?.text, 'message', 20_000), {
+      taskId: req.body?.taskId ? text(req.body.taskId, 'task ID', 100) : undefined,
+      memberId: req.body?.memberId ? text(req.body.memberId, 'member ID', 100) : undefined,
+    }));
+  });
+  router.post('/teams/:id/messages/:message/answer', (req, res) => {
+    const found = team(req.params.id);
+    if (store.message(Number(req.params.message))?.teamId !== found.id) throw new Error('Message not found.');
+    engine.answer(Number(req.params.message), text(req.body?.text, 'answer', 20_000));
+    res.sendStatus(204);
+  });
+  router.post('/teams/:id/tasks/:task/stop', async (req, res) => {
+    if (store.task(req.params.task)?.teamId !== team(req.params.id).id) throw new Error('Task not found.');
+    await engine.cancel(req.params.task);
+    res.sendStatus(204);
+  });
+  router.put('/teams/:id/members/:member', (req, res) => {
+    const found = team(req.params.id);
+    if (store.member(req.params.member)?.teamId !== found.id || typeof req.body?.paused !== 'boolean') throw new Error('Member not found.');
+    store.updateMember(req.params.member, { paused: req.body.paused });
+    changed(found.id);
+    res.sendStatus(204);
+  });
+  return router;
+}

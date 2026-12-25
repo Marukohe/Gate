@@ -1,0 +1,172 @@
+import { randomUUID } from 'node:crypto';
+import type { GateSqlite } from '../sqlite.js';
+import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessagePayload, TeamTask } from '../types.js';
+
+// What a delivery asks the member to do. It decides which replies are accepted.
+export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat';
+export interface Delivery {
+  id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
+  // Deliveries of one member and task that share a lane continue the same native session.
+  lane: string; event: string; replyTo?: number; nudged: boolean;
+  status: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'dropped';
+  serverId?: string; sessionId?: string; startedAt?: number;
+}
+
+type Row = Record<string, string | number | null>;
+const json = <T>(value: unknown, fallback: T): T => {
+  try { return typeof value === 'string' ? JSON.parse(value) as T : fallback; } catch { return fallback; }
+};
+// SQLite returns null for unset columns; shared types leave those fields out.
+const present = (row: Row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+
+const team = (row: Row): Team => ({ ...row, paused: !!row.paused }) as unknown as Team;
+const member = (row: Row): TeamMember => {
+  const { removed, ...rest } = present(row);
+  return { ...rest, paused: !!row.paused, ...(removed ? { removed: true } : {}) } as unknown as TeamMember;
+};
+const task = (row: Row): TeamTask => ({ ...present(row), workspaces: json(row.workspaces, []) }) as unknown as TeamTask;
+const item = (row: Row): TeamItem => {
+  const { dependsOn, ...rest } = present(row);
+  return { ...rest, review: !!row.review, after: json(dependsOn, []), evidence: json(row.evidence, []), unverified: json(row.unverified, []) } as unknown as TeamItem;
+};
+const message = (row: Row): TeamMessage => {
+  const { sender, recipient, ...rest } = present(row);
+  return { ...rest, from: sender, to: recipient, payload: json(row.payload, {}) } as unknown as TeamMessage;
+};
+const delivery = (row: Row): Delivery => ({ ...present(row), nudged: !!row.nudged }) as unknown as Delivery;
+
+export type NewMessage = Omit<TeamMessage, 'id' | 'createdAt' | 'payload'> & { payload?: TeamMessagePayload };
+
+export function createTeamStore(db: GateSqlite) {
+  db.exec(`CREATE TABLE IF NOT EXISTS teams (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
+    paused INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS team_members (
+    id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, handle TEXT NOT NULL, role TEXT NOT NULL,
+    duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL, model TEXT, effort TEXT,
+    paused INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, taskId TEXT
+  );
+  CREATE TABLE IF NOT EXISTS team_tasks (
+    id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, number INTEGER NOT NULL,
+    title TEXT NOT NULL, request TEXT NOT NULL, understanding TEXT NOT NULL DEFAULT '', phase TEXT NOT NULL DEFAULT 'planning',
+    turns INTEGER NOT NULL DEFAULT 0, turnLimit INTEGER NOT NULL, acceptRounds INTEGER NOT NULL DEFAULT 0,
+    workspaces TEXT NOT NULL DEFAULT '[]', createdAt INTEGER NOT NULL, finishedAt INTEGER, UNIQUE (teamId, number)
+  );
+  CREATE TABLE IF NOT EXISTS team_items (
+    id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE, key TEXT NOT NULL, title TEXT NOT NULL,
+    detail TEXT NOT NULL, assigneeId TEXT NOT NULL, dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
+    evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]', UNIQUE (taskId, key)
+  );
+  CREATE TABLE IF NOT EXISTS team_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT, itemId TEXT,
+    sender TEXT NOT NULL, recipient TEXT, kind TEXT NOT NULL, text TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
+    serverId TEXT, sessionId TEXT, createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS team_messages_timeline ON team_messages(teamId, id);
+  CREATE TABLE IF NOT EXISTS team_deliveries (
+    id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT NOT NULL, itemId TEXT,
+    memberId TEXT NOT NULL, purpose TEXT NOT NULL, lane TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
+    nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS team_deliveries_status ON team_deliveries(status);
+  CREATE TABLE IF NOT EXISTS team_sessions (
+    taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE, memberId TEXT NOT NULL, lane TEXT NOT NULL,
+    serverId TEXT NOT NULL, sessionId TEXT NOT NULL, PRIMARY KEY (taskId, memberId, lane)
+  )`);
+
+  const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
+  const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
+    const row = db.prepare(sql).get(...args) as Row | null | undefined;
+    return row ? map(row) : undefined;
+  };
+  const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args).changes;
+  // Column names come from the callers' typed patches, never from requests.
+  const patch = (table: string, id: string | number, values: Record<string, unknown>) => {
+    const entries = Object.entries(values);
+    if (!entries.length) return;
+    run(`UPDATE ${table} SET ${entries.map(([key]) => `"${key}" = ?`).join(', ')} WHERE id = ?`, ...entries.map(([, value]) =>
+      value === undefined || value === null ? null : typeof value === 'boolean' ? Number(value)
+        : typeof value === 'object' ? JSON.stringify(value) : value as string | number), id);
+  };
+
+  const store = {
+    transaction: <T>(work: () => T): T => db.transaction(work)(),
+    teams: () => all(team, 'SELECT * FROM teams ORDER BY createdAt'),
+    team: (id: string) => one(team, 'SELECT * FROM teams WHERE id = ?', id),
+    createTeam(name: string, goal: string, members: TeamMemberInput[]) {
+      const id = randomUUID();
+      return store.transaction(() => {
+        run('INSERT INTO teams (id, name, goal, createdAt) VALUES (?, ?, ?, ?)', id, name, goal, Date.now());
+        for (const entry of members) store.addMember(id, entry);
+        return store.team(id)!;
+      });
+    },
+    updateTeam: (id: string, values: Partial<Pick<Team, 'name' | 'goal' | 'handbook' | 'paused'>>) => patch('teams', id, values),
+    deleteTeam: (id: string) => run('DELETE FROM teams WHERE id = ?', id),
+    // Removed members keep their name on earlier messages.
+    members: (teamId: string, includeRemoved = false) =>
+      all(member, `SELECT * FROM team_members WHERE teamId = ? ${includeRemoved ? '' : 'AND removed = 0'} ORDER BY rowid`, teamId),
+    member: (id: string) => one(member, 'SELECT * FROM team_members WHERE id = ?', id),
+    addMember(teamId: string, value: TeamMemberInput, taskId?: string) {
+      const id = randomUUID();
+      run('INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd, model, effort, taskId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, teamId, value.handle, value.role, value.duty, value.serverId, value.cwd, value.model ?? null, value.effort ?? null, taskId ?? null);
+      return store.member(id)!;
+    },
+    updateMember: (id: string, values: Partial<TeamMember>) => patch('team_members', id, values),
+    tasks: (teamId: string) => all(task, 'SELECT * FROM team_tasks WHERE teamId = ? ORDER BY number', teamId),
+    task: (id: string) => one(task, 'SELECT * FROM team_tasks WHERE id = ?', id),
+    openTasks: () => all(task, "SELECT * FROM team_tasks WHERE phase NOT IN ('done', 'cancelled') ORDER BY createdAt"),
+    createTask(teamId: string, request: string, turnLimit: number) {
+      const id = randomUUID();
+      const number = Number((db.prepare('SELECT coalesce(max(number), 0) + 1 AS next FROM team_tasks WHERE teamId = ?').get(teamId) as { next: number }).next);
+      const title = request.replace(/\s+/g, ' ').slice(0, 60);
+      run('INSERT INTO team_tasks (id, teamId, number, title, request, turnLimit, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        id, teamId, number, title, request, turnLimit, Date.now());
+      return store.task(id)!;
+    },
+    updateTask: (id: string, values: Partial<TeamTask>) => patch('team_tasks', id, values),
+    items: (taskId: string) => all(item, 'SELECT * FROM team_items WHERE taskId = ? ORDER BY rowid', taskId),
+    item: (id: string) => one(item, 'SELECT * FROM team_items WHERE id = ?', id),
+    addItem(taskId: string, value: Pick<TeamItem, 'key' | 'title' | 'detail' | 'assigneeId' | 'after' | 'review'>) {
+      const id = randomUUID();
+      run('INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, dependsOn, review) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        id, taskId, value.key, value.title, value.detail, value.assigneeId, JSON.stringify(value.after), Number(value.review));
+      return store.item(id)!;
+    },
+    updateItem(id: string, { after, ...values }: Partial<TeamItem>) { patch('team_items', id, { ...values, ...(after && { dependsOn: after }) }); },
+    addMessage(value: NewMessage) {
+      return one(message, `INSERT INTO team_messages (teamId, taskId, itemId, sender, recipient, kind, text, payload, serverId, sessionId, createdAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, value.teamId, value.taskId ?? null, value.itemId ?? null, value.from, value.to ?? null,
+      value.kind, value.text, JSON.stringify(value.payload ?? {}), value.serverId ?? null, value.sessionId ?? null, Date.now())!;
+    },
+    message: (id: number) => one(message, 'SELECT * FROM team_messages WHERE id = ?', id),
+    updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string }) => patch('team_messages', id, values),
+    messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
+      all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
+    taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
+    openMessages: (taskId: string, kind: 'doubt' | 'question') =>
+      all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
+    addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
+      const id = randomUUID();
+      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, lane, event, replyTo, nudged)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
+      value.lane, value.event, value.replyTo ?? null, Number(!!value.nudged));
+      return store.delivery(id)!;
+    },
+    delivery: (id: string) => one(delivery, 'SELECT * FROM team_deliveries WHERE id = ?', id),
+    deliveries: (...statuses: Delivery['status'][]) =>
+      all(delivery, `SELECT * FROM team_deliveries WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY rowid`, ...statuses),
+    updateDelivery: (id: string, values: Partial<Delivery>) => patch('team_deliveries', id, values),
+    claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
+    session: (taskId: string, memberId: string, lane: string) => one((row) => row as unknown as { serverId: string; sessionId: string },
+      'SELECT serverId, sessionId FROM team_sessions WHERE taskId = ? AND memberId = ? AND lane = ?', taskId, memberId, lane),
+    saveSession: (taskId: string, memberId: string, lane: string, serverId: string, sessionId: string) =>
+      run(`INSERT INTO team_sessions VALUES (?, ?, ?, ?, ?) ON CONFLICT (taskId, memberId, lane)
+        DO UPDATE SET serverId = excluded.serverId, sessionId = excluded.sessionId`, taskId, memberId, lane, serverId, sessionId),
+  };
+  return store;
+}
+export type TeamStore = ReturnType<typeof createTeamStore>;
