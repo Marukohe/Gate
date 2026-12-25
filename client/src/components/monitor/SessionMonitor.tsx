@@ -145,7 +145,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
             if (!groups.length) return <div key={label} className={className}>{content}</div>;
             return <Popover.Root key={label} open={serversMenuOpen} onOpenChange={setServersMenuOpen}>
               <Popover.Trigger asChild>
-                <button type="button" className={className} aria-label={label} aria-pressed={activeServerKey !== null}
+                <button type="button" className={className} aria-label={label}
                   title="Jump to server or collapse all">{content}</button>
               </Popover.Trigger>
               <Popover.Portal>
