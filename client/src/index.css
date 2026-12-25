@@ -287,8 +287,9 @@
 .gate-shell { display: flex; height: 100%; min-height: 0; }
 .gate-workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .gate-sidebar {
+  --sidebar-bg: color-mix(in srgb, var(--muted) 50%, var(--background));
   display: flex; flex-direction: column; flex-shrink: 0; width: var(--sessions-width, 20rem); min-height: 0;
-  border-right: 1px solid var(--border); background: color-mix(in srgb, var(--muted) 50%, var(--background));
+  border-right: 1px solid var(--border); background: var(--sidebar-bg);
 }
 .gate-sidebar[hidden] { display: none; }
 .sidebar-resize-handle {
@@ -323,8 +324,34 @@ button.monitor-summary:focus-visible { outline: 2px solid var(--ring); outline-o
   border-color: currentColor; box-shadow: 0 0 0 1px currentColor;
   background: color-mix(in srgb, currentColor 13%, var(--card));
 }
+.server-switcher {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; gap: 0.375rem;
+  margin: 0 -0.5rem 0.25rem; padding: 0.375rem 0.75rem;
+  background: var(--sidebar-bg); border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+}
+.server-switcher::-webkit-scrollbar { display: none; }
+.server-pill {
+  display: inline-flex; flex-shrink: 0; align-items: center; gap: 0.375rem;
+  height: 1.75rem; padding: 0 0.625rem; border-radius: 999px;
+  font-size: 0.75rem; font-weight: 500; white-space: nowrap;
+  border: 1px solid var(--border); background: var(--card); color: var(--muted-foreground);
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+.server-pill:hover { background: var(--accent); color: var(--foreground); }
+.server-pill:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.server-pill[aria-pressed="true"] {
+  border-color: var(--foreground); background: var(--foreground); color: var(--background);
+}
+.sidebar-list[data-has-switcher="true"] { --server-header-top: 2.5rem; }
 .server-group { margin-bottom: 1rem; }
-.server-group-header { display: flex; align-items: center; gap: 0.25rem; padding: 0.5rem 0.25rem; }
+.server-group-header {
+  position: sticky; top: var(--server-header-top, 0px); z-index: 10;
+  display: flex; align-items: center; gap: 0.25rem;
+  margin-inline: -0.25rem; padding: 0.45rem 0.5rem;
+  background: var(--sidebar-bg);
+}
 .server-group-header h2 { font-size: 0.75rem; }
 .server-group-header > button { width: 1.75rem; height: 1.75rem; }
 .server-group-toggle {

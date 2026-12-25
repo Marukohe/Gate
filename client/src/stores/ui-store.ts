@@ -55,6 +55,8 @@ export const useUIStore = create<{
   theme: Theme; darkMode: boolean; setTheme: (theme: Theme) => void;
   sidebarOpen: boolean; setSidebarOpen: (open: boolean) => void;
   collapsedServers: string[]; toggleServerCollapsed: (serverKey: string) => void;
+  setCollapsedServers: (keys: string[]) => void;
+  selectedServerKey: string | null; setSelectedServerKey: (serverKey: string | null) => void;
   fileWrap: boolean; toggleFileWrap: () => void;
   sidebarWidths: SidebarWidths; setSidebarWidths: (widths: SidebarWidths) => void;
   saveSidebarWidths: () => void;
@@ -109,6 +111,13 @@ export const useUIStore = create<{
   toggleServerCollapsed: (key) => set(({ collapsedServers }) => ({
     collapsedServers: toggleStoredKey('gate-collapsed-servers', collapsedServers, key),
   })),
+  setCollapsedServers: (keys) => {
+    const next = [...new Set(keys)];
+    localStorage.setItem('gate-collapsed-servers', JSON.stringify(next));
+    set({ collapsedServers: next });
+  },
+  selectedServerKey: null,
+  setSelectedServerKey: (selectedServerKey) => set({ selectedServerKey }),
   theme: initialTheme,
   darkMode: isDark(initialTheme),
   setTheme: (theme) => {

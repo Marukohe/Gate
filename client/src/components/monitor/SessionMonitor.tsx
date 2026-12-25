@@ -1,6 +1,7 @@
-import { lazy, memo, Suspense, useCallback, useId, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { Popover } from 'radix-ui';
 import { useShallow } from 'zustand/react/shallow';
-import { Archive, ArrowUpCircle, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
+import { Archive, ArrowUpCircle, Check, ChevronsDownUp, ChevronsUpDown, Filter, ChevronRight, Folder, Plus, Server as ServerIcon, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
@@ -68,29 +69,67 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
   })));
   const collapsedServers = useUIStore((state) => state.collapsedServers);
   const toggleServerCollapsed = useUIStore((state) => state.toggleServerCollapsed);
+  const setCollapsedServers = useUIStore((state) => state.setCollapsedServers);
+  const selectedServerKey = useUIStore((state) => state.selectedServerKey);
+  const setSelectedServerKey = useUIStore((state) => state.setSelectedServerKey);
   const skippedToolUpdates = useUIStore((state) => state.skippedToolUpdates);
   const [installAccount, setInstallAccount] = useState<string>();
   const [filterServer, setFilterServer] = useState<string | null>(null);
+  const [serversMenuOpen, setServersMenuOpen] = useState(false);
+  const listRef = useRef<HTMLElement>(null);
+  const switcherRef = useRef<HTMLDivElement>(null);
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
   const groups = useMemo(() => groupServers(servers ?? []), [servers]);
-  const { waitingCount, runningCount } = useMemo(() => {
-    let waiting = 0, running = 0;
+  const duplicateNames = useMemo(() => {
+    const seen = new Set<string>();
+    const dupes = new Set<string>();
     for (const server of groups) {
-      for (const session of server.sessions) {
-        if (needsAttention(session)) waiting++;
-        if (session.state === 'running') running++;
-      }
+      if (seen.has(server.name)) dupes.add(server.name);
+      else seen.add(server.name);
     }
-    return { waitingCount: waiting, runningCount: running };
+    return dupes;
   }, [groups]);
+  const { waitingCount, runningCount, groupActivity } = useMemo(() => {
+    let waiting = 0, running = 0;
+    const activity = new Map<string, { waiting: number; running: number }>();
+    for (const server of groups) {
+      let w = 0, r = 0;
+      for (const session of server.sessions) {
+        if (needsAttention(session)) { waiting++; w++; }
+        if (session.state === 'running') { running++; r++; }
+      }
+      activity.set(server.key, { waiting: w, running: r });
+    }
+    return { waitingCount: waiting, runningCount: running, groupActivity: activity };
+  }, [groups]);
+  const activeServerKey = selectedServerKey && groups.some((server) => server.key === selectedServerKey) ? selectedServerKey : null;
+  const activeServer = activeServerKey ? groups.find((server) => server.key === activeServerKey) : undefined;
   const filteringServer = filterServer ? groups.find((s) => s.key === filterServer) : undefined;
   const filtering = statusFilter !== null;
-  const filtered = useMemo(() => filtering ? groups.map((server) => ({ ...server,
+  const statusFiltered = useMemo(() => filtering ? groups.map((server) => ({ ...server,
     sessions: server.sessions.filter((session) => !error && (statusFilter === 'waiting' ? needsAttention(session) : session.state === statusFilter)),
   })).filter((server) => server.sessions.length || server.connections.some((connection) => connection.error)) : groups, [filtering, groups, error, statusFilter]);
+  const filtered = useMemo(() => activeServerKey ? statusFiltered.filter((server) => server.key === activeServerKey) : statusFiltered, [activeServerKey, statusFiltered]);
   const currentKey = current ? sessionKey(current.serverId, current.threadId) : null;
   const collapsedSet = useMemo(() => collapsedServers.length ? new Set(collapsedServers) : null, [collapsedServers]);
+  const allCollapsed = groups.length > 0 && groups.every((server) => collapsedSet?.has(server.key));
+  const showSwitcher = groups.length > 1;
+  const selectServer = useCallback((key: string | null) => {
+    setSelectedServerKey(key);
+    const list = listRef.current;
+    const switcher = switcherRef.current;
+    if (list && switcher && list.scrollTop > switcher.offsetTop) {
+      list.scrollTo({ top: switcher.offsetTop });
+    }
+  }, [setSelectedServerKey]);
+  const handleToggleCollapse = useCallback((key: string) => {
+    if (activeServerKey === key) {
+      setSelectedServerKey(null);
+      return;
+    }
+    toggleServerCollapsed(key);
+  }, [activeServerKey, setSelectedServerKey, toggleServerCollapsed]);
 
   return <div className="session-monitor">
     <div className="sidebar-controls">
@@ -102,14 +141,86 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
         ] as const).map(({ label, count, tone }) => {
           const className = `monitor-summary monitor-${error || !servers ? 'unknown' : tone}`;
           const content = <><span>{label}</span><span className="font-semibold tabular-nums">{error || !servers ? '—' : count}</span></>;
-          return tone === 'unknown' ? <div key={label} className={className}>{content}</div>
-            : <button key={label} className={className} aria-label={label} aria-pressed={statusFilter === tone} onClick={() => onStatusFilter(statusFilter === tone ? null : tone)}>{content}</button>;
+          if (tone === 'unknown') {
+            if (!groups.length) return <div key={label} className={className}>{content}</div>;
+            return <Popover.Root key={label} open={serversMenuOpen} onOpenChange={setServersMenuOpen}>
+              <Popover.Trigger asChild>
+                <button type="button" className={className} aria-label={label} aria-pressed={activeServerKey !== null}
+                  title="Jump to server or collapse all">{content}</button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content side="bottom" align="end" sideOffset={6} collisionPadding={12} aria-label="Servers menu"
+                  className="z-50 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-lg outline-none">
+                  <div className="flex flex-col gap-0.5">
+                    {groups.length > 1 && <Button variant="ghost" size="sm"
+                      className="h-8 w-full justify-start gap-2 px-2 font-normal"
+                      onClick={() => { selectServer(null); setServersMenuOpen(false); }}>
+                      <Check aria-hidden="true" className={`size-3.5 shrink-0 ${activeServerKey === null ? 'opacity-100' : 'opacity-0'}`} />
+                      <span className="min-w-0 flex-1 truncate text-left">All servers</span>
+                      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{groups.length}</span>
+                    </Button>}
+                    {groups.map((server) => {
+                      const act = groupActivity.get(server.key);
+                      const selected = activeServerKey === server.key;
+                      return <Button key={server.key} variant="ghost" size="sm"
+                        className="h-8 w-full justify-start gap-2 px-2 font-normal"
+                        onClick={() => { selectServer(server.key); setServersMenuOpen(false); }}>
+                        <Check aria-hidden="true" className={`size-3.5 shrink-0 ${selected ? 'opacity-100' : 'opacity-0'}`} />
+                        <span className="min-w-0 flex-1 truncate text-left">
+                          {server.name}
+                          {server.gatewayName && <span className="ml-1 text-[11px] text-muted-foreground">· {server.gatewayName}</span>}
+                        </span>
+                        {act && (act.waiting > 0 || act.running > 0) && <span aria-hidden="true"
+                          className={`monitor-dot shrink-0 ${act.waiting > 0 ? 'monitor-waiting' : 'monitor-running'}`} />}
+                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{server.sessions.length}</span>
+                      </Button>;
+                    })}
+                    <div className="my-1 border-t" />
+                    <Button variant="ghost" size="sm" className="h-8 w-full justify-start gap-2 px-2 font-normal"
+                      onClick={() => {
+                        setSelectedServerKey(null);
+                        setCollapsedServers(allCollapsed ? [] : groups.map((server) => server.key));
+                        setServersMenuOpen(false);
+                      }}>
+                      {allCollapsed ? <ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                        : <ChevronsDownUp aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                      <span>{allCollapsed ? 'Expand all servers' : 'Collapse all servers'}</span>
+                    </Button>
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>;
+          }
+          return <button key={label} className={className} aria-label={label} aria-pressed={statusFilter === tone} onClick={() => onStatusFilter(statusFilter === tone ? null : tone)}>{content}</button>;
         })}
       </div>
     </div>
-    <nav aria-label="Server sessions" className="sidebar-list">
-    <PinnedSessions groups={groups} visibleGroups={filtered} current={current} stale={!!error}
+    <nav ref={listRef} aria-label="Server sessions" className="sidebar-list" data-has-switcher={showSwitcher || undefined}>
+    <PinnedSessions groups={groups} visibleGroups={statusFiltered} current={current} stale={!!error}
       onOpen={openSession} />
+    {showSwitcher && <div ref={switcherRef} role="group" aria-label="Switch server" className="server-switcher"
+      onWheel={(event) => {
+        const el = switcherRef.current;
+        if (el && event.deltaY !== 0 && el.scrollWidth > el.clientWidth) {
+          el.scrollLeft += event.deltaY;
+          event.preventDefault();
+        }
+      }}>
+      <button type="button" className="server-pill" aria-pressed={activeServerKey === null}
+        onClick={() => selectServer(null)}>All</button>
+      {groups.map((server) => {
+        const act = groupActivity.get(server.key);
+        const pressed = activeServerKey === server.key;
+        const pillLabel = duplicateNames.has(server.name) ? serverLabel(server) : server.name;
+        return <button key={server.key} type="button" className="server-pill" aria-pressed={pressed}
+          title={serverLabel(server)}
+          onClick={() => selectServer(pressed ? null : server.key)}>
+          {act && (act.waiting > 0 || act.running > 0) && <span aria-hidden="true"
+            className={`monitor-dot ${act.waiting > 0 ? 'monitor-waiting' : 'monitor-running'}`} />}
+          <span>{pillLabel}</span>
+        </button>;
+      })}
+    </div>}
     {error && <p role="alert" className="break-words text-sm text-destructive">Updates paused. {error} Retrying automatically.</p>}
     {gateways.filter((gateway) => gateway.error).map((gateway) => <p key={gateway.id} role="status"
       className="break-words px-2 py-2 text-xs text-destructive">{gateway.name} · {gateway.error}</p>)}
@@ -123,13 +234,16 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
       const serverSelected = current && server.connections.some((c) => c.id === current.serverId) ? currentKey : null;
       const toolUpdates = serverToolUpdates(server, skippedToolUpdates);
       return <ServerSection key={server.key} server={server} contentId={`${sessionsId}-${index}`}
-        expanded={filtering || !collapsedSet?.has(server.key)} filtering={filtering} stale={!!error}
-        selectedKey={serverSelected} toolUpdates={toolUpdates} onToggleCollapse={toggleServerCollapsed} onFilter={setFilterServer}
+        expanded={filtering || activeServerKey !== null || !collapsedSet?.has(server.key)} filtering={filtering} stale={!!error}
+        selectedKey={serverSelected} toolUpdates={toolUpdates} onToggleCollapse={handleToggleCollapse} onFilter={setFilterServer}
         onInstall={setInstallAccount} onOpen={openSession} onNew={onNew} onEditServer={onEditServer} />;
     })}
-    {servers && !error && filtering && !filtered.length && <p role="status" className="py-12 text-center text-sm text-muted-foreground">
-      {statusFilter === 'running' ? 'No sessions are running.' : 'No sessions need your attention.'}
-    </p>}
+    {servers && !error && filtering && !filtered.length && <div role="status" className="py-12 text-center text-sm text-muted-foreground">
+      <p>{statusFilter === 'running'
+        ? (activeServer ? `No sessions are running on ${activeServer.name}.` : 'No sessions are running.')
+        : (activeServer ? `No sessions need your attention on ${activeServer.name}.` : 'No sessions need your attention.')}</p>
+      {activeServer && statusFiltered.length > 0 && <Button variant="ghost" size="sm" className="mt-2" onClick={() => selectServer(null)}>Show all servers</Button>}
+    </div>}
     </nav>
   {installAccount && <Suspense fallback={null}><AiTools accountId={installAccount} onClose={() => setInstallAccount(undefined)} /></Suspense>}
   {filteringServer && <Suspense fallback={null}><SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
