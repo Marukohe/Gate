@@ -162,6 +162,117 @@ describe('team engine', () => {
     expect(store.member(answer.to!)?.handle).toBe('dev');
   });
 
+  it('asks several members at once and continues when all have answered', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.handle !== 'lead') return { say: `I am ${turn.handle}.`, actions: [] };
+      return turn.prompt.includes('@dev answered') ? { say: 'That is everyone.', actions: [{ type: 'finish' }] }
+        : { say: 'Please introduce yourselves.', actions: ['dev', 'reviewer', 'tester'].map((to) => ({ type: 'ask', to, text: 'Who are you?' })) };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Introduce yourselves');
+    await settle(subject);
+    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'lead', 'lead', 'reviewer', 'tester']);
+    expect(task().turns).toBe(5);
+    expect(kinds().slice(0, 3)).toEqual(['message', 'message', 'ask']);
+    expect(transport.turns.at(-1)!.prompt).toMatch(/@dev answered[\s\S]*@reviewer answered[\s\S]*@tester answered/);
+    expect(task().phase).toBe('done');
+    expect(transport.worktreeCalls).toEqual([]);
+  });
+
+  it('reports work that changes no files without a branch or a final check', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.handle === 'lead') return isReport(turn) || turn.prompt.includes('No files were changed') ? { say: '', actions: [{ type: 'report', text: 'Here it is.' }] }
+        : plan({ key: 'look', to: 'dev', title: 'Look', files: false, review: false });
+      return { say: 'Found it.', actions: [{ type: 'done', summary: 'The long finding' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Find out why');
+    await settle(subject);
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['lead', 'dev', 'lead']);
+    expect(transport.turns[1]).toMatchObject({ cwd: '/repo/server', prompt: expect.stringContaining('do not change files') });
+    expect(transport.turns[2].prompt).toContain('The long finding');
+    expect(transport.worktreeCalls).toEqual([]);
+    // The group shows the result itself, not only the short remark.
+    expect(store.messages(team.id, 99).find(({ kind }) => kind === 'done')!.payload.summary).toBe('The long finding');
+  });
+
+  it('shows the final check what members said and lets the user accept a disputed result', async () => {
+    let round = 0;
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (isAccept(turn)) return { say: 'No.', actions: [{ type: 'reject', reasons: ['Not enough'] }] };
+      if (turn.handle === 'lead') return isReport(turn) || turn.prompt.includes('The user accepted') ? { say: '', actions: [{ type: 'report', text: 'Accepted.' }] }
+        : plan({ key: `look-${round++}`, to: 'dev', title: 'Look', files: false, review: true });
+      return turn.handle === 'dev' ? { say: 'Found it.', actions: [{ type: 'done', summary: 'The long finding' }] } : { say: 'Ok.', actions: [{ type: 'approve' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Find out why');
+    await settle(subject);
+    const check = transport.turns.find(isAccept)!;
+    expect(check.prompt).toContain('The long finding');
+    expect(check.prompt).toMatch(/@reviewer to @dev: Ok\./);
+    const [question] = store.openMessages(task().id, 'question');
+    subject.answer(question.id, 'Accept the result');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+  });
+
+  it('lets a member answer the user directly without starting the lead', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => ({ say: `I am ${turn.handle}.`, actions: [] }));
+    const subject = engine(transport);
+    subject.say(team, 'Who are you?', { memberId: store.members(team.id).find(({ handle }) => handle === 'dev')!.id });
+    await settle(subject);
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['dev']);
+    expect(task().phase).toBe('done');
+  });
+
+  it('continues with the other answers when one asked member fails', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.handle === 'lead') return turn.prompt.includes('could not answer') ? { say: 'Done.', actions: [{ type: 'finish' }] }
+        : { say: '', actions: ['dev', 'tester'].map((to) => ({ type: 'ask', to, text: 'Who are you?' })) };
+      return turn.handle === 'dev' ? '' : { say: 'I test.', actions: [] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Introduce yourselves');
+    await settle(subject);
+    const [question] = store.openMessages(task().id, 'question');
+    expect(transport.turns.filter(({ handle }) => handle === 'lead')).toHaveLength(1);
+    subject.answer(question.id, 'Let the lead decide');
+    await settle(subject);
+    expect(transport.turns.at(-1)!.prompt).toMatch(/@dev could not answer[\s\S]*@tester answered: I test\./);
+    expect(task().phase).toBe('done');
+  });
+
+  it('takes a message in the group as the answer to an open question', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => turn.prompt.includes('Keep it short')
+      ? { say: 'Short it is.', actions: [{ type: 'finish' }] } : { say: '', actions: [{ type: 'ask_user', text: 'Long or short?' }] });
+    const subject = engine(transport);
+    subject.say(team, 'Describe the project');
+    await settle(subject);
+    subject.say(team, 'Keep it short', { taskId: task().id });
+    await settle(subject);
+    expect(transport.turns.at(-1)!.prompt).toContain('Long or short?');
+    expect(store.openMessages(task().id, 'question')).toEqual([]);
+    expect(task().phase).toBe('done');
+  });
+
+  it('ends a disputed task when the user writes in the group', async () => {
+    let round = 0;
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (isAccept(turn)) return { say: 'No.', actions: [{ type: 'reject', reasons: ['Not enough'] }] };
+      if (turn.handle !== 'lead') return { say: 'Ok.', actions: [{ type: turn.handle === 'dev' ? 'done' : 'approve' }] };
+      if (turn.prompt.includes('Good enough')) return { say: 'Then this is the result.', actions: [{ type: 'finish' }] };
+      return plan({ key: `look-${round++}`, to: 'dev', title: 'Look' });
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Build it');
+    await settle(subject);
+    subject.say(team, 'Good enough', { taskId: task().id });
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    // The report does not hide that the check failed.
+    expect(store.messages(team.id, 200).at(-1)).toMatchObject({ kind: 'report', payload: { unverified: expect.arrayContaining(['The final check did not pass.']) } });
+  });
+
   it('holds delivery until somebody else settles a doubt', async () => {
     let raised = false;
     const transport: FakeTransport = new FakeTransport((turn) => {

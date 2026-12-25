@@ -133,6 +133,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
         {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
         {kind === 'question' && <QuestionCard key={String(payload.open)} message={message} onAnswer={context.onAnswer} />}
         <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
+        {payload.summary && <Folded label="Full result"><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} /></div></Folded>}
         {payload.understanding && <Folded label="Understanding of the request"><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
         {kind === 'report' ? <>
           <Notes title="Not verified" entries={payload.unverified} tone="open" />

@@ -217,4 +217,5 @@
 - Test agent teams with real tools on scratch repositories. Members look for a way around whatever the prompt leaves open:
   a member without access to a teammate's files tried saved SSH hosts. Bring the material to the member and state the limit.
   Give every final check a new session and all of the user's messages; a reused one judged only the first request.
+  Give it full results too, not only titles. Handle every action in a reply, or report the ones Gate cannot carry out.
   Fold evidence in the group chat. Long check lists bury the conversation.

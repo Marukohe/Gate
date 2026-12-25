@@ -2,7 +2,7 @@ import type { Team, TeamItem, TeamMember, TeamMessage, TeamTask } from '../types
 import type { Delivery, DeliveryPurpose } from './store.js';
 
 export interface TeamAction {
-  type: string; to?: string; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean;
+  type: string; to?: string; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
   understanding?: string; task?: number; doubt?: number; role?: string; duty?: string; permanent?: boolean;
   summary?: string; evidence: string[]; unverified: string[]; reasons: string[]; options: string[];
 }
@@ -43,6 +43,7 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
     parsed.push({
       type, to: words(source.to, 80)?.replace(/^@/, ''), text: words(source.text, 8000), key: words(source.key, 40), title: words(source.title, 200),
       detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
+      files: typeof source.files === 'boolean' ? source.files : undefined,
       understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), role: words(source.role, 40),
       duty: words(source.duty, 500), permanent: source.permanent === true, summary: words(source.summary, 4000),
       evidence: list(source.evidence), unverified: list(source.unverified), reasons: list(source.reasons), options: list(source.options).slice(0, 6),
@@ -53,29 +54,35 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
   return { say: spoken, actions: parsed };
 }
 
+const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
+- {"type":"done","summary":"the full result","evidence":["command and result"],"unverified":["what you did not check"]}
+- {"type":"ask","to":"handle","text":"..."} — repeat it to ask several members. You are called again when all have answered.
+- {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
+- {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
+You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`;
+const readGuide = `Do the work yourself, but do not change files. Put the complete result in "summary"; the group reads it there.
+${workActions}`;
+
 const guides: Record<DeliveryPurpose, string> = {
   lead: `You lead. Understand the request, split it, assign it and report. Read the code when you need to, but do not edit files.
-Gate starts each assignment, hands finished work to the next person, arranges reviews and an independent acceptance check. Do not relay messages yourself.
+Gate starts each assignment, hands finished work to the next person, arranges reviews and an independent check of changed files. Do not relay messages yourself.
+Use the lightest way that serves the request: answer it yourself, ask members and finish with their answers, or assign work.
 Actions:
 - {"type":"plan","title":"short task name","understanding":"what the user wants and what is out of scope"} — always include this in your first reply.
 - {"type":"assign","key":"api","to":"handle","title":"...","detail":"what to do and how to tell it is finished","after":["other key"],"review":true}
   Assign the whole plan at once. Items without "after" start immediately. Repeat a key to change an unfinished item. Prefer few, self-contained items.
+  Add "files":false when an item changes no files, such as research or a test run. It gets no branch, and no review or final check unless you set "review":true.
 - {"type":"drop","key":"api"} — cancel an unfinished item.
-- {"type":"ask","to":"handle","text":"..."} — ask a member; you are called again with the answer.
+- {"type":"ask","to":"handle","text":"..."} — ask a member something they can answer right away. Repeat it to ask several members. You are called again when all have answered.
 - {"type":"ask_user","text":"...","options":["...","..."]} — only for decisions that belong to the user.
 - {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
 - {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
 - {"type":"remember","text":"..."} — add a lasting agreement or lesson to the team handbook.
 - {"type":"merge_into","task":3} — the message continues that task, open or finished, instead of starting a new one.
-- {"type":"finish"} — the request needed only your answer in "say".
-- {"type":"report","text":"..."} — the final result for the user, only after Gate tells you the acceptance check passed.`,
+- {"type":"finish"} — your "say" answers the request, also after you asked members.
+- {"type":"report","text":"..."} — the final result for the user, only when Gate asks you to report.`,
   work: `Do the work yourself, test it, and commit it on the current branch before you report it.
-Finish the turn with exactly one of done, ask, ask_user or blocked:
-- {"type":"done","summary":"what changed","evidence":["command and result"],"unverified":["what you did not check"]}
-- {"type":"ask","to":"handle","text":"..."} — you are called again with the answer.
-- {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
-- {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
-You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`,
+${workActions}`,
   review: `Review with fresh eyes. Do not edit files. Check the change against the assignment, read the code around it and run what helps.
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you checked and the result"],"unverified":["what you could not check"]}
@@ -114,6 +121,8 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
 export function buildPrompt(context: PromptContext) {
   const { team, task, member, members, items, messages, doubts, delivery, directory, branch, fresh, userMessages, otherTasks, machine, patch } = context;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
+  const log = (entries: TeamMessage[]) => entries.slice(-30).map((entry) =>
+    `- ${name(entry.from)}${entry.to ? ` to ${name(entry.to)}` : ''}: ${entry.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
   const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
   if (fresh) {
     parts.push(`You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
@@ -142,9 +151,14 @@ Rules:
       parts.push(`Other tasks of this team:\n${otherTasks.map((entry) => `- #${entry.number} ${entry.title} (${entry.phase === 'done' ? 'finished' : 'open'}` +
         `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})${entry.result ? `. Result: ${entry.result}` : ''}`).join('\n')}`);
     }
-    if (!fresh && messages.length) {
-      parts.push(`In the group since your last turn:\n${messages.slice(-30).map((entry) =>
-        `- ${name(entry.from)}${entry.to ? ` to ${name(entry.to)}` : ''}: ${entry.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}`);
+    if (!fresh && messages.length) parts.push(`In the group since your last turn:\n${log(messages)}`);
+  } else if (delivery.purpose !== 'review') {
+    // Reviewers judge the change without the discussion around it.
+    const heard = messages.filter(({ kind, from, to }) => from !== 'gate' && from !== member.id && kind !== 'handoff' &&
+      !(fresh && from === 'user') && !(to === member.id && ['notify', 'ask', 'answer'].includes(kind)));
+    if (heard.length) {
+      parts.push(delivery.purpose === 'accept' ? `What members said in the group. These are claims, not proof:\n${log(heard)}`
+        : `In the group ${fresh ? 'so far' : 'since your last turn'}, for your information:\n${log(heard)}`);
     }
   }
   const notices = delivery.purpose === 'lead' ? [] : messages.filter(({ kind, to }) => kind === 'notify' && to === member.id);
@@ -155,6 +169,7 @@ Rules:
   parts.push(delivery.event);
   if (patch) parts.push(`Patch${patch.cut ? ' (cut off; ask the author for the rest)' : ''}:\n${patch.text}`);
   // A session can switch purpose, for example when a developer answers a question between work turns.
-  parts.push(`${guides[delivery.purpose]}\n\n${format}`);
+  const readOnly = delivery.purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files);
+  parts.push(`${readOnly ? readGuide : guides[delivery.purpose]}\n\n${format}`);
   return parts.join('\n\n');
 }

@@ -166,6 +166,8 @@ export interface TeamTask {
 export type TeamItemStatus = 'waiting' | 'working' | 'review' | 'done' | 'dropped';
 export interface TeamItem {
   id: string; taskId: string; key: string; title: string; detail: string; assigneeId: string; after: string[]; review: boolean;
+  // Set while the item may change files. Only changed or reviewed work gets a final check.
+  files: boolean;
   status: TeamItemStatus; rounds: number; reviewerId?: string; summary?: string; base?: string; commit?: string;
   evidence: string[]; unverified: string[];
 }
@@ -179,6 +181,10 @@ export interface TeamMessagePayload {
   check?: number;
   deliveryId?: string; itemId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
   workspaces?: TeamWorkspace[]; replyTo?: number;
+  // Questions one turn asked together. The member continues when all are answered.
+  turn?: string;
+  // The full result behind a short remark.
+  summary?: string;
   // The lead's reading of the request, and open points members listed before the final check.
   understanding?: string; earlier?: string[];
 }

@@ -27,7 +27,7 @@ const member = (row: Row): TeamMember => {
 const task = (row: Row): TeamTask => ({ ...present(row), workspaces: json(row.workspaces, []) }) as unknown as TeamTask;
 const item = (row: Row): TeamItem => {
   const { dependsOn, ...rest } = present(row);
-  return { ...rest, review: !!row.review, after: json(dependsOn, []), evidence: json(row.evidence, []), unverified: json(row.unverified, []) } as unknown as TeamItem;
+  return { ...rest, review: !!row.review, files: !!row.files, after: json(dependsOn, []), evidence: json(row.evidence, []), unverified: json(row.unverified, []) } as unknown as TeamItem;
 };
 const message = (row: Row): TeamMessage => {
   const { sender, recipient, ...rest } = present(row);
@@ -56,6 +56,7 @@ export function createTeamStore(db: GateSqlite) {
   CREATE TABLE IF NOT EXISTS team_items (
     id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE, key TEXT NOT NULL, title TEXT NOT NULL,
     detail TEXT NOT NULL, assigneeId TEXT NOT NULL, dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1,
+    files INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
     evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]', UNIQUE (taskId, key)
   );
@@ -75,6 +76,10 @@ export function createTeamStore(db: GateSqlite) {
     taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE, memberId TEXT NOT NULL, lane TEXT NOT NULL,
     serverId TEXT NOT NULL, sessionId TEXT NOT NULL, PRIMARY KEY (taskId, memberId, lane)
   )`);
+
+  if (!(db.prepare('PRAGMA table_info(team_items)').all() as { name: string }[]).some(({ name }) => name === 'files')) {
+    db.exec('ALTER TABLE team_items ADD COLUMN files INTEGER NOT NULL DEFAULT 1');
+  }
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -130,10 +135,10 @@ export function createTeamStore(db: GateSqlite) {
     updateTask: (id: string, values: Partial<TeamTask>) => patch('team_tasks', id, values),
     items: (taskId: string) => all(item, 'SELECT * FROM team_items WHERE taskId = ? ORDER BY rowid', taskId),
     item: (id: string) => one(item, 'SELECT * FROM team_items WHERE id = ?', id),
-    addItem(taskId: string, value: Pick<TeamItem, 'key' | 'title' | 'detail' | 'assigneeId' | 'after' | 'review'>) {
+    addItem(taskId: string, value: Pick<TeamItem, 'key' | 'title' | 'detail' | 'assigneeId' | 'after' | 'review' | 'files'>) {
       const id = randomUUID();
-      run('INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, dependsOn, review) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        id, taskId, value.key, value.title, value.detail, value.assigneeId, JSON.stringify(value.after), Number(value.review));
+      run('INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, dependsOn, review, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, taskId, value.key, value.title, value.detail, value.assigneeId, JSON.stringify(value.after), Number(value.review), Number(value.files));
       return store.item(id)!;
     },
     updateItem(id: string, { after, ...values }: Partial<TeamItem>) { patch('team_items', id, { ...values, ...(after && { dependsOn: after }) }); },
@@ -148,7 +153,7 @@ export function createTeamStore(db: GateSqlite) {
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
-    openMessages: (taskId: string, kind: 'doubt' | 'question') =>
+    openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
