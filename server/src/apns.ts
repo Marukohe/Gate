@@ -382,6 +382,7 @@ export class ApnsPushService {
         reason?: string;
       }[] = [];
 
+      const teamSessions = new Set(this.db.teams.activeSessions());
       for (const server of connected) {
         const epKey = `${server.gatewayId ?? ''}\0${server.host.trim().toLowerCase()}\0${server.port ?? 22}`;
         const serverName = hostNames.get(epKey) ?? server.name;
@@ -399,7 +400,8 @@ export class ApnsPushService {
             if (prev) {
               const prevAttention = prev.state === 'waiting' || prev.state === 'error' || Boolean(prev.attention);
               const enteredAttention = needs && (!prevAttention || (Boolean(nextSnap.attention) && nextSnap.attention !== prev.attention));
-              const finishedRun = prev.state === 'running' && session.state === 'idle' && !needs;
+              const finishedRun = prev.state === 'running' && session.state === 'idle' && !needs &&
+                !teamSessions.has(JSON.stringify([server.id, session.id]));
               if (enteredAttention) {
                 notices.push({
                   kind: 'attention',

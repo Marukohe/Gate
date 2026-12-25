@@ -177,6 +177,8 @@ export interface TeamMessagePayload {
   open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
   deliveryId?: string; itemId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
   workspaces?: TeamWorkspace[]; replyTo?: number;
+  // The lead's reading of the request, and open points members listed before the final check.
+  understanding?: string; earlier?: string[];
 }
 // from and to hold a member ID, 'user' or 'gate'.
 export interface TeamMessage {
@@ -187,7 +189,11 @@ export interface TeamActivity {
   memberId: string; taskId?: string; itemId?: string; state: 'queued' | 'running'; note?: string; startedAt?: number;
   serverId: string; sessionId?: string;
 }
-export interface TeamSummary extends Team { running: number; needsUser: number; activeTasks: number }
+export interface TeamSummary extends Team {
+  running: number; needsUser: number; activeTasks: number;
+  // The newest message that is meant for the user.
+  latest?: { id: number; kind: 'question' | 'report'; text: string };
+}
 export interface TeamDetail {
   team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];
   hasMore: boolean;

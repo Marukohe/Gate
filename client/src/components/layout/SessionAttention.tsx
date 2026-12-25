@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { Popover } from 'radix-ui';
 import { Activity, CheckCircle2, CircleAlert, X } from 'lucide-react';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { needsAttention, otherSessions, type AttentionSession, type SessionTarget } from '@/lib/attention';
@@ -78,6 +79,8 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
         // First observation and reconnection establish a baseline, rather than a new alert.
         const detected = detectSessionNotice(before, item);
         if (!detected) continue;
+        // A team announces its own results; its members finish many turns on the way.
+        if (detected.kind === 'completed' && useTeamStore.getState().sessions.has(sessionKey(item.serverId, item.threadId))) continue;
         const isCurrent = !!current && current.serverId === item.serverId && current.threadId === item.threadId;
         if (!isCurrent || document.hidden) {
           if (desktopNotifications) {

@@ -1,0 +1,137 @@
+import { useMemo, useState } from 'react';
+import { LoaderCircle, Plus, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { SelectMenu } from '@/components/ui/select-menu';
+import { Textarea } from '@/components/ui/textarea';
+import { api, post } from '@/lib/api';
+import { useMonitorStore } from '@/stores/monitor-store';
+import { useTeamStore } from '@/stores/team-store';
+import type { Team, TeamMember, TeamMemberInput, TeamProposal, TeamRole } from '@shared/types';
+import { roleNames } from './labels';
+import { MemberAvatar } from './MemberAvatar';
+
+const roleOptions = (Object.keys(roleNames) as TeamRole[]).map((value) => ({ value, label: roleNames[value] }));
+
+function MemberFields({ members, onChange }: { members: TeamMemberInput[]; onChange: (members: TeamMemberInput[]) => void }) {
+  const servers = useMonitorStore((state) => state.servers);
+  const tools = useMemo(() => (servers ?? []).filter((server) => server.tool && server.tool !== 'ssh')
+    .map((server) => ({ value: server.id, label: `${server.toolName ?? server.tool} · ${server.name}`, disabled: server.state !== 'connected' })), [servers]);
+  const patch = (index: number, value: Partial<TeamMemberInput>) => onChange(members.map((member, at) => at === index ? { ...member, ...value } : member));
+  return <div className="space-y-3">
+    {members.map((member, index) => <fieldset key={member.id ?? index} aria-label={`Member ${member.handle || index + 1}`}
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-2 rounded-xl border bg-card p-3">
+      <MemberAvatar member={member} index={index} />
+      <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+        <Input aria-label="Name" value={member.handle} maxLength={40} required onChange={(event) => patch(index, { handle: event.target.value.replace(/\s+/g, '-') })} />
+        <SelectMenu aria-label="Role" value={member.role} options={roleOptions} onValueChange={(role) => patch(index, { role: role as TeamRole })} />
+        <Input aria-label="Duty" className="sm:col-span-2" placeholder="What this member is responsible for" value={member.duty} maxLength={500}
+          onChange={(event) => patch(index, { duty: event.target.value })} />
+        <SelectMenu aria-label="Tool and server" value={member.serverId} placeholder="Choose a tool" options={tools} onValueChange={(serverId) => patch(index, { serverId })} />
+        <Input aria-label="Working directory" value={member.cwd} placeholder="/path/to/repository" required spellCheck={false}
+          onChange={(event) => patch(index, { cwd: event.target.value })} />
+      </div>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${member.handle || 'member'}`} title="Remove"
+        disabled={members.length <= 2} onClick={() => onChange(members.filter((_, at) => at !== index))}><Trash2 /></Button>
+    </fieldset>)}
+    <Button type="button" variant="outline" size="sm" onClick={() => {
+      const base = members.at(-1);
+      onChange([...members, { handle: `member-${members.length + 1}`, role: 'developer', duty: '', serverId: base?.serverId ?? '', cwd: base?.cwd ?? '' }]);
+    }}><Plus />Add member</Button>
+  </div>;
+}
+
+export function NewTeam({ onCreated }: { onCreated: (id: string) => void }) {
+  const [goal, setGoal] = useState('');
+  const [name, setName] = useState('');
+  const [proposal, setProposal] = useState<TeamProposal | null>(null);
+  const [members, setMembers] = useState<TeamMemberInput[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true); setError('');
+    try { await work(); } catch (error) { setError((error as Error).message); } finally { setBusy(false); }
+  };
+  const propose = (projects?: string[]) => run(async () => {
+    const result = await post<TeamProposal>('/teams/proposal', { goal, ...(projects && { projects }) });
+    setProposal(result); setMembers(result.members);
+    if (!name || name === proposal?.name) setName(result.name);
+  });
+  const selected = proposal?.projects.filter(({ suggested }) => suggested).map(({ key }) => key) ?? [];
+  const toggle = (key: string) => void propose(selected.includes(key) ? selected.filter((entry) => entry !== key) : [...selected, key]);
+  return <main aria-label="New team" className="h-full overflow-y-auto">
+    <form className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6" onSubmit={(event) => {
+      event.preventDefault();
+      if (!proposal) { void propose(); return; }
+      void run(async () => {
+        const team = await post<Team>('/teams', { name, goal, members });
+        await useTeamStore.getState().refresh();
+        onCreated(team.id);
+      });
+    }}>
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight">New team</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Say what the team is for. Gate suggests members from your connected servers and repositories.</p>
+      </div>
+      <label className="form-field">What does this team do?
+        <Textarea autoFocus required rows={3} maxLength={4000} value={goal} placeholder="Build Gate: the server and the iOS app"
+          onChange={(event) => setGoal(event.target.value)} /></label>
+      {!proposal ? <Button disabled={busy || !goal.trim()}>{busy && <LoaderCircle className="motion-safe:animate-spin" />}Suggest members</Button> : <>
+        <label className="form-field">Team name<Input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
+        {proposal.projects.length > 0 && <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">Repositories</legend>
+          <div className="grid max-h-56 gap-1 overflow-y-auto rounded-xl border p-2 sm:grid-cols-2">
+            {proposal.projects.map((project) => <label key={project.key} title={project.path}
+              className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent">
+              <Checkbox checked={project.suggested} disabled={busy} onChange={() => toggle(project.key)} />
+              <span className="min-w-0 flex-1 truncate">{project.name}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{project.serverName}</span>
+            </label>)}
+          </div>
+          <p className="text-xs text-muted-foreground">Changing repositories suggests the members again.</p>
+        </fieldset>}
+        <section aria-label="Members" className="space-y-2"><h2 className="text-sm font-medium">Members</h2>
+          <MemberFields members={members} onChange={setMembers} /></section>
+        <Button disabled={busy || members.length < 2}>{busy && <LoaderCircle className="motion-safe:animate-spin" />}Create team</Button>
+      </>}
+      {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+    </form>
+  </main>;
+}
+
+export function TeamSettings({ team, members: current, onClose, onDeleted }: { team: Team; members: TeamMember[]; onClose: () => void; onDeleted: () => void }) {
+  const [name, setName] = useState(team.name);
+  const [goal, setGoal] = useState(team.goal);
+  const [handbook, setHandbook] = useState(team.handbook);
+  const [members, setMembers] = useState<TeamMemberInput[]>(() => current.filter(({ taskId, removed }) => !taskId && !removed)
+    .map(({ id, handle, role, duty, serverId, cwd, model, effort }) => ({ id, handle, role, duty, serverId, cwd, model, effort })));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true); setError('');
+    try { await work(); } catch (error) { setError((error as Error).message); setBusy(false); }
+  };
+  const path = `/teams/${encodeURIComponent(team.id)}`;
+  return <form aria-label="Team settings" className="h-full overflow-y-auto" onSubmit={(event) => {
+    event.preventDefault();
+    void run(async () => { await api(path, { method: 'PUT', body: JSON.stringify({ name, goal, handbook, members }) }); onClose(); });
+  }}>
+    <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6">
+      <label className="form-field">Team name<Input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
+      <label className="form-field">Goal<Textarea required rows={2} maxLength={4000} value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
+      <label className="form-field">Handbook<Textarea rows={5} maxLength={20_000} value={handbook} placeholder="Agreements and lessons every member reads"
+        onChange={(event) => setHandbook(event.target.value)} /></label>
+      <section aria-label="Members" className="space-y-2"><h2 className="text-sm font-medium">Members</h2>
+        <MemberFields members={members} onChange={setMembers} /></section>
+      {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" variant="ghost" className="mr-auto text-destructive" disabled={busy} onClick={() => {
+          if (window.confirm(`Delete ${team.name} and its group history? Sessions and branches stay.`)) void run(async () => { await api(path, { method: 'DELETE' }); onDeleted(); });
+        }}>Delete team</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button disabled={busy}>Save team</Button>
+      </div>
+    </div>
+  </form>;
+}

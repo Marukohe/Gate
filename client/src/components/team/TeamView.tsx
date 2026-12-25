@@ -1,0 +1,204 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUp, CircleStop, LoaderCircle, Pause, Play, Settings2, X } from 'lucide-react';
+import { Popover } from 'radix-ui';
+import { MessageInput } from '@/components/chat/MessageInput';
+import { Button } from '@/components/ui/button';
+import { useEvents } from '@/hooks/use-events';
+import { api, post } from '@/lib/api';
+import { useMonitorStore } from '@/stores/monitor-store';
+import { useTeamStore } from '@/stores/team-store';
+import type { TeamActivity, TeamMember } from '@shared/types';
+import { TeamSettings } from './TeamEditor';
+import { TeamMessageRow, type RowContext } from './TeamMessageRow';
+import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
+import { MemberAvatar } from './MemberAvatar';
+
+const quietMembers: TeamMember[] = [];
+const elapsed = (from?: number) => {
+  if (!from) return '';
+  const minutes = Math.floor((Date.now() - from) / 60_000);
+  return minutes < 1 ? 'just started' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+};
+
+function MemberChip({ member, index, activity, onPause, onOpenSession }: {
+  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onOpenSession: RowContext['onOpenSession'];
+}) {
+  const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
+  const running = activity.find(({ state }) => state === 'running');
+  const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : server && server.state !== 'connected' ? 'Offline' : 'Idle';
+  return <Popover.Root>
+    <Popover.Trigger asChild><button type="button" aria-label={`${member.handle}, ${roleNames[member.role]}, ${state}`}
+      className="flex shrink-0 items-center gap-2 rounded-full border bg-card py-1 pr-3 pl-1 text-left hover:bg-accent">
+      <MemberAvatar member={member} index={index} active={!!running} size="size-7" />
+      <span className="leading-tight"><span className="block max-w-32 truncate text-xs font-medium">{member.handle}</span>
+        <span className={`block text-[11px] ${running ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'}`}>{state}</span></span>
+    </button></Popover.Trigger>
+    <Popover.Portal><Popover.Content align="start" sideOffset={6} collisionPadding={12} aria-label={member.handle}
+      className="z-50 w-80 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-lg">
+      <div><p className="font-semibold">{member.handle} <span className="font-normal text-muted-foreground">{roleNames[member.role]}{member.taskId ? ', for one task' : ''}</span></p>
+        <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
+      <p className="text-xs break-all text-muted-foreground">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
+      {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
+        <p className="font-medium">{entry.state === 'running' ? `Working, ${elapsed(entry.startedAt)}` : 'Up next'}</p>
+        {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
+        {entry.sessionId && <button type="button" className="mt-1 font-medium underline underline-offset-2" onClick={() => onOpenSession(entry.serverId, entry.sessionId!)}>Open session</button>}
+      </div>)}
+      <Button type="button" variant="outline" size="sm" onClick={() => onPause(!member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
+    </Popover.Content></Popover.Portal>
+  </Popover.Root>;
+}
+
+export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSession: RowContext['onOpenSession']; onClosed: () => void }) {
+  const detail = useTeamStore((state) => state.details[id]);
+  const loadError = useTeamStore((state) => state.errors[id]);
+  const draft = useTeamStore((state) => state.drafts[id]);
+  const load = useTeamStore((state) => state.load);
+  const setDraft = useTeamStore((state) => state.setDraft);
+  const [settings, setSettings] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const anchor = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const path = `/teams/${encodeURIComponent(id)}`;
+
+  useEffect(() => {
+    void load(id);
+    const poll = setInterval(() => { if (!document.hidden) void load(id); }, 15_000);
+    return () => { clearInterval(poll); clearTimeout(timer.current); };
+  }, [id, load]);
+  useEvents((event) => {
+    if (event.type !== 'connected' && !(event.type === 'team' && event.teamId === id)) return;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => void load(id), 150);
+  });
+
+  const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
+  const taskId = detail?.tasks.some((task) => task.id === draft?.taskId) ? draft?.taskId : undefined;
+  const task = detail?.tasks.find((entry) => entry.id === taskId);
+  const messages = useMemo(() => detail?.messages.filter((message) => !taskId || message.taskId === taskId) ?? [], [detail?.messages, taskId]);
+  const lastId = messages.at(-1)?.id;
+  const selectTask = useCallback((next?: string) => { atBottom.current = true; setDraft(id, { taskId: next }); }, [id, setDraft]);
+  const answer = useCallback(async (message: number, text: string) => {
+    await post(`${path}/messages/${message}/answer`, { text });
+    await load(id);
+  }, [id, load, path]);
+  const context = useMemo<RowContext>(() => ({
+    members: new Map(detail?.members.map((member) => [member.id, member])), items: new Map(detail?.items.map((item) => [item.id, item])),
+    order: new Map(detail?.members.map((member, index) => [member.id, index])),
+    tasks: new Map(detail?.tasks.map((entry) => [entry.id, entry])),
+    working: new Set(detail?.activity.flatMap(({ state, itemId }) => state === 'running' && itemId ? [itemId] : [])),
+    onOpenSession, onTask: selectTask, onAnswer: answer,
+  }), [detail, onOpenSession, selectTask, answer]);
+
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    if (anchor.current !== null) { element.scrollTop = element.scrollHeight - anchor.current; anchor.current = null; }
+    else if (atBottom.current) element.scrollTop = element.scrollHeight;
+  }, [lastId, messages.length, taskId, detail?.activity.length]);
+
+  if (!detail) return <p role="status" className="p-6 text-sm text-muted-foreground">{loadError || 'Loading team…'}</p>;
+  if (settings) return <TeamSettings team={detail.team} members={detail.members} onClose={() => { setSettings(false); void load(id); }}
+    onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />;
+
+  const { team, activity } = detail;
+  const act = async (work: () => Promise<unknown>) => {
+    setError('');
+    try { await work(); await load(id); } catch (error) { setError((error as Error).message); }
+  };
+  const text = draft?.text ?? '';
+  const mention = /(?:^|\s)@([\p{L}\p{N}_-]*)$/u.exec(text);
+  const suggestions = mention ? members.filter(({ handle }) => handle.toLowerCase().startsWith(mention[1].toLowerCase()) && handle.toLowerCase() !== mention[1].toLowerCase()) : [];
+  // A message that starts with a name goes straight to that member; anything else goes to the lead.
+  const addressed = /^@([\p{L}\p{N}_-]+)\s+(?=\S)/u.exec(text.trimStart());
+  const target = addressed && members.find(({ handle }) => handle.toLowerCase() === addressed[1].toLowerCase());
+  const send = async () => {
+    if (!text.trim() || sending) return;
+    setSending(true); setError('');
+    atBottom.current = true;
+    try {
+      await post(`${path}/messages`, { text: text.trim(), taskId, memberId: target?.id });
+      setDraft(id, { text: '' });
+      await load(id);
+    } catch (error) { setError((error as Error).message); } finally { setSending(false); }
+  };
+  const live = activity.filter((entry) => entry.state === 'running' && (!taskId || entry.taskId === taskId));
+  const waiting = activity.filter((entry) => entry.state === 'queued' && entry.note && (!taskId || entry.taskId === taskId));
+  const openTasks = detail.tasks.filter(({ phase }) => isOpen(phase));
+  const finished = detail.tasks.filter(({ phase }) => !isOpen(phase)).slice(-6);
+
+  return <main aria-label={`Team ${team.name}`} className="flex h-full min-h-0 flex-col">
+    <div className="shrink-0 space-y-2 border-b px-4 py-2.5 sm:px-6">
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
+          {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} onOpenSession={onOpenSession}
+            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))} />)}
+        </div>
+        <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
+          onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Team settings" title="Team settings" onClick={() => setSettings(true)}><Settings2 /></Button>
+      </div>
+      {detail.tasks.length > 0 && <div role="group" aria-label="Filter by task" className="flex gap-1.5 overflow-x-auto [scrollbar-width:none]">
+        <button type="button" aria-pressed={!taskId} onClick={() => selectTask()} className="team-task-chip">All</button>
+        {[...openTasks, ...finished.reverse()].map((entry) => <button key={entry.id} type="button" aria-pressed={entry.id === taskId} title={entry.request}
+          onClick={() => selectTask(entry.id === taskId ? undefined : entry.id)} className="team-task-chip" data-closed={!isOpen(entry.phase) || undefined}>
+          <span className="max-w-44 truncate">#{entry.number} {entry.title}</span><span className="text-muted-foreground">{phaseNames[entry.phase]}</span></button>)}
+      </div>}
+    </div>
+    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
+      atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
+    }}>
+      <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
+        {detail.hasMore && <div className="pb-3 text-center"><Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => {
+          setLoadingOlder(true);
+          anchor.current = scroller.current ? scroller.current.scrollHeight - scroller.current.scrollTop : null;
+          void useTeamStore.getState().loadOlder(id).catch((error: Error) => { anchor.current = null; setError(error.message); }).finally(() => setLoadingOlder(false));
+        }}>Show earlier messages</Button></div>}
+        {!messages.length && <div className="py-16 text-center"><h1 className="text-lg font-medium tracking-tight">{team.name}</h1>
+          <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
+          <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
+        {messages.map((message) => <TeamMessageRow key={message.id} message={message} context={context} showTask={!taskId && detail.tasks.length > 1} />)}
+        {(live.length > 0 || waiting.length > 0) && <ul aria-label="Working now" className="mt-2 space-y-1.5">
+          {[...live, ...waiting].map((entry) => {
+            const member = context.members.get(entry.memberId);
+            const item = entry.itemId ? context.items.get(entry.itemId) : undefined;
+            return <li key={`${entry.memberId}:${entry.taskId}:${entry.itemId}`} className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground">
+              <MemberAvatar member={member} index={context.order.get(entry.memberId)} active={entry.state === 'running'} />
+              <span className="min-w-0 truncate"><strong className="font-medium text-foreground">{member?.handle}</strong>{' '}
+                {entry.state === 'queued' ? entry.note : <>is {item?.status === 'review' ? 'reviewing' : 'working'}{item ? ` on ${item.title}` : ''}{entry.note ? <span className="text-muted-foreground/80">: {entry.note}</span> : '…'}</>}</span>
+              {entry.sessionId && <button type="button" className="shrink-0 text-xs underline underline-offset-2 hover:text-foreground" onClick={() => onOpenSession(entry.serverId, entry.sessionId!)}>Open</button>}
+            </li>;
+          })}
+        </ul>}
+        {team.paused && <p role="status" className="mt-3 text-center text-sm text-muted-foreground">The team is paused. Turns that already started will finish.</p>}
+      </div>
+    </div>
+    <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+      <div className="mx-auto max-w-3xl space-y-2">
+        {task && <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate">Writing in #{task.number} {task.title}{detail.items.some((item) => item.taskId === task.id) &&
+            ` · ${detail.items.filter((item) => item.taskId === task.id && item.status === 'done').length} of ${detail.items.filter((item) => item.taskId === task.id && item.status !== 'dropped').length} ${itemStatusNames.done.toLowerCase()}`}</span>
+          <button type="button" aria-label="Write a new request instead" title="Write a new request instead" className="rounded p-0.5 hover:text-foreground" onClick={() => selectTask()}><X className="size-3.5" /></button>
+          {isOpen(task.phase) && <Button type="button" variant="ghost" size="sm" className="ml-auto h-7 text-destructive" onClick={() => {
+            if (window.confirm(`Stop #${task.number}? Running turns are interrupted. Finished work stays on its branch.`)) void act(() => post(`${path}/tasks/${task.id}/stop`, {}));
+          }}><CircleStop />Stop task</Button>}
+        </div>}
+        {suggestions.length > 0 && <div role="group" aria-label="Mention a member" className="flex flex-wrap gap-1.5">{suggestions.map((member) =>
+          <button key={member.id} type="button" className="flex items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-0.5 text-xs hover:bg-accent" onClick={() => {
+            setDraft(id, { text: `${text.slice(0, text.length - mention![1].length)}${member.handle} ` }); input.current?.focus();
+          }}><MemberAvatar member={member} index={context.order.get(member.id)} size="size-5" />{member.handle}</button>)}</div>}
+        {(error || loadError) && <p role="alert" className="break-words text-sm text-destructive">{error || loadError}</p>}
+        <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+          <MessageInput ref={input} aria-label="Message the team" value={text} disabled={sending}
+            placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(event) => setDraft(id, { text: event.target.value })} />
+          <Button type="submit" size="icon-lg" aria-label={target ? `Send to ${target.handle}` : 'Send to the team'} disabled={sending || !text.trim()}>
+            {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>
+        </form>
+      </div>
+    </div>
+  </main>;
+}

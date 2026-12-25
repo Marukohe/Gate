@@ -16,6 +16,8 @@ import type { ScheduleTarget } from '@/components/chat/SchedulesDialog';
 import { useUIStore } from '@/stores/ui-store';
 import { useServerStore, type Server } from '@/stores/server-store';
 import { api, post } from '@/lib/api';
+import { TeamList } from '@/components/team/TeamList';
+import { useTeamStore } from '@/stores/team-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { needsAttention, otherSessions, type SessionTarget } from '@/lib/attention';
 import {
@@ -40,6 +42,8 @@ const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').t
 const UsageDialog = lazy(() => import('@/components/layout/UsageDialog').then((m) => ({ default: m.UsageDialog })));
 const GatewayDialog = lazy(() => import('@/components/server/GatewayDialog').then((m) => ({ default: m.GatewayDialog })));
 const ServerDialog = lazy(() => import('@/components/server/ServerDialog').then((m) => ({ default: m.ServerDialog })));
+const TeamView = lazy(() => import('@/components/team/TeamView').then((m) => ({ default: m.TeamView })));
+const NewTeam = lazy(() => import('@/components/team/TeamEditor').then((m) => ({ default: m.NewTeam })));
 const NewConversation = lazy(() => import('@/components/chat/NewConversation').then((m) => ({ default: m.NewConversation })));
 
 const mobileQuery = matchMedia('(max-width: 767px)');
@@ -48,6 +52,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [view, setView] = useState(() => parseRoute());
   const selected = view && 'threadId' in view ? view : null;
   const draftKey = view && 'draft' in view ? view.draft : null;
+  const teamId = view && 'team' in view ? view.team : null;
+  const teamName = useTeamStore((state) => teamId ? state.teams?.find(({ id }) => id === teamId)?.name ?? (teamId === 'new' ? 'New team' : 'Team') : undefined);
   const draft = useSessionViewStore((state) => (draftKey ? state.drafts[draftKey] : undefined) ?? emptyDraft);
   const { width: viewport, mobile, compact } = useViewport();
   const [workspacePane, setWorkspacePane] = useState<'files' | 'git' | null>(null);
@@ -161,7 +167,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     const change = () => {
       const next = parseRoute();
       setView(next); setMobileOpen(!next); setTerminalKey(null); setError('');
-      if (mobileQuery.matches || !next || 'draft' in next) setWorkspacePane(null);
+      if (mobileQuery.matches || !next || 'draft' in next || 'team' in next) setWorkspacePane(null);
       if (!next) setReturnTo(null);
     };
     window.addEventListener('hashchange', change);
@@ -178,6 +184,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const openFromSidebar = useCallback((serverId: string, threadId: string) => {
     setReturnTo(null); open(serverId, threadId);
   }, [open]);
+  const openTeam = useCallback((id: string) => {
+    history.pushState(null, '', `#team/${encodeURIComponent(id)}`);
+    setView({ team: id }); setMobileOpen(false); setWorkspacePane(null); setTerminalKey(null); setReturnTo(null); setError('');
+  }, []);
   const startConversationRef = useRef<(key: string, directory?: string) => void>(() => {});
   startConversationRef.current = (key: string, directory?: string) => {
     const group = groups.find((group) => group.key === key);
@@ -308,6 +318,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
       </div>
+      <TeamList current={teamId} onOpen={openTeam} />
       <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={editServer}
@@ -414,7 +425,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     {!mobile && sidebarOpen && resizeHandle('sessions')}
     <div className="gate-workspace">
       <AppHeader current={selected} onOpen={attentionOpen} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
-        tools={tools} draftServer={draftGroup && serverLabel(draftGroup)}
+        tools={tools} draftServer={teamName ?? (draftGroup && serverLabel(draftGroup))}
         sessionTitleRef={setSessionTitleTarget}
         back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
         next={canReturn && pending[0] ? { count: pending.length, run: () => open(pending[0].serverId, pending[0].threadId) } : undefined} />
@@ -424,6 +435,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           headerTarget={sessionTitleTarget} onSchedule={setSchedules}
           onFork={() => forkConversation(selected.serverId, selected.threadId)}
           onContinue={(directory) => continueConversation(selected.serverId, selected.threadId, directory)} />
+          : teamId ? <Suspense fallback={null}>{teamId === 'new' ? <NewTeam onCreated={openTeam} />
+            : <TeamView key={teamId} id={teamId} onOpenSession={openFromSidebar} onClosed={() => {
+              history.replaceState(null, '', location.pathname + location.search); setView(null); setMobileOpen(true);
+            }} />}</Suspense>
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}
             onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}

@@ -110,10 +110,10 @@ export class TeamEngine {
     // A finished task stays finished while the lead only answers. New assignments reopen it.
     if (current.phase === 'cancelled') this.store.updateTask(current.id, { phase: this.store.items(current.id).length ? 'done' : 'planning' });
     if (target.id === lead.id) {
-      const others = task ? [] : this.store.openTasks().filter((entry) => entry.teamId === team.id && entry.id !== current.id);
+      const others = task ? [] : this.otherTasks(current);
       this.deliver(current, lead, 'lead', task
         ? `The user added to this task:\n"""\n${text}\n"""\nAdjust the plan if needed.`
-        : `This is a new request.${others.length ? ' If it only adds to an open task, use merge_into with that task number and nothing else.' : ''} State your understanding and start.`,
+        : `This is a new request.${others.length ? ' If it continues one of the other tasks, use merge_into with that task number and nothing else.' : ''} State your understanding and start.`,
       { replyTo: message.id });
     } else {
       this.deliver(current, target, 'chat', `The user wrote to you directly:\n"""\n${text}\n"""`, { replyTo: message.id });
@@ -208,7 +208,7 @@ export class TeamEngine {
       const previous = messages.findLastIndex((entry) => entry.from === member.id);
       const prompt = buildPrompt({ team, task, member, members: this.activeMembers(team.id, task.id), items: this.store.items(task.id),
         messages: messages.slice(previous + 1), doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, fresh: !existing,
-        otherTasks: this.store.openTasks().filter((entry) => entry.teamId === team.id && entry.id !== task.id) });
+        otherTasks: this.otherTasks(task) });
       if (!this.store.claim(delivery.id)) return;
       this.store.updateTask(task.id, { turns: task.turns + 1 });
       this.sending++;
@@ -221,7 +221,6 @@ export class TeamEngine {
           this.store.saveSession(task.id, member.id, lane, member.serverId, sessionId);
           this.store.updateDelivery(delivery.id, { serverId: member.serverId, sessionId, startedAt: Date.now() });
           if (error) throw new Error(error);
-          void this.transport.rename(member.serverId, sessionId, short(`${team.name} #${task.number} @${member.handle} · ${task.title}`, 100)).catch(() => {});
         }
       } finally { this.sending--; }
       this.watches.delete(delivery.id);
@@ -263,7 +262,16 @@ export class TeamEngine {
     // Replies can arrive in parts. Accept one without a block only after another idle read.
     const parsed = parseReply(reply, delivery.purpose);
     if ('problem' in parsed && watch.idleSince === now && (this.options.pollInterval ?? POLL_INTERVAL) > 0) return;
+    this.label(delivery, state.name);
     await this.finish(delivery, parsed, reply);
+  }
+
+  // Name the session once it exists in native history. The user can rename it afterwards.
+  private label({ id, serverId, sessionId, teamId, taskId, memberId }: Delivery, current = '') {
+    const task = this.store.task(taskId), team = this.store.team(teamId);
+    if (!task || !team || this.store.turnsIn(serverId!, sessionId!).some((other) => other.id !== id)) return;
+    const name = short(`${team.name} #${task.number} @${this.handle(memberId)} · ${task.title}`, 100);
+    if (current !== name) void this.transport.rename(serverId!, sessionId!, name).catch(() => {});
   }
 
   private observe(delivery: Delivery, watch: Watch, state: TurnState, items: Item[], now: number) {
@@ -424,8 +432,8 @@ export class TeamEngine {
     const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
     const merge = reply.actions.find(({ type }) => type === 'merge_into');
     if (merge) {
-      const target = this.store.openTasks().find((entry) => entry.teamId === task.teamId && entry.number === merge.task && entry.id !== task.id);
-      if (!target || this.store.items(task.id).length) { this.nudge(task, lead, delivery, `Task #${merge.task ?? '?'} is not open.`); return; }
+      const target = this.store.tasks(task.teamId).find((entry) => entry.number === merge.task && entry.id !== task.id && entry.phase !== 'cancelled');
+      if (!target || this.store.items(task.id).length) { this.nudge(task, lead, delivery, `Task #${merge.task ?? '?'} does not exist or was stopped.`); return; }
       if (source) this.store.updateMessage(source.id, { taskId: target.id });
       this.post(target, lead.id, 'message', reply.say || `This belongs to #${target.number}.`, { delivery });
       this.store.updateTask(task.id, { phase: 'cancelled', finishedAt: Date.now() });
@@ -452,8 +460,7 @@ export class TeamEngine {
       this.nudge(task, lead, delivery, assigned.problems.join(' '));
     }
     if (assigned.items.length) {
-      const text = [plan?.understanding, reply.say].filter(Boolean).join('\n\n');
-      say('plan', text || 'Plan updated.', { payload: { items: assigned.items } });
+      say('plan', reply.say || plan?.understanding || 'Plan updated.', { payload: { items: assigned.items, ...(reply.say && { understanding: plan?.understanding }) } });
       if (['done', 'accepting', 'reporting', 'planning'].includes(task.phase)) this.store.updateTask(task.id, { phase: 'working' });
     }
     const question = reply.actions.find(({ type }) => type === 'ask');
@@ -608,9 +615,10 @@ export class TeamEngine {
   private report(task: TeamTask, lead: TeamMember, text: string, delivery: Delivery) {
     const items = this.store.items(task.id).filter(({ status }) => status === 'done');
     const acceptance = this.store.taskMessages(task.id).findLast(({ kind, payload }) => kind === 'approve' && payload.acceptance);
-    const unverified = [...new Set([...items.flatMap((entry) => entry.unverified), ...(acceptance?.payload.unverified ?? [])])];
+    const unverified = acceptance?.payload.unverified ?? [];
+    const earlier = [...new Set(items.flatMap((entry) => entry.unverified))].filter((entry) => !unverified.includes(entry));
     this.post(task, lead.id, 'report', text || 'The task is finished.', { to: 'user', delivery,
-      payload: { items: items.map(({ id }) => id), evidence: acceptance?.payload.evidence ?? [], unverified, workspaces: task.workspaces } });
+      payload: { items: items.map(({ id }) => id), evidence: acceptance?.payload.evidence ?? [], unverified, earlier, workspaces: task.workspaces } });
     this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
   }
 
@@ -690,6 +698,12 @@ export class TeamEngine {
       `What was built:\n${items.map((entry) => `- [${entry.key}] ${entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n')}`,
       task.workspaces.length ? `Where:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}\nIf one of these is on another machine, list it under unverified.` : '',
     ].filter(Boolean).join('\n\n'), { lane: `accept:${task.acceptRounds}` });
+  }
+
+  // Open tasks and recent results a new message may refer to.
+  private otherTasks(task: TeamTask) {
+    const others = this.store.tasks(task.teamId).filter(({ id, phase }) => id !== task.id && phase !== 'cancelled');
+    return [...others.filter(({ phase }) => phase !== 'done'), ...others.filter(({ phase }) => phase === 'done').slice(-5)];
   }
 
   // --- Members and places ----------------------------------------------------------------------------------------

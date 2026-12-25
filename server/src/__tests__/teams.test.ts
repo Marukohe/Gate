@@ -114,7 +114,7 @@ describe('team engine', () => {
     expect(transport.turns.map(({ handle }) => handle)).toEqual(['lead', 'dev', 'reviewer', 'dev', 'tester', 'lead']);
     expect(kinds()).toEqual(['message', 'plan', 'system', 'done', 'approve', 'handoff', 'done', 'handoff', 'approve', 'report']);
     const report = store.messages(team.id, 500).at(-1)!;
-    expect(report.payload.unverified).toEqual(['Windows', 'large files']);
+    expect(report.payload).toMatchObject({ unverified: ['large files'], earlier: ['Windows'] });
     expect(report.payload.workspaces?.[0].branch).toMatch(/^team\/1-/);
     // One worktree serves the task; the developer continues one session inside it.
     expect(transport.worktreeCalls).toHaveLength(1);
@@ -204,6 +204,22 @@ describe('team engine', () => {
     expect(store.taskMessages(first.id).some(({ text, from }) => from === 'user' && text === 'Second')).toBe(true);
   });
 
+  it('continues a finished task when the user follows up', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.prompt.includes('Merge it') && turn.prompt.includes('new request')) return { say: '', actions: [{ type: 'merge_into', task: 1 }] };
+      if (turn.prompt.includes('added to this task')) return { say: 'Merging.', actions: [{ type: 'assign', key: 'merge', to: 'dev', title: 'Merge', review: false }] };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    subject.say(team, 'Merge it');
+    await settle(subject);
+    expect(store.tasks(team.id).map(({ phase }) => phase)).toEqual(['done', 'cancelled']);
+    expect(store.items(task().id).map(({ key }) => key)).toEqual(['api', 'docs', 'merge']);
+    expect(kinds().filter((kind) => kind === 'report')).toHaveLength(2);
+  });
+
   it('asks once for a missing block, then asks the user instead of looping', async () => {
     const transport = new FakeTransport(() => 'All good, I did it.');
     const subject = engine(transport);
@@ -268,7 +284,7 @@ describe('team engine', () => {
     subject.say(team, 'Add export');
     await settle(subject);
     expect(transport.turns.filter(({ prompt }) => prompt.includes('uncommitted changes in the working directory. Commit'))).toHaveLength(2);
-    expect(store.messages(team.id, 500).at(-1)!.payload.unverified).toContain('Uncommitted changes remain in the working directory.');
+    expect(store.messages(team.id, 500).at(-1)!.payload.earlier).toContain('Uncommitted changes remain in the working directory.');
   });
 
   it('stops a runaway task at its turn limit until the user continues', async () => {

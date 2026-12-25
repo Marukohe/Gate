@@ -47,10 +47,11 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
   router.get('/teams', (_req, res) => {
     const teams: TeamSummary[] = store.teams().map((entry) => {
       const open = store.openTasks().filter(({ teamId }) => teamId === entry.id);
-      return { ...entry, activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
+      const latest = store.latestForUser(entry.id);
+      return { ...entry, ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }), activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
         needsUser: store.tasks(entry.id).flatMap(({ id }) => store.openMessages(id, 'question')).length };
     });
-    res.json({ teams });
+    res.json({ teams, sessions: store.activeSessions() });
   });
   router.post('/teams/proposal', async (req, res) => {
     const selected: unknown = req.body?.projects;

@@ -1,0 +1,153 @@
+import { memo, useState, type ReactNode } from 'react';
+import { ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Undo2 } from 'lucide-react';
+import { Markdown } from '@/components/Markdown';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import type { TeamItem, TeamItemStatus, TeamMember, TeamMessage, TeamTask } from '@shared/types';
+import { itemStatusNames } from './labels';
+import { MemberAvatar } from './MemberAvatar';
+
+export interface RowContext {
+  members: Map<string, TeamMember>; order: Map<string, number>; items: Map<string, TeamItem>; tasks: Map<string, TeamTask>; working: Set<string>;
+  onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void; onAnswer: (id: number, text: string) => Promise<void>;
+}
+
+const statusTone: Record<TeamItemStatus, string> = {
+  waiting: 'bg-muted text-muted-foreground', working: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
+  review: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300', done: 'bg-muted text-foreground', dropped: 'bg-muted text-muted-foreground line-through',
+};
+const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+
+type Tone = 'good' | 'open' | 'bad';
+const toneIcons = { good: 'text-emerald-600 dark:text-emerald-400', open: 'text-amber-600 dark:text-amber-400', bad: 'text-destructive' };
+
+function Entries({ entries, tone }: { entries: string[]; tone: Tone }) {
+  const Icon = tone === 'good' ? Check : CircleAlert;
+  return <ul className="mt-1.5 space-y-1">{entries.map((entry, index) => <li key={index} className="flex gap-2 text-sm">
+    <Icon className={`mt-0.5 size-3.5 shrink-0 ${toneIcons[tone]}`} aria-hidden="true" /><span className="min-w-0 break-words">{entry}</span></li>)}</ul>;
+}
+function Notes({ title, entries, tone }: { title: string; entries?: string[]; tone: Tone }) {
+  if (!entries?.length) return null;
+  return <div className="mt-2.5"><h4 className="text-xs font-medium text-muted-foreground">{title}</h4><Entries entries={entries} tone={tone} /></div>;
+}
+// Details stay one click away so that the group reads like a conversation.
+function Folded({ label, children }: { label: string; children: ReactNode }) {
+  return <details className="team-details mt-1.5"><summary className="inline-flex cursor-pointer items-center gap-1 rounded text-xs text-muted-foreground hover:text-foreground">
+    <ChevronRight className="size-3" aria-hidden="true" />{label}</summary><div className="mt-1 border-l pl-3">{children}</div></details>;
+}
+
+// The card keeps showing the current state, so the plan and the real progress stay in one place.
+function PlanCard({ ids, context }: { ids: string[]; context: RowContext }) {
+  const items = ids.map((id) => context.items.get(id)).filter((item): item is TeamItem => !!item);
+  return <ol className="mt-2.5 divide-y rounded-lg border bg-card">{items.map((item) => {
+    const assignee = context.members.get(item.assigneeId);
+    const reviewer = item.reviewerId ? context.members.get(item.reviewerId) : undefined;
+    return <li key={item.id} className="flex min-w-0 items-start gap-2.5 px-3 py-2.5">
+      <MemberAvatar member={assignee} index={context.order.get(item.assigneeId)} active={context.working.has(item.id)} size="size-6" />
+      <div className="min-w-0 flex-1">
+        <p className={`text-sm font-medium break-words ${item.status === 'dropped' ? 'text-muted-foreground line-through' : ''}`}>{item.title}</p>
+        <p className="mt-0.5 text-xs break-words text-muted-foreground">@{assignee?.handle ?? 'former member'}
+          {reviewer && ` · review by @${reviewer.handle}`}{item.after.length > 0 && ` · after ${item.after.join(', ')}`}
+          {item.rounds > 0 && ` · returned ${item.rounds}×`}</p>
+      </div>
+      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${statusTone[item.status]}`}>{itemStatusNames[item.status]}</span>
+    </li>;
+  })}</ol>;
+}
+
+function QuestionCard({ message, onAnswer }: { message: TeamMessage; onAnswer: RowContext['onAnswer'] }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!message.payload.open) return message.payload.answer ? <p className="mt-2 text-sm text-muted-foreground">Answered: {message.payload.answer}</p> : null;
+  const send = async (answer: string) => {
+    setBusy(true); setError('');
+    try { await onAnswer(message.id, answer); } catch (error) { setError((error as Error).message); setBusy(false); }
+  };
+  return <div className="mt-3 space-y-2">
+    {!!message.payload.options?.length && <div className="flex flex-wrap gap-2">{message.payload.options.map((option) =>
+      <Button key={option} type="button" size="sm" variant="outline" className="h-auto min-h-8 py-1.5 text-left whitespace-normal" disabled={busy} onClick={() => void send(option)}>{option}</Button>)}</div>}
+    <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (text.trim()) void send(text.trim()); }}>
+      <Input aria-label="Your answer" placeholder="Or write an answer" value={text} disabled={busy} onChange={(event) => setText(event.target.value)} />
+      <Button size="sm" className="h-9" disabled={busy || !text.trim()}>Answer</Button>
+    </form>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </div>;
+}
+
+export const TeamMessageRow = memo(function TeamMessageRow({ message, context, showTask }: { message: TeamMessage; context: RowContext; showTask: boolean }) {
+  const { kind, payload, from } = message;
+  const sender = context.members.get(from);
+  const recipient = message.to ? context.members.get(message.to) : undefined;
+  const task = message.taskId ? context.tasks.get(message.taskId) : undefined;
+  const item = message.itemId ? context.items.get(message.itemId) : undefined;
+  const taskTag = showTask && task && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
+    className="shrink-0 rounded bg-muted px-1.5 text-[11px] text-muted-foreground hover:text-foreground">#{task.number}</button>;
+  const link = message.serverId && message.sessionId && <button type="button" aria-label="Open session" title="Open session"
+    className="shrink-0 rounded p-0.5 text-muted-foreground/70 hover:text-foreground"
+    onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}><ExternalLink className="size-3.5" /></button>;
+
+  if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-11 text-sm text-muted-foreground" data-kind={kind}>
+    {taskTag}<ArrowRight className="size-4 shrink-0" aria-hidden="true" />
+    <p className="min-w-0 break-words">{sender ? `@${sender.handle} ` : ''}hands over to <strong className="font-medium text-foreground">@{recipient?.handle ?? 'former member'}</strong>. {message.text}</p>
+  </article>;
+  if (kind === 'system') return <article className="flex min-w-0 items-start gap-2 py-1.5 pl-11 text-xs leading-relaxed text-muted-foreground" data-kind={kind}>
+    {taskTag}<p className="min-w-0 break-words">{sender ? `@${sender.handle}: ` : ''}{message.text}</p>{link}</article>;
+
+  if (from === 'user') return <article className="flex justify-end py-2" data-kind={kind}>
+    <div className="max-w-[85%] min-w-0">
+      <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{recipient && recipient.role !== 'lead' && <span>to @{recipient.handle}</span>}
+        <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></div>
+      <p className="rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">{message.text}</p>
+    </div>
+  </article>;
+
+  // File links resolve on the machine and in the directory of the session that wrote the message.
+  const fileEndpoint = message.serverId && message.sessionId
+    ? `/api/servers/${encodeURIComponent(message.serverId)}/sessions/${encodeURIComponent(message.sessionId)}/file` : '';
+  let badge: ReactNode = null, frame = '';
+  if (kind === 'reject') {
+    badge = <span className="flex items-center gap-1 text-xs font-medium text-destructive"><Undo2 className="size-3.5" />{payload.acceptance ? 'Final check failed' : `Returned${payload.round ? `, round ${payload.round}` : ''}`}</span>;
+  } else if (kind === 'approve') {
+    badge = <span className="flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400"><CircleCheck className="size-3.5" />{payload.acceptance ? 'Final check passed' : 'Approved'}</span>;
+  } else if (kind === 'doubt') {
+    badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}><CircleAlert className="size-3.5" />{payload.open ? 'Open doubt' : 'Doubt settled'}</span>;
+  } else if (kind === 'question') {
+    badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}><CircleHelp className="size-3.5" />{payload.open ? 'Needs you' : 'Answered'}</span>;
+    if (payload.open) frame = 'rounded-xl border border-amber-300 bg-amber-50/60 p-3 dark:border-amber-800 dark:bg-amber-950/30';
+  } else if (kind === 'done') badge = <span className="text-xs text-muted-foreground">finished{item ? ` ${item.title}` : ''}</span>;
+  else if (kind === 'report') frame = 'rounded-xl border bg-card p-4 shadow-sm';
+  const directed = recipient && ['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind);
+
+  return <article className="flex min-w-0 gap-3 py-2" data-kind={kind}>
+    {sender ? <MemberAvatar member={sender} index={context.order.get(from)} /> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
+    <div className="min-w-0 flex-1">
+      <header className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
+        {directed && <span className="flex items-center gap-1 text-xs text-muted-foreground"><ArrowRight className="size-3" aria-label="to" />{recipient.handle}</span>}
+        {badge}{taskTag}
+        <time className="text-xs text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>{link}
+      </header>
+      <div className={frame}>
+        <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} /></div>
+        {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
+        {kind === 'question' && <QuestionCard key={String(payload.open)} message={message} onAnswer={context.onAnswer} />}
+        <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
+        {payload.understanding && <Folded label="Understanding of the request"><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
+        {kind === 'report' ? <>
+          <Notes title="Not verified" entries={payload.unverified} tone="open" />
+          {!!payload.evidence?.length && <Folded label={`Final check: ${payload.evidence.length} result${payload.evidence.length === 1 ? '' : 's'}`}><Entries entries={payload.evidence} tone="good" /></Folded>}
+          {!!payload.earlier?.length && <Folded label={`Open points from earlier steps: ${payload.earlier.length}`}><Entries entries={payload.earlier} tone="open" /></Folded>}
+        </> : (!!payload.evidence?.length || !!payload.unverified?.length) &&
+          <Folded label={[payload.evidence?.length && `${payload.evidence.length} checked`, payload.unverified?.length && `${payload.unverified.length} not verified`].filter(Boolean).join(', ')}>
+            {!!payload.evidence?.length && <Entries entries={payload.evidence} tone="good" />}{!!payload.unverified?.length && <Entries entries={payload.unverified} tone="open" />}
+          </Folded>}
+        {kind === 'report' && !payload.unverified?.length && !payload.earlier?.length && <p className="mt-2.5 text-xs text-muted-foreground">No open points were reported.</p>}
+        {kind === 'doubt' && !payload.open && <p className="mt-1 text-sm text-muted-foreground">Settled: {payload.answer}</p>}
+        {payload.commit && <p className="mt-2 flex items-center gap-1.5 font-mono text-xs text-muted-foreground"><GitCommitHorizontal className="size-3.5" />{payload.commit.slice(0, 10)}</p>}
+        {kind === 'report' && payload.workspaces?.map((workspace) => <p key={workspace.directory} className="mt-2 flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground">
+          <GitBranch className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-all">{workspace.branch ? <><strong className="font-medium text-foreground">{workspace.branch}</strong> in </> : ''}{workspace.directory}</span></p>)}
+      </div>
+    </div>
+  </article>;
+});

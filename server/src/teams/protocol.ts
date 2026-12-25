@@ -66,7 +66,7 @@ Actions:
 - {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
 - {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
 - {"type":"remember","text":"..."} — add a lasting agreement or lesson to the team handbook.
-- {"type":"merge_into","task":3} — the message belongs to that open task, not to a new one.
+- {"type":"merge_into","task":3} — the message continues that task, open or finished, instead of starting a new one.
 - {"type":"finish"} — the request needed only your answer in "say".
 - {"type":"report","text":"..."} — the final result for the user, only after Gate tells you the acceptance check passed.`,
   work: `Do the work yourself, test it, and commit it on the current branch before you report it.
@@ -123,7 +123,7 @@ ${members.filter((entry) => !entry.paused).map((entry) => `- @${entry.handle} ($
     parts.push(`Working directory: ${directory}${branch ? ` (Git worktree on branch ${branch}, separate from the user's checkout; install dependencies if you need them)` : ''}
 Rules:
 - Write to the group in the language the user used.
-- Ask the user first before anything that leaves this branch or cannot be undone: publishing, releasing, pushing, merging, deploying, deleting data, messaging other people.
+- Ask the user first before anything that leaves this branch or cannot be undone: publishing, releasing, pushing, merging, deploying, deleting data, messaging other people. When the user has asked for exactly that step, do it.
 - Never use interactive question tools. Questions go through the block below.
 - State only what you did or observed. List what you did not verify.`);
   }
@@ -132,7 +132,10 @@ Rules:
     if (task.workspaces.length) {
       parts.push(`Work in progress is in:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}`);
     }
-    if (otherTasks.length) parts.push(`Other open tasks:\n${otherTasks.map((entry) => `- #${entry.number} ${entry.title}`).join('\n')}`);
+    if (otherTasks.length) {
+      parts.push(`Other tasks of this team:\n${otherTasks.map((entry) => `- #${entry.number} ${entry.title} (${entry.phase === 'done' ? 'finished' : 'open'}` +
+        `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})`).join('\n')}`);
+    }
     if (!fresh && messages.length) {
       parts.push(`In the group since your last turn:\n${messages.slice(-30).map((entry) =>
         `- ${name(entry.from)}${entry.to ? ` to ${name(entry.to)}` : ''}: ${entry.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}`);

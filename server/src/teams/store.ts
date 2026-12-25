@@ -146,6 +146,7 @@ export function createTeamStore(db: GateSqlite) {
     updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string }) => patch('team_messages', id, values),
     messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
+    latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
@@ -156,6 +157,7 @@ export function createTeamStore(db: GateSqlite) {
       value.lane, value.event, value.replyTo ?? null, Number(!!value.nudged));
       return store.delivery(id)!;
     },
+    turnsIn: (serverId: string, sessionId: string) => all(delivery, "SELECT * FROM team_deliveries WHERE serverId = ? AND sessionId = ? AND status != 'failed'", serverId, sessionId),
     delivery: (id: string) => one(delivery, 'SELECT * FROM team_deliveries WHERE id = ?', id),
     deliveries: (...statuses: Delivery['status'][]) =>
       all(delivery, `SELECT * FROM team_deliveries WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY rowid`, ...statuses),
@@ -163,6 +165,9 @@ export function createTeamStore(db: GateSqlite) {
     claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
     session: (taskId: string, memberId: string, lane: string) => one((row) => row as unknown as { serverId: string; sessionId: string },
       'SELECT serverId, sessionId FROM team_sessions WHERE taskId = ? AND memberId = ? AND lane = ?', taskId, memberId, lane),
+    // Sessions of open and just finished tasks. The team reports their results, so single turns need no notice.
+    activeSessions: () => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT s.serverId, s.sessionId FROM team_sessions s
+      JOIN team_tasks t ON t.id = s.taskId WHERE t.finishedAt IS NULL OR t.finishedAt > ?`, Date.now() - 10 * 60_000),
     saveSession: (taskId: string, memberId: string, lane: string, serverId: string, sessionId: string) =>
       run(`INSERT INTO team_sessions VALUES (?, ?, ?, ?, ?) ON CONFLICT (taskId, memberId, lane)
         DO UPDATE SET serverId = excluded.serverId, sessionId = excluded.sessionId`, taskId, memberId, lane, serverId, sessionId),
