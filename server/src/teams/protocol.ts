@@ -85,7 +85,7 @@ You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you ran and the result"],"unverified":["what you could not check"]}
 - {"type":"reject","reasons":["what does not match the request"]}`,
-  chat: `Answer in "say". No action is needed. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
+  chat: `Answer in "say". Run or read what you need to answer, but do not change files. No action is needed. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
 or {"type":"notify","to":"handle","text":"..."}.`,
 };
 
@@ -99,7 +99,10 @@ export const deliveryTag = (id: string) => `[team message ${id.slice(0, 8)}]`;
 
 export interface PromptContext {
   team: Team; task: TeamTask; member: TeamMember; members: TeamMember[]; items: TeamItem[]; messages: TeamMessage[]; doubts: TeamMessage[];
-  delivery: Delivery; directory: string; branch: string | null; fresh: boolean; otherTasks: TeamTask[];
+  delivery: Delivery; directory: string; branch: string | null; fresh: boolean;
+  // Everything the user wrote in this task, and how the team's other tasks stand.
+  userMessages: TeamMessage[]; machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
+  otherTasks: (TeamTask & { result?: string })[];
 }
 
 export function describePlan(items: TeamItem[], members: TeamMember[]) {
@@ -109,21 +112,24 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
 }
 
 export function buildPrompt(context: PromptContext) {
-  const { team, task, member, members, items, messages, doubts, delivery, directory, branch, fresh, otherTasks } = context;
+  const { team, task, member, members, items, messages, doubts, delivery, directory, branch, fresh, userMessages, otherTasks, machine, patch } = context;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
   if (fresh) {
     parts.push(`You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
 Team goal: ${team.goal}
 Members:
-${members.filter((entry) => !entry.paused).map((entry) => `- @${entry.handle} (${entry.role}): ${entry.duty}`).join('\n')}`);
+${members.filter((entry) => !entry.paused).map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serverId)}:${entry.cwd}): ${entry.duty}`).join('\n')}`);
     if (team.handbook.trim()) parts.push(`Team handbook:\n${team.handbook.trim()}`);
+    const later = userMessages.filter(({ text }) => text !== task.request);
     parts.push(`The user asked, in their own words:\n"""\n${task.request}\n"""` +
+      (later.length ? `\nLater they added:\n${later.map(({ text }) => `"""\n${text}\n"""`).join('\n')}` : '') +
       (task.understanding && delivery.purpose !== 'accept' ? `\nThe lead's understanding: ${task.understanding}` : ''));
     parts.push(`Working directory: ${directory}${branch ? ` (Git worktree on branch ${branch}, separate from the user's checkout; install dependencies if you need them)` : ''}
 Rules:
 - Write to the group in the language the user used.
 - Ask the user first before anything that leaves this branch or cannot be undone: publishing, releasing, pushing, merging, deploying, deleting data, messaging other people. When the user has asked for exactly that step, do it.
+- Work only on this machine and in this directory. Do not log in to other machines or accounts, even when keys or saved hosts would allow it. Ask the member who works there to run or check something.
 - Never use interactive question tools. Questions go through the block below.
 - State only what you did or observed. List what you did not verify.`);
   }
@@ -134,7 +140,7 @@ Rules:
     }
     if (otherTasks.length) {
       parts.push(`Other tasks of this team:\n${otherTasks.map((entry) => `- #${entry.number} ${entry.title} (${entry.phase === 'done' ? 'finished' : 'open'}` +
-        `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})`).join('\n')}`);
+        `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})${entry.result ? `. Result: ${entry.result}` : ''}`).join('\n')}`);
     }
     if (!fresh && messages.length) {
       parts.push(`In the group since your last turn:\n${messages.slice(-30).map((entry) =>
@@ -147,6 +153,7 @@ Rules:
     parts.push(`Open doubts (someone other than the person who raised them must resolve them):\n${doubts.map((entry) => `- ${entry.id}: ${name(entry.from)}: ${entry.text}`).join('\n')}`);
   }
   parts.push(delivery.event);
+  if (patch) parts.push(`Patch${patch.cut ? ' (cut off; ask the author for the rest)' : ''}:\n${patch.text}`);
   // A session can switch purpose, for example when a developer answers a question between work turns.
   parts.push(`${guides[delivery.purpose]}\n\n${format}`);
   return parts.join('\n\n');

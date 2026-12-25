@@ -175,6 +175,8 @@ export interface TeamMessagePayload {
   items?: string[]; reasons?: string[]; evidence?: string[]; unverified?: string[]; options?: string[];
   // Doubts and questions stay open until somebody else settles them.
   open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
+  // Final checks of the same result, one for each machine with changes.
+  check?: number;
   deliveryId?: string; itemId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
   workspaces?: TeamWorkspace[]; replyTo?: number;
   // The lead's reading of the request, and open points members listed before the final check.

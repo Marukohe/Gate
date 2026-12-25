@@ -18,6 +18,7 @@ No task orchestrator, hook observer, transcript scanner, or per-message CLI wrap
   - [Remote File Browser, Git & SSH Terminal](#remote-file-browser-git--ssh-terminal)
   - [Scheduled Prompts](#scheduled-prompts)
   - [Session Todo List](#session-todo-list)
+  - [Agent Teams](#agent-teams)
 - [How It Works](#how-it-works)
 - [Security & Data Storage](#security--data-storage)
 - [Development](#development)
@@ -182,6 +183,17 @@ Create recurring prompts from the calendar button beside the composer and manage
 Open **Todo list** from the conversation title menu when supported. Press Enter to queue a task or paste multiple lines at once. The owning Gate runs queued tasks sequentially and checks off each item when its native turn finishes cleanly; failed or uncertain turns pause until you review and remove that item.
 
 ---
+
+### Agent Teams
+
+Put several agents in one team and give it work in a single message. Press **+** next to **Teams**, describe what the team does, and Gate suggests a lead, developers, a reviewer, and a tester from your connected servers and repositories. Adjust the list before you create the team.
+
+- **Group chat:** the lead states its understanding, splits the work, and starts right away. Assignments, questions between members, handoffs, reviews, doubts, and the final report appear as messages. Plan cards keep showing the real status, and each message links to the session behind it.
+- **Any mix of machines and tools:** members work in new native sessions on their own server. Changes to a Git repository go to a `team/…` branch in a separate worktree next to your checkout. Merging is your decision.
+- **Checked results:** another member reviews each change. After that, someone who did not build it checks the result against your original words on every machine with changes. The report lists what was not verified.
+- **Your part:** a plain message goes to the lead, and a message that starts with `@name` goes to that member. Questions for you are marked **Needs you**. You can pause the team or one member, stop a task, or select a task to add to it.
+
+Gate asks you before it repeats a turn with an unknown outcome, after three rejected reviews, and after every 40 turns in a task. Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 
 ## How It Works
 

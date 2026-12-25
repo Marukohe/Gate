@@ -1,0 +1,104 @@
+import { expect } from 'playwright/test';
+import { test } from './gate.mjs';
+
+// Answers each member's native turn with the block a real tool would write.
+function script(native, reply) {
+  const original = native.request.bind(native);
+  const threads = new Map();
+  native.request = (method, params) => {
+    const thread = threads.get(params?.threadId);
+    if (method === 'thread/start') {
+      native.calls.push({ method, params });
+      const created = { id: `member-${threads.size + 1}`, name: '', cwd: params.cwd, updatedAt: 1700000000, status: { type: 'idle' }, canAcceptDirectInput: true };
+      threads.set(created.id, { thread: created, items: [], turns: [] });
+      return { thread: created };
+    }
+    if (!thread) return original(method, params);
+    native.calls.push({ method, params });
+    if (method === 'thread/read' || method === 'thread/resume') return { thread: thread.thread };
+    if (method === 'thread/items/list') return { data: [...thread.items].reverse().map(item => ({ item })), nextCursor: null };
+    if (method === 'thread/turns/list') return { data: thread.turns.slice(-1), nextCursor: null };
+    if (method === 'thread/name/set') { thread.thread.name = params.name; return {}; }
+    if (method !== 'turn/start') throw new Error('Unexpected RPC: ' + method);
+    const prompt = params.input.find(({ type }) => type === 'text').text;
+    thread.member = /You are @(\S+),/.exec(prompt)?.[1] ?? thread.member;
+    const turn = { id: `turn-${native.calls.length}`, status: 'completed' };
+    thread.turns.push(turn);
+    const block = reply(thread.member, prompt);
+    thread.items.push({ id: `user-${turn.id}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] },
+      { id: `agent-${turn.id}`, type: 'agentMessage', text: 'Notes.\n\n```gate-team\n' + JSON.stringify(block) + '\n```' });
+    return { turn };
+  };
+  return threads;
+}
+
+test('a team turns one message into planned, reviewed and checked work in the group chat', async ({ page, gate }) => {
+  let asked = false, returned = false;
+  const threads = script(gate.native, (member, prompt) => {
+    if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Export is ready.' }] };
+    if (member === 'lead' && !asked) {
+      asked = true;
+      return { say: 'Which format?', actions: [{ type: 'ask_user', text: 'CSV or JSON?', options: ['CSV', 'JSON'] }] };
+    }
+    if (member === 'lead') return { say: 'Starting with CSV.', actions: [{ type: 'plan', title: 'Export', understanding: 'CSV only' }, { type: 'assign', key: 'export', to: 'repo', title: 'Write the export' }] };
+    if (member === 'repo') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
+    if (member === 'reviewer' && !returned) { returned = true; return { say: 'Quotes break it.', actions: [{ type: 'reject', reasons: ['Escape quotes'] }] }; }
+    if (member === 'reviewer') return { say: 'Good now.', actions: [{ type: 'approve', evidence: ['read the change'] }] };
+    return { say: 'It exports.', actions: [{ type: 'approve', evidence: ['ran the export'], unverified: ['large files'] }] };
+  });
+  await gate.open(page);
+  await page.getByRole('button', { name: 'New team', exact: true }).click();
+  await page.getByLabel('What does this team do?').fill('Maintain the repo');
+  await page.getByRole('button', { name: 'Suggest members', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Member reviewer', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Create team', exact: true }).click();
+
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  await input.fill('Add an export');
+  await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 needs you')).toBeVisible();
+  await log.getByRole('button', { name: 'CSV', exact: true }).click();
+
+  await expect(log.getByText('Export is ready.', { exact: true })).toBeVisible();
+  await expect(log.getByText('Answered: CSV', { exact: true })).toBeVisible();
+  await expect(log.getByText('Returned, round 1', { exact: true })).toBeVisible();
+  await expect(log.getByText('Escape quotes', { exact: true })).toBeVisible();
+  await expect(log.getByText('Final check passed', { exact: true })).toBeVisible();
+  const plan = log.locator('[data-kind="plan"]').filter({ hasText: 'Starting with CSV.' });
+  await expect(plan.getByText('Done', { exact: true })).toBeVisible();
+  await expect(plan.getByText('returned 1×')).toBeVisible();
+  await expect(log.locator('[data-kind="report"]').getByText('large files', { exact: true })).toBeVisible();
+  // The original conversation stays untouched, and each role works in its own session.
+  expect(gate.native.writes.filter(({ params }) => params.threadId === 'native')).toEqual([]);
+  expect([...threads.values()].map(({ member }) => member)).toEqual(['lead', 'repo', 'reviewer', 'tester']);
+
+  await log.locator('[data-kind="done"]').first().getByRole('button', { name: 'Open session' }).click();
+  await expect(page).toHaveURL(/#session\/.+\/member-2$/);
+  await page.goBack();
+  await expect(log.getByText('Export is ready.', { exact: true })).toBeVisible();
+});
+
+test('team drafts survive navigation and a mention addresses one member', async ({ page, gate }) => {
+  const threads = script(gate.native, (member) => ({ say: `${member} here.`, actions: [] }));
+  await gate.open(page);
+  const { id } = await (await page.request.post(gate.origin + '/api/teams', { headers: { Origin: gate.origin }, data: { name: 'Core', goal: 'Maintain', members: ['lead', 'developer'].map(role =>
+    ({ handle: role, role, duty: '', serverId: gate.serverUrl.split('/').at(-1), cwd: '/repo' })) } })).json();
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Core' }).click();
+  await expect(page).toHaveURL(new RegExp(`#team/${id}$`));
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  await input.fill('@dev');
+  await page.getByRole('group', { name: 'Mention a member' }).getByRole('button', { name: 'developer' }).click();
+  await expect(input).toHaveValue('@developer ');
+  await input.pressSequentially('status?');
+  await page.goBack();
+  await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+  await page.goForward();
+  await expect(input).toHaveValue('@developer status?');
+  await page.getByRole('button', { name: 'Send to developer', exact: true }).click();
+  await expect(page.getByRole('log').getByText('developer here.', { exact: true })).toBeVisible();
+  expect([...threads.values()][0].member).toBe('developer');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(input).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

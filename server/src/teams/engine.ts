@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import type { Item, Team, TeamActivity, TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
+import type { Item, MonitorServer, Team, TeamActivity, TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
 import { buildPrompt, deliveryTag, parseReply, type TeamAction, type TeamReply } from './protocol.js';
 import type { Delivery, TeamStore } from './store.js';
 import { endpointOf, type TeamTransport, type TurnState } from './transport.js';
@@ -10,6 +10,8 @@ const REVIEW_ROUNDS = 3;
 const POLL_INTERVAL = 3_000;
 // Tools can take a moment to show an accepted message or its reply in native history.
 const SETTLE_TIME = 60_000;
+// Enough for most reviews without crowding out the reviewer's context.
+const PATCH_LIMIT = 100_000;
 const QUIET_NOTICE = 45 * 60_000;
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -25,6 +27,7 @@ export class TeamEngine {
   private readonly inFlight = new Set<string>();
   private readonly watches = new Map<string, Watch>();
   private readonly endpoints = new Map<string, string>();
+  private readonly machines = new Map<string, string>();
   private sending = 0;
 
   constructor(private readonly store: TeamStore, private readonly transport: TeamTransport, private readonly publish: (teamId: string) => void,
@@ -55,7 +58,14 @@ export class TeamEngine {
 
   private async learnEndpoints() {
     const unknown = this.store.deliveries('queued').some(({ memberId }) => !this.endpoints.has(this.store.member(memberId)?.serverId ?? ''));
-    if (unknown) for (const server of await this.transport.servers().catch(() => [])) this.endpoints.set(server.id, endpointOf(server));
+    if (unknown) for (const server of await this.transport.servers().catch(() => [])) this.remember(server);
+  }
+
+  private remember(server: MonitorServer) {
+    const endpoint = endpointOf(server);
+    this.endpoints.set(server.id, endpoint);
+    this.machines.set(server.id, server.name);
+    return endpoint;
   }
 
   private startable(now: number) {
@@ -206,9 +216,10 @@ export class TeamEngine {
       if (this.store.delivery(delivery.id)?.status !== 'queued') return;
       const messages = this.store.taskMessages(task.id);
       const previous = messages.findLastIndex((entry) => entry.from === member.id);
-      const prompt = buildPrompt({ team, task, member, members: this.activeMembers(team.id, task.id), items: this.store.items(task.id),
+      const patch = await this.remotePatch(task, member, delivery);
+      const prompt = buildPrompt({ team, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id), items: this.store.items(task.id),
         messages: messages.slice(previous + 1), doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, fresh: !existing,
-        otherTasks: this.otherTasks(task) });
+        userMessages: messages.filter(({ from }) => from === 'user'), otherTasks: this.otherTasks(task) });
       if (!this.store.claim(delivery.id)) return;
       this.store.updateTask(task.id, { turns: task.turns + 1 });
       this.sending++;
@@ -233,6 +244,20 @@ export class TeamEngine {
         this.publish(team.id);
       } else this.stuck(this.store.delivery(delivery.id) ?? delivery, (error as Error).message);
     }
+  }
+
+  // Reviewers do not log in to other machines, so Gate brings them the change.
+  private async remotePatch(task: TeamTask, reviewer: TeamMember, delivery: Delivery) {
+    const item = delivery.purpose === 'review' && delivery.itemId ? this.store.item(delivery.itemId) : undefined;
+    const author = item?.commit ? this.store.member(item.assigneeId) : undefined;
+    if (!item || !author || this.endpoints.get(author.serverId) === this.endpoints.get(reviewer.serverId)) return undefined;
+    const workspace = this.workspaceOf(task, author);
+    const source = this.store.session(task.id, author.id, 'main');
+    if (!workspace || !source) return undefined;
+    const range = item.base ? `diff ${quote(item.base)} ${quote(item.commit!)}` : `show ${quote(item.commit!)}`;
+    const result = await this.transport.shell(source.serverId, source.sessionId, `git -C ${quote(workspace.directory)} --no-pager ${range} | head -c ${PATCH_LIMIT + 1}`);
+    if (result.exitCode !== 0) throw new Error(`Could not read the change from ${this.machines.get(author.serverId) ?? 'the other machine'}.`);
+    return { text: result.stdout.slice(0, PATCH_LIMIT), cut: result.stdout.length > PATCH_LIMIT || result.truncated };
   }
 
   private async poll(delivery: Delivery) {
@@ -262,15 +287,15 @@ export class TeamEngine {
     // Replies can arrive in parts. Accept one without a block only after another idle read.
     const parsed = parseReply(reply, delivery.purpose);
     if ('problem' in parsed && watch.idleSince === now && (this.options.pollInterval ?? POLL_INTERVAL) > 0) return;
-    this.label(delivery, state.name);
     await this.finish(delivery, parsed, reply);
+    this.label(delivery, state.name);
   }
 
   // Name the session once it exists in native history. The user can rename it afterwards.
   private label({ id, serverId, sessionId, teamId, taskId, memberId }: Delivery, current = '') {
     const task = this.store.task(taskId), team = this.store.team(teamId);
     if (!task || !team || this.store.turnsIn(serverId!, sessionId!).some((other) => other.id !== id)) return;
-    const name = short(`${team.name} #${task.number} @${this.handle(memberId)} · ${task.title}`, 100);
+    const name = short(`${team.name} #${task.number} @${this.handle(memberId)} · ${short(task.title, 50)}`, 100);
     if (current !== name) void this.transport.rename(serverId!, sessionId!, name).catch(() => {});
   }
 
@@ -424,7 +449,7 @@ export class TeamEngine {
     if (asker.role === 'lead') this.deliver(task, asker, 'lead', event);
     else if (item?.status === 'working' && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id });
     else if (item?.status === 'review' && item.reviewerId === asker.id) this.deliver(task, asker, 'review', event, { itemId: item.id, lane: `review:${item.id}` });
-    else if (task.phase === 'accepting') this.deliver(task, asker, 'accept', event, { lane: `accept:${task.acceptRounds}` });
+    else if (task.phase === 'accepting') this.deliver(task, asker, 'accept', event, { lane: this.acceptLane(task) });
   }
 
   private applyLead(task: TeamTask, lead: TeamMember, delivery: Delivery, reply: TeamReply, members: TeamMember[],
@@ -555,8 +580,9 @@ export class TeamEngine {
     const workspace = this.workspaceOf(task, author);
     return [`Review [${item.key}] ${item.title} by @${author.handle}.`, `Assignment: ${item.detail}`, `Reported: ${summary}`,
       evidence.length ? `Reported checks:\n${evidence.map((entry) => `- ${entry}`).join('\n')}` : 'No checks were reported.',
-      commit && workspace ? `Change: git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}` + (this.endpoints.get(author.serverId) === this.endpoints.get(reviewer.serverId) ? '' :
-        ' (if this directory does not exist on your machine, say so and list what you could not check)')
+      commit && workspace ? this.endpoints.get(author.serverId) === this.endpoints.get(reviewer.serverId)
+        ? `Change: git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
+        : `Change: commit ${commit.slice(0, 10)} on ${this.machines.get(author.serverId) ?? 'another machine'}. You are on a different machine, so the patch is attached. Ask @${author.handle} to run what you cannot, and list it under unverified.`
         : 'There is no commit for this item. Check the described result directly.',
       item.rounds ? `This is round ${item.rounds + 1}. Check that the earlier problems are fixed.` : ''].filter(Boolean).join('\n\n');
   }
@@ -590,8 +616,10 @@ export class TeamEngine {
     say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
     if (task.phase !== 'accepting') { if (reply.say) say('message', reply.say); return; }
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
+    const check = this.store.items(task.id).filter(({ status }) => status !== 'dropped').length;
     if (action.type === 'approve') {
-      say('approve', reply.say || 'The result matches the request.', { payload: { acceptance: true, evidence: action.evidence, unverified: action.unverified } });
+      say('approve', reply.say || 'The result matches the request.', { payload: { acceptance: true, check, evidence: action.evidence, unverified: action.unverified } });
+      if (this.checks(task, check, 'approve').length < this.checks(task, check, 'handoff').length) return;
       this.store.updateTask(task.id, { phase: 'reporting' });
       this.deliver(task, lead, 'lead', `The acceptance check passed. Tell the user the result with {"type":"report","text":"what they have now"}. ` +
         'Gate adds the branches, the checks and the list of what was not verified.');
@@ -612,13 +640,17 @@ export class TeamEngine {
     this.deliver(task, lead, 'lead', event);
   }
 
+  private checks(task: TeamTask, check: number, kind: 'approve' | 'handoff') {
+    return this.store.taskMessages(task.id).filter((entry) => entry.kind === kind && entry.payload.acceptance && entry.payload.check === check);
+  }
+
   private report(task: TeamTask, lead: TeamMember, text: string, delivery: Delivery) {
     const items = this.store.items(task.id).filter(({ status }) => status === 'done');
-    const acceptance = this.store.taskMessages(task.id).findLast(({ kind, payload }) => kind === 'approve' && payload.acceptance);
-    const unverified = acceptance?.payload.unverified ?? [];
+    const checks = this.checks(task, items.length, 'approve');
+    const unverified = [...new Set(checks.flatMap(({ payload }) => payload.unverified ?? []))];
     const earlier = [...new Set(items.flatMap((entry) => entry.unverified))].filter((entry) => !unverified.includes(entry));
     this.post(task, lead.id, 'report', text || 'The task is finished.', { to: 'user', delivery,
-      payload: { items: items.map(({ id }) => id), evidence: acceptance?.payload.evidence ?? [], unverified, earlier, workspaces: task.workspaces } });
+      payload: { items: items.map(({ id }) => id), evidence: checks.flatMap(({ payload }) => payload.evidence ?? []), unverified, earlier, workspaces: task.workspaces } });
     this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
   }
 
@@ -685,26 +717,48 @@ export class TeamEngine {
     const involved = new Set(items.flatMap(({ assigneeId, reviewerId }) => [assigneeId, reviewerId]));
     const builders = new Set(items.map(({ assigneeId }) => assigneeId));
     const available = this.activeMembers(task.teamId, task.id).filter(({ paused }) => !paused);
-    const order: TeamRole[] = ['tester', 'reviewer', 'developer'];
-    const ranked = available.filter(({ role }) => role !== 'lead').sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
-    const acceptor = ranked.find(({ id }) => !involved.has(id)) ?? ranked.find(({ id }) => !builders.has(id)) ?? this.lead(available.length ? available : members);
-    if (involved.has(acceptor.id) || acceptor.role === 'lead') {
-      this.post(task, 'gate', 'system', `No uninvolved member is available, so @${acceptor.handle} checks the result in a new session.`);
+    const order: TeamRole[] = ['tester', 'reviewer', 'developer', 'lead'];
+    const ranked = (available.length ? available : members).slice().sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
+    const outsider = (list: TeamMember[]) => list.find(({ id, role }) => role !== 'lead' && !involved.has(id)) ?? list.find(({ id }) => !builders.has(id));
+    // Members can only run what is on their own machine, so each machine with changes gets its own check.
+    const checks = new Map<string, { acceptor: TeamMember; places: TeamWorkspace[] }>();
+    const unchecked: TeamWorkspace[] = [];
+    for (const endpoint of new Set(task.workspaces.map((entry) => entry.endpoint))) {
+      const places = task.workspaces.filter((entry) => entry.endpoint === endpoint);
+      const acceptor = outsider(ranked.filter(({ serverId }) => this.endpoints.get(serverId) === endpoint));
+      if (acceptor) checks.set(acceptor.id, { acceptor, places }); else unchecked.push(...places);
+    }
+    if (!checks.size) {
+      const acceptor = outsider(ranked) ?? this.lead(ranked);
+      checks.set(acceptor.id, { acceptor, places: task.workspaces });
     }
     this.store.updateTask(task.id, { phase: 'accepting' });
-    this.post(task, 'gate', 'handoff', 'All items are finished. Check the result against the original request.', { to: acceptor.id });
-    this.deliver(task, acceptor, 'accept', [
-      `The team says the task is finished. Check it against the user's words above.`,
-      `What was built:\n${items.map((entry) => `- [${entry.key}] ${entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n')}`,
-      task.workspaces.length ? `Where:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}\nIf one of these is on another machine, list it under unverified.` : '',
-    ].filter(Boolean).join('\n\n'), { lane: `accept:${task.acceptRounds}` });
+    if (unchecked.length) {
+      this.post(task, 'gate', 'system', `Nobody else on the team works on the machine with ${unchecked.map(({ directory }) => directory).join(', ')}, so the final check cannot run that part.`);
+    }
+    const built = items.map((entry) => `- [${entry.key}] ${entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n');
+    for (const { acceptor, places } of checks.values()) {
+      const elsewhere = task.workspaces.filter((entry) => !places.includes(entry));
+      if (involved.has(acceptor.id) || acceptor.role === 'lead') {
+        this.post(task, 'gate', 'system', `No uninvolved member is available here, so @${acceptor.handle} checks the result in a new session.`);
+      }
+      this.post(task, 'gate', 'handoff', 'All items are finished. Check the result against the original request.', { to: acceptor.id, payload: { acceptance: true, check: items.length } });
+      this.deliver(task, acceptor, 'accept', [
+        `The team says the task is finished. Check it against the user's words above.`, `What was built:\n${built}`,
+        places.length ? `On your machine:\n${places.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}` : '',
+        elsewhere.length ? `${checks.size > 1 ? 'Another member checks' : 'Nobody checks'} the part on other machines (${elsewhere.map(({ directory }) => directory).join(', ')}). Judge your part, and list under unverified what only works together.` : '',
+      ].filter(Boolean).join('\n\n'), { lane: this.acceptLane(task) });
+    }
   }
 
   // Open tasks and recent results a new message may refer to.
   private otherTasks(task: TeamTask) {
     const others = this.store.tasks(task.teamId).filter(({ id, phase }) => id !== task.id && phase !== 'cancelled');
-    return [...others.filter(({ phase }) => phase !== 'done'), ...others.filter(({ phase }) => phase === 'done').slice(-5)];
+    return [...others.filter(({ phase }) => phase !== 'done'), ...others.filter(({ phase }) => phase === 'done').slice(-5).map((entry) => ({ ...entry,
+      result: short(this.store.taskMessages(entry.id).findLast(({ kind }) => kind === 'report')?.text.replace(/\s+/g, ' ') ?? '', 300) }))];
   }
+  // New work always adds items, so every final check of a changed result starts in a new session.
+  private acceptLane(task: TeamTask) { return `accept:${this.store.items(task.id).length}`; }
 
   // --- Members and places ----------------------------------------------------------------------------------------
 
@@ -728,7 +782,10 @@ export class TeamEngine {
     const members = this.activeMembers(task.teamId, task.id).filter(({ id, paused }) => id !== author.id && !paused);
     const previous = members.find(({ id }) => id === item.reviewerId);
     const reviewers = members.filter(({ role }) => role === 'reviewer');
-    return previous ?? reviewers.find(({ serverId }) => serverId !== author.serverId) ?? reviewers[0] ??
+    // Prefer someone who can open the files, then another tool than the author's.
+    const near = (entry: TeamMember) => Number(this.endpoints.get(entry.serverId) === this.endpoints.get(author.serverId)) * 2 + Number(entry.serverId !== author.serverId);
+    reviewers.sort((a, b) => near(b) - near(a));
+    return previous ?? reviewers[0] ??
       members.find(({ role }) => role === 'lead') ?? members[0];
   }
 
@@ -756,9 +813,7 @@ export class TeamEngine {
     const server = (await this.transport.servers()).find(({ id }) => id === serverId);
     if (!server) throw new Unavailable('Waiting for its server or tool to connect');
     if (server.state !== 'connected') throw new Unavailable(`Waiting for ${server.name} to connect${server.error ? `: ${short(server.error, 200)}` : ''}`);
-    const endpoint = endpointOf(server);
-    this.endpoints.set(serverId, endpoint);
-    return endpoint;
+    return this.remember(server);
   }
   private workspaceOf(task: TeamTask, member: TeamMember, endpoint = this.endpoints.get(member.serverId)) {
     return task.workspaces.find((entry) => (entry.serverId === member.serverId || entry.endpoint === endpoint) && this.inside(member.cwd, entry.root));

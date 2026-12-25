@@ -50,7 +50,8 @@ class FakeTransport implements TeamTransport {
     const session = this.sessions.get(sessionId)!;
     return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items };
   }
-  async shell() {
+  async shell(_serverId: string, _sessionId: string, command: string) {
+    if (command.includes('--no-pager')) return { stdout: 'THE PATCH', stderr: '', exitCode: 0, timedOut: false, truncated: false };
     return { stdout: `${this.head}\n${this.dirty ? ' M file\n' : ''}`, stderr: '', exitCode: 0, timedOut: false, truncated: false };
   }
   async worktrees(_serverId: string, cwd: string) {
@@ -218,6 +219,8 @@ describe('team engine', () => {
     expect(store.tasks(team.id).map(({ phase }) => phase)).toEqual(['done', 'cancelled']);
     expect(store.items(task().id).map(({ key }) => key)).toEqual(['api', 'docs', 'merge']);
     expect(kinds().filter((kind) => kind === 'report')).toHaveLength(2);
+    // The second check judges the request together with the follow-up.
+    expect(transport.turns.filter(isAccept).at(-1)!.prompt).toMatch(/Later they added:\n"""\nMerge it/);
   });
 
   it('asks once for a missing block, then asks the user instead of looping', async () => {
@@ -275,6 +278,34 @@ describe('team engine', () => {
     second.say(other, 'Do both');
     for (let i = 0; i < 4; i++) await second.tick();
     expect(transport.turns.filter(({ handle }) => handle.startsWith('dev')).map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2']);
+  });
+
+  it('checks the result on every machine that has changes', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => turn.handle === 'lead' && !isReport(turn)
+      ? plan({ key: 'a', to: 'dev', title: 'A' }, { key: 'b', to: 'mac', title: 'B', review: false })
+      : happy(() => transport)(turn.handle === 'mac' ? { ...turn, handle: 'dev' } : turn));
+    transport.list.push(server('mac', 'claude', { host: 'mac' }));
+    store.addMember(team.id, { handle: 'mac', role: 'developer', duty: 'Mac', serverId: 'mac', cwd: '/repo' });
+    store.addMember(team.id, { handle: 'mac-tester', role: 'tester', duty: 'Mac tests', serverId: 'mac', cwd: '/repo' });
+    const subject = engine(transport);
+    subject.say(team, 'Do both');
+    await settle(subject);
+    expect(transport.turns.filter(isAccept).map(({ handle }) => handle).sort()).toEqual(['mac-tester', 'tester']);
+    expect(kinds().filter((kind) => kind === 'report')).toHaveLength(1);
+    expect(kinds().at(-1)).toBe('report');
+    expect(task().phase).toBe('done');
+  });
+
+  it('brings the patch to a reviewer on another machine', async () => {
+    const transport: FakeTransport = new FakeTransport(happy(() => transport));
+    transport.list[1].host = 'mac'; transport.list[1].name = 'Mac';
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    const review = transport.turns.find(({ handle, prompt }) => handle === 'reviewer' && prompt.includes('Review [api]'))!;
+    expect(review.prompt).toContain('Patch:\nTHE PATCH');
+    expect(review.prompt).toContain('@reviewer (reviewer, Mac:/repo)');
+    expect(review.prompt).toContain('Do not log in to other machines');
   });
 
   it('sends uncommitted work back once and reports what stays open', async () => {

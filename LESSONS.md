@@ -214,3 +214,7 @@
 - Build filter choices from the unfiltered session snapshot plus saved rules, so hidden or missing directories can still
   be unblocked. Match both directory types the picker offers, including repository roots of linked worktrees.
   Keep blocked paths in a collapsed list; retain custom parent paths to cover future subdirectories.
+- Test agent teams with real tools on scratch repositories. Members look for a way around whatever the prompt leaves open:
+  a member without access to a teammate's files tried saved SSH hosts. Bring the material to the member and state the limit.
+  Give every final check a new session and all of the user's messages; a reused one judged only the first request.
+  Fold evidence in the group chat. Long check lists bury the conversation.

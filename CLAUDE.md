@@ -5,7 +5,8 @@ Each saved SSH account is served by an account Gate that the parent deploys on i
 tools on its own machine: Codex through its shared app-server daemon, Antigravity (agy) and OpenCode through persistent
 ACP stdio processes, Claude Code and Qoder CLI through their official Agent SDKs, and Pi through native RPC processes.
 Add tools through the backend contract and registration, not protocol branches in the UI.
-Do not add project workflows, transcript scanners, hook observers, or per-message CLI execution.
+Do not add transcript scanners, hook observers, or per-message CLI execution. Agent teams are the only workflow Gate runs;
+keep other project workflows out.
 
 ## Architecture
 
@@ -96,6 +97,20 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
 - Todo lists belong to existing native sessions and run on the owning Gate. Use the same idle submission guard as scheduled
   prompts. Claim tasks before sending and correlate completion with the exact native turn. Pause on a failed or uncertain
   turn until the user removes that task.
+- Agent teams run on the Gate that owns them, never on account Gates. Gate stores teams, members, tasks, group messages and
+  deliveries; tools keep the native history. Members work in new sessions through the same session API as the browser, so
+  account Gates and peers need no team code. Never put team work into a session the user created.
+  Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
+  actions: dependencies, review, rejected rounds, doubts, the final check and the report. Members never mark their own work as
+  accepted. A doubt must be settled by somebody else before the final check.
+  Claim a delivery before sending. After an uncertain send, a missing reply or a second invalid block, ask the user; never
+  resend on its own. Wait for disconnected machines and busy sessions without failing the turn. Limit turns per task,
+  parallel turns per team and review rounds.
+  Developers of one repository, machine and task share one worktree and take turns writing. Reviewers on another machine
+  receive the patch from Gate. Members must not log in to other machines. Every machine with changes gets its own final
+  check in a new session by somebody who did not build it, and the report lists what was not verified.
+  Team instructions ask the user before publishing, pushing, merging or deleting. They are not enforced; say so in user docs.
+  Mute completion notices for single team turns and announce questions and reports of the team instead.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
   auto-approve permission, execution, plan, and confirmation requests without prompting the user, while keeping
@@ -201,6 +216,8 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
 - `server/src/agents/sdk/`: shared Agent SDK backend, transcript conversion and the bundled SDK entry points.
 - `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
 - `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
+- `server/src/teams/`: team storage, reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
+- `client/src/components/team/`: team list, group chat, message cards and member editing.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.

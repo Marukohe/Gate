@@ -13,6 +13,9 @@ import { Gateways } from '../../server/dist/gateways.js';
 import { createHtmlPreviewServer } from '../../server/dist/html-preview-server.js';
 import { INPUT_BODY_LIMIT } from '../../server/dist/images.js';
 import { routes } from '../../server/dist/routes.js';
+import { teamRoutes } from '../../server/dist/routes/teams.js';
+import { TeamEngine } from '../../server/dist/teams/engine.js';
+import { createTeamTransport } from '../../server/dist/teams/transport.js';
 
 // Replace the SSH peer only. Browser actions still pass through Gate's routes,
 // agent dispatch and native request/response translation.
@@ -111,6 +114,11 @@ export const test = base.extend({
     };
     agents.on('event', broadcast);
     const gateways = new Gateways(db, broadcast);
+    // Members run through the real session API. The fixture directory has no Git repository.
+    const teamTransport = { ...createTeamTransport(agents, gateways), worktrees: async () => null };
+    const teamChanged = teamId => broadcast({ type: 'team', serverId: '', teamId });
+    const teams = new TeamEngine(db.teams, teamTransport, teamChanged, { pollInterval: 50 });
+    const teamTimer = setInterval(() => void teams.tick(), 50);
     const htmlPreview = createHtmlPreviewServer((serverId, threadId, filePath) => agents.file(serverId, threadId, filePath), {
       host: '127.0.0.1', preferredPort: 0,
     });
@@ -123,6 +131,7 @@ export const test = base.extend({
         next();
       });
       app.get('/api/update', (_req, res) => res.json(null));
+      app.use('/api', teamRoutes(db, teams, teamTransport, teamChanged));
       app.use('/api', routes(db, agents, undefined, undefined, gateways));
       app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
       app.use(express.static(fileURLToPath(new URL('../../client/dist/', import.meta.url))));
@@ -140,6 +149,7 @@ export const test = base.extend({
       }
       await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview });
     } finally {
+      clearInterval(teamTimer);
       htmlPreview.close();
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();

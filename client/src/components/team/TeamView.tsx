@@ -129,7 +129,7 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
   const live = activity.filter((entry) => entry.state === 'running' && (!taskId || entry.taskId === taskId));
   const waiting = activity.filter((entry) => entry.state === 'queued' && entry.note && (!taskId || entry.taskId === taskId));
   const openTasks = detail.tasks.filter(({ phase }) => isOpen(phase));
-  const finished = detail.tasks.filter(({ phase }) => !isOpen(phase)).slice(-6);
+  const finished = detail.tasks.filter(({ id: task, phase }) => phase === 'done' || (phase === 'cancelled' && detail.items.some((item) => item.taskId === task))).slice(-6);
 
   return <main aria-label={`Team ${team.name}`} className="flex h-full min-h-0 flex-col">
     <div className="shrink-0 space-y-2 border-b px-4 py-2.5 sm:px-6">
