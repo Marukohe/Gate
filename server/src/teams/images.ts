@@ -48,7 +48,7 @@ function collectCurrentMessages(delivery: Delivery, member: TeamMember, taskMess
   // Answers to questions where delivery.replyTo kept an earlier message (e.g. teammate ask) or was omitted (hire / stuck).
   for (const entry of [...taskMessages].reverse()) {
     if (entry.from !== 'user' || entry.kind !== 'answer' || !entry.payload.images?.length) continue;
-    if (entry.to !== member.id && !(delivery.purpose === 'lead' && entry.to === 'gate')) continue;
+    if (entry.to !== member.id && !((delivery.purpose === 'lead' || delivery.purpose === 'report') && entry.to === 'gate')) continue;
     if (entry.payload.images.some(({ id }) => !seenImages.has(id))) add(entry);
   }
   return result;

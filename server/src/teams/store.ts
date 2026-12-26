@@ -4,7 +4,7 @@ import type { GateSqlite } from '../sqlite.js';
 import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamTask, TeamWorkspace } from '../types.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
-export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat';
+export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | 'report';
 // What a member's session already heard, so that later turns only bring what is new.
 export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.

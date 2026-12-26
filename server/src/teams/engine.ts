@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { DecodedImage } from '../images.js';
 import type { Item, MonitorServer, Team, TeamActivity, TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
 import { imageCountLabel, planTurnImages } from './images.js';
-import { buildPrompt, deliveryTag, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
+import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
 import type { Delivery, MemberWork, TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
 import { endpointOf, type TeamTransport, type TurnState } from './transport.js';
@@ -124,7 +124,7 @@ export class TeamEngine {
     const starting = allQueued.filter(({ id }) => this.inFlight.has(id));
     // A cancelled send still holds the member until its acknowledgement and interrupt settle.
     const cancelling = [...this.inFlight.values()].filter(({ id, purpose }) =>
-      (purpose === 'accept' || purpose === 'work' || purpose === 'review') && this.store.delivery(id)?.status === 'dropped');
+      (purpose === 'accept' || purpose === 'work' || purpose === 'review' || purpose === 'report') && this.store.delivery(id)?.status === 'dropped');
     const active = [...this.store.deliveries('sending', 'running'), ...starting, ...cancelling];
     const queued = allQueued.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now);
     const chosen: Delivery[] = [];
@@ -134,6 +134,7 @@ export class TeamEngine {
       if (!team || !member || team.paused || member.paused) continue;
       const task = this.store.task(delivery.taskId);
       if (!task || task.phase === 'cancelled') { this.store.updateDelivery(delivery.id, { status: 'dropped' }); continue; }
+      if (this.reportHeld(delivery)) continue;
       const busy = [...active, ...chosen].filter(({ teamId }) => teamId === delivery.teamId);
       if (busy.length >= CONCURRENT_TURNS) continue;
       // A member has one session in the team, so turns wait for each other.
@@ -165,6 +166,15 @@ export class TeamEngine {
     const source = this.store.message(delivery.replyTo);
     if (source?.kind === 'message' && source.from === 'user' && source.teamId === delivery.teamId &&
         source.taskId === delivery.taskId && source.to === member.id && !source.payload.asked) return source;
+  }
+
+  // A direct chat may add work, including after a clarification or a retry. Hold an existing
+  // report until the answer is known, even if the lead already started composing it.
+  private reportHeld(delivery: Delivery) {
+    if (delivery.purpose !== 'report') return false;
+    return this.store.deliveries('queued', 'sending', 'running').some((other) =>
+      other.taskId === delivery.taskId && other.purpose === 'chat') ||
+      this.store.openMessages(delivery.taskId, 'question').length > 0;
   }
 
   private dropRemovedTurn(delivery: Delivery) {
@@ -313,7 +323,7 @@ export class TeamEngine {
           this.deliver(task, lead, 'lead', chosen === 2 ? 'The user accepted the result although the final check failed. Report it, and name what the check found.'
             : `${message.text}\nThe user decided: ${display}\nAssign what is still needed under new keys, or report the result and name what the check found.`);
         } else if (delivery?.purpose === 'accept' && task.phase === 'accepting') {
-          toInterrupt = this.dropAccepts(task.id, delivery.id);
+          toInterrupt = this.dropFinalTurns(task.id, delivery.id);
           this.store.updateTask(task.id, { phase: 'reporting' });
           this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish the acceptance check: ${message.text}\nThe user decided: ${display}\nAssign what is still needed under new keys, or report the result and name what was not checked.`);
         } else if (asked?.payload.open) {
@@ -350,7 +360,7 @@ export class TeamEngine {
   }
   private interruptDeliveries(deliveries: Delivery[]) {
     return Promise.allSettled(deliveries.map(async (delivery) => {
-      if (delivery.purpose === 'review') return this.interruptCancelledSend(delivery);
+      if (delivery.purpose === 'review' || delivery.purpose === 'report') return this.interruptCancelledSend(delivery);
       const { serverId, sessionId } = delivery;
       if (!serverId || !sessionId) return;
       const { turnId } = await this.transport.read(serverId, sessionId);
@@ -438,7 +448,7 @@ export class TeamEngine {
         imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
         taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: this.otherTasks(task) });
       if (this.dropRemovedTurn(delivery) || this.store.member(member.id)?.paused || this.store.team(team.id)?.paused ||
-          !this.store.claim(delivery.id)) return;
+          this.reportHeld(delivery) || !this.store.claim(delivery.id)) return;
       this.store.updateTask(task.id, { turns: this.store.task(task.id)!.turns + 1 });
       this.sending++;
       try {
@@ -531,6 +541,7 @@ export class TeamEngine {
   }
 
   private async poll(delivery: Delivery) {
+    if (this.reportHeld(delivery)) return;
     const now = Date.now();
     const watch: Watch = this.watches.get(delivery.id) ?? { next: 0, changedAt: now, stamp: '' };
     this.watches.set(delivery.id, watch);
@@ -686,7 +697,7 @@ export class TeamEngine {
     this.checkouts.delete(delivery.id);
     const after = before && await this.checkout(delivery).catch(() => undefined);
     const moved = before && after && before.state !== after.state ? after.root : undefined;
-    if (this.store.delivery(delivery.id)?.status !== 'running') return;
+    if (this.store.delivery(delivery.id)?.status !== 'running' || this.reportHeld(delivery)) return;
     this.watches.delete(delivery.id);
     let cancelled: Delivery[] = [];
     this.store.transaction(() => {
@@ -697,8 +708,9 @@ export class TeamEngine {
         const reply = 'problem' in parsed ? { say: short(raw, 1500), actions: [] } : parsed;
         this.apply(task, member, delivery, reply, undefined, true);
       } else if ('problem' in parsed) {
-        if (delivery.purpose === 'chat') cancelled = this.apply(task, member, delivery, { say: short(raw, 1500), actions: [] }, inspected);
-        else this.nudge(task, member, delivery, parsed.problem, raw);
+        if (delivery.purpose === 'chat' && !(this.directRequest(delivery, member) && hasReplyFence(raw))) {
+          cancelled = this.apply(task, member, delivery, { say: short(raw, 1500), actions: [] }, inspected);
+        } else this.nudge(task, member, delivery, parsed.problem, delivery.purpose === 'chat' ? '' : raw);
       } else cancelled = this.apply(task, member, delivery, parsed, inspected);
       this.advance(this.store.task(task.id)!, delivery);
     });
@@ -769,11 +781,11 @@ export class TeamEngine {
       if (text) say('message', text, summary && summary !== text ? { payload: { summary } } : {});
       return [];
     }
-    if (delivery.purpose === 'lead') return this.applyLead(task, member, delivery, reply, members, say);
+    if (delivery.purpose === 'lead' || delivery.purpose === 'report') return this.applyLead(task, member, delivery, reply, members, say);
 
     const main = reply.actions.find(({ type }) => ['done', 'approve', 'reject', 'ask', 'blocked'].includes(type));
     if (delivery.purpose === 'chat') {
-      if (starts.length) return task.phase === 'accepting' ? this.dropAccepts(task.id) : [];
+      if (starts.length) return this.dropFinalTurns(task.id);
       const source = delivery.replyTo && this.store.message(delivery.replyTo);
       if (source && source.kind === 'ask' && source.payload.open && askedUser) {
         if (reply.say) say('message', reply.say);
@@ -895,6 +907,9 @@ export class TeamEngine {
       }
     }
     const assigned = this.assign(task, lead, reply.actions.filter(({ type }) => type === 'assign'));
+    if (assigned.items.length && (task.phase === 'accepting' || task.phase === 'reporting')) {
+      assigned.interrupted.push(...this.dropFinalTurns(task.id));
+    }
     const asks = reply.actions.filter(({ type, text }) => type === 'ask' && text);
     // The same question to several members is one message in the group.
     const questions = new Map<string, string[]>();
@@ -1094,10 +1109,10 @@ export class TeamEngine {
   private checkOf(task: TeamTask, delivery: Delivery) {
     return (delivery.replyTo ? this.store.message(delivery.replyTo)?.payload.check : undefined) ?? this.currentCheck(task);
   }
-  private dropAccepts(taskId: string, excludeId?: string) {
+  private dropFinalTurns(taskId: string, excludeId?: string) {
     const running: Delivery[] = [];
     for (const other of this.store.deliveries('queued', 'sending', 'running')) {
-      if (other.taskId !== taskId || other.purpose !== 'accept' || other.id === excludeId) continue;
+      if (other.taskId !== taskId || (other.purpose !== 'accept' && other.purpose !== 'report') || other.id === excludeId) continue;
       if (other.status === 'running') running.push(other);
       this.store.updateDelivery(other.id, { status: 'dropped' });
       this.watches.delete(other.id);
@@ -1113,13 +1128,9 @@ export class TeamEngine {
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
     if (action.type === 'approve') {
       say('approve', reply.say || 'The result matches the request.', { payload: { acceptance: true, check, evidence: action.evidence, unverified: action.unverified } });
-      if (this.checks(task, check, 'approve').length < this.checks(task, check, 'handoff').length) return [];
-      this.store.updateTask(task.id, { phase: 'reporting' });
-      this.deliver(task, lead, 'lead', `The acceptance check passed. Tell the user the result with {"type":"report","text":"what they have now"}. ` +
-        'Gate adds the branches, the checks and the list of what was not verified.');
       return [];
     }
-    const cancelled = this.dropAccepts(task.id, delivery.id);
+    const cancelled = this.dropFinalTurns(task.id, delivery.id);
     const rounds = task.acceptRounds + 1;
     const reasons = action.reasons.length ? action.reasons : [reply.say];
     say('reject', reply.say || 'The result does not match the request yet.', { to: lead.id, payload: { acceptance: true, reasons, round: rounds } });
@@ -1167,6 +1178,19 @@ export class TeamEngine {
     const phase = this.store.task(task.id)!.phase;
     if (phase === 'done' || phase === 'cancelled' || this.pending(task).length || this.store.taskWork(task.id).some(({ merge }) => merge) ||
         this.store.openMessages(task.id, 'question').length) return;
+    // Wait for pending turns before requesting a report. A chat may have added work
+    // while the final check was finishing, or may simply have answered a question.
+    if (phase === 'accepting') {
+      const check = this.currentCheck(task);
+      const expected = this.checks(task, check, 'handoff').length;
+      if (expected && this.checks(task, check, 'approve').length >= expected) {
+        this.store.updateTask(task.id, { phase: 'reporting' });
+        this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'report',
+          `The acceptance check passed. Tell the user the result with {"type":"report","text":"what they have now"}. ` +
+          'Gate adds the branches, the checks and the list of what was not verified.');
+        return;
+      }
+    }
     // A member answered the user directly and nothing else was requested.
     if (phase === 'planning' && last?.purpose === 'chat' && last.replyTo && this.store.message(last.replyTo)?.from === 'user' &&
       !this.store.items(task.id).length && !this.store.openMessages(task.id, 'doubt').length) {
@@ -1180,7 +1204,7 @@ export class TeamEngine {
       return owner?.removed ? [`[${key}] (@${owner.handle} was removed)`] : [];
     });
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
-    if (last?.nudged && last.purpose === 'lead') {
+    if (last?.nudged && (last.purpose === 'lead' || last.purpose === 'report')) {
       this.post(task, 'gate', 'question', `The task has stopped moving${open.length ? ` with unfinished items: ${open.join(', ')}` : ''}. What should the team do?`,
         { to: 'user', payload: { open: true, options: ['Continue with your best judgement'] } });
       return;
@@ -1236,7 +1260,7 @@ export class TeamEngine {
     }
     if (current.some(({ files, review }) => files || review)) { this.accept(task, current, members); return; }
     this.store.updateTask(task.id, { phase: 'reporting' });
-    this.deliver(task, lead, 'lead', `All items are finished. No files were changed, so there is no final check. Results:\n${this.results(current)}\n` +
+    this.deliver(task, lead, 'report', `All items are finished. No files were changed, so there is no final check. Results:\n${this.results(current)}\n` +
       'Answer the user with {"type":"report","text":"..."}.');
   }
   private unfinished(task: TeamTask) { return this.store.items(task.id).filter(({ status }) => status !== 'done' && status !== 'dropped'); }

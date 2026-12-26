@@ -8,7 +8,9 @@ export interface TeamAction {
 }
 export interface TeamReply { say: string; actions: TeamAction[] }
 
-const allowed: Record<DeliveryPurpose, string[]> = {
+// Automatic reports use the lead protocol but can be withdrawn without cancelling unrelated lead turns.
+type Protocol = Exclude<DeliveryPurpose, 'report'>;
+const allowed: Record<Protocol, string[]> = {
   lead: ['plan', 'assign', 'drop', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt'],
   work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve'],
   review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked'],
@@ -24,12 +26,15 @@ const count = (value: unknown) => {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined;
 };
 
+export const hasReplyFence = (text: string) => /^[ \t]*`{3,}gate-team\b/m.test(text);
+
 export function replyBlock(text: string): string | undefined {
   const blocks = [...text.matchAll(/^[ \t]*(`{3,})gate-team[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm)];
   return blocks.at(-1)?.[2];
 }
 
 export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | { problem: string } {
+  if (purpose === 'report') purpose = 'lead';
   const block = replyBlock(text);
   if (block === undefined) return { problem: 'Your reply did not end with a gate-team block.' };
   let value: unknown;
@@ -65,7 +70,7 @@ const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
 - {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
 - {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
 You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`;
-type Guide = DeliveryPurpose | 'read';
+type Guide = Protocol | 'read';
 const guides: Record<Guide, string> = {
   read: `Do the work yourself, but do not change files. Put the complete result in "summary"; the group reads it there.
 ${workActions}`,
@@ -145,7 +150,7 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
 
 export function buildPrompt(context: PromptContext): { prompt: string; told: Told } {
   const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, imageNote, sentImages, notedImages, told } = context;
-  const { purpose } = delivery;
+  const purpose = delivery.purpose === 'report' ? 'lead' : delivery.purpose;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
   const describeImages = (count?: number) => count ? `[${count} image${count === 1 ? '' : 's'}]` : '';

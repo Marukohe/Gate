@@ -1419,6 +1419,106 @@ exec ${quote(nativeGit)} "$@"
   const startWork = { type: 'start', title: 'Add export', detail: 'Implement and verify CSV export', files: true };
   const report = { actions: [{ type: 'report', text: 'Export ready.' }] };
 
+  it.each(['checking', 'queued', 'running', 'question'])('coordinates direct follow-ups with a %s final report', async (stage) => {
+    const [, dev] = store.members(team.id);
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.prompt.includes('The user wrote to you directly')) {
+        if (stage === 'question' && turn.prompt.includes('Status?')) return { say: 'Ready.' };
+        return { actions: [startWork] };
+      }
+      if (isReport(turn)) return { say: 'Reporting now.', ...report };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    const memberIds = [dev.id];
+    const { taskId } = subject.say(team, 'Add CSV', { memberIds });
+    const beforeReport = stage === 'checking' || stage === 'question';
+    const destination = beforeReport ? 'accept' : 'report';
+    const state = stage === 'queued' ? 'queued' : 'running';
+    for (let i = 0; i < 20 && !store.deliveries(state).some((d) => d.purpose === destination); i++) await subject.tick();
+    const [old] = store.deliveries(state);
+    expect(old.purpose).toBe(destination);
+    subject.say(team, stage === 'question' ? 'Status?' : 'Also add JSON', { taskId, memberIds });
+    const restarted = engine(transport);
+    await restarted.tick();
+    const followup = transport.turns.filter(({ handle }) => handle === 'dev').at(-1)!;
+    expect(followup.prompt).toContain('The user wrote to you directly');
+    transport.sessions.get(followup.sessionId)!.busy = true;
+    await restarted.tick();
+    expect(transport.turns.filter(isReport)).toHaveLength(stage === 'running' ? 1 : 0);
+    expect(kinds()).not.toContain('report');
+    transport.sessions.get(followup.sessionId)!.busy = false;
+    await restarted.tick();
+    if (!beforeReport) expect(store.delivery(old.id)?.status).toBe('dropped');
+    await settle(restarted);
+    expect(store.items(taskId)).toHaveLength(stage === 'question' ? 1 : 2);
+    expect(transport.turns.filter(isAccept)).toHaveLength(stage === 'question' ? 1 : 2);
+    expect(store.taskMessages(taskId).filter(({ text }) => text === 'Reporting now.')).toEqual([]);
+    expect(kinds().filter((kind) => kind === 'report')).toHaveLength(1);
+    expect(kinds().at(-1)).toBe('report');
+    expect(task().phase).toBe('done');
+  });
+
+  it.each([
+    ['invalid action', JSON.stringify({ actions: [startWork, { type: 'finish' }] })],
+    ['broken JSON', '{"actions":[{"type":"start",}]}'],
+    ['missing closing fence', '{"actions":[{"type":"start"'],
+  ])('corrects a direct request with %s once, then asks the user', async (scenario, block) => {
+    const [, dev] = store.members(team.id);
+    const raw = 'Starting.\n```gate-team\n' + block + (scenario === 'missing closing fence' ? '' : '\n```');
+    const transport = new FakeTransport(() => raw);
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Add CSV', { memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns).toHaveLength(2);
+    expect(transport.turns[1].prompt).toContain('reply again');
+    expect(kinds()).toEqual(['message', 'question']);
+    expect(store.openMessages(taskId, 'question')[0].payload.options).toContain('Try again');
+    expect(task().phase).toBe('planning');
+    expect(store.items(taskId)).toEqual([]);
+  });
+
+  it('starts once after correcting a malformed direct reply, then retires its read-only report on clarification', async () => {
+    const [, dev] = store.members(team.id);
+    let chats = 0;
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      if (handle === 'lead') return report;
+      if (prompt.includes('Your assignment')) return { actions: [{ type: 'done', summary: 'Checked.' }] };
+      if (++chats === 1) return { actions: [startWork, { type: 'finish' }] };
+      if (chats === 3) return { actions: [{ type: 'ask_user', text: 'Which format?' }] };
+      return { actions: [{ ...startWork, files: false }] };
+    });
+    const subject = engine(transport);
+    const memberIds = [dev.id];
+    const { taskId } = subject.say(team, 'Check CSV', { memberIds });
+    for (let i = 0; i < 12 && !store.deliveries('queued').some((d) => d.purpose === 'report'); i++) await subject.tick();
+    const [old] = store.deliveries('queued');
+    expect(old.purpose).toBe('report');
+    expect(store.items(taskId)).toMatchObject([{ status: 'done' }]);
+    subject.say(team, 'Check another format', { taskId, memberIds });
+    await subject.tick();
+    await subject.tick();
+    await subject.tick();
+    expect(transport.turns.every(({ handle }) => handle === 'dev')).toBe(true);
+    subject.answer(store.openMessages(taskId, 'question')[0].id, 'JSON');
+    await settle(subject);
+    expect(store.delivery(old.id)?.status).toBe('dropped');
+    expect(store.items(taskId)).toMatchObject([{ status: 'done' }, { status: 'done' }]);
+    expect(transport.turns.filter(({ handle }) => handle === 'lead')).toHaveLength(1);
+    expect(kinds().filter((kind) => kind === 'report')).toHaveLength(1);
+  });
+
+  it('accepts a plain text answer to a direct question', async () => {
+    const [, dev] = store.members(team.id);
+    const transport = new FakeTransport(() => 'No files changed.');
+    const subject = engine(transport);
+    subject.say(team, 'Status?', { memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns).toHaveLength(1);
+    expect(store.taskMessages(task().id).at(-1)).toMatchObject({ kind: 'answer', text: 'No files changed.' });
+    expect(task().phase).toBe('done');
+  });
+
   it('starts direct work once across restarts, reattaches the request image and reserves review and reporting for others', async () => {
     const [, dev] = store.members(team.id);
     const img = png('export');
