@@ -17,7 +17,7 @@ const roleOptions = (Object.keys(roleNames) as TeamRole[]).map((value) => ({ val
 function MemberModelFields({ member, session, hasSession, catalog, onChange }: {
   member: TeamMemberInput; session?: Session; hasSession: boolean; catalog?: TeamModelCatalog; onChange: (patch: Partial<TeamMemberInput>) => void;
 }) {
-  const models = catalog?.status === 'ready' ? catalog.models : [];
+  const models = catalog?.status === 'ready' && (!catalog.sessionScoped || hasSession) ? catalog.models : [];
   const modelOptions = models.map(({ id, name }) => ({ value: id, label: name }));
   if (member.model && !models.some(({ id }) => id === member.model)) modelOptions.push({ value: member.model, label: member.model });
   const current = models.find(({ id }) => id === session?.model);
@@ -56,14 +56,24 @@ function MemberFields({ members, originalMembers, liveMembers, onChange }: {
   const loadModels = useTeamStore((state) => state.loadModels);
   const tools = useMemo(() => (servers ?? []).filter((server) => server.tool && server.tool !== 'ssh')
     .map((server) => ({ value: server.id, label: `${server.toolName ?? server.tool} · ${server.name}`, disabled: server.state !== 'connected' })), [servers]);
+  const { rows, connections } = useMemo(() => {
+    const connections = new Map<string, string | undefined>();
+    const rows = members.map((member) => {
+      const live = liveMembers?.find(({ id, serverId, cwd }) => id === member.id && serverId === member.serverId && cwd === member.cwd);
+      const sessionId = live?.sessionId;
+      if (member.serverId && !connections.get(member.serverId)) connections.set(member.serverId, sessionId);
+      return { member, sessionId };
+    });
+    return { rows, connections };
+  }, [members, liveMembers]);
   useEffect(() => {
-    for (const serverId of new Set(members.map((member) => member.serverId))) if (serverId) void loadModels(serverId);
-  }, [members, loadModels]);
+    // A member may acquire a session while the connection lookup is still pending.
+    for (const [serverId, sessionId] of connections) void loadModels(serverId, sessionId);
+  }, [catalogs, connections, loadModels]);
   const patch = (index: number, value: Partial<TeamMemberInput>) => onChange(members.map((member, at) => at === index ? { ...member, ...value } : member));
   return <div className="space-y-3">
-    {members.map((member, index) => {
-      const live = liveMembers?.find(({ id, serverId, cwd }) => id === member.id && serverId === member.serverId && cwd === member.cwd);
-      const session = servers?.find(({ id }) => id === live?.serverId)?.sessions.find(({ id }) => id === live?.sessionId);
+    {rows.map(({ member, sessionId }, index) => {
+      const session = servers?.find(({ id }) => id === member.serverId)?.sessions.find(({ id }) => id === sessionId);
       const catalog = catalogs[member.serverId];
       const firstForTool = members.findIndex(({ serverId }) => serverId === member.serverId) === index;
       return <fieldset key={member.id ?? index} aria-label={`Member ${member.handle || index + 1}`}
@@ -81,11 +91,11 @@ function MemberFields({ members, originalMembers, liveMembers, onChange }: {
           }} />
           <Input aria-label="Working directory" value={member.cwd} placeholder="/path/to/repository" required spellCheck={false}
             onChange={(event) => patch(index, { cwd: event.target.value })} />
-          <MemberModelFields member={member} catalog={catalog} session={session} hasSession={!!live?.sessionId} onChange={(values) => patch(index, values)} />
+          <MemberModelFields member={member} catalog={catalog} session={session} hasSession={!!sessionId} onChange={(values) => patch(index, values)} />
           {firstForTool && catalog?.status === 'loading' && <p role="status" className="text-xs text-muted-foreground sm:col-span-2">Loading models…</p>}
           {firstForTool && catalog?.status === 'error' && <div className="space-y-1 sm:col-span-2">
             <p role="status" className="break-words text-xs text-destructive">Could not load models. {catalog.message}</p>
-            <Button type="button" variant="outline" size="sm" onClick={() => void loadModels(member.serverId, true)}>Retry loading models</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadModels(member.serverId, connections.get(member.serverId), true)}>Retry loading models</Button>
           </div>}
         </div>
         <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${member.handle || 'member'}`} title="Remove"

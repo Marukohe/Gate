@@ -171,6 +171,7 @@ const catalog = [
   { model: 'quick', displayName: 'Quick', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
   { model: 'analysis', displayName: 'Analysis', supportedReasoningEfforts: ['low', 'high'].map(reasoningEffort => ({ reasoningEffort })) },
 ];
+const claudeTest = test.extend({ withClaude: true });
 
 test('team member models use the shared catalog and apply on the next turn', async ({ page, gate }) => {
   gate.native.models = catalog;
@@ -244,6 +245,52 @@ test('team member models use the shared catalog and apply on the next turn', asy
   expect(modelRequests).toHaveLength(2);
 });
 
+claudeTest('team settings share a session-scoped model catalog', async ({ page, gate }) => {
+  const serverId = gate.claudeId;
+  const { sessions, models, modelRequests } = gate.secondary;
+  for (const id of ['dev-session', 'review-session']) {
+    sessions.set(id, { id, name: id, cwd: '/repo', state: 'idle', updatedAt: 1700000000000 });
+    models.set(id, [{ id: 'scoped', name: 'Session model', efforts: [{ id: 'high', description: 'High' }] }]);
+  }
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Session models', goal: 'Configure the session tools',
+    members: ['lead', 'developer', 'reviewer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const url = gate.origin + '/api/teams/' + (await created.json()).id;
+  const { members } = await (await page.request.get(url)).json();
+
+  const modelUrl = gate.origin + '/api/servers/' + serverId + '/models';
+  const initial = page.waitForResponse(response => response.url() === modelUrl);
+  const form = await openTeamSettings(page, 'Session models');
+  expect(await (await initial).json()).toEqual({ models: [] });
+  const model = { name: 'Model', exact: true };
+  const effort = { name: 'Reasoning effort', exact: true };
+  await expect(form.getByRole('combobox', model)).toHaveCount(0);
+  expect(modelRequests).toEqual([undefined]);
+
+  for (const [handle, sessionId] of [['developer', 'dev-session'], ['reviewer', 'review-session']]) {
+    const { id } = members.find(entry => entry.handle === handle);
+    const adopted = await page.request.put(url + '/members/' + id + '/session', { headers, data: { sessionId } });
+    expect(adopted.status()).toBe(204);
+    await expect(member(form, handle).getByRole('combobox', model)).toHaveText('Keep current');
+  }
+  const lead = member(form, 'lead');
+  await expect(lead.getByRole('combobox', model)).toHaveCount(0);
+  await expect(lead.getByRole('combobox', effort)).toHaveCount(0);
+  const reviewer = member(form, 'reviewer');
+  await selectMemberSetting(page, reviewer, 'Model', 'Session model');
+  await selectMemberSetting(page, reviewer, 'Reasoning effort', 'high');
+  const saved = await saveTeamSettings(page, form, url);
+  expect(saved.members.find(({ handle }) => handle === 'reviewer')).toMatchObject({ model: 'scoped', effort: 'high' });
+
+  const reopened = await openTeamSettings(page, 'Session models');
+  await expect(member(reopened, 'reviewer').getByRole('combobox', model)).toHaveText('Session model');
+  expect(modelRequests).toEqual([undefined, 'dev-session']);
+});
+
 test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {
   await Promise.all([gate.open(page), gate.open(other)]);
   const headers = { Origin: gate.origin };
@@ -284,7 +331,6 @@ test('saving team settings preserves concurrent changes from another browser', a
   expect(await saveTeamSettings(page, rename, url)).toEqual({ name: 'Final name' });
 });
 
-const claudeTest = test.extend({ withClaude: true });
 claudeTest('team settings keep a tool and its model configuration together', async ({ page, gate }) => {
   gate.native.models = catalog;
   const originalTool = gate.serverUrl.split('/').at(-1);

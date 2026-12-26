@@ -104,16 +104,25 @@ class NativeSession {
   }
 }
 
-// The second tool is only selected in settings. Publish its connection without launching a native tool.
-function idleBackend(tool) {
+// The second tool supplies settings and session metadata without launching a native tool.
+function idleBackend(tool, state) {
   let servers = [];
   return Object.assign(new EventEmitter(), {
     sync: (connections) => { servers = connections; },
     monitor: () => ({ servers: servers.map(({ id, name, host, port, username, createdAt }) => ({
-      id, name, host, port, username, createdAt, tool: tool.id, toolName: tool.name, state: 'connected', sessions: [], hasMore: false,
+      id, name, host, port, username, createdAt, tool: tool.id, toolName: tool.name,
+      state: 'connected', sessions: [...state.sessions.values()], hasMore: false,
     })) }),
     monitorVersion: () => 0,
-    async models() { return []; },
+    async detail(_serverId, id) {
+      const session = state.sessions.get(id);
+      if (!session) throw new Error('Session not found');
+      return { session, items: [], requests: [] };
+    },
+    async models(_serverId, sessionId) {
+      state.modelRequests.push(sessionId);
+      return state.models.get(sessionId) ?? [];
+    },
     close() {},
   });
 }
@@ -135,7 +144,8 @@ export const test = base.extend({
     const native = new NativeSession();
     const backend = new CodexService(async () => native.connect());
     const adapters = [{ ...codexAdapter, createBackend: () => backend }];
-    if (claude) adapters.push({ ...claudeAdapter, createBackend: () => idleBackend(claudeAdapter.tool) });
+    const secondary = { sessions: new Map(), models: new Map(), modelRequests: [] };
+    if (claude) adapters.push({ ...claudeAdapter, createBackend: () => idleBackend(claudeAdapter.tool, secondary) });
     const agents = new AgentService(adapters, 'codex');
     const app = express();
     const http = createServer(app);
@@ -181,7 +191,7 @@ export const test = base.extend({
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
         await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
       }
-      await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview, claudeId: claude?.id });
+      await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview, claudeId: claude?.id, secondary });
     } finally {
       clearInterval(teamTimer);
       htmlPreview.close();
