@@ -16,6 +16,7 @@ export interface Told {
   // The user's own session that joined the team. It keeps its name.
   adopted?: boolean;
 }
+export interface DirectStart { number: number; handle: string; key: string; title: string }
 export interface StoredTeamImage { id: string; teamId: string; messageId: number; type: string; data: Buffer; size: number }
 export interface MemberSession { serverId: string; cwd: string; sessionId: string; told: Partial<Told> }
 export interface Delivery {
@@ -257,6 +258,14 @@ export function createTeamStore(db: GateSqlite) {
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
     messagesAfter: (teamId: string, id: number, limit: number) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id > ? ORDER BY id DESC LIMIT ?', teamId, id, limit).reverse(),
+    // Direct plans must reach the lead even when the normal group history window has rolled past them.
+    directStarts: (teamId: string, after: number) => all((row) => row as unknown as DirectStart,
+      `SELECT t.number, m.handle, i.key, i.title FROM team_messages p
+       JOIN team_tasks t ON t.id = p.taskId JOIN team_items i ON i.id = p.itemId JOIN team_members m ON m.id = p.sender
+       WHERE p.teamId = ? AND p.id > ? AND p.kind = 'plan' ORDER BY p.id`, teamId, after),
+    directPlan: (task: TeamTask, item: TeamItem) => one(message,
+      "SELECT * FROM team_messages WHERE teamId = ? AND taskId = ? AND itemId = ? AND sender = ? AND kind = 'plan' LIMIT 1",
+      task.teamId, task.id, item.id, item.assigneeId),
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),

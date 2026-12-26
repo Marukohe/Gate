@@ -1416,6 +1416,168 @@ exec ${quote(nativeGit)} "$@"
     expect(task().phase).toBe('done');
   });
 
+  const startWork = { type: 'start', title: 'Add export', detail: 'Implement and verify CSV export', files: true };
+  const report = { actions: [{ type: 'report', text: 'Export ready.' }] };
+
+  it('starts direct work once across restarts, reattaches the request image and reserves review and reporting for others', async () => {
+    const [, dev] = store.members(team.id);
+    const img = png('export');
+    const transport: FakeTransport = new FakeTransport((turn) => {
+      if (turn.prompt.includes('The user wrote to you directly')) {
+        return { say: 'On it.', actions: [{ ...startWork, key: 'bad', to: 'tester', after: ['missing'], review: false }] };
+      }
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    const { taskId, message } = subject.say(team, 'Please implement export', { memberIds: [dev.id], images: decoded(img) });
+    await subject.tick();
+    expect(transport.turns[0].prompt).toContain('"type":"start"');
+    const restarted = engine(transport);
+    await restarted.tick();
+    expect(store.deliveries('queued')).toMatchObject([{ purpose: 'work', memberId: dev.id }]);
+    const [item] = store.items(taskId);
+    expect(item).toMatchObject({ key: `direct-${message.id}`, assigneeId: dev.id, after: [], review: true, files: true });
+    expect(store.taskMessages(taskId).find(({ kind }) => kind === 'plan')).toMatchObject({
+      from: dev.id, text: 'On it.', payload: { items: [item.id], replyTo: message.id },
+    });
+    // The next lead turn can be later than the normal 60-message history window.
+    for (let i = 0; i < 65; i++) store.addMessage({ teamId: team.id, taskId, from: dev.id, kind: 'message', text: 'Update' });
+    await settle(engine(transport));
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['dev', 'dev', 'reviewer', 'tester', 'lead']);
+    expect(transport.turns[1].prompt).toContain('Branch for this assignment: team-work/');
+    expect(transport.turns[1].prompt).toContain(startWork.detail);
+    expect(transport.turns.slice(0, 2).map(({ images }) => images)).toEqual([[img], [img]]);
+    expect(transport.turns.at(-1)?.prompt).toContain(`@dev started [${item.key}] Add export`);
+    expect(store.items(taskId)).toMatchObject([{ status: 'done', commit: expect.any(String) }]);
+    expect(task().phase).toBe('done');
+    expect(kinds().at(-1)).toBe('report');
+  });
+
+  it('rolls back a failed direct assignment and ignores a duplicate start for the same message', async () => {
+    const [, dev] = store.members(team.id);
+    const transport = new FakeTransport(({ handle, prompt }) => handle === 'lead' ? report :
+      prompt.includes('Your assignment') ? { actions: [{ type: 'done', summary: 'Read.' }] } : { actions: [{ ...startWork, files: false }] });
+    const subject = engine(transport);
+    const { taskId, message } = subject.say(team, 'Please investigate', { memberIds: [dev.id] });
+    await subject.tick();
+    db.exec(`CREATE TRIGGER reject_work BEFORE INSERT ON team_deliveries WHEN NEW.purpose = 'work'
+      BEGIN SELECT RAISE(ABORT, 'could not queue work'); END;`);
+    await expect(subject.tick()).rejects.toThrow('could not queue work');
+    expect(store.items(taskId)).toEqual([]);
+    expect(kinds()).toEqual(['message']);
+    expect(store.deliveries('running')).toMatchObject([{ purpose: 'chat' }]);
+    db.exec('DROP TRIGGER reject_work');
+    store.addDelivery({ teamId: team.id, taskId, memberId: dev.id, purpose: 'chat', event: 'Continue', replyTo: message.id });
+    await settle(engine(transport));
+    expect(store.items(taskId)).toMatchObject([{ status: 'done' }]);
+    expect(kinds().filter((kind) => kind === 'plan')).toHaveLength(1);
+    expect(transport.turns.filter(({ prompt }) => prompt.includes('Your assignment'))).toHaveLength(1);
+  });
+
+  it('queues direct requests for a busy member and reopens finished tasks without reusing keys or reviewing read-only work', async () => {
+    const [, dev] = store.members(team.id);
+    const transport = new FakeTransport(({ handle, prompt }) => handle === 'lead' ? report :
+      prompt.includes('Your assignment') ? { actions: [{ type: 'done', summary: 'Read.' }] }
+        : { actions: [{ ...startWork, files: false, review: true }] });
+    const subject = engine(transport);
+    const memberIds = [dev.id];
+    const { taskId } = subject.say(team, 'Read', { memberIds });
+    await subject.tick();
+    await subject.tick();
+    transport.hold = true;
+    await subject.tick();
+    subject.say(team, 'Read more', { taskId, memberIds });
+    await subject.tick();
+    expect(transport.turns).toHaveLength(2);
+    expect(transport.interrupted).toEqual([]);
+    transport.hold = false;
+    transport.sessions.get(transport.turns[1].sessionId)!.busy = false;
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    const { message } = subject.say(team, 'One more', { taskId, memberIds });
+    store.updateItem(store.items(taskId)[0].id, { key: `direct-${message.id}` });
+    await subject.tick();
+    await subject.tick();
+    expect(task().phase).toBe('working');
+    expect(task().finishedAt).toBeUndefined();
+    await settle(subject);
+    const items = store.items(taskId);
+    expect(new Set(items.map(({ key }) => key)).size).toBe(3);
+    expect(items.every(({ review, files, status }) => !review && !files && status === 'done')).toBe(true);
+    expect(transport.worktreeCalls).toEqual([]);
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['dev', 'dev', 'dev', 'dev', 'lead', 'dev', 'dev', 'lead']);
+    expect(task().phase).toBe('done');
+  });
+
+  it('allows a direct task helper to clarify before starting, only on its own task', async () => {
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      if (handle === 'lead') return report;
+      if (prompt.includes('Your assignment')) return { actions: [{ type: 'done', summary: 'Checked.' }] };
+      if (prompt.includes('The user answered')) return { actions: [{ ...startWork, files: false }] };
+      return { actions: [{ type: 'ask_user', text: 'Which format?' }] };
+    });
+    const subject = engine(transport);
+    const { id: taskId } = store.createTask(team.id, 'Check', 40);
+    const helper = store.addMember(team.id, { ...members[1], handle: 'helper' }, taskId);
+    const memberIds = [helper.id];
+    expect(() => subject.say(team, 'Check', { memberIds })).toThrow('Member not found');
+    const { id: other } = store.createTask(team.id, 'Other', 40);
+    expect(() => subject.say(team, 'Check', { memberIds, taskId: other })).toThrow('Member not found');
+    subject.say(team, 'Check', { memberIds, taskId });
+    await settle(subject);
+    subject.answer(store.openMessages(taskId, 'question')[0].id, 'CSV');
+    await settle(subject);
+    expect(store.items(taskId)).toMatchObject([{ status: 'done', assigneeId: helper.id }]);
+  });
+
+  it.each(['teammate', 'several'])('refuses start in a %s chat even if the reply tries it', async (scenario) => {
+    const [, dev, reviewer] = store.members(team.id);
+    let attempted = false;
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      if (handle === 'lead') {
+        if (scenario === 'teammate' && !attempted) return { actions: [{ type: 'ask', to: 'dev', text: 'Check?' }] };
+        return { actions: [{ type: 'finish' }] };
+      }
+      if (handle === 'dev' && !attempted) {
+        attempted = true;
+        expect(prompt).not.toContain('"type":"start"');
+        return { actions: [startWork] };
+      }
+      return { say: 'Yes.' };
+    });
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Check?', scenario === 'several' ? { memberIds: [dev.id, reviewer.id] } : {});
+    await settle(subject);
+    expect(attempted).toBe(true);
+    expect(store.items(taskId)).toEqual([]);
+    expect(task().phase).toBe('done');
+    expect(transport.worktreeCalls).toEqual([]);
+  });
+
+  it.each(['stop', 'pause', 'remove'])('handles %s during a direct chat before starting the assignment', async (action) => {
+    const [, dev] = store.members(team.id);
+    const transport = new FakeTransport(({ handle, prompt }) => handle === 'lead' ? report :
+      prompt.includes('Your assignment') ? { actions: [{ type: 'done', summary: 'Read.' }] } : { actions: [{ ...startWork, files: false }] });
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Read', { memberIds: [dev.id] });
+    await subject.tick();
+    if (action === 'stop') await subject.cancel(taskId);
+    else store.updateMember(dev.id, action === 'pause' ? { paused: true } : { removed: true });
+    await subject.tick();
+    await subject.tick();
+    expect(transport.turns).toHaveLength(1);
+    if (action === 'pause') {
+      expect(store.deliveries('queued')).toMatchObject([{ purpose: 'work' }]);
+      store.updateMember(dev.id, { paused: false });
+      await settle(engine(transport));
+      expect(store.items(taskId)).toMatchObject([{ status: 'done' }]);
+    } else {
+      expect(store.items(taskId)).toEqual([]);
+      if (action === 'remove') expect(store.openMessages(taskId, 'question')[0].text).toContain('removed');
+      else expect(task().phase).toBe('cancelled');
+    }
+  });
+
   it('lets a member answer the user directly without starting the lead', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => ({ say: `I am ${turn.handle}.`, actions: [] }));
     const subject = engine(transport);
@@ -1426,15 +1588,20 @@ exec ${quote(nativeGit)} "$@"
   });
 
   it('sends one user message to several members, each answering once', async () => {
-    const transport: FakeTransport = new FakeTransport((turn) => ({ say: `I am ${turn.handle}.`, actions: turn.handle === 'lead' ? [{ type: 'finish' }] : [] }));
+    const transport = new FakeTransport(({ prompt, handle }) => ({
+      say: prompt.includes('Arrange any requested work') ? '' : `I am ${handle}.`,
+      actions: handle === 'lead' ? [{ type: 'finish' }] : [],
+    }));
     const subject = engine(transport);
     const ids = (...names: string[]) => store.members(team.id).filter(({ handle }) => names.includes(handle)).map(({ id }) => id);
     subject.say(team, '@dev @tester status?', { memberIds: ids('dev', 'tester') });
     await settle(subject);
-    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'tester']);
+    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'lead', 'tester']);
+    expect(transport.turns.find(({ handle }) => handle === 'lead')?.prompt).toContain('Arrange any requested work');
+    expect(store.taskMessages(task().id).filter(({ kind }) => kind === 'answer')).toHaveLength(2);
     subject.say(team, '@all status?', { memberIds: ids('lead', 'dev', 'reviewer', 'tester') });
     await settle(subject);
-    expect(transport.turns.slice(2).map(({ handle }) => handle).sort()).toEqual(['dev', 'lead', 'reviewer', 'tester']);
+    expect(transport.turns.slice(3).map(({ handle }) => handle).sort()).toEqual(['dev', 'lead', 'reviewer', 'tester']);
     expect(store.tasks(team.id).map(({ phase }) => phase)).toEqual(['done', 'done']);
     expect(() => subject.say(team, 'Hi', { memberIds: ['nobody'] })).toThrow('Member not found.');
   });
@@ -2223,6 +2390,7 @@ exec ${quote(nativeGit)} "$@"
     const transport = new FakeTransport((turn) => {
       if (isReport(turn)) return { say: 'Done.', actions: [{ type: 'report', text: 'Shipped.' }] };
       if (isAccept(turn)) return { say: 'Matches screenshot.', actions: [{ type: 'approve', evidence: ['checked UI'] }] };
+      if (turn.prompt.includes('Arrange any requested work')) return { actions: [{ type: 'finish' }] };
       if (turn.handle === 'lead') return plan({ key: 'ui', to: 'dev', title: 'Fix layout', reviewer: 'reviewer' });
       if (turn.handle === 'dev') return { say: 'Fixed.', actions: [{ type: 'done', summary: 'Fixed', evidence: ['ok'] }] };
       return { say: 'Looks good.', actions: [{ type: 'approve', evidence: ['ok'] }] };

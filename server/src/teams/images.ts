@@ -67,7 +67,12 @@ export function planTurnImages(context: {
   const introduce = !told.turns || told.turns >= REINTRODUCE;
   const alreadySent = introduce ? new Set<string>() : new Set<string>(told.images ?? []);
   const alreadySeen = supportsImages ? alreadySent : new Set<string>([...alreadySent, ...(introduce ? [] : told.notedImages ?? [])]);
+  // The member already saw the request while deciding to start. Attach its images again for the assignment.
   const current = collectCurrentMessages(delivery, member, taskMessages, alreadySeen);
+  if (supportsImages && delivery.purpose === 'work') {
+    const request = current.find((entry) => entry.kind === 'message' && entry.id === delivery.replyTo);
+    for (const image of request?.payload.images ?? []) alreadySeen.delete(image.id);
+  }
   const currentIds = new Set(current.map(({ id }) => id));
 
   // Every image in this task not yet received (or noted) by this session is a candidate, newest first after the current message(s).

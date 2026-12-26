@@ -1,5 +1,5 @@
 import type { Team, TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
-import type { Delivery, DeliveryPurpose, Told } from './store.js';
+import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
   type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
@@ -13,7 +13,7 @@ const allowed: Record<DeliveryPurpose, string[]> = {
   work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve'],
   review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked'],
   accept: ['approve', 'reject', 'doubt', 'blocked'],
-  chat: ['doubt', 'notify', 'resolve', 'ask_user'],
+  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user'],
 };
 
 const words = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) || undefined : undefined;
@@ -98,7 +98,7 @@ You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you ran and the result"],"unverified":["what you could not check"]}
 - {"type":"reject","reasons":["what does not match the request"]}`,
-  chat: `Answer in "say". Run or read what you need to answer, but do not change files. No action is needed. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
+  chat: `Answer in "say". Run or read what you need to answer, but do not change files. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
 or {"type":"notify","to":"handle","text":"..."}.`,
 };
 
@@ -132,6 +132,8 @@ export interface PromptContext {
   messages: TeamMessage[]; taskMessages: TeamMessage[]; taskNumber: (taskId?: string) => number | undefined;
   machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
   imageNote?: string; sentImages?: string[]; notedImages?: string[];
+  directRequest?: boolean;
+  directStarts?: DirectStart[];
   otherTasks: (TeamTask & { result?: string })[];
 }
 
@@ -233,11 +235,19 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   if (doubts.length && purpose !== 'accept') {
     parts.push(`Open doubts (someone other than the person who raised them must resolve them):\n${doubts.map((entry) => `- ${entry.id}: ${name(entry.from)}: ${entry.text}`).join('\n')}`);
   }
+  if (context.directStarts?.length) {
+    const started = context.directStarts.map(({ number, handle, key, title }) => `- #${number} @${handle} started [${key}] ${title}`);
+    parts.push(`Members started these assignments directly for the user. Do not assign them again.\n${started.join('\n')}`);
+  }
   parts.push(delivery.event);
   if (patch) parts.push(`Patch${patch.cut ? ' (cut off; ask the author for the rest)' : ''}:\n${patch.text}`);
   if (imageNote) parts.push(imageNote);
 
   const guide = purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files) ? 'read' : purpose;
+  if (context.directRequest) parts.push(`The user addressed only you. For a question, answer in "say". If the user asks you to do work, start it yourself now. Do not refer them to the lead or ask them to send it again.
+Use one action {"type":"start","title":"short title","detail":"what to do and how to verify it","files":true}. Set "files":false for work that changes no files. Gate queues a separate work turn for you, with a branch and review for file changes.
+If a decision is essential, use {"type":"ask_user","text":"..."} before starting.`);
+  else if (purpose === 'chat') parts.push('You cannot start work from this message. The lead arranges work addressed to several people.');
   const explain = introduce || delivery.nudged || !told.guides?.includes(guide);
   parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
   const nextImages = [...new Set([...(introduce ? [] : told.images ?? []), ...(sentImages ?? [])])].slice(-200);

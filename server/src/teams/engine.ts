@@ -158,12 +158,21 @@ export class TeamEngine {
     return chosen;
   }
 
+  // Only a persisted, singly addressed user message grants permission to start work.
+  private directRequest(delivery: Delivery, member: TeamMember) {
+    if (delivery.purpose !== 'chat' || delivery.itemId || !delivery.replyTo || member.role === 'lead' ||
+        (member.taskId && member.taskId !== delivery.taskId)) return;
+    const source = this.store.message(delivery.replyTo);
+    if (source?.kind === 'message' && source.from === 'user' && source.teamId === delivery.teamId &&
+        source.taskId === delivery.taskId && source.to === member.id && !source.payload.asked) return source;
+  }
+
   private dropRemovedTurn(delivery: Delivery) {
     const member = this.store.member(delivery.memberId);
     if (!member?.removed || this.store.delivery(delivery.id)?.status !== 'queued') return false;
     const task = this.store.task(delivery.taskId)!;
     const reason = `@${member.handle} was removed from the team.`;
-    if (delivery.purpose === 'accept' && task.phase === 'accepting') {
+    if ((delivery.purpose === 'accept' && task.phase === 'accepting') || this.directRequest(delivery, member)) {
       this.stuck(delivery, reason);
       return true;
     }
@@ -216,9 +225,10 @@ export class TeamEngine {
       for (const target of targets) if (target.id !== lead.id) {
         this.deliver(current, target, 'chat', `The user wrote to ${several ? `${several}. Answer for yourself` : 'you directly'}:\n"""\n${display}\n"""`, { replyTo: message.id });
       }
-      if (several && targets.includes(lead)) {
+      if (several) {
         this.deliver(current, lead, 'lead', `The user wrote to ${several}:\n"""\n${display}\n"""\nThe others got the message and answer for themselves; do not ask them again. ` +
-          'Answer for yourself and finish. Assign work only if the message asks for work.', { replyTo: message.id });
+          (targets.includes(lead) ? 'Answer for yourself and finish. Assign work only if the message asks for work.'
+            : 'Arrange any requested work. For a question, use finish with empty "say" and let the addressed members answer.'), { replyTo: message.id });
       } else if (targets.includes(lead)) {
         const others = this.otherTasks(current);
         if (task) this.addToTask(current, lead, text, message.id, images.length);
@@ -332,7 +342,7 @@ export class TeamEngine {
 
   async cancel(taskId: string) {
     const task = this.store.task(taskId);
-    if (!task || task.phase === 'done' || task.phase === 'cancelled') return;
+    if (!task || task.phase === 'cancelled' || (task.phase === 'done' && !this.pending(task).length)) return;
     const running = this.store.deliveries('running').filter((delivery) => delivery.taskId === taskId);
     this.store.transaction(() => { this.cancelTask(task); });
     this.publish(task.teamId);
@@ -422,10 +432,13 @@ export class TeamEngine {
       const dataUrls = selectedIds.length ? this.store.imageDataUrls(team.id, selectedIds) : undefined;
       const attachedImages = selectedIds.map((id) => dataUrls?.get(id)).filter((url): url is string => !!url);
       const { prompt, told: next } = buildPrompt({ team, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
+        directRequest: !!this.directRequest(delivery, member),
+        directStarts: member.role === 'lead' ? this.store.directStarts(team.id, told.message ?? 0) : undefined,
         items: this.store.items(task.id), messages: this.store.messagesAfter(team.id, told.message ?? 0, 60), taskMessages, told, settings,
         imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
         taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: this.otherTasks(task) });
-      if (this.dropRemovedTurn(delivery) || !this.store.claim(delivery.id)) return;
+      if (this.dropRemovedTurn(delivery) || this.store.member(member.id)?.paused || this.store.team(team.id)?.paused ||
+          !this.store.claim(delivery.id)) return;
       this.store.updateTask(task.id, { turns: this.store.task(task.id)!.turns + 1 });
       this.sending++;
       try {
@@ -708,6 +721,31 @@ export class TeamEngine {
     const members = this.activeMembers(task.teamId, task.id);
     const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
 
+    const starts = reply.actions.filter(({ type }) => type === 'start');
+    if (starts.length) {
+      if (task.phase === 'cancelled') return [];
+      const source = this.directRequest(delivery, member);
+      const { title, detail, files } = starts[0];
+      if (member.removed) {
+        this.stuck(delivery, `@${member.handle} was removed before starting work.`);
+        return [];
+      }
+      if (!source || starts.length !== 1 || !title || !detail || files === undefined || reply.actions.some(({ type }) => type === 'ask_user')) {
+        this.nudge(task, member, delivery, source
+          ? 'Use one start with title, detail and a boolean files, or ask_user separately.'
+          : 'Only a user message addressed to you alone permits start. Answer in "say".');
+        return [];
+      }
+      // A clarification or a retried delivery can refer to the same request. Keep one durable plan per user message.
+      if (this.store.taskMessages(task.id).some((entry) => entry.kind === 'plan' && entry.payload.replyTo === source.id)) return [];
+      const keys = new Set(this.store.items(task.id).map(({ key }) => key));
+      let key = `direct-${source.id}`;
+      for (let n = 2; keys.has(key); n++) key = `direct-${source.id}-${n}`;
+      const created = this.store.addItem(task.id, { key, title, detail, files, review: files, after: [], assigneeId: member.id });
+      say('plan', reply.say || title, { itemId: created.id, payload: { items: [created.id], replyTo: source.id } });
+      this.store.updateTask(task.id, { phase: 'working', finishedAt: undefined });
+    }
+
     // Actions everybody can use alongside their main one.
     let askedUser = false;
     for (const action of reply.actions) {
@@ -735,6 +773,7 @@ export class TeamEngine {
 
     const main = reply.actions.find(({ type }) => ['done', 'approve', 'reject', 'ask', 'blocked'].includes(type));
     if (delivery.purpose === 'chat') {
+      if (starts.length) return task.phase === 'accepting' ? this.dropAccepts(task.id) : [];
       const source = delivery.replyTo && this.store.message(delivery.replyTo);
       if (source && source.kind === 'ask' && source.payload.open && askedUser) {
         if (reply.say) say('message', reply.say);
@@ -1171,12 +1210,13 @@ export class TeamEngine {
       if (last) {
         this.post(task, last.assigneeId === assignee.id ? 'gate' : last.assigneeId, 'handoff', `[${last.key}] is ready. Next: ${item.title}`, { to: assignee.id, itemId: item.id });
       }
+      const request = this.store.directPlan(task, item)?.payload.replyTo;
       this.deliver(task, assignee, 'work', [work?.ready
         ? `Continue your assignment [${item.key}] ${item.title} in the same branch and worktree. Keep your existing changes and apply the updated requirements.`
         : `Your assignment [${item.key}] ${item.title}`, item.detail,
         before.length ? `Finished before you:\n${before.map((entry) => `- [${entry.key}] ${entry.summary ?? entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n')}` : '',
         before.some(({ commit }) => commit) && !workspaceHead(assignee) ? 'That work is on another machine, so its files may not be in your working directory.' : '',
-      ].filter(Boolean).join('\n\n'), { itemId: item.id });
+      ].filter(Boolean).join('\n\n'), { itemId: item.id, replyTo: request });
     }
     const current = this.store.items(task.id).filter(({ status }) => status !== 'dropped');
     if (!current.length || current.some(({ status }) => status !== 'done')) return;
