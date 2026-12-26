@@ -103,7 +103,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const found = team(req.params.id);
     res.status(201).json(engine.say(found, text(req.body?.text, 'message', 20_000), {
       taskId: req.body?.taskId ? text(req.body.taskId, 'task ID', 100) : undefined,
-      memberId: req.body?.memberId ? text(req.body.memberId, 'member ID', 100) : undefined,
+      memberIds: Array.isArray(req.body?.memberIds) ? req.body.memberIds.slice(0, 50).map((value: unknown) => text(value, 'member ID', 100)) : undefined,
     }));
   });
   router.post('/teams/:id/messages/:message/answer', (req, res) => {

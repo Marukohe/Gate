@@ -110,24 +110,29 @@ export class TeamEngine {
 
   // --- User input -------------------------------------------------------------------------------------------------
 
-  say(team: Team, text: string, options: { taskId?: string; memberId?: string } = {}) {
+  say(team: Team, text: string, options: { taskId?: string; memberIds?: string[] } = {}) {
     const task = options.taskId ? this.store.task(options.taskId) : undefined;
     if (options.taskId && task?.teamId !== team.id) throw new Error('Task not found.');
     const members = this.activeMembers(team.id, task?.id);
     const lead = this.lead(members);
-    const target = options.memberId ? members.find(({ id }) => id === options.memberId) : lead;
-    if (!target) throw new Error('Member not found.');
+    const targets = options.memberIds?.length ? members.filter(({ id }) => options.memberIds!.includes(id)) : [lead];
+    if (options.memberIds?.some((id) => !targets.some((target) => target.id === id))) throw new Error('Member not found.');
+    const several = targets.length > 1 ? targets.map(({ handle }) => `@${handle}`).join(', ') : '';
     const current = task ?? this.store.createTask(team.id, text, TURN_LIMIT);
-    const message = this.post(current, 'user', 'message', text, { to: target.id });
+    const message = this.post(current, 'user', 'message', text, several ? { payload: { asked: targets.map(({ id }) => ({ id })) } } : { to: targets[0].id });
     // A finished task stays finished while the lead only answers. New assignments reopen it.
     if (current.phase === 'cancelled') this.store.updateTask(current.id, { phase: this.store.items(current.id).length ? 'done' : 'planning' });
-    if (target.id === lead.id) {
+    for (const target of targets) if (target.id !== lead.id) {
+      this.deliver(current, target, 'chat', `The user wrote to ${several ? `${several}. Answer for yourself` : 'you directly'}:\n"""\n${text}\n"""`, { replyTo: message.id });
+    }
+    if (several && targets.includes(lead)) {
+      this.deliver(current, lead, 'lead', `The user wrote to ${several}:\n"""\n${text}\n"""\nThe others got the message and answer for themselves; do not ask them again. ` +
+        'Answer for yourself and finish. Assign work only if the message asks for work.', { replyTo: message.id });
+    } else if (targets.includes(lead)) {
       const others = this.otherTasks(current);
       if (task) this.addToTask(current, lead, text, message.id);
       else this.deliver(current, lead, 'lead', `This is a new request.${others.length ? ' If it continues one of the other tasks, use merge_into with that task number and nothing else.' : ''} State your understanding and start.`,
       { replyTo: message.id });
-    } else {
-      this.deliver(current, target, 'chat', `The user wrote to you directly:\n"""\n${text}\n"""`, { replyTo: message.id });
     }
     this.publish(team.id);
     return { message, taskId: current.id };

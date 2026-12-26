@@ -221,10 +221,24 @@ describe('team engine', () => {
   it('lets a member answer the user directly without starting the lead', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => ({ say: `I am ${turn.handle}.`, actions: [] }));
     const subject = engine(transport);
-    subject.say(team, 'Who are you?', { memberId: store.members(team.id).find(({ handle }) => handle === 'dev')!.id });
+    subject.say(team, 'Who are you?', { memberIds: [store.members(team.id).find(({ handle }) => handle === 'dev')!.id] });
     await settle(subject);
     expect(transport.turns.map(({ handle }) => handle)).toEqual(['dev']);
     expect(task().phase).toBe('done');
+  });
+
+  it('sends one user message to several members, each answering once', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => ({ say: `I am ${turn.handle}.`, actions: turn.handle === 'lead' ? [{ type: 'finish' }] : [] }));
+    const subject = engine(transport);
+    const ids = (...names: string[]) => store.members(team.id).filter(({ handle }) => names.includes(handle)).map(({ id }) => id);
+    subject.say(team, '@dev @tester status?', { memberIds: ids('dev', 'tester') });
+    await settle(subject);
+    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'tester']);
+    subject.say(team, '@all status?', { memberIds: ids('lead', 'dev', 'reviewer', 'tester') });
+    await settle(subject);
+    expect(transport.turns.slice(2).map(({ handle }) => handle).sort()).toEqual(['dev', 'lead', 'reviewer', 'tester']);
+    expect(store.tasks(team.id).map(({ phase }) => phase)).toEqual(['done', 'done']);
+    expect(() => subject.say(team, 'Hi', { memberIds: ['nobody'] })).toThrow('Member not found.');
   });
 
   it('continues with the other answers when one asked member fails', async () => {

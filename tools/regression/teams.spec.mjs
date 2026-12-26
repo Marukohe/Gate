@@ -80,7 +80,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
 });
 
 test('team drafts survive navigation and a mention addresses one member', async ({ page, gate }) => {
-  const threads = script(gate.native, (member) => ({ say: `${member} here.`, actions: [] }));
+  const threads = script(gate.native, (member) => ({ say: `${member} here.`, actions: member === 'lead' ? [{ type: 'finish' }] : [] }));
   await gate.open(page);
   const { id } = await (await page.request.post(gate.origin + '/api/teams', { headers: { Origin: gate.origin }, data: { name: 'Core', goal: 'Maintain', members: ['lead', 'developer'].map(role =>
     ({ handle: role, role, duty: '', serverId: gate.serverUrl.split('/').at(-1), cwd: '/repo' })) } })).json();
@@ -98,6 +98,15 @@ test('team drafts survive navigation and a mention addresses one member', async 
   await page.getByRole('button', { name: 'Send to developer', exact: true }).click();
   await expect(page.getByRole('log').getByText('developer here.', { exact: true })).toBeVisible();
   expect([...threads.values()][0].member).toBe('developer');
+  await input.fill('@');
+  await page.getByRole('group', { name: 'Mention a member' }).getByRole('button', { name: 'all' }).click();
+  await expect(input).toHaveValue('@all ');
+  await input.fill('@lead@developer大家好');
+  await expect(page.getByRole('button', { name: 'Send to lead, developer', exact: true })).toBeVisible();
+  await input.fill('@所有人介绍下自己');
+  await page.getByRole('button', { name: 'Send to lead, developer', exact: true }).click();
+  await expect(page.getByRole('log').getByText('lead here.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('log').getByText('developer here.', { exact: true })).toHaveCount(2);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(input).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

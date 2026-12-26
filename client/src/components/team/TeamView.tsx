@@ -11,6 +11,7 @@ import type { TeamActivity, TeamMember } from '@shared/types';
 import { TeamSettings } from './TeamEditor';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
 import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
+import { addressees, everyone } from './mentions';
 import { MemberAvatar } from './MemberAvatar';
 
 const quietMembers: TeamMember[] = [];
@@ -112,16 +113,20 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
   };
   const text = draft?.text ?? '';
   const mention = /(?:^|\s)@([\p{L}\p{N}_-]*)$/u.exec(text);
-  const suggestions = mention ? members.filter(({ handle }) => handle.toLowerCase().startsWith(mention[1].toLowerCase()) && handle.toLowerCase() !== mention[1].toLowerCase()) : [];
-  // A message that starts with a name goes straight to that member; anything else goes to the lead.
-  const addressed = /^@([\p{L}\p{N}_-]+)\s+(?=\S)/u.exec(text.trimStart());
-  const target = addressed && members.find(({ handle }) => handle.toLowerCase() === addressed[1].toLowerCase());
+  const typed = mention?.[1].toLowerCase() ?? '';
+  // The rest of the text counts as the message while a name is still being typed.
+  const chosen = mention ? addressees(`${text.slice(0, mention.index)} …`, members) : [];
+  const suggestions = mention ? members.filter((member) => member.handle.toLowerCase().startsWith(typed) && member.handle.toLowerCase() !== typed && !chosen.includes(member)) : [];
+  const everybody = mention && !chosen.length && members.length > 1 ? everyone.find((name) => name.startsWith(typed) && name !== typed) : undefined;
+  const complete = (name: string) => { setDraft(id, { text: `${text.slice(0, text.length - typed.length)}${name} ` }); input.current?.focus(); };
+  // Names at the start pick the recipients; anything else goes to the lead.
+  const targets = addressees(text, members);
   const send = async () => {
     if (!text.trim() || sending) return;
     setSending(true); setError('');
     atBottom.current = true;
     try {
-      await post(`${path}/messages`, { text: text.trim(), taskId, memberId: target?.id });
+      await post(`${path}/messages`, { text: text.trim(), taskId, memberIds: targets.map((member) => member.id) });
       setDraft(id, { text: '' });
       await load(id);
     } catch (error) { setError((error as Error).message); } finally { setSending(false); }
@@ -187,15 +192,15 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
             if (window.confirm(`Stop #${task.number}? Running turns are interrupted. Finished work stays on its branch.`)) void act(() => post(`${path}/tasks/${task.id}/stop`, {}));
           }}><CircleStop />Stop task</Button>}
         </div>}
-        {suggestions.length > 0 && <div role="group" aria-label="Mention a member" className="flex flex-wrap gap-1.5">{suggestions.map((member) =>
-          <button key={member.id} type="button" className="flex items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-0.5 text-xs hover:bg-accent" onClick={() => {
-            setDraft(id, { text: `${text.slice(0, text.length - mention![1].length)}${member.handle} ` }); input.current?.focus();
-          }}><MemberAvatar member={member} index={context.order.get(member.id)} size="size-5" />{member.handle}</button>)}</div>}
+        {(suggestions.length > 0 || everybody) && <div role="group" aria-label="Mention a member" className="flex flex-wrap gap-1.5">
+          {everybody && <button type="button" className="rounded-full border px-2.5 py-0.5 text-xs hover:bg-accent" onClick={() => complete(everybody)}>{everybody}</button>}
+          {suggestions.map((member) =>
+          <button key={member.id} type="button" className="flex items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-0.5 text-xs hover:bg-accent" onClick={() => complete(member.handle)}><MemberAvatar member={member} index={context.order.get(member.id)} size="size-5" />{member.handle}</button>)}</div>}
         {(error || loadError) && <p role="alert" className="break-words text-sm text-destructive">{error || loadError}</p>}
         <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
           <MessageInput ref={input} aria-label="Message the team" value={text} disabled={sending}
             placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(event) => setDraft(id, { text: event.target.value })} />
-          <Button type="submit" size="icon-lg" aria-label={target ? `Send to ${target.handle}` : 'Send to the team'} disabled={sending || !text.trim()}>
+          <Button type="submit" size="icon-lg" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || !text.trim()}>
             {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>
         </form>
       </div>
