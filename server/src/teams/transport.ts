@@ -1,4 +1,4 @@
-import type { AgentService } from '../agents/service.js';
+import { inputTurnId, type AgentService } from '../agents/service.js';
 import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
 import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult } from '../types.js';
@@ -8,8 +8,8 @@ export interface TurnState {
 }
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
-  start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string }): Promise<{ sessionId: string; error?: string }>;
-  send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string }): Promise<void>;
+  start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
+  send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string }): Promise<{ turnId?: string } | void>;
   read(serverId: string, sessionId: string, cursor?: string): Promise<TurnState>;
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   worktrees(serverId: string, cwd: string): Promise<GitWorktrees | null>;
@@ -32,17 +32,20 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       return [...agents.monitor().servers, ...remote.servers];
     },
     async start(id, cwd, prompt, options) {
-      const remote = await gateways.call<{ session: { id: string }; error?: string }>(id, '/sessions', { cwd, prompt, ...options });
-      if (remote) return { sessionId: remote.value.session.id, error: remote.value.error };
+      const remote = await gateways.call<{ session: { id: string }; error?: string; turnId?: string }>(id, '/sessions', { cwd, prompt, ...options });
+      if (remote) return { sessionId: remote.value.session.id, error: remote.value.error, turnId: inputTurnId(remote.value) };
       const created = await agents.create(id, cwd);
-      try { await agents.input(id, created.id, prompt, undefined, options.model, options.effort); } catch (error) {
+      try {
+        const result = await agents.input(id, created.id, prompt, undefined, options.model, options.effort);
+        return { sessionId: created.id, turnId: inputTurnId(result) };
+      } catch (error) {
         return { sessionId: created.id, error: (error as Error).message };
       }
-      return { sessionId: created.id };
     },
     async send(id, sessionId, prompt, options = {}) {
-      if (await gateways.call(id, `${session(sessionId)}/input`, { text: prompt, ...options })) return;
-      await agents.input(id, sessionId, prompt, undefined, options.model, options.effort);
+      const remote = await gateways.call(id, `${session(sessionId)}/input`, { text: prompt, ...options });
+      const result = remote ? remote.value : await agents.input(id, sessionId, prompt, undefined, options.model, options.effort);
+      return { turnId: inputTurnId(result) };
     },
     async read(id, sessionId, cursor) {
       const path = session(sessionId) + (cursor ? `?${new URLSearchParams({ cursor })}` : '');

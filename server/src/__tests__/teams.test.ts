@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
-import { parseReply } from '../teams/protocol.js';
+import { deliveryTag, parseReply } from '../teams/protocol.js';
 import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
 import type { TeamTransport } from '../teams/transport.js';
@@ -47,7 +47,9 @@ class FakeTransport implements TeamTransport {
     this.turn(sessionId, prompt, true);
     return { sessionId };
   }
-  async send(_serverId: string, sessionId: string, prompt: string) { this.turn(sessionId, prompt, false); }
+  async send(_serverId: string, sessionId: string, prompt: string): Promise<{ turnId?: string } | void> {
+    this.turn(sessionId, prompt, false);
+  }
   async read(_serverId: string, sessionId: string) {
     const session = this.sessions.get(sessionId)!;
     return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items, cwd: session.cwd };
@@ -132,6 +134,80 @@ describe('team engine', () => {
     }
     expect(store.task(taskId)?.phase).toBe('done');
     expect(store.taskMessages(taskId).filter(({ kind }) => kind === 'answer').map(({ text }) => text)).toEqual(['New reply']);
+  });
+
+  it('shows progress and avoids a quiet notice after the prompt leaves the latest page', async () => {
+    const transport = new FakeTransport(() => undefined);
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Run the checks');
+    await subject.tick();
+    const session = transport.sessions.values().next().value!;
+    const now = vi.spyOn(Date, 'now');
+    const startedAt = Date.now();
+    const notes: (string | undefined)[] = [];
+    const read = transport.read.bind(transport);
+    const cursors: string[] = [];
+    transport.read = async (serverId, sessionId, cursor?: string) => {
+      if (cursor) cursors.push(cursor);
+      return { ...await read(serverId, sessionId), nextCursor: 'older' };
+    };
+    const quietNotices = () => store.taskMessages(taskId).filter(({ text }) => text.includes('shown no progress'));
+    try {
+      now.mockReturnValue(startedAt);
+      session.items = [
+        { id: 'old-prompt', kind: 'user', text: '[team message older] Team "Gate", task #0' },
+        { id: 'old-tool', kind: 'tool', text: '', title: 'Old work' },
+      ];
+      await subject.tick();
+      expect(subject.activity(team.id)[0]?.note).toBeUndefined();
+      for (let minutes = 0; minutes <= 80; minutes += 20) {
+        now.mockReturnValue(startedAt + minutes * 60_000);
+        session.items = [{ id: `tool-${minutes}`, kind: 'tool', text: '', title: `Test batch ${minutes}` }];
+        await subject.tick();
+        notes.push(subject.activity(team.id)[0]?.note);
+      }
+      expect(notes).toEqual([0, 20, 40, 60, 80].map((minutes) => `Test batch ${minutes}`));
+      expect(quietNotices()).toEqual([]);
+      now.mockReturnValue(startedAt + 126 * 60_000);
+      await subject.tick();
+      expect(quietNotices()).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+    }
+    expect(cursors).toEqual([]);
+  });
+
+  it.each([25, 45])('handles a reply with the prompt %s pages back', async (promptPage) => {
+    const transport = new FakeTransport(() => ({ say: 'Checks done.', actions: [{ type: 'finish' }] }));
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Run a long check');
+    await subject.tick();
+    const read = transport.read.bind(transport);
+    const pages: number[] = [];
+    transport.read = async (serverId, sessionId, cursor?: string) => {
+      const state = await read(serverId, sessionId);
+      const number = Number(cursor ?? '1');
+      pages.push(number);
+      const [prompt, answer] = state.items;
+      if (number === 1) return { ...state, items: [answer], nextCursor: '2' };
+      if (number === promptPage) return { ...state, items: [prompt], nextCursor: null };
+      const item: Item = { id: `tool-${number}`, kind: 'tool', text: 'Working' };
+      return { ...state, items: [item], nextCursor: String(number + 1) };
+    };
+    await subject.tick();
+    const messages = store.taskMessages(taskId);
+    if (promptPage === 25) {
+      expect(store.task(taskId)?.phase).toBe('done');
+      expect(messages.some(({ text }) => text === 'Checks done.')).toBe(true);
+      expect(pages.at(-1)).toBe(25);
+    } else {
+      const [question] = store.openMessages(taskId, 'question');
+      expect(question.text).toMatch(/may already have finished.*open (its|the) session/i);
+      expect(question.sessionId).toBe(transport.turns[0].sessionId);
+      expect(question.payload.options).toEqual(['Let the lead decide']);
+      expect(messages.some(({ text }) => text === 'Checks done.')).toBe(false);
+      expect(pages).toHaveLength(40);
+    }
   });
 
   it('finishes a directly addressed chat after the user answers', async () => {
@@ -983,6 +1059,79 @@ describe('team engine', () => {
     expect(transport.interrupted.length).toBeGreaterThanOrEqual(1);
     expect(kinds().filter((kind) => kind === 'report')).toHaveLength(1);
     expect(store.messages(team.id, 500).at(-1)!.payload.evidence?.sort()).toEqual(['linux ok', 'mac ok']);
+  });
+
+  const acknowledgementCases = ['new session', 'reused session', 'legacy peer', 'legacy peer with newer input'];
+  it.each(acknowledgementCases)('handles a cancelled acceptance after acknowledgement: %s', async (mode) => {
+    const transport = new FakeTransport(() => undefined);
+    const interrupt = vi.spyOn(transport, 'interrupt');
+    transport.list.push(server('mac', 'claude', { host: 'mac' }));
+    const subject = engine(transport);
+    const [, , , linux] = store.members(team.id);
+    const mac = store.addMember(team.id, { handle: 'mac-tester', role: 'tester', duty: '', serverId: 'mac', cwd: '/repo' });
+    const acknowledgedTurnId = mode.startsWith('legacy') ? undefined : 'accepted-turn';
+    if (mode === 'reused session') {
+      transport.sessions.set('existing', { cwd: mac.cwd, serverId: mac.serverId, handle: mac.handle, busy: false, items: [] });
+      await subject.adopt(mac.id, 'existing');
+    }
+    const { id: taskId } = store.createTask(team.id, 'Check both machines', 40);
+    store.updateTask(taskId, { phase: 'accepting' });
+    const [first, second] = [linux, mac].map((member) => {
+      const handoff = store.addMessage({ teamId: team.id, taskId, from: 'gate', kind: 'handoff', to: member.id,
+        text: 'Check', payload: { acceptance: true, check: 1 } });
+      return store.addDelivery({ teamId: team.id, taskId, memberId: member.id, purpose: 'accept', event: 'Check', replyTo: handoff.id });
+    });
+    const linuxSession = { cwd: linux.cwd, serverId: linux.serverId, handle: linux.handle, busy: true, items: [
+      { id: 'user', kind: 'user' as const, text: deliveryTag(first.id) },
+      { id: 'reply', kind: 'assistant' as const, text: '```gate-team\n{"actions":[{"type":"reject","reasons":["Check failed."]}]}\n```' },
+    ] };
+    transport.sessions.set('linux', linuxSession);
+    store.updateDelivery(first.id, { status: 'running', serverId: linux.serverId, sessionId: 'linux' });
+    let entered!: () => void, release!: () => void;
+    const sent = new Promise<void>((resolve) => { entered = resolve; });
+    const awaitingAck = new Promise<void>((resolve) => { release = resolve; });
+    const start = transport.start.bind(transport), send = transport.send.bind(transport);
+    transport.start = async (...args) => {
+      const result = await start(...args);
+      if (args[0] === mac.serverId) {
+        entered();
+        await awaitingAck;
+        return { ...result, turnId: acknowledgedTurnId };
+      }
+      return result;
+    };
+    transport.send = async (...args) => {
+      await send(...args);
+      if (args[0] === mac.serverId) {
+        entered();
+        await awaitingAck;
+        return { turnId: acknowledgedTurnId };
+      }
+    };
+    const starting = subject.tick();
+    try {
+      await sent;
+      expect(store.delivery(second.id)?.status).toBe('sending');
+      linuxSession.busy = false;
+      await subject.tick();
+      expect(store.delivery(second.id)?.status).toBe('dropped');
+      expect(transport.interrupted).toEqual([]);
+      expect(() => subject.renew(mac.id)).toThrow('Wait until the member has finished its turn.');
+      const macTurn = transport.turns.find(({ handle }) => handle === mac.handle)!;
+      const macSession = transport.sessions.get(macTurn.sessionId)!;
+      macSession.items.push({ id: 'late-rejection', kind: 'assistant', text: linuxSession.items[1].text });
+      if (mode === 'reused session' || mode === 'legacy peer with newer input') {
+        macSession.items.push({ id: 'new-user', kind: 'user', text: 'A later user turn' });
+      }
+    } finally {
+      release();
+      await starting;
+    }
+    if (mode === 'legacy peer with newer input') expect(interrupt).not.toHaveBeenCalled();
+    else expect(interrupt).toHaveBeenCalledExactlyOnceWith(mac.serverId, store.delivery(second.id)?.sessionId, acknowledgedTurnId ?? 't');
+    await subject.tick();
+    expect(store.delivery(second.id)?.status).toBe('dropped');
+    expect(store.task(taskId)?.acceptRounds).toBe(1);
   });
 
   it('lets the lead report after an acceptance turn fails and the user lets the lead decide', async () => {

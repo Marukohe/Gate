@@ -170,3 +170,36 @@ test('a team finds a reused session’s prompt on an older native history page',
     expect.objectContaining({ method: 'thread/items/list', params: expect.objectContaining({ threadId, cursor }) }),
   ]));
 });
+
+test('session creation exposes the native acknowledgement for an exact interrupt', async ({ page, gate }) => {
+  const threads = script(gate.native, () => ({ say: 'Checking.' }));
+  const request = gate.native.request.bind(gate.native);
+  gate.native.request = (method, params) => {
+    const thread = threads.get(params?.threadId);
+    if (method === 'turn/interrupt' && thread) {
+      gate.native.calls.push({ method, params });
+      const turn = thread.turns.find(({ id }) => id === params.turnId);
+      if (!turn || turn.status !== 'inProgress') throw new Error('No matching active turn');
+      turn.status = 'interrupted';
+      return {};
+    }
+    const result = request(method, params);
+    if (method === 'turn/start' && thread) result.turn.status = 'inProgress';
+    return result;
+  };
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const prompt = '[team message test] Team "History", final check';
+  const created = await page.request.post(gate.serverUrl + '/sessions', { headers, data: { cwd: '/repo', prompt } });
+  expect(created.status()).toBe(201);
+  const { session, turnId } = await created.json();
+  const nativeTurn = threads.get(session.id).turns[0];
+  expect(turnId).toBe(nativeTurn.id);
+  const stopped = await page.request.post(gate.serverUrl + '/sessions/' + session.id + '/interrupt', { headers, data: { turnId } });
+  expect(stopped.ok()).toBe(true);
+  expect(gate.native.writes.slice(-2)).toEqual([
+    { method: 'turn/start', params: { threadId: session.id, input: [{ type: 'text', text: prompt }] } },
+    { method: 'turn/interrupt', params: { threadId: session.id, turnId } },
+  ]);
+  expect(nativeTurn.status).toBe('interrupted');
+});

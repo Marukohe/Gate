@@ -24,12 +24,16 @@ const count = (value: unknown) => {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined;
 };
 
-export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | { problem: string } {
+export function replyBlock(text: string): string | undefined {
   const blocks = [...text.matchAll(/^[ \t]*(`{3,})gate-team[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm)];
-  const block = blocks.at(-1);
-  if (!block) return { problem: 'Your reply did not end with a gate-team block.' };
+  return blocks.at(-1)?.[2];
+}
+
+export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | { problem: string } {
+  const block = replyBlock(text);
+  if (block === undefined) return { problem: 'Your reply did not end with a gate-team block.' };
   let value: unknown;
-  try { value = JSON.parse(block[2]); } catch (error) { return { problem: `The gate-team block is not valid JSON: ${(error as Error).message}` }; }
+  try { value = JSON.parse(block); } catch (error) { return { problem: `The gate-team block is not valid JSON: ${(error as Error).message}` }; }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { problem: 'The gate-team block must contain one JSON object.' };
   const { say, actions } = value as { say?: unknown; actions?: unknown };
   if (actions !== undefined && !Array.isArray(actions)) return { problem: '"actions" must be a list.' };

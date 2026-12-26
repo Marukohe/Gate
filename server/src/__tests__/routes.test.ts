@@ -381,6 +381,14 @@ it('lists folders on the selected connection before any native session is create
   expect(codex.input).not.toHaveBeenCalled();
 });
 
+it.each([{ turnId: 'first-turn' }, { turn: { id: 'first-turn' } }])('returns the native turn ID when creating a session from %j', async (result) => {
+  codex.create.mockResolvedValue({ id: 'native' });
+  codex.input.mockResolvedValue(result);
+  const response = await send('/servers/server/sessions', { cwd: '/repo', prompt: 'Work' });
+  expect(response.status).toBe(201);
+  expect(await response.json()).toEqual({ session: { id: 'native' }, turnId: 'first-turn' });
+});
+
 it('validates before creation and returns the created native thread when its first input fails', async () => {
   expect((await send('/servers/server/sessions', { cwd: '/repo', prompt: ' ' })).status).toBe(400);
   expect((await send('/servers/server/sessions', { cwd: 'relative', prompt: 'Work' })).status).toBe(400);

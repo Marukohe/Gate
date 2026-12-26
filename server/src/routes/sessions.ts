@@ -1,4 +1,5 @@
 import type { Router } from 'express';
+import { inputTurnId } from '../agents/service.js';
 import type { Item, ServerEvent, Session, SessionDetail } from '../types.js';
 import { fastEtag, fastHash, filePath, sendCachedJson, text, type RouteContext } from './helpers.js';
 
@@ -119,8 +120,8 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     const serviceTier = req.body.serviceTier === undefined ? undefined : text(req.body.serviceTier, 'inference speed', 80);
     const session = await agents.create(req.params.id, cwd);
     try {
-      await agents.input(req.params.id, session.id, prompt, undefined, model, effort, images, serviceTier);
-      res.status(201).json({ session });
+      const result = await agents.input(req.params.id, session.id, prompt, undefined, model, effort, images, serviceTier);
+      res.status(201).json({ session, turnId: inputTurnId(result) });
     } catch (error) { res.status(201).json({ session, error: (error as Error).message }); }
   });
   router.get('/servers/:id/sessions/:thread', async (req, res) => {

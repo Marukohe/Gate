@@ -4,6 +4,12 @@ import { imageInputs } from '../images.js';
 import type { AgentAdapter, AgentBackend, ShellTarget } from './backend.js';
 import type { Item, Server, ServerEvent, ToolDefinition, UsageBucket } from '../types.js';
 
+export function inputTurnId(result: unknown): string | undefined {
+  const response = result as { turnId?: unknown; turn?: { id?: unknown } } | null | undefined;
+  const id = response?.turnId ?? response?.turn?.id;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
 const USAGE_FRESH_TTL = 5 * 60_000;
 const USAGE_STALE_TTL = 30 * 60_000;
 

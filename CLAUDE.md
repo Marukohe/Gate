@@ -111,6 +111,7 @@ keep other project workflows out.
   Claim a delivery before sending. After an uncertain send, a missing reply or a second invalid block, ask the user; never
   resend on its own. Wait for disconnected machines and busy sessions without failing the turn. Limit turns per task,
   parallel turns per team and review rounds. Read older native history pages to correlate replies with their delivery tags.
+  Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.
   Developers of one repository, machine and task share one worktree and take turns writing. Reviewers on another machine
   receive the patch from Gate. Sessions open in the member's directory, so name the task's worktree in every turn and warn the
