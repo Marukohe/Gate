@@ -177,13 +177,15 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
       (later.length ? `\nLater they added:\n${later.map(({ text }) => `"""\n${text}\n"""`).join('\n')}` : '') +
       (task.understanding && purpose !== 'accept' ? `\nThe lead's understanding: ${task.understanding}` : ''));
   }
-  if (branch) {
+  if (branch && purpose === 'review' && context.integrationDirectory) {
+    parts.push(`The author's worktree is ${directory} on branch ${branch}.`);
+  } else if (branch) {
     parts.push(introduce || told.directory !== directory
       ? `Directory for this task: ${directory} (Git worktree on branch ${branch}; install dependencies if you need them). Your session opened in ${member.cwd}, ` +
         "which is the user's own checkout. Never change files there. Change to the task's directory first in every command, and use full paths when you edit."
       : `Directory for this task: ${directory} (branch ${branch}).`);
   } else if (introduce || told.directory !== directory) parts.push(`Directory for this task: ${directory}`);
-  if (context.integrationDirectory) {
+  if (context.integrationDirectory && purpose !== 'review') {
     parts.push(`Branch for this assignment: ${branch}. Gate owns the integration checkout at ${context.integrationDirectory}. Keep edits in the assignment checkout and let Gate integrate the reviewed change.`);
   }
 

@@ -114,6 +114,8 @@ keep other project workflows out.
   Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.
   Members working on Git reuse a private worktree per task and repository and start each assignment on its own branch.
+  Amend an unfinished assignment for the same member in its existing branch after the current work turn ends.
+  Restart review or integration for the amended work. Reassigning to a different member starts from the task branch.
   Gate integrates reviewed work into the task worktree before dependents start. Legacy shared work finishes in place,
   and non-Git work still takes turns. Reviewers on another machine receive the patch from Gate.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the

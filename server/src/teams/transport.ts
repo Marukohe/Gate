@@ -14,7 +14,6 @@ export interface TeamTransport {
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   worktrees(serverId: string, cwd: string): Promise<GitWorktrees | null>;
   addWorktree(serverId: string, cwd: string, branch: string, directory: string, base: { head: string; branch: string | null }): Promise<void>;
-  checkoutWorktree?(serverId: string, directory: string, branch: string, head: string, previous: string): Promise<void>;
   interrupt(serverId: string, sessionId: string, turnId: string): Promise<void>;
   rename(serverId: string, sessionId: string, name: string): Promise<void>;
 }
@@ -66,10 +65,6 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
     async addWorktree(id, cwd, branch, directory, base) {
       const body = { cwd, mode: 'worktree', branch, directory, head: base.head, fromBranch: base.branch };
       if (!await gateways.call(id, '/git/branches', body)) await draftGit(id, cwd).addWorktree(branch, directory, base);
-    },
-    async checkoutWorktree(id, cwd, branch, head, fromBranch) {
-      const body = { cwd, mode: 'checkout-worktree', branch, head, fromBranch };
-      if (!await gateways.call(id, '/git/branches', body)) await draftGit(id, cwd).checkoutWorktree(branch, head, fromBranch);
     },
     async interrupt(id, sessionId, turnId) {
       if (!await gateways.call(id, `${session(sessionId)}/interrupt`, { turnId })) await agents.interrupt(id, sessionId, turnId);
