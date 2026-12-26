@@ -37,7 +37,7 @@ const statusTone: Record<TeamItemStatus, string> = {
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 
 type Tone = 'good' | 'open' | 'bad';
-const toneIcons = { good: 'text-[var(--status-passed)]', open: 'monitor-waiting', bad: 'text-destructive' };
+const toneIcons = { good: 'monitor-passed', open: 'monitor-waiting', bad: 'text-destructive' };
 
 function Entries({ entries, tone }: { entries: string[]; tone: Tone }) {
   const Icon = tone === 'good' ? Check : CircleAlert;
@@ -70,7 +70,7 @@ function PlanCard({ ids, context }: { ids: string[]; context: RowContext }) {
           {reviewer && ` · review by @${reviewer.handle}`}{item.after.length > 0 && ` · after ${item.after.join(', ')}`}
           {item.rounds > 0 && ` · returned ${item.rounds}×`}</p>
       </div>
-      <span className="flex shrink-0 items-center gap-1.5 pt-0.5 text-xs text-muted-foreground">{item.status === 'done' ? <Check aria-hidden="true" className="size-3.5 text-[var(--status-passed)]" /> : <span aria-hidden="true" className={`monitor-dot monitor-${statusTone[item.status]}`} />}{itemStatusNames[item.status]}</span>
+      <span className="flex shrink-0 items-center gap-1.5 pt-0.5 text-xs text-muted-foreground">{item.status === 'done' ? <Check aria-hidden="true" className="size-3.5 monitor-passed" /> : <span aria-hidden="true" className={`monitor-dot monitor-${statusTone[item.status]}`} />}{itemStatusNames[item.status]}</span>
     </li>;
   })}</ol>;
 }
@@ -155,7 +155,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   const taskTag = showTask && task && !sameTask && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
     className="shrink-0 text-xs text-muted-foreground tabular-nums hover:text-foreground">#{task.number}</button>;
   const link = message.serverId && message.sessionId && <button type="button" aria-label="Open session" title="Open session"
-    className="message-action shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+    className="message-action mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
     onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}><ExternalLink className="size-3.5" /></button>;
 
   if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-11 text-sm text-muted-foreground" data-kind={kind}>
@@ -167,10 +167,12 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
 
   if (from === 'user') {
     const images = payload.images ?? [];
+    const showRecipient = !!(recipient && recipient.role !== 'lead');
+    const showHeader = !!(taskTag || showRecipient || showTime);
     return <article className="flex justify-end py-2" data-kind={kind}>
       <div className="max-w-[85%] min-w-0">
-        <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{recipient && recipient.role !== 'lead' && <span>to @{recipient.handle}</span>}
-          {showTime && <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}</div>
+        {showHeader && <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{showRecipient && <span>to @{recipient.handle}</span>}
+          {showTime && <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}</div>}
         {message.text && <p className="rounded-2xl bg-muted px-3.5 py-2 text-sm break-words whitespace-pre-wrap">{splitMentions(message.text, context.active).map((part, index) =>
           typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)}>{part.text}</MentionTag>
             : <span key={index} className="team-mention">{part.text}</span>)}</p>}
@@ -189,7 +191,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   if (kind === 'reject') {
     badge = <span className="flex items-center gap-1 text-xs font-medium text-destructive"><Undo2 className="size-3.5" />{payload.acceptance ? 'Final check failed' : `Returned${payload.round ? `, round ${payload.round}` : ''}`}</span>;
   } else if (kind === 'approve') {
-    badge = <span className="flex items-center gap-1 text-xs font-medium text-[var(--status-passed)]"><CircleCheck className="size-3.5" />{payload.acceptance ? 'Final check passed' : 'Approved'}</span>;
+    badge = <span className="flex items-center gap-1 text-xs font-medium whitespace-nowrap monitor-passed"><CircleCheck className="size-3.5" />{payload.acceptance ? 'Final check passed' : 'Approved'}</span>;
   } else if (kind === 'doubt') {
     badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'monitor-waiting' : 'text-muted-foreground'}`}><CircleAlert className="size-3.5" />{payload.open ? 'Open doubt' : 'Doubt settled'}</span>;
   } else if (kind === 'question') {
@@ -204,11 +206,14 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
     {sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
       <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
     <div className="min-w-0 flex-1">
-      <header className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
-        {directed.length > 0 && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="hover:text-foreground">{member.handle}</button>)}</span>}
-        {badge}{taskTag}
-        {showTime && <time className="text-xs text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}{link}
+      <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:gap-x-2">
+          <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
+          {directed.length > 0 && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="hover:text-foreground">{member.handle}</button>)}</span>}
+          {badge}{taskTag}
+          {showTime && <time className="text-xs whitespace-nowrap text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}
+        </div>
+        {link}
       </header>
       <div className={frame}>
         <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></div>

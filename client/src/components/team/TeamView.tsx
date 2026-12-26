@@ -217,7 +217,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const live = activity.filter((entry) => entry.state === 'running' && (!taskId || entry.taskId === taskId));
   const waiting = activity.filter((entry) => entry.state === 'queued' && entry.note && (!taskId || entry.taskId === taskId));
   const openTasks = detail.tasks.filter(({ phase }) => isOpen(phase));
-  const finished = detail.tasks.filter(({ id: task, phase }) => phase === 'done' || (phase === 'cancelled' && detail.items.some((item) => item.taskId === task))).slice(-6);
+  const finished = detail.tasks.filter(({ id: task, phase }) => phase === 'done' || (phase === 'cancelled' && detail.items.some((item) => item.taskId === task)));
 
   return <main aria-label={`Team ${team.name}`} className="flex h-full min-h-0 flex-col">
     <div className="flex h-11 shrink-0 items-center gap-2 border-b px-4 sm:gap-3 sm:px-6">
@@ -268,7 +268,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
             return <li key={`${entry.memberId}:${entry.taskId}:${entry.itemId}`} className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground">
               <MemberAvatar member={member} index={context.order.get(entry.memberId)} active={entry.state === 'running'} />
               <span className="min-w-0 truncate"><strong className="font-medium text-foreground">{member?.handle}</strong>{' '}
-                {entry.state === 'queued' ? entry.note : <>is {item?.status === 'review' ? 'reviewing' : 'working'}{item ? ` on ${item.title}` : ''}{entry.note ? <span className="text-muted-foreground/80">: {entry.note}</span> : '…'}</>}</span>
+                {entry.state === 'queued' ? entry.note : <>is {item?.status === 'review' ? 'reviewing' : 'working'}{item ? `${item.status === 'review' ? ' ' : ' on '}${item.title}` : ''}{entry.note ? <span className="text-muted-foreground/80">: {entry.note}</span> : '…'}</>}</span>
               {entry.sessionId && <button type="button" className="shrink-0 text-xs underline underline-offset-2 hover:text-foreground" onClick={() => onOpenSession(entry.serverId, entry.sessionId!)}>Open</button>}
             </li>;
           })}
