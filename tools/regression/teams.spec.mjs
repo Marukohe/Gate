@@ -138,6 +138,124 @@ test('team drafts survive navigation and a mention addresses one member', async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {
+  await Promise.all([gate.open(page), gate.open(other)]);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Concurrent settings', goal: 'Original goal',
+    members: ['lead', 'developer', 'reviewer', 'tester'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const openSettings = async (browserPage, name) => {
+    await browserPage.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name, exact: true }).click();
+    await browserPage.getByRole('button', { name: 'Team settings', exact: true }).click();
+    return browserPage.getByRole('form', { name: 'Team settings' });
+  };
+  const save = async (browserPage, form) => {
+    const pending = browserPage.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
+    await form.getByRole('button', { name: 'Save team' }).click();
+    const response = await pending;
+    expect(response.ok()).toBe(true);
+    await expect(form).toHaveCount(0);
+    return response.request().postDataJSON();
+  };
+  const member = (form, name) => form.getByRole('group', { name: `Member ${name}`, exact: true });
+
+  const first = await openSettings(page, 'Concurrent settings');
+  const second = await openSettings(other, 'Concurrent settings');
+  await first.getByRole('textbox', { name: 'Goal', exact: true }).fill('First browser goal');
+  await member(first, 'developer').getByLabel('Duty', { exact: true }).fill('First browser duty');
+  await first.getByRole('button', { name: 'Remove tester' }).click();
+
+  await second.getByLabel('Team name', { exact: true }).fill('Renamed elsewhere');
+  await second.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second browser goal');
+  await second.getByRole('textbox', { name: 'Handbook', exact: true }).fill('Second browser handbook');
+  await member(second, 'developer').getByLabel('Duty', { exact: true }).fill('Second browser duty');
+  await member(second, 'developer').getByLabel('Working directory').fill('/repo/updated');
+  await member(second, 'reviewer').getByLabel('Duty', { exact: true }).fill('Changed elsewhere');
+  await second.getByRole('button', { name: 'Add member' }).click();
+  await member(second, 'member-5').getByLabel('Name', { exact: true }).fill('newcomer');
+  await save(other, second);
+  await save(page, first);
+
+  const saved = await (await page.request.get(url)).json();
+  expect(saved.members.filter(({ removed }) => !removed).map(({ handle }) => handle)).toEqual(['lead', 'developer', 'reviewer', 'newcomer']);
+  expect(saved.team).toMatchObject({ name: 'Renamed elsewhere', goal: 'First browser goal', handbook: 'Second browser handbook' });
+  expect(saved.members.find(({ handle }) => handle === 'developer')).toMatchObject({ duty: 'First browser duty', cwd: '/repo/updated' });
+  expect(saved.members.find(({ handle }) => handle === 'reviewer')?.duty).toBe('Changed elsewhere');
+  expect(saved.members.find(({ handle }) => handle === 'tester')?.removed).toBe(true);
+
+  const rename = await openSettings(page, 'Renamed elsewhere');
+  await rename.getByLabel('Team name', { exact: true }).fill('Final name');
+  expect(await save(page, rename)).toEqual({ name: 'Final name' });
+});
+
+test('@all and mention suggestions use only members available to the current task', async ({ page, gate }) => {
+  let hired = 0;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('This is a new request.')) {
+      const name = hired++ === 0 ? 'tester' : 'tester-2';
+      return { say: `Working with @${name}.`, actions: [{ type: 'hire', role: 'tester', duty: 'Help with this task' }, { type: 'finish' }] };
+    }
+    return { say: `Reply from ${member}.`, actions: member === 'lead' ? [{ type: 'finish' }] : [] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Temporary helpers', goal: 'Use task-scoped members',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Temporary helpers' }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  for (const [request, helper] of [['First scoped request', 'tester'], ['Second scoped request', 'tester-2']]) {
+    const seeded = await page.request.post(url + '/messages', { headers, data: { text: request } });
+    expect(seeded.status()).toBe(201);
+    await expect(log.locator(`button[data-mention="${helper}"]`).first()).toBeVisible();
+  }
+  const { members, tasks } = await (await page.request.get(url)).json();
+  const ids = (...handles) => handles.map(handle => members.find(member => member.handle === handle).id);
+  const [firstTask, secondTask] = tasks;
+  expect(members.find(({ handle }) => handle === 'tester').taskId).toBe(firstTask.id);
+  expect(members.find(({ handle }) => handle === 'tester-2').taskId).toBe(secondTask.id);
+
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  const submit = async (text, members, taskId) => {
+    await input.fill('@all ' + text);
+    const pending = page.waitForResponse(response => response.url() === url + '/messages' && response.request().method() === 'POST');
+    await page.getByRole('button', { name: /^Send to / }).click();
+    const response = await pending;
+    expect(response.status(), await response.text()).toBe(201);
+    const sent = response.request().postDataJSON();
+    expect(sent.memberIds).toEqual(members);
+    expect(sent.taskId).toBe(taskId);
+    await expect(input).toHaveValue('');
+  };
+  const suggestions = () => page.getByRole('listbox', { name: 'Mention a member' }).getByRole('option');
+  await submit('New request for everyone', ids('lead', 'developer'));
+  await input.fill('@');
+  await expect(suggestions()).toHaveText([/lead/, /developer/, /all/]);
+  await expect(log.locator('button[data-mention="tester-2"]').first()).toBeVisible();
+
+  await page.getByRole('button', { name: /#1 First scoped request/ }).click();
+  await input.clear();
+  await input.fill('@');
+  await expect(suggestions()).toHaveText([/lead/, /developer/, /tester/, /all/]);
+  await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toHaveCount(0);
+  await submit('Follow-up for everyone', ids('lead', 'developer', 'tester'), firstTask.id);
+  await expect(log.getByText('Reply from tester.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /#2 Second scoped request/ }).click();
+  await input.fill('@');
+  await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'tester', exact: true })).toHaveCount(0);
+});
+
 test('a team finds a reused session’s prompt on an older native history page', async ({ page, gate }) => {
   const threads = script(gate.native, (_member, prompt) => ({
     say: prompt.includes('Second request') ? 'Second answer' : 'First answer',

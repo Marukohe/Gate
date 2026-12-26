@@ -40,7 +40,7 @@ export function MentionInput({ ref, value, onChange, members, order, disabled, p
     ...members.filter((member) => rank(member) >= 0 && !(leading && targets.includes(member))).sort((a, b) => rank(a) - rank(b))
       .map((member) => ({ name: member.handle, member, detail: member.duty || roleNames[member.role] })),
     ...everyone.filter((name) => name.startsWith(typed)).slice(0, 1).filter(() => leading && !targets.length && members.length > 1)
-      .map((name) => ({ name, member: undefined, detail: 'Everyone in the team' })),
+      .map((name) => ({ name, member: undefined, detail: 'All available members' })),
   ];
   const selected = Math.min(active, options.length - 1);
 
