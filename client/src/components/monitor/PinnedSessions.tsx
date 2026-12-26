@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Pin, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -21,8 +21,9 @@ function sessionChoices(groups: ServerGroup[]) {
   });
 }
 
-export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }: {
-  groups: ServerGroup[]; visibleGroups: ServerGroup[]; current: SessionTarget | null; stale: boolean;
+export function PinnedSessions({ groups, visibleGroups, current, stale, choosing, onChoosing, onFocusFallback, onOpen }: {
+  groups: ServerGroup[]; visibleGroups: ServerGroup[]; current: SessionTarget | null; stale: boolean; choosing: boolean; onChoosing: (open: boolean) => void;
+  onFocusFallback: () => void;
   onOpen: (session: ServerSession) => void;
 }) {
   const pinned = useMonitorStore((state) => state.pinnedSessions);
@@ -35,15 +36,10 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
   const visible = pinned.length ? new Map(sessionChoices(visibleGroups).map((choice) => [choice.key, choice])) : null;
   const shortcuts = pinned.flatMap((key) => visible?.get(key) ?? []);
 
-  return <section aria-label="Pinned sessions" className="mx-1 mb-2">
-    <Dialog>
-      <DialogTrigger asChild>
-        <Button ref={trigger} variant="ghost" size="sm" className="w-full justify-start has-[>svg]:px-2"
-          aria-label="Choose pinned sessions" disabled={!groups.some((group) => group.sessions.length)}>
-          <Pin className="size-3.5 text-muted-foreground" /> Pinned
-          <Plus className="ml-auto size-3.5 text-muted-foreground" />
-        </Button>
-      </DialogTrigger>
+  return <section aria-label="Pinned sessions" className="pinned-section" data-empty={!shortcuts.length || undefined}>
+    <Dialog open={choosing} onOpenChange={onChoosing}>
+      {shortcuts.length > 0 && <div className="sidebar-section-header"><h2>Pinned</h2>
+        <DialogTrigger asChild><Button ref={trigger} variant="ghost" size="icon-sm" className="sidebar-action" aria-label="Choose pinned sessions" title="Choose pinned sessions"><Plus /></Button></DialogTrigger></div>}
       <DialogContent className="grid-cols-1 overflow-hidden p-4 sm:p-6">
         <DialogHeader className="pr-5">
           <DialogTitle>Pin sessions</DialogTitle>
@@ -53,15 +49,15 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, onOpen }
       </DialogContent>
     </Dialog>
     {pinError && <p role="alert" className="px-2 text-xs text-destructive">{pinError}</p>}
-    {shortcuts.length > 0 && <div className="mt-1 rounded-lg border bg-card p-1">
+    {shortcuts.length > 0 && <div>
       <ul ref={list} id="pinned-shortcuts" aria-label="Pinned shortcuts" style={{ '--pinned-rows': rows } as React.CSSProperties}
-        className="pinned-shortcuts divide-y overflow-y-auto overscroll-contain">
+        className="pinned-shortcuts overflow-y-auto overscroll-contain">
         {shortcuts.map(({ key, session, source }) => {
           const selected = current?.serverId === session.connectionId && current.threadId === session.id;
           return <li key={key} className="session-row" data-selected={selected}>
             <SessionLink session={session} source={source} selected={selected} stale={stale} onOpen={onOpen} />
-            <SessionPinButton sessionKey={key} label={`${session.name} · ${session.toolName} · ${source}`}
-              onToggle={() => trigger.current?.focus()} />
+            <SessionPinButton className="session-action" sessionKey={key} label={`${session.name} · ${session.toolName} · ${source}`}
+              onToggle={() => { if (shortcuts.length > 1) trigger.current?.focus(); else onFocusFallback(); }} />
           </li>;
         })}
       </ul>

@@ -3,7 +3,8 @@ import { test } from './gate.mjs';
 
 test('shared pins respect directory filters and archives without changing the native session', async ({ page, other, gate }) => {
   await gate.open(page);
-  await page.getByRole('button', { name: 'Choose pinned sessions' }).click();
+  await page.getByRole('button', { name: 'Servers', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Choose pinned sessions…' }).click();
   const picker = page.getByRole('dialog', { name: 'Pin sessions' });
   const saved = page.waitForResponse(response => response.url().endsWith('/preferences/pins'));
   await picker.getByRole('checkbox', { name: /^Review/ }).check();

@@ -1,15 +1,33 @@
 import * as React from 'react';
 import { DropdownMenu } from 'radix-ui';
-import { cn } from '@/lib/utils';
+import { cn, focusMovedOn } from '@/lib/utils';
 
-export const Menu = DropdownMenu.Root;
+export function Menu(props: React.ComponentProps<typeof DropdownMenu.Root>) {
+  return <DropdownMenu.Root modal={false} {...props} />;
+}
 export const MenuTrigger = DropdownMenu.Trigger;
-export function MenuContent({ className, ...props }: React.ComponentProps<typeof DropdownMenu.Content>) {
-  // A menu closed with the pointer must not leave a keyboard focus ring on its trigger.
-  const pointer = React.useRef(false);
+// Radix mounts the rows each time a menu opens. Keep those until it closes, so a refresh cannot move one under the pointer.
+function OpeningRows({ children }: { children: React.ReactNode }) {
+  const [rows] = React.useState(children);
+  return rows;
+}
+export function MenuContent({ className, children, ...props }: React.ComponentProps<typeof DropdownMenu.Content>) {
+  // Focus returns to the trigger unless the user has moved on. After a pointer choice it must not show a keyboard focus ring there.
+  const pointerTrigger = React.useRef<HTMLElement | null>(null);
   return <DropdownMenu.Portal><DropdownMenu.Content sideOffset={4} collisionPadding={12} className={cn('gate-menu', className)}
-    onPointerDownCapture={() => { pointer.current = true; }} onKeyDownCapture={() => { pointer.current = false; }}
-    onCloseAutoFocus={(event) => { if (pointer.current) event.preventDefault(); }} {...props} /></DropdownMenu.Portal>;
+    onPointerDownCapture={(event) => { pointerTrigger.current = document.getElementById(event.currentTarget.getAttribute('aria-labelledby') ?? ''); }}
+    onKeyDownCapture={() => { pointerTrigger.current = null; }}
+    onCloseAutoFocus={(event) => {
+      if (focusMovedOn(event)) { event.preventDefault(); return; }
+      const trigger = pointerTrigger.current;
+      if (!trigger) return;
+      const clear = () => {
+        delete trigger.dataset.pointerFocus;
+        trigger.removeEventListener('blur', clear); trigger.removeEventListener('keydown', clear);
+      };
+      trigger.dataset.pointerFocus = 'true';
+      trigger.addEventListener('blur', clear); trigger.addEventListener('keydown', clear);
+    }} {...props}><OpeningRows>{children}</OpeningRows></DropdownMenu.Content></DropdownMenu.Portal>;
 }
 export function MenuItem({ className, ...props }: React.ComponentProps<typeof DropdownMenu.Item>) {
   return <DropdownMenu.Item className={cn('gate-menu-item', className)} {...props} />;

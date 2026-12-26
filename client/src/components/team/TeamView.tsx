@@ -7,10 +7,11 @@ import { useEvents } from '@/hooks/use-events';
 import { api, post } from '@/lib/api';
 import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { sessionKey } from '@/stores/session-view-store';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
 import type { TeamActivity, TeamMember } from '@shared/types';
-import { TeamSettings } from './TeamEditor';
+import { MemberSessionSummary, TeamSettings } from './TeamEditor';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
 import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
 import { MentionInput } from './MentionInput';
@@ -29,6 +30,7 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
   member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onMention?: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
 }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
+  const session = server?.sessions.find(({ id }) => id === member.sessionId);
   const mentioning = useRef(false);
   const running = activity.find(({ state }) => state === 'running');
   const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : server && server.state !== 'connected' ? 'Offline' : 'Idle';
@@ -45,6 +47,8 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
       <div><p className="font-semibold">{member.handle} <span className="font-normal text-muted-foreground">{roleNames[member.role]}{member.taskId ? ', for one task' : ''}</span></p>
         <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
       <p className="text-xs break-all text-muted-foreground">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
+      <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')}
+        serverId={member.serverId} sessionId={member.sessionId} snapshot={session} hasOverrides={!!(member.model || member.effort)} />
       {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
         <p className="font-medium">{entry.state === 'running' ? `Working, ${elapsed(entry.startedAt)}` : 'Up next'}</p>
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}

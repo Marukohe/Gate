@@ -50,7 +50,9 @@ keep other project workflows out.
   Agents use the shared contract and helpers. The service and HTTP entry point deal in Gate types.
 - The sidebar groups tool connections by SSH host and port into one server entry, using the oldest connection's name.
   Merge repository groups across tools, label session rows and attention lists with tool tags, and count server groups.
-  Server headings fold all repository groups. Persist collapse by the gateway-qualified SSH endpoint in the browser,
+  The Servers heading menu shows one server, folds or expands all, and opens the pin dialog. Server actions other than
+  the new conversation button live in the row's menu. Show gateway names only when servers come from several Gates.
+  Server and repository headings stick while their sessions scroll. Server headings fold all repository groups. Persist collapse by the gateway-qualified SSH endpoint in the browser,
   keep folder state when folding, and reveal matches while a status filter is active.
   Share pinned sessions across browsers on the same Gate. Drag or key the pinned list's bottom edge to show 2–20 whole
   rows, persisted in the browser and capped at half the viewport; double-click restores five. Import legacy browser pins once, respecting prior unpins.
@@ -75,6 +77,10 @@ keep other project workflows out.
 - Global search uses the visible monitor snapshot across Gateways for sessions. `@` paths and `#` text search use
   the owning session's Git worktree or working directory over its existing SSH connection. Text results open source at the matching line.
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
+- Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
+  `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
+  neutral. Sidebar glyphs share one 16px line and names one 40px line. Every menu action must work by keyboard and touch.
+  An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
 - App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.

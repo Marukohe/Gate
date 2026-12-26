@@ -324,14 +324,13 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         onEditServer={editServer}
         onAddServer={add} />
       <div className="sidebar-footer">
-        <Button variant="ghost" size="icon-sm" className="mr-auto" aria-label="Add server" title="Add server" onClick={add}><Plus aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Usage overview" title="Usage" onClick={() => setShowUsage(true)}><Gauge /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
         <Popover.Root onOpenChange={(isOpen) => { if (isOpen) { setNotifySupport(notificationSupport()); setNotifyNote(''); } }}>
           <Popover.Trigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label="Settings" title="Settings"
-              className="data-[state=open]:bg-accent"><Settings /></Button>
+              className="ml-auto data-[state=open]:bg-accent"><Settings /></Button>
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Settings"
@@ -416,10 +415,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
                   </div>
                 )}
               </div>
+              <div className="border-t pt-2"><Button variant="ghost" className="h-9 w-full justify-between px-2 has-[>svg]:px-2" onClick={onSignOut}>Sign out<LogOut className="text-muted-foreground" /></Button></div>
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
-        <Button variant="ghost" size="icon-sm" aria-label="Sign out" title="Sign out" onClick={onSignOut}><LogOut /></Button>
       </div>
     </aside>
     {!mobile && sidebarOpen && resizeHandle('sessions')}
