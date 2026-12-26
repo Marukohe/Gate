@@ -39,19 +39,27 @@ function script(native, reply) {
 }
 
 test('a team turns one message into planned, reviewed and checked work in the group chat', async ({ page, gate }) => {
-  let asked = false, returned = false;
+  let asked = false, returned = false, secondReview = false;
   gate.native.models = catalog;
-  let reviewStarted, completeReview;
+  let reviewStarted, completeReview, secondReviewStarted, completeSecondReview;
   const reviewReady = new Promise((resolve) => { reviewStarted = resolve; });
+  const secondReviewReady = new Promise((resolve) => { secondReviewStarted = resolve; });
   const threads = script(gate.native, (member, prompt) => {
-    if (prompt.includes('Quick check') || prompt.includes('follow-up')) return { say: 'Noted.', actions: [{ type: 'finish' }] };
     if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Export is ready.' }] };
+    if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nSecond export\n"""')) {
+      return { say: 'Starting second export.', actions: [{ type: 'plan', title: 'Second export', understanding: 'Second export' }, { type: 'assign', key: 'export2', to: 'ServerC', title: 'Write second export' }] };
+    }
+    if (member === 'lead' && (prompt.includes('Quick check') || prompt.includes('follow-up'))) return { say: 'Noted.', actions: [{ type: 'finish' }] };
     if (member === 'lead' && !asked) {
       asked = true;
       return { say: 'Which format?', actions: [{ type: 'ask_user', text: 'CSV or JSON?', options: ['CSV', 'JSON'] }] };
     }
     if (member === 'lead') return { say: 'Starting with CSV.', actions: [{ type: 'plan', title: 'Export', understanding: 'CSV only' }, { type: 'assign', key: 'export', to: 'repo', title: 'Write the export' }] };
-    if (member === 'repo') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
+    if (member === 'repo' || member === 'ServerC') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
+    if ((member === 'reviewer' || member === 'Reviewer') && prompt.includes('Write second export') && !secondReview) {
+      secondReview = true;
+      return { hold: 'second', say: 'Approved.', actions: [{ type: 'approve', evidence: ['checked'] }] };
+    }
     if (member === 'reviewer' && !returned) { returned = true; return { say: 'Quotes break it.', actions: [{ type: 'reject', reasons: ['Escape quotes'] }] }; }
     if (member === 'reviewer') return { hold: true, say: 'Good now.', actions: [{ type: 'approve', evidence: ['read the change'] }] };
     return { say: 'It exports.', actions: [{ type: 'approve', evidence: ['ran the export'], unverified: ['large files'] }] };
@@ -62,7 +70,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
     if (method === 'turn/start') {
       const thread = threads.get(params?.threadId);
       const last = thread?.items.at(-1);
-      if (thread?.member === 'reviewer' && last?.text.includes('"hold":true')) {
+      if (last?.text.includes('"hold":true')) {
         const turn = thread.turns.at(-1);
         const replyItem = thread.items.pop();
         turn.status = 'inProgress';
@@ -74,6 +82,18 @@ test('a team turns one message into planned, reviewed and checked work in the gr
           thread.thread.status = { type: 'idle' };
         };
         reviewStarted();
+      } else if (last?.text.includes('"hold":"second"')) {
+        const turn = thread.turns.at(-1);
+        const replyItem = thread.items.pop();
+        turn.status = 'inProgress';
+        thread.thread.status = { type: 'active', activeFlags: [] };
+        completeSecondReview = () => {
+          replyItem.text = replyItem.text.replace('"hold":"second",', '');
+          thread.items.push(replyItem);
+          turn.status = 'completed';
+          thread.thread.status = { type: 'idle' };
+        };
+        secondReviewStarted();
       }
     }
     return result;
@@ -152,9 +172,64 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(headerMetrics.height).toBeLessThanOrEqual(24);
   expect(headerMetrics.span).toBeLessThanOrEqual(24);
 
+  // Double-digit task number with realistic handles and a wide PM timestamp ("Reviewer to ServerC Approved #10 11:33 PM") also fits on one line at 390px.
+  const detailBefore = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+  const renamed = detailBefore.members.map((entry) => ({
+    id: entry.id,
+    handle: entry.handle === 'reviewer' ? 'Reviewer' : entry.handle === 'repo' ? 'ServerC' : entry.handle,
+    role: entry.role, duty: entry.duty, serverId: entry.serverId, cwd: entry.cwd,
+  }));
+  expect((await page.request.put(`${gate.origin}/api/teams/${teamId}`, { headers, data: { members: renamed } })).status()).toBe(200);
+  for (let n = 6; n < 8; n++) {
+    const res = await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: `Quick check ${n + 1}` } });
+    expect(res.status()).toBe(201);
+  }
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(9);
+  expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Second export' } })).status()).toBe(201);
+  await secondReviewReady;
+  expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Quick check 9' } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(10);
+  completeSecondReview();
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(11);
+
+  await page.reload();
+  const wideApproveHeader = log.locator('[data-kind="approve"]').filter({ has: page.getByRole('button', { name: '#10', exact: true }) }).first().locator('header');
+  await expect(wideApproveHeader.getByRole('button', { name: '#10', exact: true })).toBeVisible();
+  await expect(wideApproveHeader).toContainText('Reviewer');
+  await expect(wideApproveHeader).toContainText('ServerC');
+  const wideMetrics = await wideApproveHeader.evaluate((header) => {
+    const measure = () => {
+      const height = header.getBoundingClientRect().height;
+      const items = [...header.querySelectorAll(':scope > div > *, :scope > button')].map((el) => el.getBoundingClientRect());
+      const minTop = Math.min(...items.map((r) => r.top));
+      const maxBottom = Math.max(...items.map((r) => r.bottom));
+      return { height, span: maxBottom - minTop };
+    };
+    const live = measure();
+    const timeEl = header.querySelector('time');
+    const prev = timeEl?.textContent ?? null;
+    if (timeEl) timeEl.textContent = '11:33 PM';
+    const worst = measure();
+    if (timeEl && prev !== null) timeEl.textContent = prev;
+    return { live, worst };
+  });
+  expect(wideMetrics.live.height).toBeLessThanOrEqual(24);
+  expect(wideMetrics.live.span).toBeLessThanOrEqual(24);
+  expect(wideMetrics.worst.height).toBeLessThanOrEqual(24);
+  expect(wideMetrics.worst.span).toBeLessThanOrEqual(24);
+
   // Task menu lists all finished tasks (not truncated to 6).
   await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: /^#\d+ / })).toHaveCount(7);
+  await expect(page.getByRole('menuitem', { name: /^#\d+ / })).toHaveCount(11);
   await page.getByRole('menuitem', { name: /#1 / }).click();
 
   // Consecutive user messages in the same task within 5 minutes do not leave an empty header container.
