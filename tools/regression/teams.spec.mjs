@@ -250,6 +250,17 @@ test('two members edit separate worktrees before Gate integrates either assignme
     await expect.poll(() => directories.size).toBe(2);
     const active = [...threads.values()].filter(({ member }) => directories.has(member));
     expect(active.map(({ turns }) => turns[0].status)).toEqual(['inProgress', 'inProgress']);
+    const avatars = page.getByRole('list', { name: 'Working now' }).locator('.team-avatar[data-active]');
+    await expect(avatars).toHaveCount(2);
+    const ringGaps = await avatars.evaluateAll((elements) => {
+      const rings = elements.map((element) => {
+        const avatar = element.getBoundingClientRect();
+        const ring = getComputedStyle(element, '::after');
+        return { top: avatar.top + parseFloat(ring.top), bottom: avatar.bottom - parseFloat(ring.bottom) };
+      });
+      return rings.slice(1).map((ring, index) => ring.top - rings[index].bottom);
+    });
+    expect(Math.min(...ringGaps)).toBeGreaterThanOrEqual(6);
     const { tasks } = await (await page.request.get(gate.origin + '/api/teams/' + id)).json();
     const [workspace] = tasks[0].workspaces;
     expect(git(workspace.directory, 'ls-files')).toBe('');
