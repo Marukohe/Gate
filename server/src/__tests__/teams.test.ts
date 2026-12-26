@@ -173,7 +173,9 @@ describe('team engine', () => {
     await settle(subject);
     expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'lead', 'lead', 'reviewer', 'tester']);
     expect(task().turns).toBe(5);
-    expect(kinds().slice(0, 3)).toEqual(['message', 'message', 'ask']);
+    // One message addresses everybody.
+    expect(kinds()).toEqual(['message', 'message', 'ask', 'answer', 'answer', 'answer', 'message']);
+    expect(store.messages(team.id, 99)[2].payload).toMatchObject({ open: false, asked: [{}, {}, {}] });
     expect(transport.turns.at(-1)!.prompt).toMatch(/@dev answered[\s\S]*@reviewer answered[\s\S]*@tester answered/);
     expect(task().phase).toBe('done');
     expect(transport.worktreeCalls).toEqual([]);
@@ -228,7 +230,7 @@ describe('team engine', () => {
   it('continues with the other answers when one asked member fails', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => {
       if (turn.handle === 'lead') return turn.prompt.includes('could not answer') ? { say: 'Done.', actions: [{ type: 'finish' }] }
-        : { say: '', actions: ['dev', 'tester'].map((to) => ({ type: 'ask', to, text: 'Who are you?' })) };
+        : { say: '', actions: [{ type: 'ask', to: ['@dev', 'tester'], text: 'Who are you?' }] };
       return turn.handle === 'dev' ? '' : { say: 'I test.', actions: [] };
     });
     const subject = engine(transport);

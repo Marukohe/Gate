@@ -183,6 +183,8 @@ export interface TeamMessagePayload {
   workspaces?: TeamWorkspace[]; replyTo?: number;
   // Questions one turn asked together. The member continues when all are answered.
   turn?: string;
+  // Everybody one question went to, with the answers so far.
+  asked?: { id: string; answer?: string }[];
   // The full result behind a short remark.
   summary?: string;
   // The lead's reading of the request, and open points members listed before the final check.

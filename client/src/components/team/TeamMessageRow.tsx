@@ -117,14 +117,15 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
     if (payload.open) frame = 'rounded-xl border border-amber-300 bg-amber-50/60 p-3 dark:border-amber-800 dark:bg-amber-950/30';
   } else if (kind === 'done') badge = <span className="text-xs text-muted-foreground">finished{item ? ` ${item.title}` : ''}</span>;
   else if (kind === 'report') frame = 'rounded-xl border bg-card p-4 shadow-sm';
-  const directed = recipient && ['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind);
+  const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? ''
+    : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).flatMap((member) => member ? `@${member.handle}` : []).join(' ');
 
   return <article className="flex min-w-0 gap-3 py-2" data-kind={kind}>
     {sender ? <MemberAvatar member={sender} index={context.order.get(from)} /> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
     <div className="min-w-0 flex-1">
       <header className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
-        {directed && <span className="flex items-center gap-1 text-xs text-muted-foreground"><ArrowRight className="size-3" aria-label="to" />{recipient.handle}</span>}
+        {directed && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><ArrowRight className="size-3 shrink-0" aria-label="to" /><span className="min-w-0 break-words">{directed}</span></span>}
         {badge}{taskTag}
         <time className="text-xs text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>{link}
       </header>

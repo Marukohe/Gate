@@ -189,8 +189,12 @@ export class TeamEngine {
             : `${message.text}\nThe user decided: ${text}\nAssign what is still needed under new keys, or report the result and name what the check found.`);
         } else if (asked?.payload.open) {
           const reason = `@${member?.handle ?? 'A member'} could not answer: ${message.text}\nThe user decided: ${text}`;
-          if (asked.from === lead.id) this.resume(task, asked, reason);
-          else this.deliver(task, lead, 'lead', `@${this.handle(asked.from)} asked: ${asked.text}\n${reason}\n${ANSWER_HINT}`, { replyTo: asked.id, itemId: asked.itemId });
+          if (asked.from === lead.id) this.resume(task, asked, delivery!.memberId, reason);
+          else {
+            // The lead answers in the member's place.
+            this.store.updateMessage(asked.id, { payload: { ...asked.payload, asked: asked.payload.asked?.map((entry) => entry.id === delivery!.memberId ? { ...entry, id: lead.id } : entry) } });
+            this.deliver(task, lead, 'lead', `@${this.handle(asked.from)} asked: ${asked.text}\n${reason}\n${ANSWER_HINT}`, { replyTo: asked.id, itemId: asked.itemId });
+          }
         } else {
           this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish a turn: ${message.text}\nThe user decided: ${text}\nAdjust the plan.`, { itemId: delivery?.itemId });
         }
@@ -453,7 +457,10 @@ export class TeamEngine {
     }
     const asks = reply.actions.filter(({ type }) => type === 'ask');
     if (asks.length) {
-      for (const { to, text } of asks) this.ask(task, member, this.find(members, to, member.id) ?? this.lead(members), text || reply.say, delivery, say);
+      for (const { recipients, text } of asks) {
+        const targets = this.recipients(members, recipients, member).targets;
+        this.ask(task, member, targets.length ? targets : [this.lead(members)], text || reply.say, delivery, say);
+      }
       return;
     }
     if (main.type === 'blocked') {
@@ -485,25 +492,37 @@ export class TeamEngine {
     say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string; itemId?: string }) => TeamMessage) {
     const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
     say('answer', text, { to: source?.from, itemId: source?.itemId, payload: { replyTo: source?.id } });
-    if (source) this.resume(task, source, `@${member.handle} answered: ${text}`);
+    if (source) this.resume(task, source, member.id, `@${member.handle} answered: ${text}`);
   }
-  private ask(task: TeamTask, asker: TeamMember, target: TeamMember, question: string, delivery: Delivery,
+  private recipients(members: TeamMember[], names: string[], self: TeamMember) {
+    const others = members.filter(({ id }) => id !== self.id);
+    const targets = new Map<string, TeamMember>(), unknown: string[] = [];
+    for (const name of names) {
+      const found = name.toLowerCase() === 'all' ? others.filter(({ paused }) => !paused) : others.filter(({ id }) => id === this.find(members, name, self.id)?.id);
+      if (!found.length) unknown.push(name);
+      for (const entry of found) targets.set(entry.id, entry);
+    }
+    return { targets: [...targets.values()], unknown };
+  }
+  private ask(task: TeamTask, asker: TeamMember, targets: TeamMember[], question: string, delivery: Delivery,
     say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
-    const message = say('ask', question, { to: target.id, payload: { open: true, turn: delivery.id } });
-    if (target.role === 'lead') this.deliver(task, target, 'lead', `@${asker.handle} asks you: ${question}\n${ANSWER_HINT}`, { replyTo: message.id, itemId: message.itemId });
-    else this.deliver(task, target, 'chat', `@${asker.handle} asks you: ${question}`, { replyTo: message.id });
+    const message = say('ask', question, { to: targets.length === 1 ? targets[0].id : undefined,
+      payload: { open: true, turn: delivery.id, asked: targets.map(({ id }) => ({ id })) } });
+    for (const target of targets) if (target.role === 'lead') this.deliver(task, target, 'lead', `@${asker.handle} asks you: ${question}\n${ANSWER_HINT}`, { replyTo: message.id, itemId: message.itemId });
+    else this.deliver(task, target, 'chat', `@${asker.handle} asks ${targets.length > 1 ? `${targets.map(({ handle }) => `@${handle}`).join(', ')}. Answer for yourself` : 'you'}: ${question}`, { replyTo: message.id });
   }
   // Continue the turn that ended with a question.
-  private resume(task: TeamTask, source: TeamMessage, event: string) {
+  private resume(task: TeamTask, source: TeamMessage, from: string, event: string) {
     const asker = this.store.member(source.from);
     if (!asker || !['ask', 'notify'].includes(source.kind)) return;
     if (source.payload.turn) {
       if (!source.payload.open) return;
-      this.settle(source, event);
+      const asked = (source.payload.asked ?? [{ id: source.to! }]).map((entry) => entry.id === from ? { ...entry, answer: event } : entry);
+      this.store.updateMessage(source.id, { payload: { ...source.payload, asked, open: asked.some(({ answer }) => !answer) } });
       // Waking the member for every single answer would cost a turn each and invite guesses about the rest.
       const asks = this.store.taskMessages(task.id).filter(({ kind, payload }) => kind === 'ask' && payload.turn === source.payload.turn);
       if (asks.some(({ payload }) => payload.open)) return;
-      event = asks.map(({ payload }) => payload.answer).join('\n\n');
+      event = asks.flatMap(({ payload }) => payload.asked?.map(({ answer }) => answer) ?? []).filter(Boolean).join('\n\n');
     }
     const item = source.itemId ? this.store.item(source.itemId) : undefined;
     if (asker.role === 'lead') this.deliver(task, asker, 'lead', event);
@@ -540,8 +559,12 @@ export class TeamEngine {
       }
     }
     const assigned = this.assign(task, lead, reply.actions.filter(({ type }) => type === 'assign'));
-    const asks = reply.actions.filter(({ type, text }) => type === 'ask' && text).map(({ to, text }) => ({ to, text, target: members.find(({ id }) => id !== lead.id && id === this.find(members, to, lead.id)?.id) }));
-    const problems = [...assigned.problems, ...asks.filter(({ target }) => !target).map(({ to }) => `There is no available member "${to ?? ''}" to ask.`)];
+    const asks = reply.actions.filter(({ type, text }) => type === 'ask' && text);
+    // The same question to several members is one message in the group.
+    const questions = new Map<string, string[]>();
+    for (const { recipients, text } of asks) questions.set(text!, [...questions.get(text!) ?? [], ...recipients]);
+    const addressed = [...questions].map(([text, names]) => ({ text, names, ...this.recipients(members, names, lead) }));
+    const problems = [...assigned.problems, ...addressed.flatMap(({ names, unknown }) => names.length ? unknown.map((name) => `There is no available member "${name}" to ask.`) : ['Every question needs "to".'])];
     if (problems.length) {
       // The valid part of a plan stays; the lead repairs the rest.
       this.nudge(task, lead, delivery, problems.join(' '));
@@ -558,9 +581,9 @@ export class TeamEngine {
       else say('message', reply.say);
     } else if (reply.say && answersMember) {
       const item = source.itemId ? this.store.item(source.itemId) : undefined;
-      if (item && !assigned.items.includes(item.id)) this.resume(task, source, `@${lead.handle} answered: ${reply.say}`);
+      if (item && !assigned.items.includes(item.id)) this.resume(task, source, lead.id, `@${lead.handle} answered: ${reply.say}`);
     }
-    for (const { target, text } of asks) if (target && text) this.ask(task, lead, target, text, delivery, say);
+    for (const { targets, text } of addressed) if (targets.length) this.ask(task, lead, targets, text, delivery, say);
     if (report) { this.report(task, lead, reported?.text || reply.say, delivery); return; }
     // Nothing assigned and nothing pending: the request needed only an answer.
     const pending = asks.length || reply.actions.some(({ type }) => type === 'ask_user') || problems.length || this.store.openMessages(task.id, 'question').length;
