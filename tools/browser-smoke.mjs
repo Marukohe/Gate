@@ -342,13 +342,15 @@ page.setDefaultTimeout(10000);
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 const shotDir = process.env.GATE_SCREENSHOT_DIR;
 async function shot(name) { if (shotDir) { await mkdir(shotDir, { recursive: true }); await page.screenshot({ path: `${shotDir}/${name}.png` }); } }
-// Layout settles a moment after a resize. Wait briefly for it, then fail if anything is still outside the viewport.
+// Layout settles a moment after a resize, so one early reading can be wrong either way. Require two good readings
+// in a row, and fail if anything is still outside the viewport after a short wait.
 async function bounded() {
   const deadline = Date.now() + 2000;
-  for (;;) {
+  for (let good = 0;;) {
     const problem = await outsideViewport();
-    if (!problem) return;
-    assert.ok(Date.now() < deadline, problem);
+    good = problem ? 0 : good + 1;
+    if (good === 2) return;
+    assert.ok(!problem || Date.now() < deadline, problem);
     await page.waitForTimeout(50);
   }
 }
