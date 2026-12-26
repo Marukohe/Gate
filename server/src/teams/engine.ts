@@ -1,9 +1,11 @@
 import { posix } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { Item, MonitorServer, Team, TeamActivity, TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
 import { buildPrompt, deliveryTag, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
-import type { Delivery, TeamStore } from './store.js';
+import type { Delivery, MemberWork, TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
 import { endpointOf, type TeamTransport, type TurnState } from './transport.js';
+import { IntegrationGit, integrationKey } from './integration.js';
 
 const TURN_LIMIT = 40;
 const CONCURRENT_TURNS = 3;
@@ -27,7 +29,7 @@ const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assis
 // The member's machine or tool is away. The turn has not started, so it can wait.
 class Unavailable extends Error {}
 
-interface Inspection { head: string | null; dirty: boolean }
+interface Inspection { head: string | null; dirty: boolean; base?: string }
 interface Watch { next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; quiet?: boolean; asked?: boolean }
 
 export class TeamEngine {
@@ -37,6 +39,8 @@ export class TeamEngine {
   private readonly missingEndpoints = new Map<string, number>();
   private readonly machines = new Map<string, string>();
   private readonly checkouts = new Map<string, { root: string; state: string }>();
+  private readonly gitBusy = new Set<string>();
+  private readonly mergeRetry = new Map<string, number>();
   private serverLookup?: Promise<MonitorServer[]>;
   private sending = 0;
 
@@ -49,7 +53,7 @@ export class TeamEngine {
     }
   }
 
-  get busy() { return this.sending > 0; }
+  get busy() { return this.sending > 0 || this.gitBusy.size > 0; }
 
   // Starts due work and returns when that work settles. Overlapping calls never handle the same delivery twice.
   async tick(now = Date.now()) {
@@ -61,6 +65,7 @@ export class TeamEngine {
     try {
       await this.learnEndpoints(undefined, now);
       for (const delivery of this.startable(now)) work.push(track(this.exclusive(delivery, () => this.start(delivery))));
+      for (const entry of this.mergeable(now)) work.push(track(this.integrate(entry)));
     } catch (error) {
       errors.push(error);
     }
@@ -115,7 +120,7 @@ export class TeamEngine {
     const starting = allQueued.filter(({ id }) => this.inFlight.has(id));
     // A cancelled send still holds the member until its acknowledgement and interrupt settle.
     const cancelling = [...this.inFlight.values()].filter(({ id, purpose }) =>
-      purpose === 'accept' && this.store.delivery(id)?.status === 'dropped');
+      (purpose === 'accept' || purpose === 'work' || purpose === 'review') && this.store.delivery(id)?.status === 'dropped');
     const active = [...this.store.deliveries('sending', 'running'), ...starting, ...cancelling];
     const queued = allQueued.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now);
     const chosen: Delivery[] = [];
@@ -131,7 +136,11 @@ export class TeamEngine {
       if (busy.some((other) => other.memberId === member.id)) continue;
       // Turns that build or change files take turns in a shared workspace.
       if (this.exclusiveUse(delivery) && busy.some((other) => other.taskId === delivery.taskId && this.exclusiveUse(other) &&
-        this.sharesFiles(task, other, member))) continue;
+        this.sharesFiles(task, other, member) && !this.separateWork(task, delivery, other, member))) continue;
+      if (delivery.purpose === 'work' && !this.readOnly(delivery) &&
+          this.store.items(task.id).some((item) => item.id !== delivery.itemId && item.assigneeId === member.id && item.files &&
+            (['review', 'merging', 'conflict'].includes(item.status) ||
+              (item.status === 'working' && (this.store.itemWork(item.id) || item.base))))) continue;
       const pendingTurns = [...starting, ...chosen].filter(({ taskId }) => taskId === task.id).length;
       if (task.turns + pendingTurns >= task.turnLimit) {
         if (task.turns >= task.turnLimit && !this.store.openMessages(task.id, 'question').some(({ payload }) => payload.budget)) {
@@ -166,6 +175,13 @@ export class TeamEngine {
   }
 
   private exclusiveUse(delivery: Delivery) { return delivery.purpose === 'accept' || (delivery.purpose === 'work' && !this.readOnly(delivery)); }
+  private separateWork(task: TeamTask, delivery: Delivery, other: Delivery, member: TeamMember) {
+    if (delivery.purpose !== 'work' || other.purpose !== 'work') return false;
+    const otherMember = this.store.member(other.memberId);
+    const workspace = this.workspaceOf(task, member) ?? (otherMember && this.workspaceOf(task, otherMember));
+    return !!workspace?.branch && ![delivery, other].some(({ itemId }) =>
+      itemId && this.store.item(itemId)?.base && !this.store.itemWork(itemId));
+  }
   private readOnly({ purpose, itemId }: Delivery) { return purpose === 'work' && !!itemId && this.store.item(itemId)?.files === false; }
   private sharesFiles(task: TeamTask, other: Delivery, member: TeamMember) {
     const owner = this.store.member(other.memberId);
@@ -245,6 +261,13 @@ export class TeamEngine {
       } else if (payload.hire) {
         if (chosen === 0) this.hire(task, payload.hire, true);
         this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead', `The user answered your hiring proposal for @${payload.hire.handle}: ${text}`);
+      } else if (payload.mergeId) {
+        const work = this.store.work(payload.mergeId);
+        if (work?.merge) {
+          if (text === 'Try again') this.store.updateWork(work.id, { merge: { ...work.merge, paused: false } });
+          else this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead',
+            `Integration is waiting on [${this.store.item(work.itemId)?.key}]: ${message.text}\nThe user decided: ${text}\nReassign the item or drop it from the plan.`);
+        }
       } else if (payload.deliveryId) {
         const delivery = this.store.delivery(payload.deliveryId);
         const lead = this.lead(this.activeMembers(task.teamId, task.id));
@@ -258,7 +281,10 @@ export class TeamEngine {
         } else if (retry && delivery?.purpose === 'accept' && member?.removed) {
           this.stuck(delivery, `@${member.handle} was removed from the team.`);
         } else if (chosen === 2 && item?.status === 'working') {
-          this.store.updateItem(item.id, { status: 'done', unverified: [...item.unverified, 'The reviewer did not approve this. The user accepted it.'] });
+          const work = this.store.itemWork(item.id);
+          this.store.updateItem(item.id, { status: work && item.commit ? 'merging' : 'done',
+            unverified: [...item.unverified, 'The reviewer did not approve this. The user accepted it.'] });
+          if (work && item.commit) this.store.updateWork(work.id, { merge: { commit: item.commit } });
         } else if (this.disputed(message) && !this.unfinished(task).length) {
           // Only the user can overrule the final check, so the lead may report now.
           this.store.updateTask(task.id, { phase: 'reporting' });
@@ -282,7 +308,7 @@ export class TeamEngine {
       } else {
         const asker = this.store.member(message.from) ?? this.lead(this.activeMembers(task.teamId, task.id));
         const item = message.itemId ? this.store.item(message.itemId) : undefined;
-        const purpose = asker.role === 'lead' ? 'lead' : item && item.assigneeId === asker.id && item.status === 'working' ? 'work' : 'chat';
+        const purpose = asker.role === 'lead' ? 'lead' : item && item.assigneeId === asker.id && ['working', 'conflict'].includes(item.status) ? 'work' : 'chat';
         this.deliver(task, asker, purpose, `You asked the user: ${message.text}\nThe user answered: ${text}`,
           { itemId: message.itemId, replyTo: purpose === 'chat' ? payload.replyTo ?? answer.id : message.id });
       }
@@ -301,17 +327,21 @@ export class TeamEngine {
     await this.interruptDeliveries(running);
   }
   private interruptDeliveries(deliveries: Delivery[]) {
-    return Promise.allSettled(deliveries.map(async ({ serverId, sessionId }) => {
+    return Promise.allSettled(deliveries.map(async (delivery) => {
+      if (delivery.purpose === 'review') return this.interruptCancelledSend(delivery);
+      const { serverId, sessionId } = delivery;
       if (!serverId || !sessionId) return;
       const { turnId } = await this.transport.read(serverId, sessionId);
       if (turnId) await this.transport.interrupt(serverId, sessionId, turnId);
     }));
   }
   private cancelTask(task: TeamTask) {
-    for (const delivery of this.store.deliveries('queued', 'running')) {
+    for (const delivery of this.store.deliveries('queued', 'sending', 'running')) {
       if (delivery.taskId === task.id) this.store.updateDelivery(delivery.id, { status: 'dropped' });
     }
     for (const item of this.store.items(task.id)) if (item.status !== 'done') this.store.updateItem(item.id, { status: 'dropped' });
+    for (const work of this.store.taskWork(task.id)) if (work.active) this.store.updateWork(work.id, { active: false,
+      merge: work.merge && { ...work.merge, paused: false } });
     this.store.updateTask(task.id, { phase: 'cancelled', finishedAt: Date.now() });
     for (const kind of ['question', 'doubt', 'ask'] as const) for (const message of this.store.openMessages(task.id, kind)) this.settle(message, 'Task stopped');
     this.post(task, 'gate', 'system', 'The task was stopped. Finished work stays on its branch.', { payload: { workspaces: task.workspaces } });
@@ -425,7 +455,8 @@ export class TeamEngine {
   // Sessions open in the user's checkout while the work belongs in the task's worktree. Notice when that goes wrong.
   private async checkout(delivery: Delivery) {
     const task = this.store.task(delivery.taskId), member = this.store.member(delivery.memberId);
-    const root = task && member && this.workspaceOf(task, member)?.root;
+    const work = delivery.itemId && this.store.itemWork(delivery.itemId);
+    const root = (work && work.checkoutRoot) || (task && member && this.workspaceOf(task, member)?.root);
     if (!root) throw new Error('No checkout to compare.');
     const { stdout, exitCode } = await this.transport.shell(delivery.serverId!, delivery.sessionId!,
       `git -C ${quote(root)} rev-parse HEAD && git -C ${quote(root)} status --porcelain | cksum`);
@@ -438,8 +469,9 @@ export class TeamEngine {
     const item = delivery.purpose === 'review' && delivery.itemId ? this.store.item(delivery.itemId) : undefined;
     const author = item?.commit ? this.store.member(item.assigneeId) : undefined;
     if (!item || !author || this.sameMachine(author.serverId, reviewer.serverId)) return undefined;
-    const workspace = this.workspaceOf(task, author);
-    const source = this.store.session(author.id);
+    const work = this.store.itemWork(item.id);
+    const workspace = work ?? this.workspaceOf(task, author);
+    const source = work?.sessionId ? { serverId: work.serverId, sessionId: work.sessionId } : this.store.session(author.id);
     if (!workspace || !source) throw new Error("Could not locate the author's worktree or session for the cross-machine review.");
     const range = item.base ? `diff ${quote(item.base)} ${quote(item.commit!)}` : `show ${quote(item.commit!)}`;
     const result = await this.transport.shell(source.serverId, source.sessionId,
@@ -589,21 +621,39 @@ export class TeamEngine {
     await this.learnEndpoints(delivery.teamId);
     const task = this.store.task(delivery.taskId)!;
     const member = this.store.member(delivery.memberId)!;
-    let inspected: Inspection | undefined, moved: string | undefined;
-    if (delivery.purpose === 'work' && !this.readOnly(delivery)) {
-      inspected = await this.inspect(delivery, this.workspaceOf(task, member)).catch(() => undefined);
-      const before = this.checkouts.get(delivery.id);
-      const after = before && await this.checkout(delivery).catch(() => undefined);
-      moved = before && after && before.state !== after.state ? after.root : undefined;
-      this.checkouts.delete(delivery.id);
+    let inspected: Inspection | undefined;
+    const work = delivery.purpose === 'work' && delivery.itemId ? this.store.itemWork(delivery.itemId) : undefined;
+    const superseded = () => {
+      const item = delivery.itemId && this.store.item(delivery.itemId);
+      return delivery.purpose === 'work' && item && item.status === 'waiting' && item.assigneeId === member.id;
+    };
+    if (delivery.purpose === 'work' && !this.readOnly(delivery) && !superseded()) {
+      if (work && work.memberId === member.id) {
+        try {
+          inspected = await new IntegrationGit(this.transport, { ...work, sessionId: delivery.sessionId }).inspect();
+        } catch (error) {
+          if (!superseded()) {
+            if (this.store.delivery(delivery.id)?.status === 'running') this.stuck(delivery, (error as Error).message);
+            return;
+          }
+        }
+      } else inspected = await this.inspect(delivery, this.workspaceOf(task, member)).catch(() => undefined);
     }
+    const before = this.checkouts.get(delivery.id);
+    this.checkouts.delete(delivery.id);
+    const after = before && await this.checkout(delivery).catch(() => undefined);
+    const moved = before && after && before.state !== after.state ? after.root : undefined;
     if (this.store.delivery(delivery.id)?.status !== 'running') return;
     this.watches.delete(delivery.id);
     let cancelled: Delivery[] = [];
     this.store.transaction(() => {
       this.store.updateDelivery(delivery.id, { status: 'done' });
+      if (work && work.memberId === member.id) this.store.updateWork(work.id, { sessionId: delivery.sessionId });
       if (moved) this.post(task, 'gate', 'system', `Your own checkout in ${moved} changed while @${member.handle} was working. Check it if you did not change it yourself.`, { itemId: delivery.itemId, delivery });
-      if ('problem' in parsed) {
+      if (superseded()) {
+        const reply = 'problem' in parsed ? { say: short(raw, 1500), actions: [] } : parsed;
+        this.apply(task, member, delivery, reply, undefined, true);
+      } else if ('problem' in parsed) {
         if (delivery.purpose === 'chat') cancelled = this.apply(task, member, delivery, { say: short(raw, 1500), actions: [] }, inspected);
         else this.nudge(task, member, delivery, parsed.problem, raw);
       } else cancelled = this.apply(task, member, delivery, parsed, inspected);
@@ -622,7 +672,7 @@ export class TeamEngine {
 
   // --- Replies ----------------------------------------------------------------------------------------------------
 
-  private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection) {
+  private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection, superseded = false) {
     const say = (kind: TeamMessageKind, text: string, options: Parameters<TeamEngine['post']>[4] = {}) =>
       this.post(task, member.id, kind, text, { itemId: delivery.itemId, delivery, ...options });
     const members = this.activeMembers(task.teamId, task.id);
@@ -637,6 +687,7 @@ export class TeamEngine {
         // The recipient reads it with their next turn; a notice alone does not start one.
         say('notify', action.text, { to: target?.id });
       }
+      if (superseded) continue;
       if (action.type === 'resolve') this.resolveDoubt(task, member, action, say);
       if (action.type === 'ask_user' && action.text) {
         askedUser = true;
@@ -644,7 +695,13 @@ export class TeamEngine {
           ...(delivery.purpose === 'chat' && { replyTo: delivery.replyTo }) } });
       }
     }
-    if (delivery.purpose === 'lead') { this.applyLead(task, member, delivery, reply, members, say); return []; }
+    if (superseded) {
+      const summary = reply.actions.find(({ type }) => type === 'done')?.summary;
+      const text = reply.say || summary;
+      if (text) say('message', text, summary && summary !== text ? { payload: { summary } } : {});
+      return [];
+    }
+    if (delivery.purpose === 'lead') return this.applyLead(task, member, delivery, reply, members, say);
 
     const main = reply.actions.find(({ type }) => ['done', 'approve', 'reject', 'ask', 'blocked'].includes(type));
     if (delivery.purpose === 'chat') {
@@ -736,23 +793,23 @@ export class TeamEngine {
     const item = source.itemId ? this.store.item(source.itemId) : undefined;
     if (asker.removed) return;
     if (asker.role === 'lead') this.deliver(task, asker, 'lead', event);
-    else if (item?.status === 'working' && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id });
+    else if (item && ['working', 'conflict'].includes(item.status) && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id });
     else if (item?.status === 'review' && item.reviewerId === asker.id) this.deliver(task, asker, 'review', event, { itemId: item.id });
     else if (task.phase === 'accepting') this.deliver(task, asker, 'accept', event);
   }
 
   private applyLead(task: TeamTask, lead: TeamMember, delivery: Delivery, reply: TeamReply, members: TeamMember[],
-    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
+    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage): Delivery[] {
     const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
     const merge = reply.actions.find(({ type }) => type === 'merge_into');
     if (merge) {
       const target = this.store.tasks(task.teamId).find((entry) => entry.number === merge.task && entry.id !== task.id && entry.phase !== 'cancelled');
-      if (!target || this.store.items(task.id).length) { this.nudge(task, lead, delivery, `Task #${merge.task ?? '?'} does not exist or was stopped.`); return; }
+      if (!target || this.store.items(task.id).length) { this.nudge(task, lead, delivery, `Task #${merge.task ?? '?'} does not exist or was stopped.`); return []; }
       if (source) this.store.updateMessage(source.id, { taskId: target.id });
       this.post(target, lead.id, 'message', reply.say || `This belongs to #${target.number}.`, { delivery });
       this.store.updateTask(task.id, { phase: 'cancelled', finishedAt: Date.now() });
       this.addToTask(target, lead, task.request, source?.id);
-      return;
+      return [];
     }
     const plan = reply.actions.find(({ type }) => type === 'plan');
     if (plan) this.store.updateTask(task.id, { ...(plan.title && { title: plan.title }), ...(plan.understanding && { understanding: plan.understanding }) });
@@ -806,17 +863,19 @@ export class TeamEngine {
       if (item && !assigned.items.includes(item.id)) this.resume(task, source, lead.id, `@${lead.handle} answered: ${reply.say}`);
     }
     for (const { targets, text } of addressed) if (targets.length) this.ask(task, lead, targets, text, delivery, say);
-    if (report) { this.report(task, lead, reported?.text || reply.say, delivery); return; }
+    if (report) { this.report(task, lead, reported?.text || reply.say, delivery); return assigned.interrupted; }
     // Nothing assigned and nothing pending: the request needed only an answer.
     if (task.phase === 'planning' && !hasItems && !pending) {
       if (reply.actions.some(({ type }) => type === 'finish') || delivery.nudged) this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
       else if (!this.pending(task).length) this.nudge(task, lead, delivery, 'You did not assign anything. Assign the work, or use finish if your answer was enough.');
     }
+    return assigned.interrupted;
   }
 
   private assign(task: TeamTask, lead: TeamMember, actions: TeamAction[]) {
     const problems: string[] = [];
     const items: string[] = [];
+    const interrupted: Delivery[] = [];
     const members = this.activeMembers(task.teamId, task.id);
     const known = new Set([...this.store.items(task.id).map(({ key }) => key), ...actions.map(({ key }) => key)]);
     for (const action of actions) {
@@ -827,12 +886,17 @@ export class TeamEngine {
       const missing = action.after.filter((key) => !known.has(key) || key === action.key);
       if (missing.length) { problems.push(`"${action.key}" waits for unknown items: ${missing.join(', ')}.`); continue; }
       if (existing?.status === 'done') { problems.push(`"${action.key}" is already finished. Use a new key for further work.`); continue; }
-      const files = action.files ?? true;
+      const continuing = existing?.assigneeId === target.id && existing.status !== 'dropped';
+      const work = existing && this.store.itemWork(existing.id);
+      const files = continuing && (work || existing.base) ? existing.files : action.files ?? (continuing ? existing.files : true);
       const values = { title: action.title, detail: action.detail ?? action.title, assigneeId: target.id, after: action.after, files,
-        review: action.review ?? (files && target.role === 'developer') };
+        review: action.review ?? (continuing ? existing.review : files && target.role === 'developer') };
       if (existing) {
-        this.dropItemWork(existing);
-        this.store.updateItem(existing.id, { ...values, status: 'waiting', reviewerId: undefined });
+        if (continuing) interrupted.push(...this.amendItemWork(existing, work || undefined));
+        else this.dropItemWork(existing);
+        const retained = !continuing && work ? ` Previous work is on branch ${work.branch} in ${work.directory}${existing.commit ? ` at ${existing.commit}` : ''}.` : '';
+        this.store.updateItem(existing.id, { ...values, detail: values.detail + retained, status: 'waiting',
+          reviewerId: undefined, ...(!continuing && work && { base: undefined, commit: undefined }) });
         items.push(existing.id);
       } else items.push(this.store.addItem(task.id, { key: action.key, ...values }).id);
     }
@@ -848,38 +912,77 @@ export class TeamEngine {
       problems.push(`These items wait for each other, so their order was removed: ${cycle.map(({ key }) => key).join(', ')}.`);
       for (const item of cycle) this.store.updateItem(item.id, { after: [] });
     }
-    return { items, problems };
+    return { items, problems, interrupted };
+  }
+
+  private amendItemWork(item: TeamItem, work?: MemberWork) {
+    if (work?.merge) this.store.updateWork(work.id, { merge: { ...work.merge, paused: false } });
+    for (const question of this.store.openMessages(item.taskId, 'question')) {
+      if (question.itemId === item.id) this.settle(question, 'Assignment requirements updated');
+    }
+    const interrupted: Delivery[] = [];
+    for (const delivery of this.store.deliveries('queued', 'sending', 'running')) {
+      if (delivery.itemId !== item.id || (delivery.purpose !== 'work' && delivery.purpose !== 'review')) continue;
+      if (delivery.purpose === 'work' && delivery.status !== 'queued') continue;
+      if (delivery.status === 'running') interrupted.push(delivery);
+      this.store.updateDelivery(delivery.id, { status: 'dropped' });
+    }
+    return interrupted;
   }
   private dropItemWork(item: TeamItem) {
-    for (const delivery of this.store.deliveries('queued')) if (delivery.itemId === item.id) this.store.updateDelivery(delivery.id, { status: 'dropped' });
+    const work = this.store.itemWork(item.id);
+    if (work) {
+      this.store.updateWork(work.id, { active: false, merge: work.merge && { ...work.merge, paused: false } });
+      for (const question of this.store.openMessages(item.taskId, 'question')) {
+        if (question.payload.mergeId === work.id) this.settle(question, 'Assignment changed');
+      }
+    }
+    for (const delivery of this.store.deliveries('queued', 'sending', 'running')) {
+      if (delivery.itemId !== item.id || (!work && delivery.status !== 'queued')) continue;
+      this.store.updateDelivery(delivery.id, { status: 'dropped' });
+    }
   }
 
   private applyDone(task: TeamTask, item: TeamItem, member: TeamMember, delivery: Delivery, reply: TeamReply, action: TeamAction,
     inspected: Inspection | undefined, say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
     // The lead may have moved the item to somebody else during this turn.
-    if (item.status !== 'working' || item.assigneeId !== member.id) { if (reply.say) say('message', reply.say); return; }
+    if (!['working', 'conflict'].includes(item.status) || item.assigneeId !== member.id) { if (reply.say) say('message', reply.say); return; }
+    const work = this.store.itemWork(item.id);
+    if (work && inspected?.dirty && delivery.nudged) {
+      this.stuck(delivery, 'The member worktree still has uncommitted changes. Commit or move them before trying again.');
+      return;
+    }
     if (inspected?.dirty && !delivery.nudged) {
       this.nudge(task, member, delivery, 'Gate found uncommitted changes in the working directory. Commit them, or remove what does not belong.');
       return;
     }
-    const commit = inspected?.head && inspected.head !== item.base ? inspected.head : undefined;
+    const base = inspected?.base ?? item.base;
+    const commit = inspected?.head && inspected.head !== base ? inspected.head : undefined;
     const unverified = [...action.unverified, ...(inspected?.dirty ? ['Uncommitted changes remain in the working directory.'] : [])];
     const summary = action.summary || reply.say;
-    this.store.updateItem(item.id, { summary, commit, evidence: action.evidence, unverified });
+    this.store.updateItem(item.id, { summary, base, commit, evidence: action.evidence, unverified });
     const reviewer = item.review ? this.reviewer(task, item, member) : undefined;
     say('done', reply.say || summary, { to: reviewer?.id, payload: { evidence: action.evidence, unverified, commit, ...(reply.say && summary !== reply.say && { summary }) } });
     if (!reviewer) {
+      if (item.review && work && commit) {
+        this.post(task, 'gate', 'question', `Nobody else is available to review [${item.key}]. Its branch is waiting for review.`, {
+          to: 'user', itemId: item.id, delivery, payload: { open: true, deliveryId: delivery.id, options: ['Let the lead decide'] },
+        });
+        return;
+      }
       if (item.review) this.post(task, 'gate', 'system', `Nobody else could review [${item.key}], so it continues without a review.`, { itemId: item.id });
       // Without a branch or a readable one, Gate cannot rule out changes.
       const files = item.files && (!inspected || !!commit || inspected.dirty);
-      this.store.updateItem(item.id, { status: 'done', files, ...(item.review && { unverified: [...unverified, 'Not reviewed by another member.'] }) });
+      this.store.updateItem(item.id, { status: work && commit ? 'merging' : 'done', files,
+        ...(item.review && { unverified: [...unverified, 'Not reviewed by another member.'] }) });
+      if (work && commit) this.store.updateWork(work.id, { merge: { commit } });
       return;
     }
     this.store.updateItem(item.id, { status: 'review', reviewerId: reviewer.id });
-    this.deliver(task, reviewer, 'review', this.reviewEvent(task, item, member, reviewer, summary, commit, action.evidence), { itemId: item.id });
+    this.deliver(task, reviewer, 'review', this.reviewEvent(task, { ...item, base }, member, reviewer, summary, commit, action.evidence), { itemId: item.id });
   }
   private reviewEvent(task: TeamTask, item: TeamItem, author: TeamMember, reviewer: TeamMember, summary: string, commit: string | undefined, evidence: string[]) {
-    const workspace = this.workspaceOf(task, author);
+    const workspace = this.store.itemWork(item.id) ?? this.workspaceOf(task, author);
     return [`Review [${item.key}] ${item.title} by @${author.handle}.`, `Assignment: ${item.detail}`, `Reported: ${summary}`,
       evidence.length ? `Reported checks:\n${evidence.map((entry) => `- ${entry}`).join('\n')}` : 'No checks were reported.',
       commit && workspace ? this.sameMachine(author.serverId, reviewer.serverId)
@@ -895,7 +998,9 @@ export class TeamEngine {
     const assignee = this.store.member(item.assigneeId);
     if (action.type === 'approve') {
       say('approve', reply.say || 'Approved.', { to: item.assigneeId, payload: { evidence: action.evidence, unverified: action.unverified, commit: item.commit } });
-      this.store.updateItem(item.id, { status: 'done', unverified: [...item.unverified, ...action.unverified] });
+      const work = this.store.itemWork(item.id);
+      this.store.updateItem(item.id, { status: work && item.commit ? 'merging' : 'done', unverified: [...item.unverified, ...action.unverified] });
+      if (work && item.commit) this.store.updateWork(work.id, { merge: { commit: item.commit } });
       return;
     }
     const rounds = item.rounds + 1;
@@ -991,7 +1096,8 @@ export class TeamEngine {
     if (task.phase === 'working') this.progress(task);
     // Nobody is working and nobody was asked: a member forgot to act on an answer.
     const phase = this.store.task(task.id)!.phase;
-    if (phase === 'done' || phase === 'cancelled' || this.pending(task).length || this.store.openMessages(task.id, 'question').length) return;
+    if (phase === 'done' || phase === 'cancelled' || this.pending(task).length || this.store.taskWork(task.id).some(({ merge }) => merge) ||
+        this.store.openMessages(task.id, 'question').length) return;
     // A member answered the user directly and nothing else was requested.
     if (phase === 'planning' && last?.purpose === 'chat' && last.replyTo && this.store.message(last.replyTo)?.from === 'user' &&
       !this.store.items(task.id).length && !this.store.openMessages(task.id, 'doubt').length) {
@@ -1025,12 +1131,19 @@ export class TeamEngine {
       if (item.status !== 'waiting' || before.some(({ status }) => status !== 'done')) continue;
       const assignee = members.find(({ id }) => id === item.assigneeId);
       if (!assignee || assignee.removed) continue;
+      const work = this.store.itemWork(item.id);
+      if (work?.merge || this.store.deliveries('sending', 'running').some(({ itemId, purpose }) => itemId === item.id && purpose === 'work')) continue;
+      if (item.files && items.some((other) => other.id !== item.id &&
+          other.assigneeId === item.assigneeId && other.files && ['working', 'review', 'merging', 'conflict'].includes(other.status))) continue;
       this.store.updateItem(item.id, { status: 'working' });
+      item.status = 'working';
       const last = before.at(-1);
       if (last) {
         this.post(task, last.assigneeId === assignee.id ? 'gate' : last.assigneeId, 'handoff', `[${last.key}] is ready. Next: ${item.title}`, { to: assignee.id, itemId: item.id });
       }
-      this.deliver(task, assignee, 'work', [`Your assignment [${item.key}] ${item.title}`, item.detail,
+      this.deliver(task, assignee, 'work', [work?.ready
+        ? `Continue your assignment [${item.key}] ${item.title} in the same branch and worktree. Keep your existing changes and apply the updated requirements.`
+        : `Your assignment [${item.key}] ${item.title}`, item.detail,
         before.length ? `Finished before you:\n${before.map((entry) => `- [${entry.key}] ${entry.summary ?? entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n')}` : '',
         before.some(({ commit }) => commit) && !workspaceHead(assignee) ? 'That work is on another machine, so its files may not be in your working directory.' : '',
       ].filter(Boolean).join('\n\n'), { itemId: item.id });
@@ -1039,7 +1152,7 @@ export class TeamEngine {
     if (!current.length || current.some(({ status }) => status !== 'done')) return;
     const doubts = this.store.openMessages(task.id, 'doubt');
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
-    if (this.pending(task).length || this.store.openMessages(task.id, 'question').length) return;
+    if (this.pending(task).length || this.store.taskWork(task.id).some(({ merge }) => merge) || this.store.openMessages(task.id, 'question').length) return;
     if (doubts.length) {
       const own = doubts.filter(({ from }) => from === lead.id);
       if (own.length === doubts.length) {
@@ -1165,15 +1278,151 @@ export class TeamEngine {
     return endpointOf(server);
   }
   private workspaceOf(task: TeamTask, member: TeamMember, endpoint = this.endpoints.get(member.serverId)) {
-    return task.workspaces.find((entry) => (entry.serverId === member.serverId || (!!endpoint && entry.endpoint === endpoint)) && this.inside(member.cwd, entry.root));
+    const known = this.store.taskWork(task.id).findLast((entry) => entry.memberId === member.id &&
+      entry.workspace.endpoint === endpoint && this.inside(member.cwd, entry.checkoutRoot));
+    return known?.workspace ?? task.workspaces.find((entry) =>
+      (entry.serverId === member.serverId || (!!endpoint && entry.endpoint === endpoint)) && this.inside(member.cwd, entry.root));
   }
 
-  // Developers and testers share one worktree per repository and task, so the user's checkout stays untouched.
-  private async workspace(task: TeamTask, member: TeamMember, delivery: Delivery, endpoint: string): Promise<{ directory: string; branch: string | null }> {
+  private mergeable(now: number) {
+    const reserved = new Set(this.gitBusy);
+    const selected: MemberWork[] = [];
+    // Reconcile an issued write before any new job can advance its integration branch.
+    const jobs = this.store.merges().sort((a, b) => Number(!!b.merge?.target) - Number(!!a.merge?.target));
+    for (const work of jobs) {
+      const key = integrationKey(work.workspace);
+      if (reserved.has(key)) continue;
+      const task = this.store.task(work.taskId)!;
+      const waiting = work.merge!.paused || (this.mergeRetry.get(work.id) ?? 0) > now;
+      if (work.merge!.target || !waiting) reserved.add(key);
+      if (waiting || (work.active && this.store.team(task.teamId)?.paused)) continue;
+      if (work.active && this.legacyWorkUses(task, work.workspace)) continue;
+      selected.push(work);
+    }
+    return selected;
+  }
+
+  private legacyWorkUses(task: TeamTask, workspace: TeamWorkspace) {
+    if (!workspace.branch) return false;
+    const contains = (memberId: string) => {
+      const member = this.store.member(memberId);
+      return member && this.workspaceOf(task, member)?.directory === workspace.directory;
+    };
+    return this.unfinished(task).some((item) => item.files && item.base && !this.store.itemWork(item.id) && contains(item.assigneeId)) ||
+      this.store.deliveries('running', 'sending').some((delivery) => delivery.taskId === task.id && delivery.purpose === 'work' &&
+        delivery.itemId && !this.store.itemWork(delivery.itemId) && !this.readOnly(delivery) && contains(delivery.memberId));
+  }
+
+  private async integrate(work: MemberWork) {
+    const key = integrationKey(work.workspace);
+    this.gitBusy.add(key);
+    const job = work.merge!;
+    const task = this.store.task(work.taskId)!;
+    const item = this.store.item(work.itemId)!;
+    const active = () => this.store.work(work.id)?.active && this.store.item(item.id)?.status === 'merging' &&
+      this.store.task(task.id)?.phase !== 'cancelled';
+    const git = new IntegrationGit(this.transport, work);
+    try {
+      if (!active() && !job.target) { this.integrationFinished(work, false); return; }
+      if (await this.endpoint(work.serverId) !== work.workspace.endpoint) {
+        throw new Error('The integration worktree is on a different account than the current tool connection.');
+      }
+      let head = await git.head();
+      let { before, target } = job;
+      if (!target && active()) {
+        before = head;
+        const prepared = await git.prepare(before, job.commit, `Merge team task #${task.number} [${item.key}]`);
+        if (!active()) { this.integrationFinished(work, false); return; }
+        if (prepared.conflict !== undefined) {
+          this.store.transaction(() => {
+            this.store.updateWork(work.id, { merge: undefined });
+            this.store.updateItem(item.id, { status: 'conflict', reviewerId: undefined });
+            this.post(task, 'gate', 'system', `Integration conflict for [${item.key}]. @${this.handle(work.memberId)} will resolve it on ${work.branch}.`,
+              { itemId: item.id });
+            const author = this.store.member(work.memberId);
+            if (author && !author.removed) {
+              this.deliver(task, author, 'work', `Integration of [${item.key}] conflicted. In your worktree ${work.directory} on branch ${work.branch}, ` +
+                `merge ${work.workspace.branch}, resolve the conflicts, test and commit. Report done for a new review.\n${prepared.conflict}`, { itemId: item.id });
+            } else this.advance(task);
+          });
+          this.publish(task.teamId);
+          return;
+        }
+        target = prepared.target!;
+        // Write the intended ref update before running the Git command. An acknowledged write is not needed to recover it.
+        this.store.updateWork(work.id, { merge: { ...job, before, target } });
+      }
+      if (!before || !target) { this.integrationFinished(work, false); return; }
+      if (head !== before && head !== target) throw new Error('The integration branch moved since this merge was recorded. Check the checkout before retrying.');
+      if (active() && head !== target) {
+        await git.publish(before, target);
+        head = target;
+      }
+      if (!active() && head === target && target !== before) await git.rollback(target, before);
+      this.integrationFinished(work, !!active());
+    } catch (error) {
+      let reason = (error as Error).message;
+      let unavailable = error instanceof Unavailable;
+      if (!unavailable) {
+        try { await this.endpoint(work.serverId); } catch (failure) {
+          unavailable = true;
+          reason = (failure as Error).message;
+        }
+      }
+      if (unavailable) { this.mergeRetry.set(work.id, Date.now() + POLL_INTERVAL * 4); return; }
+      const current = this.store.work(work.id)?.merge;
+      if (!current) return;
+      this.store.transaction(() => {
+        this.store.updateWork(work.id, { merge: { ...current, paused: true } });
+        this.post(task, 'gate', 'question', `Integration of [${item.key}] paused in ${work.workspace.directory}: ${reason}`, {
+          to: 'user', itemId: item.id, payload: { open: true, mergeId: work.id,
+            options: active() ? ['Try again', 'Let the lead decide'] : ['Try again'] },
+        });
+      });
+      this.publish(task.teamId);
+    } finally {
+      this.gitBusy.delete(key);
+    }
+  }
+
+  private integrationFinished(work: MemberWork, merged: boolean) {
+    const task = this.store.task(work.taskId)!;
+    this.mergeRetry.delete(work.id);
+    this.store.transaction(() => {
+      this.store.updateWork(work.id, { merge: undefined });
+      if (merged) this.store.updateItem(work.itemId, { status: 'done' });
+      this.advance(task);
+    });
+    this.publish(task.teamId);
+  }
+
+  // The task worktree is the integration checkout. The session still opens in the member's configured directory.
+  private async workspace(task: TeamTask, member: TeamMember, delivery: Delivery, endpoint: string):
+    Promise<{ directory: string; branch: string | null; integrationDirectory?: string }> {
     let found = this.workspaceOf(task, member, endpoint);
+    const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
+    const work = item && this.store.itemWork(item.id);
+    if (delivery.purpose === 'work' && work) {
+      if (endpoint !== work.workspace.endpoint || !this.inside(member.cwd, work.checkoutRoot)) {
+        throw new Error('The member changed machine or checkout. Reassign the work before continuing.');
+      }
+      found = work.workspace;
+    }
+    if (delivery.purpose === 'review' && work && this.sameMachine(member.serverId, work.serverId)) {
+      return { directory: work.directory, branch: work.branch, integrationDirectory: work.workspace.directory };
+    }
+    if (delivery.purpose === 'review' && work) return { directory: member.cwd, branch: null };
     if (!found && (delivery.purpose !== 'work' || this.readOnly(delivery))) return { directory: member.cwd, branch: null };
+    let checkoutRoot = work?.checkoutRoot ?? found?.root ?? member.cwd;
+    const discovering = !found || (delivery.purpose === 'work' && item?.files && !work && !item.base);
+    const repository = discovering ? await this.transport.worktrees(member.serverId, member.cwd) : undefined;
+    if (repository) {
+      checkoutRoot = this.inside(member.cwd, repository.root) ? repository.root : member.cwd;
+      const current = this.store.task(task.id)!;
+      found = current.workspaces.find((entry) => entry.endpoint === endpoint &&
+        repository.worktrees.some(({ path }) => path === entry.directory));
+    } else if (discovering && found?.branch) found = undefined;
     if (!found) {
-      const repository = await this.transport.worktrees(member.serverId, member.cwd);
       if (repository) {
         const current = repository.worktrees.find(({ path }) => path === repository.root);
         if (!current?.head) throw new Error(`Create a first commit in ${repository.root} so that the team can work on its own branch.`);
@@ -1181,7 +1430,9 @@ export class TeamEngine {
         const branch = `team/${suffix}`;
         const directory = posix.join(posix.dirname(repository.root), `${posix.basename(repository.root)}-team-${suffix}`);
         // A retry finds the worktree that an unconfirmed attempt already created.
-        if (!repository.worktrees.some(({ path }) => path === directory)) {
+        const retained = repository.worktrees.find(({ path }) => path === directory);
+        if (retained && retained.branch !== branch) throw new Error('The integration directory is on an unexpected branch.');
+        if (!retained) {
           await this.transport.addWorktree(member.serverId, member.cwd, branch, directory, { head: current.head, branch: current.branch });
         }
         found = { serverId: member.serverId, endpoint, root: repository.root, directory, branch, base: current.head };
@@ -1192,12 +1443,87 @@ export class TeamEngine {
       if (!this.inside(member.cwd, found.root)) found.root = member.cwd;
       this.store.updateTask(task.id, { workspaces: [...fresh.workspaces, found] });
     }
-    const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
+    if (delivery.purpose === 'work' && item?.files && found.branch && (work || !item.base)) {
+      return this.memberWorkspace(found, checkoutRoot, member, item, delivery);
+    }
     if (delivery.purpose === 'work' && item?.files && !item.base && found.branch) {
       const listed = await this.transport.worktrees(member.serverId, found.directory);
       this.store.updateItem(item.id, { base: listed?.worktrees.find(({ path }) => path === found.directory)?.head ?? found.base ?? undefined });
     }
-    return { directory: posix.join(found.directory, member.cwd.slice(found.root.length)), branch: found.branch };
+    return { directory: posix.join(found.directory, member.cwd.slice(checkoutRoot.length)), branch: found.branch };
+  }
+
+  private async memberWorkspace(workspace: TeamWorkspace, checkoutRoot: string, member: TeamMember, item: TeamItem, delivery: Delivery) {
+    let work = this.store.itemWork(item.id);
+    const key = integrationKey(workspace);
+    if (!work?.ready) {
+      if (this.gitBusy.has(key) || this.store.taskWork(item.taskId).some((entry) =>
+        !entry.active && entry.merge?.target && integrationKey(entry.workspace) === key)) {
+        throw new Unavailable('Waiting for the integration worktree');
+      }
+      this.gitBusy.add(key);
+      try {
+        const repository = await this.transport.worktrees(member.serverId, workspace.directory);
+        const summary = repository?.worktrees.find(({ path }) => path === workspace.directory);
+        if (summary?.branch !== workspace.branch || !summary?.head) throw new Error('The integration worktree is missing or on an unexpected branch.');
+        if (this.store.delivery(delivery.id)?.status !== 'queued') throw new Unavailable('The assignment has changed');
+        const allWork = this.store.taskWork(item.taskId);
+        const pastWork = allWork.filter((entry) =>
+          entry.memberId === member.id && integrationKey(entry.workspace) === key);
+        if (!work) {
+          const id = randomUUID();
+          const task = this.store.task(item.taskId)!;
+          const stem = `team-work/${task.number}-${task.id.slice(0, 4)}-${item.id.slice(0, 8)}`;
+          let branch = stem;
+          for (let suffix = 2; allWork.some((entry) => entry.branch === branch) ||
+            repository!.worktrees.some((entry) => entry.branch === branch); suffix++) branch = `${stem}-${suffix}`;
+          const memberStem = `${workspace.directory}-${member.id.slice(0, 8)}`;
+          let directory = pastWork.at(-1)?.directory ?? memberStem;
+          for (let suffix = 2; !pastWork.length && (allWork.some((entry) => entry.directory === directory) ||
+            repository!.worktrees.some((entry) => entry.path === directory)); suffix++) directory = `${memberStem}-${suffix}`;
+          work = this.store.addWork({ id, taskId: item.taskId, itemId: item.id, memberId: member.id, workspace,
+            serverId: member.serverId, checkoutRoot, directory, branch, base: summary.head });
+        }
+        const previous = repository!.worktrees.find(({ path }) => path === work!.directory);
+        if (previous && (!previous.branch || (!pastWork.some(({ branch }) => branch === previous.branch) && previous.branch !== work.branch))) {
+          throw new Error('The member worktree belongs to an unexpected branch. Check it before trying again.');
+        }
+        if (previous?.branch === work.branch) {
+          if (previous.head !== work.base) {
+            throw new Error('The reserved work branch changed. Check it before trying again.');
+          }
+        } else {
+          // Refresh the base until the assignment branch is checked out. Thereafter retries keep that starting point.
+          if (work.base !== summary.head) {
+            this.store.updateWork(work.id, { base: summary.head });
+            work.base = summary.head;
+          }
+          if (previous?.branch) {
+            const saved = this.store.session(member.id);
+            const sessionId = (saved?.serverId === member.serverId ? saved.sessionId : undefined) ??
+              pastWork.findLast((entry) => entry.serverId === member.serverId && entry.sessionId)?.sessionId;
+            if (!sessionId) throw new Error('The member session is unavailable for reusing this worktree.');
+            await new IntegrationGit(this.transport, { ...work, serverId: member.serverId, sessionId }).checkout(previous.branch);
+          } else {
+            await this.transport.addWorktree(member.serverId, workspace.directory, work.branch, work.directory,
+              { head: work.base, branch: workspace.branch });
+          }
+        }
+        if (this.store.work(work.id)?.active) {
+          this.store.updateWork(work.id, { ready: true });
+          this.store.updateItem(item.id, { base: work.base });
+        }
+      } catch (error) {
+        const occupied = error instanceof Error && /a branch named '([^']+)' already exists/i.exec(error.message)?.[1];
+        if (!work || occupied !== work.branch) throw error;
+        this.store.updateWork(work.id, { active: false });
+        throw new Unavailable('Choosing a different assignment branch name');
+      } finally {
+        this.gitBusy.delete(key);
+      }
+    }
+    return { directory: posix.join(work.directory, member.cwd.slice(work.checkoutRoot.length)), branch: work.branch,
+      integrationDirectory: workspace.directory };
   }
 
   // --- Records ----------------------------------------------------------------------------------------------------

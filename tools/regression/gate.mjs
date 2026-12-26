@@ -1,4 +1,5 @@
 import { EventEmitter, once } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -27,6 +28,7 @@ class NativeSession {
   turns = [];
   disconnectOnStart = false;
   uploadError = '';
+  gitScratch;
   startAcknowledgement;
   files = new Map();
 
@@ -51,6 +53,11 @@ class NativeSession {
         const data = this.files.get(path);
         if (data === undefined) throw new Error(`File not found: ${path}`);
         return Buffer.isBuffer(data) ? data : Buffer.from(data);
+      },
+      shell: async (cwd, command) => {
+        if (!this.gitScratch || !cwd.startsWith(this.gitScratch + '/')) throw new Error('Shell access requires the test Git directory.');
+        const result = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8' });
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status, timedOut: false, truncated: false, error: result.error?.message };
       },
       close() {},
     });
@@ -114,8 +121,9 @@ export const test = base.extend({
     };
     agents.on('event', broadcast);
     const gateways = new Gateways(db, broadcast);
-    // Members run through the real session API. The fixture directory has no Git repository.
-    const teamTransport = { ...createTeamTransport(agents, gateways), worktrees: async () => null };
+    // Members run through the real session API. Git tests opt in with a temporary directory.
+    const transport = createTeamTransport(agents, gateways);
+    const teamTransport = { ...transport, worktrees: async (...args) => native.gitScratch ? transport.worktrees(...args) : null };
     const teamChanged = teamId => broadcast({ type: 'team', serverId: '', teamId });
     const teams = new TeamEngine(db.teams, teamTransport, teamChanged, { pollInterval: 50 });
     const teamTimer = setInterval(() => void teams.tick(), 50);

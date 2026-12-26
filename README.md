@@ -189,12 +189,17 @@ Open **Todo list** from the conversation title menu when supported. Press Enter 
 Put several agents in one team and give it work in a single message. Press **+** next to **Teams**, describe what the team does, and Gate suggests a lead, developers, a reviewer, and a tester from your connected servers and repositories. Adjust the list before you create the team.
 
 - **Group chat:** the lead states its understanding, splits the work, and starts right away. Assignments, questions between members, handoffs, reviews, doubts, and the final report appear as messages. Plan cards keep showing the real status, and each message links to the session behind it.
-- **Any mix of machines and tools:** members work on their own server. Each has one lasting native session for conversations and work, so it remembers earlier tasks. Select a member to open that session or to start a new one. Changes to a Git repository go to a `team/…` branch in a separate worktree next to your checkout. Merging is your decision.
+- **Any mix of machines and tools:** members work on their own server. Each has one lasting native session for conversations and work, so it remembers earlier tasks. Select a member to open that session or to start a new one. Gate collects changes on a `team/…` branch in a separate worktree next to your checkout. You decide when to merge that branch into your own.
 - **Checked results:** another member reviews each change. After that, someone who did not build it checks the result against your original words on every machine with changes. The report lists what was not verified. Questions and research that change no files get no branch and no final check.
 - **Your part:** a plain message goes to the lead, and a message that starts with one or more `@name` goes to those members, and `@all` reaches everyone. Type `@` to choose a name, or select a name or avatar in the group to write to that member. Questions for you are marked **Needs you**. You can pause the team or one member, stop a task, or select a task to add to it.
 
 Removing a member cancels their queued turns. The lead can reassign unfinished work or remove it from the plan.
 Cross-machine reviews wait for the author's server to reconnect if its connection drops.
+
+Independent Git assignments can run together. Each member reuses a worktree and gets a fresh branch per assignment.
+When the lead updates an unfinished assignment for the same member, they continue in its existing branch.
+Gate integrates reviewed changes into the task worktree before dependents and final checks start.
+A conflict goes back to the author for resolution and another review. Work outside Git runs one member at a time.
 
 Gate asks you before it repeats a turn with an unknown outcome, after three rejected reviews, and after every 40 turns in a task. Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 

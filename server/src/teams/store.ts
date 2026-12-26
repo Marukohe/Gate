@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { GateSqlite } from '../sqlite.js';
-import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessagePayload, TeamTask } from '../types.js';
+import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessagePayload, TeamTask, TeamWorkspace } from '../types.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat';
@@ -45,6 +45,34 @@ const delivery = (row: Row): Delivery => ({ ...present(row), nudged: !!row.nudge
 
 export type NewMessage = Omit<TeamMessage, 'id' | 'createdAt' | 'payload'> & { payload?: TeamMessagePayload };
 
+export interface MergeJob {
+  commit: string;
+  before?: string;
+  target?: string;
+  paused?: boolean;
+}
+
+export interface MemberWork {
+  id: string;
+  taskId: string;
+  itemId: string;
+  memberId: string;
+  workspace: TeamWorkspace;
+  serverId: string;
+  checkoutRoot: string;
+  directory: string;
+  branch: string;
+  base: string;
+  active: boolean;
+  ready: boolean;
+  sessionId?: string;
+  merge?: MergeJob;
+}
+
+const memberWork = (row: Row): MemberWork => ({
+  ...present(row), workspace: json(row.workspace, null), active: !!row.active, ready: !!row.ready, merge: json(row.merge, undefined),
+}) as unknown as MemberWork;
+
 export function createTeamStore(db: GateSqlite) {
   db.exec(`CREATE TABLE IF NOT EXISTS teams (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
@@ -83,7 +111,15 @@ export function createTeamStore(db: GateSqlite) {
   CREATE TABLE IF NOT EXISTS team_sessions (
     memberId TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
     sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}'
-  )`);
+  );
+  CREATE TABLE IF NOT EXISTS team_member_work (
+    id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE,
+    itemId TEXT NOT NULL REFERENCES team_items(id) ON DELETE CASCADE, memberId TEXT NOT NULL,
+    workspace TEXT NOT NULL, serverId TEXT NOT NULL, checkoutRoot TEXT NOT NULL, directory TEXT NOT NULL, branch TEXT NOT NULL, base TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1, ready INTEGER NOT NULL DEFAULT 0, sessionId TEXT, merge TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS team_member_work_active ON team_member_work(itemId) WHERE active = 1;
+  CREATE INDEX IF NOT EXISTS team_member_work_task ON team_member_work(taskId)`);
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -147,6 +183,18 @@ export function createTeamStore(db: GateSqlite) {
       return store.item(id)!;
     },
     updateItem(id: string, { after, ...values }: Partial<TeamItem>) { patch('team_items', id, { ...values, ...(after && { dependsOn: after }) }); },
+    itemWork: (itemId: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE itemId = ? AND active = 1', itemId),
+    work: (id: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE id = ?', id),
+    taskWork: (taskId: string) => all(memberWork, 'SELECT * FROM team_member_work WHERE taskId = ? ORDER BY rowid', taskId),
+    merges: () => all(memberWork, 'SELECT * FROM team_member_work WHERE merge IS NOT NULL ORDER BY rowid'),
+    addWork(value: Pick<MemberWork, 'id' | 'taskId' | 'itemId' | 'memberId' | 'workspace' | 'serverId' | 'checkoutRoot' | 'directory' | 'branch' | 'base'>) {
+      run('INSERT INTO team_member_work (id, taskId, itemId, memberId, workspace, serverId, checkoutRoot, directory, branch, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        value.id, value.taskId, value.itemId, value.memberId, JSON.stringify(value.workspace), value.serverId,
+        value.checkoutRoot, value.directory, value.branch, value.base);
+      return store.work(value.id)!;
+    },
+    updateWork: (id: string, values: Partial<Pick<MemberWork, 'active' | 'ready' | 'sessionId' | 'merge' | 'base'>>) =>
+      patch('team_member_work', id, values),
     addMessage(value: NewMessage) {
       return one(message, `INSERT INTO team_messages (teamId, taskId, itemId, sender, recipient, kind, text, payload, serverId, sessionId, createdAt)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, value.teamId, value.taskId ?? null, value.itemId ?? null, value.from, value.to ?? null,

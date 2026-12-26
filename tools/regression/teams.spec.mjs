@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
@@ -202,4 +206,65 @@ test('session creation exposes the native acknowledgement for an exact interrupt
     { method: 'turn/interrupt', params: { threadId: session.id, turnId } },
   ]);
   expect(nativeTurn.status).toBe('interrupted');
+});
+
+test('two members edit separate worktrees before Gate integrates either assignment', async ({ page, gate }) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'gate-browser-team-'));
+  const repo = join(scratch, 'repo');
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    mkdirSync(repo);
+    git(repo, 'init', '-b', 'main');
+    git(repo, 'config', 'user.name', 'Gate Test');
+    git(repo, 'config', 'user.email', 'test@example.invalid');
+    git(repo, 'commit', '--allow-empty', '-m', 'Base');
+    gate.native.gitScratch = scratch;
+    const directories = new Map();
+    const threads = script(gate.native, (member, prompt) => {
+      if (prompt.includes('The acceptance check passed')) return { actions: [{ type: 'report', text: 'Both changes integrated.' }] };
+      if (member === 'lead') return { actions: ['alice', 'bob'].map(to => ({ type: 'assign', to, key: to, title: to, review: false })) };
+      if (member === 'tester') return { actions: [{ type: 'approve' }] };
+      const directory = /^Directory for this task: (.+) \(Git worktree/m.exec(prompt)?.[1];
+      directories.set(member, directory);
+      return { actions: [{ type: 'done', summary: 'Committed.' }] };
+    });
+    const request = gate.native.request.bind(gate.native);
+    gate.native.request = (method, params) => {
+      const result = request(method, params);
+      const member = threads.get(params?.threadId)?.member;
+      if (method === 'turn/start' && directories.has(member)) result.turn.status = 'inProgress';
+      return result;
+    };
+    await gate.open(page);
+    const headers = { Origin: gate.origin };
+    const serverId = gate.serverUrl.split('/').at(-1);
+    const members = ['lead', 'alice', 'bob', 'tester'].map(handle => ({
+      handle, role: ['alice', 'bob'].includes(handle) ? 'developer' : handle, duty: '', serverId, cwd: repo,
+    }));
+    const created = await page.request.post(gate.origin + '/api/teams', { headers, data: { name: 'Parallel', goal: 'Edit in parallel', members } });
+    expect(created.ok()).toBe(true);
+    const { id } = await created.json();
+    await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Parallel' }).click();
+    await page.getByRole('textbox', { name: 'Message the team' }).fill('Make both edits');
+    await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
+    await expect.poll(() => directories.size).toBe(2);
+    const active = [...threads.values()].filter(({ member }) => directories.has(member));
+    expect(active.map(({ turns }) => turns[0].status)).toEqual(['inProgress', 'inProgress']);
+    const { tasks } = await (await page.request.get(gate.origin + '/api/teams/' + id)).json();
+    const [workspace] = tasks[0].workspaces;
+    expect(git(workspace.directory, 'ls-files')).toBe('');
+    expect(new Set(directories.values()).size).toBe(2);
+    for (const { member, turns } of active) {
+      const directory = directories.get(member);
+      writeFileSync(join(directory, member), member);
+      git(directory, 'add', member);
+      git(directory, 'commit', '-m', 'Add ' + member);
+      turns[0].status = 'completed';
+    }
+    await expect(page.getByRole('log').getByText('Both changes integrated.', { exact: true })).toBeVisible();
+    expect(git(workspace.directory, 'ls-files')).toBe('alice\nbob');
+    expect(git(repo, 'ls-files')).toBe('');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
