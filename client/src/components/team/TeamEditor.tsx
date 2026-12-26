@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -7,34 +7,91 @@ import { SelectMenu } from '@/components/ui/select-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { api, post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { useTeamStore } from '@/stores/team-store';
-import type { Team, TeamDetail, TeamMember, TeamMemberInput, TeamProposal, TeamRole } from '@shared/types';
+import { useTeamStore, type TeamModelCatalog } from '@/stores/team-store';
+import type { Session, Team, TeamDetail, TeamMember, TeamMemberInput, TeamProposal, TeamRole } from '@shared/types';
 import { roleNames } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 
 const roleOptions = (Object.keys(roleNames) as TeamRole[]).map((value) => ({ value, label: roleNames[value] }));
 
-function MemberFields({ members, onChange }: { members: TeamMemberInput[]; onChange: (members: TeamMemberInput[]) => void }) {
+function MemberModelFields({ member, session, hasSession, catalog, onChange }: {
+  member: TeamMemberInput; session?: Session; hasSession: boolean; catalog?: TeamModelCatalog; onChange: (patch: Partial<TeamMemberInput>) => void;
+}) {
+  const models = catalog?.status === 'ready' ? catalog.models : [];
+  const modelOptions = models.map(({ id, name }) => ({ value: id, label: name }));
+  if (member.model && !models.some(({ id }) => id === member.model)) modelOptions.push({ value: member.model, label: member.model });
+  const current = models.find(({ id }) => id === session?.model);
+  // With no selection, use the reported model when available, then the first catalog entry as on iOS.
+  const choicesFor = (id?: string) => id ? models.find((model) => model.id === id) : current ?? models[0];
+  const efforts = choicesFor(member.model)?.efforts ?? [];
+  const effortOptions = efforts.map(({ id, description }) => ({ value: id, label: id, title: description }));
+  if (member.effort && !efforts.some(({ id }) => id === member.effort)) {
+    effortOptions.push({ value: member.effort, label: member.effort, title: '' });
+  }
+  const automatic = hasSession ? 'Keep current' : 'Use tool settings';
+  return <>
+    {modelOptions.length > 0 && <label className="form-field min-w-0">Model
+      <SelectMenu aria-label="Model" value={member.model ?? ''} options={[{ value: '', label: automatic }, ...modelOptions]}
+        onValueChange={(value) => {
+          const model = value || undefined;
+          const choice = choicesFor(model);
+          onChange({ model, ...(choice && !choice.efforts.some(({ id }) => id === member.effort) && { effort: undefined }) });
+        }} />
+    </label>}
+    {effortOptions.length > 0 && <label className="form-field min-w-0">Reasoning effort
+      <SelectMenu aria-label="Reasoning effort" value={member.effort ?? ''} options={[{ value: '', label: automatic }, ...effortOptions]}
+        onValueChange={(effort) => onChange({ effort: effort || undefined })} />
+    </label>}
+    {(session?.model || session?.effort) && <p className="break-words text-xs text-muted-foreground sm:col-span-2">
+      Current session: {[current?.name ?? session.model, session.effort && `${session.effort} effort`].filter(Boolean).join(' · ')}
+    </p>}
+  </>;
+}
+
+function MemberFields({ members, originalMembers, liveMembers, onChange }: {
+  members: TeamMemberInput[]; originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; onChange: (members: TeamMemberInput[]) => void;
+}) {
   const servers = useMonitorStore((state) => state.servers);
+  const catalogs = useTeamStore((state) => state.modelCatalogs);
+  const loadModels = useTeamStore((state) => state.loadModels);
   const tools = useMemo(() => (servers ?? []).filter((server) => server.tool && server.tool !== 'ssh')
     .map((server) => ({ value: server.id, label: `${server.toolName ?? server.tool} · ${server.name}`, disabled: server.state !== 'connected' })), [servers]);
+  useEffect(() => {
+    for (const serverId of new Set(members.map((member) => member.serverId))) if (serverId) void loadModels(serverId);
+  }, [members, loadModels]);
   const patch = (index: number, value: Partial<TeamMemberInput>) => onChange(members.map((member, at) => at === index ? { ...member, ...value } : member));
   return <div className="space-y-3">
-    {members.map((member, index) => <fieldset key={member.id ?? index} aria-label={`Member ${member.handle || index + 1}`}
-      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-2 rounded-xl border bg-card p-3">
-      <MemberAvatar member={member} index={index} />
-      <div className="grid min-w-0 gap-2 sm:grid-cols-2">
-        <Input aria-label="Name" value={member.handle} maxLength={40} required onChange={(event) => patch(index, { handle: event.target.value.replace(/\s+/g, '-') })} />
-        <SelectMenu aria-label="Role" value={member.role} options={roleOptions} onValueChange={(role) => patch(index, { role: role as TeamRole })} />
-        <Input aria-label="Duty" className="sm:col-span-2" placeholder="What this member is responsible for" value={member.duty} maxLength={500}
-          onChange={(event) => patch(index, { duty: event.target.value })} />
-        <SelectMenu aria-label="Tool and server" value={member.serverId} placeholder="Choose a tool" options={tools} onValueChange={(serverId) => patch(index, { serverId })} />
-        <Input aria-label="Working directory" value={member.cwd} placeholder="/path/to/repository" required spellCheck={false}
-          onChange={(event) => patch(index, { cwd: event.target.value })} />
-      </div>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${member.handle || 'member'}`} title="Remove"
-        disabled={members.length <= 2} onClick={() => onChange(members.filter((_, at) => at !== index))}><Trash2 /></Button>
-    </fieldset>)}
+    {members.map((member, index) => {
+      const live = liveMembers?.find(({ id, serverId, cwd }) => id === member.id && serverId === member.serverId && cwd === member.cwd);
+      const session = servers?.find(({ id }) => id === live?.serverId)?.sessions.find(({ id }) => id === live?.sessionId);
+      const catalog = catalogs[member.serverId];
+      const firstForTool = members.findIndex(({ serverId }) => serverId === member.serverId) === index;
+      return <fieldset key={member.id ?? index} aria-label={`Member ${member.handle || index + 1}`}
+        className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-2 rounded-xl border bg-card p-3">
+        <MemberAvatar member={member} index={index} />
+        <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+          <Input aria-label="Name" value={member.handle} maxLength={40} required onChange={(event) => patch(index, { handle: event.target.value.replace(/\s+/g, '-') })} />
+          <SelectMenu aria-label="Role" value={member.role} options={roleOptions} onValueChange={(role) => patch(index, { role: role as TeamRole })} />
+          <Input aria-label="Duty" className="sm:col-span-2" placeholder="What this member is responsible for" value={member.duty} maxLength={500}
+            onChange={(event) => patch(index, { duty: event.target.value })} />
+          <SelectMenu aria-label="Tool and server" value={member.serverId} placeholder="Choose a tool" options={tools} onValueChange={(serverId) => {
+            const original = originalMembers?.find(({ id }) => id === member.id && id !== undefined);
+            const restored = original?.serverId === serverId ? original : undefined;
+            patch(index, { serverId, model: restored?.model, effort: restored?.effort });
+          }} />
+          <Input aria-label="Working directory" value={member.cwd} placeholder="/path/to/repository" required spellCheck={false}
+            onChange={(event) => patch(index, { cwd: event.target.value })} />
+          <MemberModelFields member={member} catalog={catalog} session={session} hasSession={!!live?.sessionId} onChange={(values) => patch(index, values)} />
+          {firstForTool && catalog?.status === 'loading' && <p role="status" className="text-xs text-muted-foreground sm:col-span-2">Loading models…</p>}
+          {firstForTool && catalog?.status === 'error' && <div className="space-y-1 sm:col-span-2">
+            <p role="status" className="break-words text-xs text-destructive">Could not load models. {catalog.message}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadModels(member.serverId, true)}>Retry loading models</Button>
+          </div>}
+        </div>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${member.handle || 'member'}`} title="Remove"
+          disabled={members.length <= 2} onClick={() => onChange(members.filter((_, at) => at !== index))}><Trash2 /></Button>
+      </fieldset>;
+    })}
     <Button type="button" variant="outline" size="sm" onClick={() => {
       const base = members.at(-1);
       onChange([...members, { handle: `member-${members.length + 1}`, role: 'developer', duty: '', serverId: base?.serverId ?? '', cwd: base?.cwd ?? '' }]);
@@ -144,8 +201,7 @@ export function TeamSettings({ team, members: current, onClose, onDeleted }: { t
       for (const [id, { originalTool, draft, fields }] of edited) {
         const member = merged.get(id);
         const changedTool = draft.serverId !== originalTool;
-        const connection = { serverId: draft.serverId, cwd: draft.cwd,
-          model: changedTool ? undefined : draft.model, effort: changedTool ? undefined : draft.effort };
+        const connection = { serverId: draft.serverId, cwd: draft.cwd, model: draft.model, effort: draft.effort };
         if (!member) {
           merged.set(id, { ...draft, ...connection, id: undefined });
           continue;
@@ -169,7 +225,7 @@ export function TeamSettings({ team, members: current, onClose, onDeleted }: { t
       <label className="form-field">Handbook<Textarea rows={5} maxLength={20_000} value={handbook} placeholder="Agreements and lessons every member reads"
         onChange={(event) => setHandbook(event.target.value)} /></label>
       <section aria-label="Members" className="space-y-2"><h2 className="text-sm font-medium">Members</h2>
-        <MemberFields members={members} onChange={setMembers} /></section>
+        <MemberFields members={members} originalMembers={initial.members} liveMembers={current} onChange={setMembers} /></section>
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button type="button" variant="ghost" className="mr-auto text-destructive" disabled={busy} onClick={() => {

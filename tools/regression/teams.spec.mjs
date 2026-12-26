@@ -26,6 +26,8 @@ function script(native, reply) {
     if (method !== 'turn/start') throw new Error('Unexpected RPC: ' + method);
     const prompt = params.input.find(({ type }) => type === 'text').text;
     thread.member = /You are @(\S+),/.exec(prompt)?.[1] ?? thread.member;
+    if (params.model) thread.thread.model = params.model;
+    if (params.effort) thread.thread.reasoningEffort = params.effort;
     const turn = { id: `turn-${native.calls.length}`, status: 'completed' };
     thread.turns.push(turn);
     const block = reply(thread.member, prompt);
@@ -38,6 +40,7 @@ function script(native, reply) {
 
 test('a team turns one message into planned, reviewed and checked work in the group chat', async ({ page, gate }) => {
   let asked = false, returned = false;
+  gate.native.models = catalog;
   const threads = script(gate.native, (member, prompt) => {
     if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Export is ready.' }] };
     if (member === 'lead' && !asked) {
@@ -55,6 +58,9 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await page.getByLabel('What does this team do?').fill('Maintain the repo');
   await page.getByRole('button', { name: 'Suggest members', exact: true }).click();
   await expect(page.getByRole('group', { name: 'Member reviewer', exact: true })).toBeVisible();
+  const lead = member(page.getByRole('main', { name: 'New team' }), 'lead');
+  await selectMemberSetting(page, lead, 'Model', 'Studio');
+  await selectMemberSetting(page, lead, 'Reasoning effort', 'low');
   await page.getByRole('button', { name: 'Create team', exact: true }).click();
 
   const input = page.getByRole('textbox', { name: 'Message the team' });
@@ -76,6 +82,8 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   // The original conversation stays untouched, and each role works in its own session.
   expect(gate.native.writes.filter(({ params }) => params.threadId === 'native')).toEqual([]);
   expect([...threads.values()].map(({ member }) => member)).toEqual(['lead', 'repo', 'reviewer', 'tester']);
+  expect(gate.native.calls.find(({ method }) => method === 'turn/start')?.params)
+    .toMatchObject({ threadId: 'member-1', model: 'codex-model', effort: 'low' });
 
   await log.locator('[data-kind="done"]').first().getByRole('button', { name: 'Open session' }).click();
   await expect(page).toHaveURL(/#session\/.+\/member-2$/);
@@ -154,6 +162,87 @@ async function saveTeamSettings(page, form, url) {
 }
 
 const member = (form, name) => form.getByRole('group', { name: `Member ${name}`, exact: true });
+const selectMemberSetting = async (page, row, field, label) => {
+  await row.getByRole('combobox', { name: field, exact: true }).click();
+  await page.getByRole('option', { name: label, exact: true }).click();
+};
+const catalog = [
+  { model: 'codex-model', displayName: 'Studio', supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })) },
+  { model: 'quick', displayName: 'Quick', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+  { model: 'analysis', displayName: 'Analysis', supportedReasoningEfforts: ['low', 'high'].map(reasoningEffort => ({ reasoningEffort })) },
+];
+
+test('team member models use the shared catalog and apply on the next turn', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  const nativeThread = gate.native.thread;
+  Object.assign(nativeThread, { model: 'codex-model', reasoningEffort: 'medium' });
+  const threads = script(gate.native, () => ({ say: 'Developer replied.' }));
+  threads.set(nativeThread.id, { thread: nativeThread, turns: [], items: [{ id: 'previous', type: 'agentMessage', text: 'Existing history' }] });
+  const originalTool = gate.serverUrl.split('/').at(-1);
+  const modelRequests = [];
+  page.on('request', (request) => {
+    if (request.url() === gate.serverUrl + '/models') modelRequests.push(request.url());
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const { id } = await (await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Team models', goal: 'Check model preferences',
+    members: ['lead', 'developer', 'reviewer'].map(role => ({ handle: role, role, duty: '', serverId: originalTool, cwd: '/repo',
+      ...(role === 'lead' ? { model: 'retired-model', effort: 'previous-effort' } : {}),
+    })),
+  } })).json();
+  const url = gate.origin + '/api/teams/' + id;
+  const { members } = await (await page.request.get(url)).json();
+  const developer = members.find(({ handle }) => handle === 'developer');
+  const adopted = await page.request.put(url + '/members/' + developer.id + '/session', { headers, data: { sessionId: nativeThread.id } });
+  expect(adopted.status()).toBe(204);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Team models', exact: true }).click();
+  const turns = () => gate.native.calls.filter(({ method, params }) => method === 'turn/start' && params.threadId === nativeThread.id);
+  const send = async (text, count) => {
+    const response = await page.request.post(url + '/messages', { headers, data: { text, memberIds: [developer.id] } });
+    expect(response.status()).toBe(201);
+    await expect(page.getByRole('log').getByText('Developer replied.', { exact: true })).toHaveCount(count);
+    expect(turns()).toHaveLength(count);
+  };
+  await send('First check', 1);
+  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  const popover = page.getByRole('dialog', { name: 'developer' });
+  await expect(popover.getByText('codex-model', { exact: true })).toBeVisible();
+  await expect(popover.getByText('medium', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  gate.native.modelError = 'Catalog temporarily unavailable.';
+  const form = await openTeamSettings(page, 'Team models');
+  await expect(form.getByText(/Catalog temporarily unavailable/)).toHaveCount(1);
+  await expect(form.getByRole('button', { name: 'Save team' })).toBeEnabled();
+  gate.native.modelError = undefined;
+  await form.getByRole('button', { name: 'Retry loading models' }).click();
+  const row = member(form, 'developer');
+  await expect(row.getByText('Current session: Studio · medium effort')).toBeVisible();
+  await expect(member(form, 'lead').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('retired-model');
+  await expect(member(form, 'lead').getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('previous-effort');
+  await selectMemberSetting(page, row, 'Reasoning effort', 'high');
+  await selectMemberSetting(page, row, 'Model', 'Quick');
+  await expect(row.getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('Keep current');
+  await selectMemberSetting(page, row, 'Reasoning effort', 'low');
+  const update = await saveTeamSettings(page, form, url);
+  expect(update.members.find(({ handle }) => handle === 'developer')).toMatchObject({ model: 'quick', effort: 'low' });
+  expect(update.members.find(({ handle }) => handle === 'lead')).toMatchObject({ model: 'retired-model', effort: 'previous-effort' });
+  expect(turns()).toHaveLength(1);
+  await send('Second check', 2);
+  expect(turns()[1].params).toMatchObject({ model: 'quick', effort: 'low' });
+
+  const clear = await openTeamSettings(page, 'Team models');
+  const saved = member(clear, 'developer');
+  await selectMemberSetting(page, saved, 'Model', 'Keep current');
+  await selectMemberSetting(page, saved, 'Reasoning effort', 'Keep current');
+  await saveTeamSettings(page, clear, url);
+  await send('Third check', 3);
+  expect(turns()[2].params).not.toHaveProperty('model');
+  expect(turns()[2].params).not.toHaveProperty('effort');
+  expect(nativeThread).toMatchObject({ model: 'quick', reasoningEffort: 'low' });
+  expect(modelRequests).toHaveLength(2);
+});
 
 test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {
   await Promise.all([gate.open(page), gate.open(other)]);
@@ -197,6 +286,7 @@ test('saving team settings preserves concurrent changes from another browser', a
 
 const claudeTest = test.extend({ withClaude: true });
 claudeTest('team settings keep a tool and its model configuration together', async ({ page, gate }) => {
+  gate.native.models = catalog;
   const originalTool = gate.serverUrl.split('/').at(-1);
   const otherTool = gate.claudeId;
   await gate.open(page);
@@ -247,6 +337,19 @@ claudeTest('team settings keep a tool and its model configuration together', asy
   await saveTeamSettings(page, directory, url);
   await refreshed;
   expect(await developer()).toMatchObject({ ...originalConfig, cwd: '/my-repo' });
+
+  for (const [field, label, configuration] of [
+    ['Model', 'Analysis', { ...originalConfig, model: 'analysis', cwd: '/my-repo' }],
+    ['Reasoning effort', 'low', { ...originalConfig, model: 'analysis', effort: 'low', cwd: '/my-repo' }],
+  ]) {
+    const edit = await openTeamSettings(page, 'Tool settings');
+    await selectMemberSetting(page, member(edit, 'developer'), field, label);
+    await setConfiguration(otherConfig);
+    const applied = waitForConfiguration(configuration);
+    await saveTeamSettings(page, edit, url);
+    await applied;
+    expect(await developer()).toMatchObject(configuration);
+  }
 
   const reverted = await openTeamSettings(page, 'Tool settings');
   await changeTool(reverted, 'Claude Code · Development');

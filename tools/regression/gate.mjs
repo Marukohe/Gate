@@ -32,6 +32,8 @@ class NativeSession {
   uploadError = '';
   gitScratch;
   startAcknowledgement;
+  models = [];
+  modelError;
   files = new Map();
 
   connect() {
@@ -76,7 +78,9 @@ class NativeSession {
       case 'thread/items/list':
         return { data: [{ item: { id: 'previous', type: 'agentMessage', text: 'Existing history' } }], nextCursor: null };
       case 'thread/turns/list': return { data: this.turns, nextCursor: null };
-      case 'model/list': return { data: [], nextCursor: null };
+      case 'model/list':
+        if (this.modelError) throw new Error(this.modelError);
+        return { data: this.models, nextCursor: null };
       case 'account/rateLimits/read': return {};
       case 'turn/start':
         this.thread.status = { type: 'active', activeFlags: [] };
@@ -109,6 +113,7 @@ function idleBackend(tool) {
       id, name, host, port, username, createdAt, tool: tool.id, toolName: tool.name, state: 'connected', sessions: [], hasMore: false,
     })) }),
     monitorVersion: () => 0,
+    async models() { return []; },
     close() {},
   });
 }
