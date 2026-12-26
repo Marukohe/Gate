@@ -28,6 +28,7 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
   member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onMention?: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
 }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
+  const session = server?.sessions.find(({ id }) => id === member.sessionId);
   const mentioning = useRef(false);
   const running = activity.find(({ state }) => state === 'running');
   const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : server && server.state !== 'connected' ? 'Offline' : 'Idle';
@@ -45,6 +46,10 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
       <div><p className="font-semibold">{member.handle} <span className="font-normal text-muted-foreground">{roleNames[member.role]}{member.taskId ? ', for one task' : ''}</span></p>
         <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
       <p className="text-xs break-all text-muted-foreground">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
+      {(session?.model || session?.effort) && <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+        {session.model && <><dt className="text-muted-foreground">Current model</dt><dd className="break-words">{session.model}</dd></>}
+        {session.effort && <><dt className="text-muted-foreground">Reasoning effort</dt><dd className="break-words">{session.effort}</dd></>}
+      </dl>}
       {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
         <p className="font-medium">{entry.state === 'running' ? `Working, ${elapsed(entry.startedAt)}` : 'Up next'}</p>
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}

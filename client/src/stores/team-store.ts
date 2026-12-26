@@ -1,10 +1,14 @@
 import { create } from 'zustand';
 import { api } from '@/lib/api';
 import type { ImageAttachment } from '@/lib/image-attachments';
-import type { TeamDetail, TeamSummary } from '@shared/types';
+import type { ModelOption, TeamDetail, TeamSummary } from '@shared/types';
 
 export interface TeamDraft { text: string; taskId?: string; images: ImageAttachment[] }
 export interface TeamAnswerDraft { text: string; images: ImageAttachment[] }
+export type TeamModelCatalog =
+  | { status: 'loading' | 'awaiting-session' }
+  | { status: 'ready'; models: ModelOption[]; sessionScoped?: boolean }
+  | { status: 'error'; message: string; sessionScoped?: boolean };
 const emptyDraft: TeamDraft = { text: '', images: [] };
 const emptyAnswerDraft: TeamAnswerDraft = { text: '', images: [] };
 
@@ -24,6 +28,8 @@ export const useTeamStore = create<{
   errors: Record<string, string>;
   drafts: Record<string, TeamDraft>;
   answerDrafts: Record<string, TeamAnswerDraft>;
+  modelCatalogs: Record<string, TeamModelCatalog>;
+  loadModels: (serverId: string, sessionId?: string, retry?: boolean) => Promise<void>;
   setDraft: (id: string, patch: Partial<TeamDraft>) => void;
   setAnswerDraft: (key: string, patch: Partial<TeamAnswerDraft>) => void;
   clearAnswerDraft: (key: string) => void;
@@ -31,7 +37,34 @@ export const useTeamStore = create<{
   load: (id: string) => Promise<void>;
   loadOlder: (id: string) => Promise<void>;
 }>((set, get) => ({
-  teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
+  teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {}, modelCatalogs: {},
+  loadModels: async (serverId, sessionId, retry = false) => {
+    const current = get().modelCatalogs[serverId];
+    if (current?.status === 'loading' || current?.status === 'ready'
+      || (current?.status === 'awaiting-session' && !sessionId) || (current?.status === 'error' && !retry)) return;
+    let sessionScoped = current?.status === 'awaiting-session' || (current?.status === 'error' && !!current.sessionScoped);
+    const path = `/servers/${encodeURIComponent(serverId)}/models`;
+    const record = (catalog: TeamModelCatalog) => set((state) => ({ modelCatalogs: { ...state.modelCatalogs, [serverId]: catalog } }));
+    record({ status: 'loading' });
+    try {
+      if (!sessionScoped) {
+        const { models } = await api<{ models: ModelOption[] }>(path);
+        if (models.length) {
+          record({ status: 'ready', models });
+          return;
+        }
+        sessionScoped = true;
+      }
+      if (!sessionId) {
+        record({ status: 'awaiting-session' });
+        return;
+      }
+      const { models } = await api<{ models: ModelOption[] }>(`${path}?session=${encodeURIComponent(sessionId)}`);
+      record({ status: 'ready', models, sessionScoped });
+    } catch (error) {
+      record({ status: 'error', message: (error as Error).message, sessionScoped });
+    }
+  },
   setDraft: (id, patch) => set((state) => ({ drafts: { ...state.drafts, [id]: { ...(state.drafts[id] ?? emptyDraft), ...patch } } })),
   setAnswerDraft: (key, patch) => set((state) => ({ answerDrafts: { ...state.answerDrafts, [key]: { ...(state.answerDrafts[key] ?? emptyAnswerDraft), ...patch } } })),
   clearAnswerDraft: (key) => set((state) => {
