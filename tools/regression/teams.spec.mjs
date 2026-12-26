@@ -138,6 +138,23 @@ test('team drafts survive navigation and a mention addresses one member', async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+async function openTeamSettings(page, name) {
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+  return page.getByRole('form', { name: 'Team settings' });
+}
+
+async function saveTeamSettings(page, form, url) {
+  const pending = page.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
+  await form.getByRole('button', { name: 'Save team' }).click();
+  const response = await pending;
+  expect(response.ok()).toBe(true);
+  await expect(form).toHaveCount(0);
+  return response.request().postDataJSON();
+}
+
+const member = (form, name) => form.getByRole('group', { name: `Member ${name}`, exact: true });
+
 test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {
   await Promise.all([gate.open(page), gate.open(other)]);
   const headers = { Origin: gate.origin };
@@ -149,23 +166,8 @@ test('saving team settings preserves concurrent changes from another browser', a
   expect(created.status()).toBe(201);
   const { id } = await created.json();
   const url = gate.origin + '/api/teams/' + id;
-  const openSettings = async (browserPage, name) => {
-    await browserPage.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name, exact: true }).click();
-    await browserPage.getByRole('button', { name: 'Team settings', exact: true }).click();
-    return browserPage.getByRole('form', { name: 'Team settings' });
-  };
-  const save = async (browserPage, form) => {
-    const pending = browserPage.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
-    await form.getByRole('button', { name: 'Save team' }).click();
-    const response = await pending;
-    expect(response.ok()).toBe(true);
-    await expect(form).toHaveCount(0);
-    return response.request().postDataJSON();
-  };
-  const member = (form, name) => form.getByRole('group', { name: `Member ${name}`, exact: true });
-
-  const first = await openSettings(page, 'Concurrent settings');
-  const second = await openSettings(other, 'Concurrent settings');
+  const first = await openTeamSettings(page, 'Concurrent settings');
+  const second = await openTeamSettings(other, 'Concurrent settings');
   await first.getByRole('textbox', { name: 'Goal', exact: true }).fill('First browser goal');
   await member(first, 'developer').getByLabel('Duty', { exact: true }).fill('First browser duty');
   await first.getByRole('button', { name: 'Remove tester' }).click();
@@ -178,8 +180,8 @@ test('saving team settings preserves concurrent changes from another browser', a
   await member(second, 'reviewer').getByLabel('Duty', { exact: true }).fill('Changed elsewhere');
   await second.getByRole('button', { name: 'Add member' }).click();
   await member(second, 'member-5').getByLabel('Name', { exact: true }).fill('newcomer');
-  await save(other, second);
-  await save(page, first);
+  await saveTeamSettings(other, second, url);
+  await saveTeamSettings(page, first, url);
 
   const saved = await (await page.request.get(url)).json();
   expect(saved.members.filter(({ removed }) => !removed).map(({ handle }) => handle)).toEqual(['lead', 'developer', 'reviewer', 'newcomer']);
@@ -188,9 +190,106 @@ test('saving team settings preserves concurrent changes from another browser', a
   expect(saved.members.find(({ handle }) => handle === 'reviewer')?.duty).toBe('Changed elsewhere');
   expect(saved.members.find(({ handle }) => handle === 'tester')?.removed).toBe(true);
 
-  const rename = await openSettings(page, 'Renamed elsewhere');
+  const rename = await openTeamSettings(page, 'Renamed elsewhere');
   await rename.getByLabel('Team name', { exact: true }).fill('Final name');
-  expect(await save(page, rename)).toEqual({ name: 'Final name' });
+  expect(await saveTeamSettings(page, rename, url)).toEqual({ name: 'Final name' });
+});
+
+test('team settings keep a tool and its model configuration together', async ({ page, gate }) => {
+  const originalTool = gate.serverUrl.split('/').at(-1);
+  const otherTool = 'secondary-claude';
+  await page.route(gate.origin + '/api/monitor', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) { await route.fulfill({ response }); return; }
+    const data = await response.json();
+    const original = data.servers.find(({ id }) => id === originalTool);
+    if (original) data.servers.push({ ...original, id: otherTool, name: 'Secondary', tool: 'claude', toolName: 'Claude Code', sessions: [] });
+    await route.fulfill({ response, json: data });
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const originalConfig = { serverId: originalTool, cwd: '/repo', model: 'codex-model', effort: 'high' };
+  const otherConfig = { serverId: otherTool, cwd: '/other', model: 'claude-model', effort: 'low' };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Tool settings', goal: 'Set a tool', members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId: originalTool, cwd: '/repo' },
+      { handle: 'developer', role: 'developer', duty: '', ...originalConfig },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const roster = async () => (await (await page.request.get(url)).json()).members.filter(({ removed }) => !removed);
+  const developer = async () => (await roster()).find(({ handle }) => handle === 'developer');
+  const waitForConfiguration = (configuration) => page.waitForResponse(async (response) => {
+    if (response.url() !== url || response.request().method() !== 'GET' || !response.ok()) return false;
+    const current = (await response.json()).members.find(({ handle }) => handle === 'developer');
+    return current && Object.entries(configuration).every(([field, value]) => current[field] === value);
+  });
+  const setConfiguration = async (configuration) => {
+    const members = (await roster()).map(entry => entry.handle === 'developer' ? { ...entry, ...configuration } : entry);
+    const refreshed = waitForConfiguration(configuration);
+    expect((await page.request.put(url, { headers, data: { members } })).ok()).toBe(true);
+    await refreshed;
+  };
+  const changeTool = async (form, label) => {
+    await member(form, 'developer').getByRole('combobox', { name: 'Tool and server' }).click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+  };
+
+  expect(await developer()).toMatchObject(originalConfig);
+  const form = await openTeamSettings(page, 'Tool settings');
+  await changeTool(form, 'Claude Code · Secondary');
+  await saveTeamSettings(page, form, url);
+  const switched = await developer();
+  expect(switched.serverId).toBe(otherTool);
+  expect(switched.model).toBeUndefined();
+  expect(switched.effort).toBeUndefined();
+
+  await setConfiguration(originalConfig);
+  const directory = await openTeamSettings(page, 'Tool settings');
+  await member(directory, 'developer').getByLabel('Working directory').fill('/my-repo');
+  await setConfiguration(otherConfig);
+  const refreshed = waitForConfiguration({ ...originalConfig, cwd: '/my-repo' });
+  await saveTeamSettings(page, directory, url);
+  await refreshed;
+  expect(await developer()).toMatchObject({ ...originalConfig, cwd: '/my-repo' });
+
+  const reverted = await openTeamSettings(page, 'Tool settings');
+  await changeTool(reverted, 'Claude Code · Secondary');
+  await changeTool(reverted, 'Codex · Development');
+  await setConfiguration(otherConfig);
+  await reverted.getByRole('textbox', { name: 'Goal', exact: true }).fill('New goal');
+  expect(await saveTeamSettings(page, reverted, url)).toEqual({ goal: 'New goal' });
+  expect(await developer()).toMatchObject(otherConfig);
+});
+
+test('saving restores an edited member removed in another browser', async ({ page, other, gate }) => {
+  await Promise.all([gate.open(page), gate.open(other)]);
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers: { Origin: gate.origin }, data: {
+    name: 'Removing members', goal: 'Edit the roster',
+    members: ['lead', 'developer', 'reviewer', 'tester'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const before = (await (await page.request.get(url)).json()).members.find(({ handle }) => handle === 'developer');
+  const edit = await openTeamSettings(page, 'Removing members');
+  await member(edit, 'developer').getByLabel('Duty', { exact: true }).fill('Keep this edit');
+  const remove = await openTeamSettings(other, 'Removing members');
+  await remove.getByRole('button', { name: 'Remove developer', exact: true }).click();
+  await remove.getByRole('button', { name: 'Remove reviewer', exact: true }).click();
+  await saveTeamSettings(other, remove, url);
+  const submitted = await saveTeamSettings(page, edit, url);
+  const { members } = await (await page.request.get(url)).json();
+  const restored = members.find(({ removed, handle }) => !removed && handle === 'developer');
+  expect(restored).toMatchObject({ duty: 'Keep this edit' });
+  expect(restored.id).not.toBe(before.id);
+  expect(submitted.members.find(({ handle }) => handle === 'developer')).not.toHaveProperty('id');
+  expect(submitted.members.some(({ handle }) => handle === 'reviewer')).toBe(false);
+  expect(members.find(({ id }) => id === before.id).removed).toBe(true);
+  expect(members.find(({ handle }) => handle === 'reviewer').removed).toBe(true);
 });
 
 test('@all and mention suggestions use only members available to the current task', async ({ page, gate }) => {
