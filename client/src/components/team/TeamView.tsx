@@ -13,7 +13,7 @@ import { TeamSettings } from './TeamEditor';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
 import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
 import { MentionInput } from './MentionInput';
-import { addressTo, mentionPlugin, recipients } from './mentions';
+import { addressTo, everyone, mentionPlugin, recipients } from './mentions';
 import { MemberAvatar } from './MemberAvatar';
 
 const quietMembers: TeamMember[] = [];
@@ -25,7 +25,7 @@ const elapsed = (from?: number) => {
 };
 
 function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOpenSession }: {
-  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onMention: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
+  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onMention?: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
 }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
   const mentioning = useRef(false);
@@ -40,7 +40,7 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
     </button></Popover.Trigger>
     <Popover.Portal><Popover.Content align="start" sideOffset={6} collisionPadding={12} aria-label={member.handle}
       // The message takes the focus, not the button that opened this.
-      onCloseAutoFocus={(event) => { if (mentioning.current) { mentioning.current = false; event.preventDefault(); onMention(); } }}
+      onCloseAutoFocus={(event) => { if (mentioning.current) { mentioning.current = false; event.preventDefault(); onMention?.(); } }}
       className="z-50 w-80 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-lg">
       <div><p className="font-semibold">{member.handle} <span className="font-normal text-muted-foreground">{roleNames[member.role]}{member.taskId ? ', for one task' : ''}</span></p>
         <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
@@ -50,7 +50,7 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
       </div>)}
       <div className="flex flex-wrap gap-2">
-        <Popover.Close asChild><Button type="button" variant="outline" size="sm" onClick={() => { mentioning.current = true; }}><AtSign />Mention</Button></Popover.Close>
+        {onMention && <Popover.Close asChild><Button type="button" variant="outline" size="sm" onClick={() => { mentioning.current = true; }}><AtSign />Mention</Button></Popover.Close>}
         {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => onOpenSession(member.serverId, member.sessionId!)}><ExternalLink />Open session</Button>}
         <Button type="button" variant="outline" size="sm" onClick={() => onPause(!member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
         {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
@@ -151,6 +151,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
 
   const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
   const taskId = detail?.tasks.some((task) => task.id === draft?.taskId) ? draft?.taskId : undefined;
+  const mentionable = useMemo(() => members.filter((member) => !member.taskId || member.taskId === taskId), [members, taskId]);
   const task = detail?.tasks.find((entry) => entry.id === taskId);
   const messages = useMemo(() => detail?.messages.filter((message) => !taskId || message.taskId === taskId) ?? [], [detail?.messages, taskId]);
   const lastId = messages.at(-1)?.id;
@@ -188,10 +189,11 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const text = draft?.text ?? '';
   const images = draft?.images ?? emptyImages;
   // Names at the start pick the recipients; anything else goes to the lead.
-  const { targets, rest } = recipients(text, members);
+  const { targets, rest } = recipients(text, mentionable);
   const canSend = !!rest.trim() || images.length > 0;
   const mentionMember = (name: string) => {
-    const next = addressTo(text, name, members);
+    if (!everyone.includes(name) && !mentionable.some(({ handle }) => handle === name)) return;
+    const next = addressTo(text, name, mentionable);
     input.current?.focus();
     if (next === text) return;
     mentioned.current = true;
@@ -222,7 +224,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
           {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} onOpenSession={onOpenSession}
-            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))} onMention={() => mentionMember(member.handle)} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
+            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
+            onMention={mentionable.includes(member) ? () => mentionMember(member.handle) : undefined} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
         </div>
         <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
           onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
@@ -240,7 +243,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     }}>
       <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6" onClick={(event) => {
         const name = (event.target as Element).closest<HTMLElement>('[data-mention]')?.dataset.mention;
-        if (name && (name === 'all' || name === '所有人' || members.some(({ handle }) => handle === name))) mentionMember(name);
+        if (name) mentionMember(name);
       }}>
         {detail.hasMore && <div className="pb-3 text-center"><Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => {
           setLoadingOlder(true);
@@ -295,7 +298,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
               <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"
                 disabled={sending || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
             </>}
-            <MentionInput ref={input} value={text} disabled={sending} members={members} order={context.order}
+            <MentionInput ref={input} value={text} disabled={sending} members={mentionable} order={context.order}
               placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(next) => setDraft(id, { text: next })} />
             <Button type="submit" size="icon-lg" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || attaching || !canSend}>
               {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>

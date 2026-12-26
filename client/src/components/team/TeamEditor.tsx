@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { api, post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useTeamStore } from '@/stores/team-store';
-import type { Team, TeamMember, TeamMemberInput, TeamProposal, TeamRole } from '@shared/types';
+import type { Team, TeamDetail, TeamMember, TeamMemberInput, TeamProposal, TeamRole } from '@shared/types';
 import { roleNames } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 
@@ -100,12 +100,17 @@ export function NewTeam({ onCreated }: { onCreated: (id: string) => void }) {
   </main>;
 }
 
+const editableMembers = (members: TeamMember[]) => members.filter(({ taskId, removed }) => !taskId && !removed)
+  .map(({ id, handle, role, duty, serverId, cwd, model, effort }) => ({ id, handle, role, duty, serverId, cwd, model, effort }));
+const connectionFields = ['serverId', 'cwd', 'model', 'effort'] as const;
+const memberFields = ['handle', 'role', 'duty', ...connectionFields] as const;
+
 export function TeamSettings({ team, members: current, onClose, onDeleted }: { team: Team; members: TeamMember[]; onClose: () => void; onDeleted: () => void }) {
-  const [name, setName] = useState(team.name);
-  const [goal, setGoal] = useState(team.goal);
-  const [handbook, setHandbook] = useState(team.handbook);
-  const [members, setMembers] = useState<TeamMemberInput[]>(() => current.filter(({ taskId, removed }) => !taskId && !removed)
-    .map(({ id, handle, role, duty, serverId, cwd, model, effort }) => ({ id, handle, role, duty, serverId, cwd, model, effort })));
+  const [initial] = useState(() => ({ name: team.name, goal: team.goal, handbook: team.handbook, members: editableMembers(current) }));
+  const [name, setName] = useState(initial.name);
+  const [goal, setGoal] = useState(initial.goal);
+  const [handbook, setHandbook] = useState(initial.handbook);
+  const [members, setMembers] = useState<TeamMemberInput[]>(initial.members);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const run = async (work: () => Promise<void>) => {
@@ -113,9 +118,50 @@ export function TeamSettings({ team, members: current, onClose, onDeleted }: { t
     try { await work(); } catch (error) { setError((error as Error).message); setBusy(false); }
   };
   const path = `/teams/${encodeURIComponent(team.id)}`;
+  const save = async () => {
+    const update: Partial<Pick<Team, 'name' | 'goal' | 'handbook'>> & { members?: TeamMemberInput[] } = {};
+    if (name !== initial.name) update.name = name;
+    if (goal !== initial.goal) update.goal = goal;
+    if (handbook !== initial.handbook) update.handbook = handbook;
+
+    const drafts = new Map(members.map((member) => [member.id, member]));
+    const added = members.filter(({ id }) => !id);
+    const removed = new Set<string>();
+    const edited = new Map<string, { originalTool: string; draft: TeamMemberInput; fields: Partial<TeamMemberInput> }>();
+    for (const before of initial.members) {
+      const draft = drafts.get(before.id);
+      if (!draft) { removed.add(before.id); continue; }
+      const changed = memberFields.filter((field) => before[field] !== draft[field]);
+      if (changed.length) edited.set(before.id, {
+        originalTool: before.serverId, draft, fields: Object.fromEntries(changed.map((field) => [field, draft[field]])),
+      });
+    }
+    if (added.length || removed.size || edited.size) {
+      // The members field replaces the roster. Apply the draft's edits to a fresh copy before sending it.
+      const latest = await api<TeamDetail>(path, { cache: 'no-store' });
+      const merged = new Map<string, TeamMemberInput>(editableMembers(latest.members).filter(({ id }) => !removed.has(id))
+        .map((member) => [member.id, member]));
+      for (const [id, { originalTool, draft, fields }] of edited) {
+        const member = merged.get(id);
+        const changedTool = draft.serverId !== originalTool;
+        const connection = { serverId: draft.serverId, cwd: draft.cwd,
+          model: changedTool ? undefined : draft.model, effort: changedTool ? undefined : draft.effort };
+        if (!member) {
+          merged.set(id, { ...draft, ...connection, id: undefined });
+          continue;
+        }
+        // Keep the tool, directory and model settings from the same version of the member.
+        const useDraftConnection = changedTool || (member.serverId !== originalTool && connectionFields.some((field) => field in fields));
+        merged.set(id, { ...member, ...fields, ...(useDraftConnection && connection) });
+      }
+      update.members = [...merged.values(), ...added];
+    }
+    if (Object.keys(update).length) await api(path, { method: 'PUT', body: JSON.stringify(update) });
+    onClose();
+  };
   return <form aria-label="Team settings" className="h-full overflow-y-auto" onSubmit={(event) => {
     event.preventDefault();
-    void run(async () => { await api(path, { method: 'PUT', body: JSON.stringify({ name, goal, handbook, members }) }); onClose(); });
+    if (!busy) void run(save);
   }}>
     <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6">
       <label className="form-field">Team name<Input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
