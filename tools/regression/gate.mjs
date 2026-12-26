@@ -72,7 +72,10 @@ class NativeSession {
   request(method, params) {
     this.calls.push({ method, params });
     switch (method) {
-      case 'thread/list': return { data: [this.thread], nextCursor: null };
+      case 'thread/list': {
+        const { model, reasoningEffort, ...summary } = this.thread;
+        return { data: [summary], nextCursor: null };
+      }
       case 'thread/resume':
       case 'thread/read': return { thread: this.thread };
       case 'thread/items/list':
@@ -111,10 +114,13 @@ function idleBackend(tool, state) {
     sync: (connections) => { servers = connections; },
     monitor: () => ({ servers: servers.map(({ id, name, host, port, username, createdAt }) => ({
       id, name, host, port, username, createdAt, tool: tool.id, toolName: tool.name,
-      state: 'connected', sessions: [...state.sessions.values()], hasMore: false,
+      state: 'connected', sessions: [...state.sessions.values()].map(({ model, effort, ...summary }) => summary), hasMore: false,
     })) }),
     monitorVersion: () => 0,
     async detail(_serverId, id) {
+      state.detailReads.push(id);
+      const read = state.beforeDetail.get(id);
+      if (read) await read();
       const session = state.sessions.get(id);
       if (!session) throw new Error('Session not found');
       return { session, items: [], requests: [] };
@@ -144,7 +150,7 @@ export const test = base.extend({
     const native = new NativeSession();
     const backend = new CodexService(async () => native.connect());
     const adapters = [{ ...codexAdapter, createBackend: () => backend }];
-    const secondary = { sessions: new Map(), models: new Map(), modelRequests: [] };
+    const secondary = { sessions: new Map(), models: new Map(), modelRequests: [], detailReads: [], beforeDetail: new Map() };
     if (claude) adapters.push({ ...claudeAdapter, createBackend: () => idleBackend(claudeAdapter.tool, secondary) });
     const agents = new AgentService(adapters, 'codex');
     const app = express();
