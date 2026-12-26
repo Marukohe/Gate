@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
-const COMPACT_PREFIX = 'This session is being continued from a previous conversation';
+export const COMPACT_PREFIX = 'This session is being continued from a previous conversation';
 
 function looksCompactedHead(message: any): boolean {
   if (!message || message.type !== 'user') return false;

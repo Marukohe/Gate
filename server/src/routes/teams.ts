@@ -124,5 +124,12 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     changed(found.id);
     res.sendStatus(204);
   });
+  router.post('/teams/:id/members/:member/new-session', (req, res) => {
+    const found = team(req.params.id);
+    if (store.member(req.params.member)?.teamId !== found.id) throw new Error('Member not found.');
+    engine.renew(req.params.member);
+    changed(found.id);
+    res.sendStatus(204);
+  });
   return router;
 }

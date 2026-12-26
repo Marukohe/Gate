@@ -151,6 +151,8 @@ export interface TeamMember {
   paused: boolean;
   // Set for a helper that only serves one task.
   taskId?: string;
+  // The member's one native session in this team.
+  sessionId?: string;
   // Former members stay listed so that earlier messages keep their names.
   removed?: boolean;
 }

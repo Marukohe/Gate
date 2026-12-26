@@ -98,8 +98,10 @@ keep other project workflows out.
   prompts. Claim tasks before sending and correlate completion with the exact native turn. Pause on a failed or uncertain
   turn until the user removes that task.
 - Agent teams run on the Gate that owns them, never on account Gates. Gate stores teams, members, tasks, group messages and
-  deliveries; tools keep the native history. Members work in new sessions through the same session API as the browser, so
-  account Gates and peers need no team code. Never put team work into a session the user created.
+  deliveries; tools keep the native history. Each member has one lasting session that Gate created for the team, through the same session
+  API as the browser, so account Gates and peers need no team code. Conversations, work, reviews and final checks all use it,
+  one turn at a time. Never put team work into a session the user created. Introduce the team, rules and reply format once;
+  later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
   actions: dependencies, review, rejected rounds, doubts, the final check and the report. Members never mark their own work as
   accepted. A doubt must be settled by somebody else before the final check.
@@ -109,8 +111,9 @@ keep other project workflows out.
   resend on its own. Wait for disconnected machines and busy sessions without failing the turn. Limit turns per task,
   parallel turns per team and review rounds.
   Developers of one repository, machine and task share one worktree and take turns writing. Reviewers on another machine
-  receive the patch from Gate. Members must not log in to other machines. Every machine with changes gets its own final
-  check in a new session by somebody who did not build it, and the report lists what was not verified.
+  receive the patch from Gate. Sessions open in the member's directory, so name the task's worktree in every turn and warn the
+  user when their own checkout changed during a member's work. Members must not log in to other machines. Every machine with changes gets its own final
+  check by somebody who did not build it, and the report lists what was not verified.
   Team instructions ask the user before publishing, pushing, merging or deleting. They are not enforced; say so in user docs.
   Mute completion notices for single team turns and announce questions and reports of the team instead.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses

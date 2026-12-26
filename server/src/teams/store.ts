@@ -4,10 +4,16 @@ import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMess
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat';
+// What a member's session already heard, so that later turns only bring what is new.
+export interface Told {
+  // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
+  turns: number; team: string; guides: string[];
+  tasks: string[]; directory: string; message: number; settings: string;
+}
+export interface MemberSession { serverId: string; cwd: string; sessionId: string; told: Partial<Told> }
 export interface Delivery {
   id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
-  // Deliveries of one member and task that share a lane continue the same native session.
-  lane: string; event: string; replyTo?: number; nudged: boolean;
+  event: string; replyTo?: number; nudged: boolean;
   status: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'dropped';
   serverId?: string; sessionId?: string; startedAt?: number;
 }
@@ -68,18 +74,14 @@ export function createTeamStore(db: GateSqlite) {
   CREATE INDEX IF NOT EXISTS team_messages_timeline ON team_messages(teamId, id);
   CREATE TABLE IF NOT EXISTS team_deliveries (
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT NOT NULL, itemId TEXT,
-    memberId TEXT NOT NULL, purpose TEXT NOT NULL, lane TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
+    memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
     nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER
   );
   CREATE INDEX IF NOT EXISTS team_deliveries_status ON team_deliveries(status);
   CREATE TABLE IF NOT EXISTS team_sessions (
-    taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE, memberId TEXT NOT NULL, lane TEXT NOT NULL,
-    serverId TEXT NOT NULL, sessionId TEXT NOT NULL, PRIMARY KEY (taskId, memberId, lane)
+    memberId TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
+    sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}'
   )`);
-
-  if (!(db.prepare('PRAGMA table_info(team_items)').all() as { name: string }[]).some(({ name }) => name === 'files')) {
-    db.exec('ALTER TABLE team_items ADD COLUMN files INTEGER NOT NULL DEFAULT 1');
-  }
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -112,7 +114,8 @@ export function createTeamStore(db: GateSqlite) {
     deleteTeam: (id: string) => run('DELETE FROM teams WHERE id = ?', id),
     // Removed members keep their name on earlier messages.
     members: (teamId: string, includeRemoved = false) =>
-      all(member, `SELECT * FROM team_members WHERE teamId = ? ${includeRemoved ? '' : 'AND removed = 0'} ORDER BY rowid`, teamId),
+      all(member, `SELECT m.*, s.sessionId FROM team_members m LEFT JOIN team_sessions s ON s.memberId = m.id AND s.serverId = m.serverId AND s.cwd = m.cwd
+        WHERE m.teamId = ? ${includeRemoved ? '' : 'AND m.removed = 0'} ORDER BY m.rowid`, teamId),
     member: (id: string) => one(member, 'SELECT * FROM team_members WHERE id = ?', id),
     addMember(teamId: string, value: TeamMemberInput, taskId?: string) {
       const id = randomUUID();
@@ -152,14 +155,16 @@ export function createTeamStore(db: GateSqlite) {
     messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
+    messagesAfter: (teamId: string, id: number, limit: number) =>
+      all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id > ? ORDER BY id DESC LIMIT ?', teamId, id, limit).reverse(),
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
-      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, lane, event, replyTo, nudged)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
-      value.lane, value.event, value.replyTo ?? null, Number(!!value.nudged));
+      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
+      value.event, value.replyTo ?? null, Number(!!value.nudged));
       return store.delivery(id)!;
     },
     turnsIn: (serverId: string, sessionId: string) => all(delivery, "SELECT * FROM team_deliveries WHERE serverId = ? AND sessionId = ? AND status != 'failed'", serverId, sessionId),
@@ -168,14 +173,15 @@ export function createTeamStore(db: GateSqlite) {
       all(delivery, `SELECT * FROM team_deliveries WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY rowid`, ...statuses),
     updateDelivery: (id: string, values: Partial<Delivery>) => patch('team_deliveries', id, values),
     claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
-    session: (taskId: string, memberId: string, lane: string) => one((row) => row as unknown as { serverId: string; sessionId: string },
-      'SELECT serverId, sessionId FROM team_sessions WHERE taskId = ? AND memberId = ? AND lane = ?', taskId, memberId, lane),
-    // Sessions of open and just finished tasks. The team reports their results, so single turns need no notice.
-    activeSessions: () => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT s.serverId, s.sessionId FROM team_sessions s
-      JOIN team_tasks t ON t.id = s.taskId WHERE t.finishedAt IS NULL OR t.finishedAt > ?`, Date.now() - 10 * 60_000),
-    saveSession: (taskId: string, memberId: string, lane: string, serverId: string, sessionId: string) =>
-      run(`INSERT INTO team_sessions VALUES (?, ?, ?, ?, ?) ON CONFLICT (taskId, memberId, lane)
-        DO UPDATE SET serverId = excluded.serverId, sessionId = excluded.sessionId`, taskId, memberId, lane, serverId, sessionId),
+    session: (memberId: string) => one((row) => ({ ...row, told: json(row.told, {}) }) as unknown as MemberSession, 'SELECT * FROM team_sessions WHERE memberId = ?', memberId),
+    saveSession: (memberId: string, { serverId, cwd, sessionId, told }: MemberSession) =>
+      run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
+        DO UPDATE SET serverId = excluded.serverId, cwd = excluded.cwd, sessionId = excluded.sessionId, told = excluded.told`,
+      memberId, serverId, cwd, sessionId, JSON.stringify(told)),
+    forgetSession: (memberId: string) => run('DELETE FROM team_sessions WHERE memberId = ?', memberId),
+    // Sessions with turns for open and just finished tasks. The team reports their results, so single turns need no notice.
+    activeSessions: () => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d
+      JOIN team_tasks t ON t.id = d.taskId WHERE d.sessionId IS NOT NULL AND (t.finishedAt IS NULL OR t.finishedAt > ?)`, Date.now() - 10 * 60_000),
   };
   return store;
 }

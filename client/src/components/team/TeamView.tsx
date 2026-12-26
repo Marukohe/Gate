@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, CircleStop, LoaderCircle, Pause, Play, Settings2, X } from 'lucide-react';
+import { ArrowUp, CircleStop, ExternalLink, LoaderCircle, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { MessageInput } from '@/components/chat/MessageInput';
 import { Button } from '@/components/ui/button';
@@ -21,8 +21,8 @@ const elapsed = (from?: number) => {
   return minutes < 1 ? 'just started' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 };
 
-function MemberChip({ member, index, activity, onPause, onOpenSession }: {
-  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onOpenSession: RowContext['onOpenSession'];
+function MemberChip({ member, index, activity, onPause, onRenew, onOpenSession }: {
+  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
 }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
   const running = activity.find(({ state }) => state === 'running');
@@ -42,9 +42,14 @@ function MemberChip({ member, index, activity, onPause, onOpenSession }: {
       {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
         <p className="font-medium">{entry.state === 'running' ? `Working, ${elapsed(entry.startedAt)}` : 'Up next'}</p>
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
-        {entry.sessionId && <button type="button" className="mt-1 font-medium underline underline-offset-2" onClick={() => onOpenSession(entry.serverId, entry.sessionId!)}>Open session</button>}
       </div>)}
-      <Button type="button" variant="outline" size="sm" onClick={() => onPause(!member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
+      <div className="flex flex-wrap gap-2">
+        {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => onOpenSession(member.serverId, member.sessionId!)}><ExternalLink />Open session</Button>}
+        <Button type="button" variant="outline" size="sm" onClick={() => onPause(!member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
+        {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
+          if (window.confirm(`Start a new session for ${member.handle}? It no longer remembers earlier conversations. The old session stays in its tool.`)) onRenew();
+        }}><RotateCcw />New session</Button>}
+      </div>
     </Popover.Content></Popover.Portal>
   </Popover.Root>;
 }
@@ -141,7 +146,7 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
           {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} onOpenSession={onOpenSession}
-            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))} />)}
+            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
         </div>
         <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
           onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>

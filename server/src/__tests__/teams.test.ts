@@ -21,6 +21,7 @@ class FakeTransport implements TeamTransport {
   git = true;
   head = 'a'.repeat(40);
   dirty = false;
+  checkout = () => 'same';
   failStart = '';
   hold = false;
   constructor(private script: (turn: Turn) => Reply) {}
@@ -52,6 +53,7 @@ class FakeTransport implements TeamTransport {
   }
   async shell(_serverId: string, _sessionId: string, command: string) {
     if (command.includes('--no-pager')) return { stdout: 'THE PATCH', stderr: '', exitCode: 0, timedOut: false, truncated: false };
+    if (command.includes('cksum')) return { stdout: this.checkout(), stderr: '', exitCode: 0, timedOut: false, truncated: false };
     return { stdout: `${this.head}\n${this.dirty ? ' M file\n' : ''}`, stderr: '', exitCode: 0, timedOut: false, truncated: false };
   }
   async worktrees(_serverId: string, cwd: string) {
@@ -117,14 +119,66 @@ describe('team engine', () => {
     const report = store.messages(team.id, 500).at(-1)!;
     expect(report.payload).toMatchObject({ unverified: ['large files'], earlier: ['Windows'] });
     expect(report.payload.workspaces?.[0].branch).toMatch(/^team\/1-/);
-    // One worktree serves the task; the developer continues one session inside it.
+    // One worktree serves the task; the developer's session stays in its own directory and is told where to work.
     expect(transport.worktreeCalls).toHaveLength(1);
-    expect(transport.turns[1].cwd).toMatch(/^\/repo-team-1-\w+\/server$/);
+    expect(transport.turns[1].cwd).toBe('/repo/server');
+    expect(transport.turns[1].prompt).toMatch(/Directory for this task: \/repo-team-1-\w+\/server/);
     expect(transport.turns[3]).toMatchObject({ fresh: false, sessionId: transport.turns[1].sessionId });
     // The acceptance check judges the user's words, not the lead's interpretation.
     expect(transport.turns[4].prompt).toContain('Add an export button');
     expect(transport.turns[4].prompt).not.toContain("lead's understanding");
     expect(transport.turns[2].prompt).toContain('git diff');
+  });
+
+  it('keeps one session per member across conversations and tasks', async () => {
+    const transport: FakeTransport = new FakeTransport((turn) => turn.prompt.includes('Hello') || turn.prompt.includes('Bye')
+      ? { say: `Hi from ${turn.handle}.`, actions: turn.handle === 'lead' ? [{ type: 'finish' }] : [] } : happy(() => transport)(turn));
+    const subject = engine(transport);
+    const everyone = store.members(team.id).map(({ id }) => id);
+    subject.say(team, 'Hello', { memberIds: everyone });
+    await settle(subject);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    const before = transport.turns.length;
+    subject.say(team, 'Bye', { memberIds: everyone });
+    await settle(subject);
+    expect(store.tasks(team.id).map(({ phase }) => phase)).toEqual(['done', 'done', 'done']);
+    expect(transport.sessions.size).toBe(4);
+    // Later turns bring only what is new.
+    for (const turn of transport.turns.slice(before)) {
+      expect(turn.prompt).not.toContain('Team goal:');
+      expect(turn.prompt).not.toContain('Rules:');
+      expect(turn.prompt.length).toBeLessThan(turn.handle === 'lead' ? 2200 : 1400);
+    }
+    // A changed team is introduced again, without the rules.
+    store.updateTeam(team.id, { handbook: 'Use tabs.' });
+    const dev = store.members(team.id).find(({ handle }) => handle === 'dev')!;
+    subject.say(team, 'Hello', { memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns.at(-1)!.prompt).toContain('Use tabs.');
+    expect(transport.turns.at(-1)!.prompt).not.toContain('Rules:');
+    expect(transport.sessions.size).toBe(4);
+    subject.renew(dev.id);
+    subject.say(team, 'Hello', { memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns.at(-1)).toMatchObject({ fresh: true, prompt: expect.stringContaining('Hi from lead.') });
+  });
+
+  it('reads a reply that follows a compressed history and warns about a changed checkout', async () => {
+    const transport: FakeTransport = new FakeTransport(happy(() => transport));
+    let state = 0;
+    transport.checkout = () => String(state++);
+    const read = transport.read.bind(transport);
+    transport.read = async (serverId, sessionId) => {
+      const result = await read(serverId, sessionId);
+      return { ...result, items: result.items.flatMap((item) => item.kind === 'assistant'
+        ? [{ id: `c${item.id}`, kind: 'user' as const, text: 'This session is being continued from a previous conversation that ran out of context.' }, item] : [item]) };
+    };
+    const subject = engine(transport);
+    subject.say(team, 'Add export');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    expect(store.messages(team.id, 500).filter(({ text }) => text.includes('Your own checkout in /repo changed'))).toHaveLength(2);
   });
 
   it('returns rejected work to the author and asks the user after three rounds', async () => {
@@ -368,7 +422,7 @@ describe('team engine', () => {
     expect(store.openMessages(task().id, 'question')).toHaveLength(1);
     expect(store.deliveries('failed')).toHaveLength(1);
     // A restart in the middle of a new conversation is just as uncertain.
-    store.addDelivery({ teamId: team.id, taskId: task().id, memberId: store.members(team.id)[0].id, purpose: 'lead', lane: 'main', event: 'x' });
+    store.addDelivery({ teamId: team.id, taskId: task().id, memberId: store.members(team.id)[0].id, purpose: 'lead', event: 'x' });
     store.claim(store.deliveries('queued')[0].id);
     engine(transport);
     expect(store.deliveries('sending')).toEqual([]);

@@ -1,5 +1,5 @@
 import type { Team, TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
-import type { Delivery, DeliveryPurpose } from './store.js';
+import type { Delivery, DeliveryPurpose, Told } from './store.js';
 
 export interface TeamAction {
   type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
@@ -61,10 +61,10 @@ const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
 - {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
 - {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
 You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`;
-const readGuide = `Do the work yourself, but do not change files. Put the complete result in "summary"; the group reads it there.
-${workActions}`;
-
-const guides: Record<DeliveryPurpose, string> = {
+type Guide = DeliveryPurpose | 'read';
+const guides: Record<Guide, string> = {
+  read: `Do the work yourself, but do not change files. Put the complete result in "summary"; the group reads it there.
+${workActions}`,
   lead: `You lead. Understand the request, split it, assign it and report. Read the code when you need to, but do not edit files.
 Gate starts each assignment, hands finished work to the next person, arranges reviews and an independent check of changed files. Do not relay messages yourself.
 Use the lightest way that serves the request: answer it yourself, ask members and finish with their answers, or assign work.
@@ -97,6 +97,16 @@ Finish with approve or reject:
 or {"type":"notify","to":"handle","text":"..."}.`,
 };
 
+// Enough once the session has seen the full guide.
+const reminders: Record<Guide, string> = {
+  lead: `This is a lead turn: ${allowed.lead.join(', ')}. Do not edit files.`,
+  work: 'This is a work turn. Test and commit before you report. Finish with done, ask, ask_user or blocked.',
+  read: 'This is a work turn, but do not change files. Finish with done and the complete result in "summary", or with ask, ask_user or blocked.',
+  review: 'This is a review turn. Look at the current change itself and do not edit files. Finish with approve or reject, or ask.',
+  accept: 'This is a final check. You did not build this. Run it yourself, judge it only against the words of the user above, and do not edit files. Finish with approve or reject.',
+  chat: 'This is a conversation. Answer in "say" and do not change files.',
+};
+
 const format = `End your final reply with this block and nothing after it. It is the only part the group sees:
 \`\`\`gate-team
 {"say":"one to three short sentences for the group","actions":[]}
@@ -105,11 +115,17 @@ const format = `End your final reply with this block and nothing after it. It is
 // The tag identifies this message in native history even when the tool rewrites item IDs.
 export const deliveryTag = (id: string) => `[team message ${id.slice(0, 8)}]`;
 
+// The introduction is long, and tools compress long sessions. Repeat it now and then.
+const REINTRODUCE = 20;
+
 export interface PromptContext {
-  team: Team; task: TeamTask; member: TeamMember; members: TeamMember[]; items: TeamItem[]; messages: TeamMessage[]; doubts: TeamMessage[];
-  delivery: Delivery; directory: string; branch: string | null; fresh: boolean;
-  // Everything the user wrote in this task, and how the team's other tasks stand.
-  userMessages: TeamMessage[]; machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
+  team: Team; task: TeamTask; member: TeamMember; members: TeamMember[]; items: TeamItem[]; doubts: TeamMessage[];
+  delivery: Delivery; directory: string; branch: string | null;
+  // What the member's session heard before. Empty for a new session.
+  told: Partial<Told>; settings: string;
+  // The group since the member's last turn, and everything said in this task.
+  messages: TeamMessage[]; taskMessages: TeamMessage[]; taskNumber: (taskId?: string) => number | undefined;
+  machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
   otherTasks: (TeamTask & { result?: string })[];
 }
 
@@ -119,59 +135,88 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
     (entry.after.length ? `, after ${entry.after.join(', ')}` : '') + (entry.summary ? `\n  ${entry.summary}` : '')).join('\n');
 }
 
-export function buildPrompt(context: PromptContext) {
-  const { team, task, member, members, items, messages, doubts, delivery, directory, branch, fresh, userMessages, otherTasks, machine, patch } = context;
+export function buildPrompt(context: PromptContext): { prompt: string; told: Told } {
+  const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, told } = context;
+  const { purpose } = delivery;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
-  const log = (entries: TeamMessage[]) => entries.slice(-30).map((entry) =>
-    `- ${name(entry.from)}${recipients(entry).length ? ` to ${recipients(entry).map(name).join(', ')}` : ''}: ${entry.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
+  const log = (entries: TeamMessage[]) => entries.map((entry) => `- ${entry.taskId && entry.taskId !== task.id ? `[#${context.taskNumber(entry.taskId)}] ` : ''}` +
+    `${name(entry.from)}${recipients(entry).length ? ` to ${recipients(entry).map(name).join(', ')}` : ''}: ${entry.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
+
+  const introduce = !told.turns || told.turns >= REINTRODUCE;
+  const newTask = introduce || !told.tasks?.includes(task.id);
+  const roster = members.filter((entry) => !entry.paused);
+  const about = JSON.stringify([team.name, team.goal, team.handbook.trim(), member.duty, roster.map(({ handle, role, duty, serverId, cwd }) => [handle, role, duty, serverId, cwd])]);
+
   const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
-  if (fresh) {
-    parts.push(`You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
+  if (introduce || told.team !== about) {
+    parts.push(`${introduce ? '' : 'The team has changed. This replaces what you knew about it.\n'}You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
 Team goal: ${team.goal}
 Members:
-${members.filter((entry) => !entry.paused).map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serverId)}:${entry.cwd}): ${entry.duty}`).join('\n')}`);
+${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serverId)}:${entry.cwd}): ${entry.duty}`).join('\n')}`);
     if (team.handbook.trim()) parts.push(`Team handbook:\n${team.handbook.trim()}`);
-    const later = userMessages.filter(({ text }) => text !== task.request);
-    parts.push(`The user asked, in their own words:\n"""\n${task.request}\n"""` +
-      (later.length ? `\nLater they added:\n${later.map(({ text }) => `"""\n${text}\n"""`).join('\n')}` : '') +
-      (task.understanding && delivery.purpose !== 'accept' ? `\nThe lead's understanding: ${task.understanding}` : ''));
-    parts.push(`Working directory: ${directory}${branch ? ` (Git worktree on branch ${branch}, separate from the user's checkout; install dependencies if you need them)` : ''}
-Rules:
+  }
+  if (introduce) {
+    parts.push(`Rules:
+- This session is your place in the team for every task and conversation. Use what you learned earlier, and check files again before you rely on them.
 - Write to the group in the language the user used.
-- Ask the user first before anything that leaves this branch or cannot be undone: publishing, releasing, pushing, merging, deploying, deleting data, messaging other people. When the user has asked for exactly that step, do it.
-- Work only on this machine and in this directory. Do not log in to other machines or accounts, even when keys or saved hosts would allow it. Ask the member who works there to run or check something.
-- Never use interactive question tools. Questions go through the block below.
+- Ask the user first before anything that leaves the task's branch or cannot be undone: publishing, releasing, pushing, merging, deploying, deleting data, messaging other people. When the user has asked for exactly that step, do it.
+- Work only on this machine and in the directory named for the task. Do not log in to other machines or accounts, even when keys or saved hosts would allow it. Ask the member who works there to run or check something.
+- Never use interactive question tools. Questions go through the block described below.
 - State only what you did or observed. List what you did not verify.`);
   }
-  if (delivery.purpose === 'lead') {
+  // The final check always gets all of the user's words, because it judges the result against them.
+  if (newTask || purpose === 'accept') {
+    const later = taskMessages.filter(({ from, text }) => from === 'user' && text !== task.request);
+    parts.push(`The user asked, in their own words:\n"""\n${task.request}\n"""` +
+      (later.length ? `\nLater they added:\n${later.map(({ text }) => `"""\n${text}\n"""`).join('\n')}` : '') +
+      (task.understanding && purpose !== 'accept' ? `\nThe lead's understanding: ${task.understanding}` : ''));
+  }
+  if (branch) {
+    parts.push(introduce || told.directory !== directory
+      ? `Directory for this task: ${directory} (Git worktree on branch ${branch}; install dependencies if you need them). Your session opened in ${member.cwd}, ` +
+        "which is the user's own checkout. Never change files there. Change to the task's directory first in every command, and use full paths when you edit."
+      : `Directory for this task: ${directory} (branch ${branch}).`);
+  } else if (introduce || told.directory !== directory) parts.push(`Directory for this task: ${directory}`);
+
+  if (purpose === 'lead') {
     if (items.length) parts.push(`Current plan:\n${describePlan(items, members)}`);
     if (task.workspaces.length) {
       parts.push(`Work in progress is in:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}`);
     }
-    if (otherTasks.length) {
+    if (newTask && otherTasks.length) {
       parts.push(`Other tasks of this team:\n${otherTasks.map((entry) => `- #${entry.number} ${entry.title} (${entry.phase === 'done' ? 'finished' : 'open'}` +
-        `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})${entry.result ? `. Result: ${entry.result}` : ''}`).join('\n')}`);
-    }
-    if (!fresh && messages.length) parts.push(`In the group since your last turn:\n${log(messages)}`);
-  } else if (delivery.purpose !== 'review') {
-    // Reviewers judge the change without the discussion around it.
-    const heard = messages.filter((entry) => { const { kind, from } = entry; return from !== 'gate' && from !== member.id && kind !== 'handoff' &&
-      !(fresh && from === 'user') && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(kind)); });
-    if (heard.length) {
-      parts.push(delivery.purpose === 'accept' ? `What members said in the group. These are claims, not proof:\n${log(heard)}`
-        : `In the group ${fresh ? 'so far' : 'since your last turn'}, for your information:\n${log(heard)}`);
+        `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})` +
+        (entry.result && (introduce || !told.tasks?.includes(entry.id)) ? `. Result: ${entry.result}` : '')).join('\n')}`);
     }
   }
-  const notices = delivery.purpose === 'lead' ? [] : messages.filter(({ kind, to }) => kind === 'notify' && to === member.id);
+  // The event already brings the message that started this turn, and answers to the member's questions.
+  const news = (entries: TeamMessage[]) => entries.filter((entry) => entry.from !== member.id && entry.id !== delivery.replyTo && entry.kind !== 'handoff' &&
+    !(newTask && entry.from === 'user' && entry.taskId === task.id) && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(entry.kind)) &&
+    (purpose === 'lead' || entry.from !== 'gate'));
+  if (purpose === 'accept') {
+    const claims = news(taskMessages).slice(-30);
+    if (claims.length) parts.push(`What members said in the group. These are claims, not proof:\n${log(claims)}`);
+  } else if (purpose !== 'review') {
+    // Reviewers judge the change without the discussion around it.
+    const heard = news(messages).slice(purpose === 'lead' ? -30 : -15);
+    if (heard.length) parts.push(`In the group since your last turn, for your information:\n${log(heard)}`);
+  }
+  const notices = messages.filter(({ kind, to }) => kind === 'notify' && to === member.id && purpose !== 'lead');
   if (notices.length) parts.push(`Notices for you:\n${notices.map((entry) => `- ${name(entry.from)}: ${entry.text}`).join('\n')}`);
-  if (doubts.length && delivery.purpose !== 'accept') {
+  if (doubts.length && purpose !== 'accept') {
     parts.push(`Open doubts (someone other than the person who raised them must resolve them):\n${doubts.map((entry) => `- ${entry.id}: ${name(entry.from)}: ${entry.text}`).join('\n')}`);
   }
   parts.push(delivery.event);
   if (patch) parts.push(`Patch${patch.cut ? ' (cut off; ask the author for the rest)' : ''}:\n${patch.text}`);
-  // A session can switch purpose, for example when a developer answers a question between work turns.
-  const readOnly = delivery.purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files);
-  parts.push(`${readOnly ? readGuide : guides[delivery.purpose]}\n\n${format}`);
-  return parts.join('\n\n');
+
+  const guide = purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files) ? 'read' : purpose;
+  const explain = introduce || delivery.nudged || !told.guides?.includes(guide);
+  parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
+  return { prompt: parts.join('\n\n'), told: {
+    turns: introduce ? 1 : told.turns! + 1, team: about, guides: [...new Set([...introduce ? [] : told.guides ?? [], ...explain ? [guide] : []])],
+    tasks: [...new Set([...told.tasks ?? [], task.id])].slice(-50), directory, settings: context.settings,
+    // Reviews leave the discussion out, so the next other turn still brings it.
+    message: purpose === 'review' ? told.message ?? 0 : Math.max(told.message ?? 0, ...messages.map(({ id }) => id)),
+  } };
 }

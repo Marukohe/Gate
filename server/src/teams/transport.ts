@@ -7,7 +7,7 @@ export interface TurnState { busy: boolean; asking: boolean; turnId: string | nu
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string }): Promise<{ sessionId: string; error?: string }>;
-  send(serverId: string, sessionId: string, prompt: string): Promise<void>;
+  send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string }): Promise<void>;
   read(serverId: string, sessionId: string): Promise<TurnState>;
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   worktrees(serverId: string, cwd: string): Promise<GitWorktrees | null>;
@@ -38,8 +38,9 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       }
       return { sessionId: created.id };
     },
-    async send(id, sessionId, prompt) {
-      if (!await gateways.call(id, `${session(sessionId)}/input`, { text: prompt })) await agents.input(id, sessionId, prompt);
+    async send(id, sessionId, prompt, options = {}) {
+      if (await gateways.call(id, `${session(sessionId)}/input`, { text: prompt, ...options })) return;
+      await agents.input(id, sessionId, prompt, undefined, options.model, options.effort);
     },
     async read(id, sessionId) {
       const detail = (await gateways.call<SessionDetail>(id, session(sessionId)))?.value ?? await agents.detail(id, sessionId);
