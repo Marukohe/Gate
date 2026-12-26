@@ -1,5 +1,6 @@
 import { Popover } from 'radix-ui';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { parseRoute } from '@/hooks/use-hash-route';
 import { useEvents } from '@/hooks/use-events';
 import { useViewport } from '@/hooks/use-viewport';
@@ -27,7 +28,8 @@ import {
 } from '@/lib/notifications';
 import { groupServers, serverLabel } from '@/lib/server-groups';
 import { fitSidebarWidths, sidebarLimits, type SidebarWidths } from '@/lib/sidebar-widths';
-import { emptyDraft, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { emptyDraft, emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { askSideQuestion } from '@/lib/side-chat';
 import { pendingMessage } from '@/lib/session';
 import type { TerminalTarget } from '@/components/terminal/TerminalPane';
 import type { Session } from '@shared/types';
@@ -35,6 +37,7 @@ import type { Session } from '@shared/types';
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 const FileBrowser = lazy(() => import('@/components/files/FileBrowser').then((m) => ({ default: m.FileBrowser })));
 const GitPanel = lazy(() => import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel })));
+const SideChatPanel = lazy(() => import('@/components/chat/SideChatPanel').then((m) => ({ default: m.SideChatPanel })));
 const GlobalSearch = lazy(() => import('@/components/layout/GlobalSearch').then((m) => ({ default: m.GlobalSearch })));
 const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').then((m) => ({ default: m.SchedulesDialog })));
 const UsageDialog = lazy(() => import('@/components/layout/UsageDialog').then((m) => ({ default: m.UsageDialog })));
@@ -50,9 +53,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const draftKey = view && 'draft' in view ? view.draft : null;
   const draft = useSessionViewStore((state) => (draftKey ? state.drafts[draftKey] : undefined) ?? emptyDraft);
   const { width: viewport, mobile, compact } = useViewport();
-  const [workspacePane, setWorkspacePane] = useState<'files' | 'git' | null>(null);
+  const [workspacePane, setWorkspacePane] = useState<'files' | 'git' | 'sidechat' | null>(null);
   const filesOpen = workspacePane === 'files';
   const gitOpen = workspacePane === 'git';
+  const sideChatOpen = workspacePane === 'sidechat';
   const [terminalKey, setTerminalKey] = useState<string | null>(null);
   const [terminals, setTerminals] = useState<TerminalTarget[]>([]);
   const toolsOpen = !!selected && (workspacePane !== null || terminalKey !== null);
@@ -78,7 +82,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const resizeHandle = (side: keyof SidebarWidths) => {
     const otherWidth = side === 'sessions' ? (rightSidebarOpen ? widths.files : 0) : (sidebarOpen ? widths.sessions : 0);
     return <SidebarResizeHandle side={side} width={widths[side]} min={sidebarLimits[side].min}
-      label={side === 'files' && terminalKey !== null ? 'Resize right sidebar' : undefined}
+      label={side === 'files' && (terminalKey !== null || sideChatOpen || gitOpen) ? 'Resize right sidebar' : undefined}
       max={Math.min(sidebarLimits[side].max, viewport - 440 - otherWidth)} defaultWidth={sidebarLimits[side].default}
       onChange={(width) => setSidebarWidths({ ...widths, [side]: width })} onCommit={saveSidebarWidths} />;
   };
@@ -100,7 +104,15 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const setServers = useServerStore((s) => s.setServers);
   const snapshot = useMonitorStore((state) => state.servers);
   const selectedKey = useMemo(() => selected ? sessionKey(selected.serverId, selected.threadId) : null, [selected]);
-  const nativeCwd = useSessionViewStore((state) => selectedKey ? state.views[selectedKey]?.detail?.session.cwd : undefined);
+  const { nativeCwd, sideChatAvailable, sideChatAsking, sideChatCount } = useSessionViewStore(useShallow((state) => {
+    const entry = selectedKey ? state.views[selectedKey] ?? emptyView : emptyView;
+    return {
+      nativeCwd: entry.detail?.session.cwd,
+      sideChatAvailable: entry.sideChatAvailable || !!entry.detail?.capabilities?.sideQuestion,
+      sideChatAsking: entry.sideChatAsking,
+      sideChatCount: entry.sideChat.length,
+    };
+  }));
   const cwd = useMemo(() => nativeCwd || snapshot?.find((server) => server.id === selected?.serverId)
     ?.sessions.find((session) => session.id === selected?.threadId)?.cwd, [nativeCwd, snapshot, selected]);
   const gateways = useMonitorStore((state) => state.gateways);
@@ -162,6 +174,11 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       const next = parseRoute();
       setView(next); setMobileOpen(!next); setTerminalKey(null); setError('');
       if (mobileQuery.matches || !next || 'draft' in next) setWorkspacePane(null);
+      else {
+        const nextView = useSessionViewStore.getState().views[sessionKey(next.serverId, next.threadId)];
+        const nextSupportsSideChat = Boolean(nextView?.sideChatAvailable || nextView?.detail?.capabilities?.sideQuestion);
+        setWorkspacePane((current) => current === 'sidechat' && !nextSupportsSideChat ? null : current);
+      }
       if (!next) setReturnTo(null);
     };
     window.addEventListener('hashchange', change);
@@ -171,7 +188,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     const hash = `#session/${encodeURIComponent(serverId)}/${encodeURIComponent(threadId)}`;
     if (replace) history.replaceState(null, '', hash); else history.pushState(null, '', hash);
     if (mobileQuery.matches) setWorkspacePane(null);
-    if (selected?.serverId !== serverId || selected.threadId !== threadId) setTerminalKey(null);
+    if (selected?.serverId !== serverId || selected.threadId !== threadId) {
+      setTerminalKey(null);
+      const nextView = useSessionViewStore.getState().views[sessionKey(serverId, threadId)];
+      const nextSupportsSideChat = Boolean(nextView?.sideChatAvailable || nextView?.detail?.capabilities?.sideQuestion);
+      setWorkspacePane((current) => current === 'sidechat' && !nextSupportsSideChat ? null : current);
+    }
     setView({ serverId, threadId }); setMobileOpen(false); setError(message);
     if (mobileQuery.matches) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('button[aria-label="Open sidebar"]')?.focus());
   }, [selected]);
@@ -272,6 +294,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     setShowSearch(true);
   };
   const closeGit = () => { setWorkspacePane(null); focusTool('Open Git'); };
+  const closeSideChat = () => { setWorkspacePane(null); focusTool('Open side chat'); };
+  const openSideChat = useCallback((question?: string) => {
+    setMobileOpen(false);
+    setWorkspacePane('sidechat');
+    if (question?.trim() && selected) void askSideQuestion(selected.serverId, selected.threadId, question);
+  }, [selected]);
   const closeTerminal = () => { setTerminalKey(null); focusTool('Open terminal'); };
   const toggleTerminal = () => {
     if (terminalKey !== null) { closeTerminal(); return; }
@@ -285,6 +313,11 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   };
   const tools = {
     onSearch: openSearch,
+    sideChatAvailable,
+    sideChatOpen,
+    sideChatAsking,
+    sideChatCount,
+    onSideChat: () => { if (sideChatOpen) closeSideChat(); else { setMobileOpen(false); setWorkspacePane('sidechat'); } },
     filesOpen,
     onFiles: () => { if (filesOpen) closeFiles(); else { setMobileOpen(false); setWorkspacePane('files'); } },
     gitOpen, onGit: () => { if (gitOpen) closeGit(); else { setMobileOpen(false); setWorkspacePane('git'); } },
@@ -422,6 +455,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         {selected ? <SessionView key={`${selected.serverId}:${selected.threadId}`} {...selected} initialError={error} visible={!mobile || (!sidebarOpen && !rightSidebarOpen)}
           serverName={selectedGroup ? serverLabel(selectedGroup) : servers.find((s) => s.id === selected.serverId)?.name ?? 'Server'}
           headerTarget={sessionTitleTarget} onSchedule={setSchedules}
+          onOpenSideChat={openSideChat}
           onFork={() => forkConversation(selected.serverId, selected.threadId)}
           onContinue={(directory) => continueConversation(selected.serverId, selected.threadId, directory)} />
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}
@@ -450,10 +484,11 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     <div id="session-tools" className="right-sidebar" hidden={!rightSidebarOpen}>
       {mobile && <div className="gate-header shrink-0">
         <Button size="icon-sm" variant="ghost" aria-label="Back to conversation" title="Back to conversation"
-          onClick={() => { setWorkspacePane(null); setTerminalKey(null); focusTool(terminalKey ? 'Open terminal' : gitOpen ? 'Open Git' : 'Open files'); }}><ArrowLeft /></Button>
+          onClick={() => { setWorkspacePane(null); setTerminalKey(null); focusTool(terminalKey ? 'Open terminal' : sideChatOpen ? 'Open side chat' : gitOpen ? 'Open Git' : 'Open files'); }}><ArrowLeft /></Button>
         <div className="flex-1" />
         <SessionTools {...tools} />
       </div>}
+      {selected && sideChatOpen && <Suspense fallback={null}><SideChatPanel key={`sidechat:${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen} onClose={closeSideChat} /></Suspense>}
       {selected && filesOpen && <Suspense fallback={null}><FileBrowser key={`${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen} onClose={closeFiles} /></Suspense>}
       {selected && gitOpen && <Suspense fallback={null}><GitPanel key={`git:${selected.serverId}:${selected.threadId}`} {...selected} open={rightSidebarOpen} onClose={closeGit}
         onStart={selectedGroup ? (path) => startConversation(selectedGroup.key, path) : undefined} /></Suspense>}

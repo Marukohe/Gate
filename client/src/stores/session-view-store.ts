@@ -25,7 +25,9 @@ interface ViewState {
   text: string; model: string; effort: string; serviceTier: string; busy: boolean;
   detail: SessionDetail | null; scrollTop: number; follow: boolean;
   shellRuns: ShellRun[];
-  sideChatOpen: boolean;
+  sideChatAvailable: boolean;
+  sideChatDisabled: boolean;
+  sideChatAsking: boolean;
   sideChatDraft: string;
   sideChat: SideChatEntry[];
   pending: PendingMessage[];
@@ -35,7 +37,8 @@ interface ViewState {
 }
 export const emptyView: ViewState = {
   text: '', model: '', effort: '', serviceTier: '', busy: false, detail: null, scrollTop: 0, follow: true,
-  shellRuns: [], sideChatOpen: false, sideChatDraft: '', sideChat: [], pending: [], images: [], attachedFiles: [],
+  shellRuns: [], sideChatAvailable: false, sideChatDisabled: false, sideChatAsking: false, sideChatDraft: '', sideChat: [],
+  pending: [], images: [], attachedFiles: [],
 };
 // In-memory only: preserve a visit without writing conversations or drafts into browser storage.
 export const useSessionViewStore = create<{
