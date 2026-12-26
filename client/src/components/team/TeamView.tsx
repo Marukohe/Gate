@@ -179,7 +179,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   useLayoutEffect(() => {
     if (settings) return;
     const element = scroller.current;
-    if (!element) return;
+    if (!element || element.clientHeight === 0) return;
     if (anchor.current !== null) { element.scrollTop = element.scrollHeight - anchor.current; anchor.current = null; }
     else if (atBottom.current) element.scrollTop = element.scrollHeight;
     else if (savedScroll.current !== null) element.scrollTop = savedScroll.current;
@@ -210,8 +210,6 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   }, [detail?.messages, detail?.activity]);
 
   if (!detail) return <p role="status" className="p-6 text-sm text-muted-foreground">{loadError || 'Loading team…'}</p>;
-  if (settings) return <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
-    onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />;
 
   const { team, activity } = detail;
   const act = async (work: () => Promise<unknown>) => {
@@ -251,7 +249,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const openTasks = detail.tasks.filter(({ phase }) => isOpen(phase));
   const finished = detail.tasks.filter(({ id: task, phase }) => phase === 'done' || (phase === 'cancelled' && detail.items.some((item) => item.taskId === task))).slice(-6);
 
-  return <main aria-label={`Team ${team.name}`} className="flex h-full min-h-0 flex-col">
+  return <>
+    {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
+      onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
+    <main aria-label={`Team ${team.name}`} hidden={settings} className={settings ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
     <div className="shrink-0 space-y-2 border-b px-4 py-2.5 sm:px-6">
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
@@ -271,6 +272,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       </div>}
     </div>
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
+      if (settings || element.clientHeight === 0) return;
       atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
     }}>
       <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6" onClick={(event) => {
@@ -338,5 +340,6 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </form>
       </div>
     </div>
-  </main>;
+  </main>
+  </>;
 }

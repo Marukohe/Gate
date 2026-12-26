@@ -483,6 +483,90 @@ test('closing team settings restores the previous scroll position', async ({ pag
   await expect.poll(async () => Math.abs((await metrics()).top - readingTop)).toBeLessThanOrEqual(4);
 });
 
+test('closing team settings keeps expanded details open and preserves reading position', async ({ page, gate }) => {
+  const longSummary = Array.from({ length: 45 }, (_, i) => `Expanded section marker ${i + 1}: detailed verification paragraph for long summary reading position.`).join('\n\n');
+  let planned = false;
+  script(gate.native, (member, prompt) => {
+    if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Done.' }] };
+    if (member === 'lead' && !planned) {
+      planned = true;
+      return { say: 'Planning work.', actions: [{ type: 'plan', title: 'Long summary', understanding: 'Test details' }, { type: 'assign', key: 'work', to: 'developer', title: 'Write summary', review: false, files: false }] };
+    }
+    if (member === 'developer') return { say: 'Finished the long report.', actions: [{ type: 'done', summary: longSummary, evidence: ['checked'] }] };
+    return { say: 'Noted.', actions: [{ type: 'finish' }] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Expanded details', goal: 'Keep details open across settings',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Start the long summary task' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.some((m) => m.kind === 'done')).toBe(true);
+  expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true);
+  for (let n = 1; n <= 12; n++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Follow-up note ${n}\n\n${'Trailing text line. '.repeat(6)}` } })).status()).toBe(201);
+  }
+
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Expanded details/ }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByText('Follow-up note 12')).toBeVisible();
+
+  const summaryToggle = log.locator('[data-kind="done"]').getByText('Full result', { exact: true });
+  await summaryToggle.click();
+  const details = summaryToggle.locator('..');
+  await expect(details).toHaveAttribute('open', '');
+  const marker = log.getByText('Expanded section marker 22:', { exact: false });
+  await expect(marker).toBeVisible();
+
+  // Scroll so the middle of the expanded Full result sits near the top of the viewport.
+  const positionOfMarker = () => marker.evaluate((el) => {
+    const scroller = el.closest('[role="log"]').parentElement;
+    return {
+      offset: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+    };
+  });
+  await marker.evaluate((el) => {
+    const scroller = el.closest('[role="log"]').parentElement;
+    scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 80;
+  });
+  await expect.poll(async () => Math.abs((await positionOfMarker()).offset - 80)).toBeLessThanOrEqual(4);
+  const before = await positionOfMarker();
+  expect(before.scrollTop).toBeGreaterThan(200);
+
+  const openHere = async () => {
+    await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+    return page.getByRole('form', { name: 'Team settings' });
+  };
+
+  // Cancel preserves expanded details and exact reading position inside it.
+  let form = await openHere();
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(details).toHaveAttribute('open', '');
+  await expect(marker).toBeVisible();
+  const afterCancel = await positionOfMarker();
+  expect(Math.abs(afterCancel.offset - before.offset)).toBeLessThanOrEqual(4);
+  expect(afterCancel.scrollHeight).toBe(before.scrollHeight);
+
+  // Save also preserves expanded details and exact reading position inside it.
+  form = await openHere();
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal while reading details');
+  await saveTeamSettings(page, form, url);
+  await expect(details).toHaveAttribute('open', '');
+  await expect(marker).toBeVisible();
+  const afterSave = await positionOfMarker();
+  expect(Math.abs(afterSave.offset - before.offset)).toBeLessThanOrEqual(4);
+  expect(afterSave.scrollHeight).toBe(before.scrollHeight);
+});
+
 test('saving team settings waits for fresh data and handles refresh failures without duplicating writes', async ({ page, gate }) => {
   gate.native.models = catalog;
   await gate.open(page);
