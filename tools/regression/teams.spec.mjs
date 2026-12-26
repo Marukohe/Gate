@@ -38,7 +38,10 @@ function script(native, reply) {
 
 test('a team turns one message into planned, reviewed and checked work in the group chat', async ({ page, gate }) => {
   let asked = false, returned = false;
+  let reviewStarted, completeReview;
+  const reviewReady = new Promise((resolve) => { reviewStarted = resolve; });
   const threads = script(gate.native, (member, prompt) => {
+    if (prompt.includes('Quick check') || prompt.includes('follow-up')) return { say: 'Noted.', actions: [{ type: 'finish' }] };
     if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Export is ready.' }] };
     if (member === 'lead' && !asked) {
       asked = true;
@@ -47,9 +50,31 @@ test('a team turns one message into planned, reviewed and checked work in the gr
     if (member === 'lead') return { say: 'Starting with CSV.', actions: [{ type: 'plan', title: 'Export', understanding: 'CSV only' }, { type: 'assign', key: 'export', to: 'repo', title: 'Write the export' }] };
     if (member === 'repo') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
     if (member === 'reviewer' && !returned) { returned = true; return { say: 'Quotes break it.', actions: [{ type: 'reject', reasons: ['Escape quotes'] }] }; }
-    if (member === 'reviewer') return { say: 'Good now.', actions: [{ type: 'approve', evidence: ['read the change'] }] };
+    if (member === 'reviewer') return { hold: true, say: 'Good now.', actions: [{ type: 'approve', evidence: ['read the change'] }] };
     return { say: 'It exports.', actions: [{ type: 'approve', evidence: ['ran the export'], unverified: ['large files'] }] };
   });
+  const baseRequest = gate.native.request;
+  gate.native.request = (method, params) => {
+    const result = baseRequest(method, params);
+    if (method === 'turn/start') {
+      const thread = threads.get(params?.threadId);
+      const last = thread?.items.at(-1);
+      if (thread?.member === 'reviewer' && last?.text.includes('"hold":true')) {
+        const turn = thread.turns.at(-1);
+        const replyItem = thread.items.pop();
+        turn.status = 'inProgress';
+        thread.thread.status = { type: 'active', activeFlags: [] };
+        completeReview = () => {
+          replyItem.text = replyItem.text.replace('"hold":true,', '');
+          thread.items.push(replyItem);
+          turn.status = 'completed';
+          thread.thread.status = { type: 'idle' };
+        };
+        reviewStarted();
+      }
+    }
+    return result;
+  };
   await gate.open(page);
   await page.getByRole('button', { name: 'New team', exact: true }).click();
   await page.getByLabel('What does this team do?').fill('Maintain the repo');
@@ -64,6 +89,18 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 needs you')).toBeVisible();
   await log.getByRole('button', { name: 'CSV', exact: true }).click();
 
+  // Interleave another task while reviewer is running so the approve message displays its #1 task tag.
+  await reviewReady;
+  await expect(log.getByRole('list', { name: 'Working now' })).toContainText('reviewer is reviewing Write the export');
+  const teamId = page.url().split('#team/')[1];
+  const headers = { Origin: gate.origin };
+  expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Quick check 1' } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(1);
+  completeReview();
+
   await expect(log.getByText('Export is ready.', { exact: true })).toBeVisible();
   await expect(log.getByText('Answered: CSV', { exact: true })).toBeVisible();
   await expect(log.getByText('Returned, round 1', { exact: true })).toBeVisible();
@@ -72,6 +109,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   const plan = log.locator('[data-kind="plan"]').filter({ hasText: 'Starting with CSV.' });
   await expect(plan.getByText('Done', { exact: true })).toBeVisible();
   await expect(plan.getByText('returned 1×')).toBeVisible();
+  await expect(log.locator('[data-kind="report"]').getByText('Result', { exact: true })).toBeVisible();
   await expect(log.locator('[data-kind="report"]').getByText('large files', { exact: true })).toBeVisible();
   // The original conversation stays untouched, and each role works in its own session.
   expect(gate.native.writes.filter(({ params }) => params.threadId === 'native')).toEqual([]);
@@ -81,6 +119,47 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await expect(page).toHaveURL(/#session\/.+\/member-2$/);
   await page.goBack();
   await expect(log.getByText('Export is ready.', { exact: true })).toBeVisible();
+
+  // At 390px, an approve header with recipient, badge, #number, time, and session link stays on one line,
+  // consecutive user messages omit empty headers, and Finished lists all completed tasks beyond 6.
+  for (let n = 1; n < 6; n++) {
+    const res = await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: `Quick check ${n + 1}` } });
+    expect(res.status()).toBe(201);
+  }
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(7);
+  await page.reload();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const approveHeader = log.locator('[data-kind="approve"]').first().locator('header');
+  await expect(approveHeader.getByRole('button', { name: '#1', exact: true })).toBeVisible();
+  const headerMetrics = await approveHeader.evaluate((header) => {
+    const height = header.getBoundingClientRect().height;
+    const items = [...header.querySelectorAll(':scope > div > *, :scope > button')].map((el) => el.getBoundingClientRect());
+    const minTop = Math.min(...items.map((r) => r.top));
+    const maxBottom = Math.max(...items.map((r) => r.bottom));
+    return { height, span: maxBottom - minTop };
+  });
+  expect(headerMetrics.height).toBeLessThanOrEqual(24);
+  expect(headerMetrics.span).toBeLessThanOrEqual(24);
+
+  // Task menu lists all finished tasks (not truncated to 6).
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: /^#\d+ / })).toHaveCount(7);
+  await page.getByRole('menuitem', { name: /#1 / }).click();
+
+  // Consecutive user messages in the same task within 5 minutes do not leave an empty header container.
+  await page.getByRole('button', { name: 'Pause team', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Resume team', exact: true })).toBeVisible();
+  await input.fill('First follow-up');
+  await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
+  await expect(log.getByText('First follow-up', { exact: true })).toBeVisible();
+  await input.fill('Second follow-up');
+  await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
+  const secondUser = log.locator('article[data-kind="message"]').filter({ hasText: 'Second follow-up' });
+  await expect(secondUser).toBeVisible();
+  expect(await secondUser.locator('div.mb-1').count()).toBe(0);
 });
 
 test('team drafts survive navigation and a mention addresses one member', async ({ page, gate }) => {
@@ -335,14 +414,16 @@ test('@all and mention suggestions use only members available to the current tas
   await expect(suggestions()).toHaveText([/lead/, /developer/, /all/]);
   await expect(log.locator('button[data-mention="tester-2"]').first()).toBeVisible();
 
-  await page.getByRole('button', { name: /#1 First scoped request/ }).click();
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#1 First scoped request/ }).click();
   await input.clear();
   await input.fill('@');
   await expect(suggestions()).toHaveText([/lead/, /developer/, /tester/, /all/]);
   await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toHaveCount(0);
   await submit('Follow-up for everyone', ids('lead', 'developer', 'tester'), firstTask.id);
   await expect(log.getByText('Reply from tester.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /#2 Second scoped request/ }).click();
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#2 Second scoped request/ }).click();
   await input.fill('@');
   await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toBeVisible();
   await expect(page.getByRole('option', { name: 'tester', exact: true })).toHaveCount(0);

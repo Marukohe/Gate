@@ -28,16 +28,16 @@ function MentionTag({ member, index, children }: { member: TeamMember; index?: n
 }
 
 const statusTone: Record<TeamItemStatus, string> = {
-  waiting: 'bg-muted text-muted-foreground', working: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
-  review: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300',
-  merging: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300',
-  conflict: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300',
-  done: 'bg-muted text-foreground', dropped: 'bg-muted text-muted-foreground line-through',
+  waiting: 'none', working: 'running',
+  review: 'running',
+  merging: 'running',
+  conflict: 'waiting',
+  done: 'passed', dropped: 'none',
 };
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 
 type Tone = 'good' | 'open' | 'bad';
-const toneIcons = { good: 'text-emerald-600 dark:text-emerald-400', open: 'text-amber-600 dark:text-amber-400', bad: 'text-destructive' };
+const toneIcons = { good: 'monitor-passed', open: 'monitor-waiting', bad: 'text-destructive' };
 
 function Entries({ entries, tone }: { entries: string[]; tone: Tone }) {
   const Icon = tone === 'good' ? Check : CircleAlert;
@@ -46,6 +46,8 @@ function Entries({ entries, tone }: { entries: string[]; tone: Tone }) {
 }
 function Notes({ title, entries, tone }: { title: string; entries?: string[]; tone: Tone }) {
   if (!entries?.length) return null;
+  if (tone === 'open') return <div className="mt-3 text-sm"><h4 className="flex items-center gap-1.5 text-xs font-medium"><CircleAlert aria-hidden="true" className="size-3.5 monitor-waiting" />{title}</h4>
+    <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground marker:text-muted-foreground">{entries.map((entry, index) => <li key={index} className="break-words">{entry}</li>)}</ul></div>;
   return <div className="mt-2.5"><h4 className="text-xs font-medium text-muted-foreground">{title}</h4><Entries entries={entries} tone={tone} /></div>;
 }
 // Details stay one click away so that the group reads like a conversation.
@@ -57,10 +59,10 @@ function Folded({ label, children }: { label: string; children: ReactNode }) {
 // The card keeps showing the current state, so the plan and the real progress stay in one place.
 function PlanCard({ ids, context }: { ids: string[]; context: RowContext }) {
   const items = ids.map((id) => context.items.get(id)).filter((item): item is TeamItem => !!item);
-  return <ol className="mt-2.5 divide-y rounded-lg border bg-card">{items.map((item) => {
+  return <ol className="mt-2.5 divide-y border-y">{items.map((item) => {
     const assignee = context.members.get(item.assigneeId);
     const reviewer = item.reviewerId ? context.members.get(item.reviewerId) : undefined;
-    return <li key={item.id} className="flex min-w-0 items-start gap-2.5 px-3 py-2.5">
+    return <li key={item.id} className="flex min-w-0 items-start gap-2.5 py-2.5">
       <MemberAvatar member={assignee} index={context.order.get(item.assigneeId)} active={context.working.has(item.id)} size="size-6" />
       <div className="min-w-0 flex-1">
         <p className={`text-sm font-medium break-words ${item.status === 'dropped' ? 'text-muted-foreground line-through' : ''}`}>{item.title}</p>
@@ -68,7 +70,7 @@ function PlanCard({ ids, context }: { ids: string[]; context: RowContext }) {
           {reviewer && ` · review by @${reviewer.handle}`}{item.after.length > 0 && ` · after ${item.after.join(', ')}`}
           {item.rounds > 0 && ` · returned ${item.rounds}×`}</p>
       </div>
-      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${statusTone[item.status]}`}>{itemStatusNames[item.status]}</span>
+      <span className="flex shrink-0 items-center gap-1.5 pt-0.5 text-xs text-muted-foreground">{item.status === 'done' ? <Check aria-hidden="true" className="size-3.5 monitor-passed" /> : <span aria-hidden="true" className={`monitor-dot monitor-${statusTone[item.status]}`} />}{itemStatusNames[item.status]}</span>
     </li>;
   })}</ol>;
 }
@@ -142,16 +144,18 @@ function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMess
   </div>;
 }
 
-export const TeamMessageRow = memo(function TeamMessageRow({ message, context, showTask }: { message: TeamMessage; context: RowContext; showTask: boolean }) {
+export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, context, showTask }: { message: TeamMessage; previous?: TeamMessage; context: RowContext; showTask: boolean }) {
   const { kind, payload, from } = message;
   const sender = context.members.get(from);
   const recipient = message.to ? context.members.get(message.to) : undefined;
   const task = message.taskId ? context.tasks.get(message.taskId) : undefined;
   const item = message.itemId ? context.items.get(message.itemId) : undefined;
-  const taskTag = showTask && task && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
-    className="shrink-0 rounded bg-muted px-1.5 text-[11px] text-muted-foreground hover:text-foreground">#{task.number}</button>;
+  const sameTask = previous?.taskId === message.taskId;
+  const showTime = !previous || previous.from !== from || message.createdAt - previous.createdAt > 5 * 60_000;
+  const taskTag = showTask && task && !sameTask && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
+    className="shrink-0 text-xs text-muted-foreground tabular-nums hover:text-foreground">#{task.number}</button>;
   const link = message.serverId && message.sessionId && <button type="button" aria-label="Open session" title="Open session"
-    className="shrink-0 rounded p-0.5 text-muted-foreground/70 hover:text-foreground"
+    className="message-action mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
     onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}><ExternalLink className="size-3.5" /></button>;
 
   if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-11 text-sm text-muted-foreground" data-kind={kind}>
@@ -163,11 +167,13 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
 
   if (from === 'user') {
     const images = payload.images ?? [];
+    const showRecipient = !!(recipient && recipient.role !== 'lead');
+    const showHeader = !!(taskTag || showRecipient || showTime);
     return <article className="flex justify-end py-2" data-kind={kind}>
       <div className="max-w-[85%] min-w-0">
-        <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{recipient && recipient.role !== 'lead' && <span>to @{recipient.handle}</span>}
-          <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></div>
-        {message.text && <p className="rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">{splitMentions(message.text, context.active).map((part, index) =>
+        {showHeader && <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{showRecipient && <span>to @{recipient.handle}</span>}
+          {showTime && <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}</div>}
+        {message.text && <p className="rounded-2xl bg-muted px-3.5 py-2 text-sm break-words whitespace-pre-wrap">{splitMentions(message.text, context.active).map((part, index) =>
           typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)}>{part.text}</MentionTag>
             : <span key={index} className="team-mention">{part.text}</span>)}</p>}
         {images.length > 0 && <div className={`flex flex-wrap justify-end gap-2 ${message.text ? 'mt-2' : ''}`}>
@@ -185,14 +191,14 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
   if (kind === 'reject') {
     badge = <span className="flex items-center gap-1 text-xs font-medium text-destructive"><Undo2 className="size-3.5" />{payload.acceptance ? 'Final check failed' : `Returned${payload.round ? `, round ${payload.round}` : ''}`}</span>;
   } else if (kind === 'approve') {
-    badge = <span className="flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400"><CircleCheck className="size-3.5" />{payload.acceptance ? 'Final check passed' : 'Approved'}</span>;
+    badge = <span className="flex items-center gap-1 text-xs font-medium whitespace-nowrap monitor-passed"><CircleCheck className="size-3.5" />{payload.acceptance ? 'Final check passed' : 'Approved'}</span>;
   } else if (kind === 'doubt') {
-    badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}><CircleAlert className="size-3.5" />{payload.open ? 'Open doubt' : 'Doubt settled'}</span>;
+    badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'monitor-waiting' : 'text-muted-foreground'}`}><CircleAlert className="size-3.5" />{payload.open ? 'Open doubt' : 'Doubt settled'}</span>;
   } else if (kind === 'question') {
-    badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}><CircleHelp className="size-3.5" />{payload.open ? 'Needs you' : 'Answered'}</span>;
-    if (payload.open) frame = 'rounded-xl border border-amber-300 bg-amber-50/60 p-3 dark:border-amber-800 dark:bg-amber-950/30';
+    badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'monitor-waiting' : 'text-muted-foreground'}`}><CircleHelp className="size-3.5" />{payload.open ? 'Needs you' : 'Answered'}</span>;
+    if (payload.open) frame = 'mt-1.5 rounded-lg border border-[color-mix(in_srgb,var(--status-waiting)_45%,transparent)] p-3';
   } else if (kind === 'done') badge = <span className="text-xs text-muted-foreground">finished{item ? ` ${item.title}` : ''}</span>;
-  else if (kind === 'report') frame = 'rounded-xl border bg-card p-4 shadow-sm';
+  else if (kind === 'report') badge = <span className="text-xs font-medium">Result</span>;
   const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? []
     : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).filter((member): member is TeamMember => !!member);
 
@@ -200,11 +206,14 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
     {sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
       <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
     <div className="min-w-0 flex-1">
-      <header className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
-        {directed.length > 0 && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><ArrowRight className="size-3 shrink-0" aria-label="to" /><span className="flex min-w-0 flex-wrap gap-1">{directed.map((member) => <MentionTag key={member.id} member={member} index={context.order.get(member.id)} />)}</span></span>}
-        {badge}{taskTag}
-        <time className="text-xs text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>{link}
+      <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:gap-x-2">
+          <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
+          {directed.length > 0 && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="hover:text-foreground">{member.handle}</button>)}</span>}
+          {badge}{taskTag}
+          {showTime && <time className="text-xs whitespace-nowrap text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}
+        </div>
+        {link}
       </header>
       <div className={frame}>
         <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></div>
@@ -224,8 +233,9 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
         {kind === 'report' && !payload.unverified?.length && !payload.earlier?.length && <p className="mt-2.5 text-xs text-muted-foreground">No open points were reported.</p>}
         {kind === 'doubt' && !payload.open && <p className="mt-1 text-sm text-muted-foreground">Settled: {payload.answer}</p>}
         {payload.commit && <p className="mt-2 flex items-center gap-1.5 font-mono text-xs text-muted-foreground"><GitCommitHorizontal className="size-3.5" />{payload.commit.slice(0, 10)}</p>}
-        {kind === 'report' && payload.workspaces?.map((workspace) => <p key={workspace.directory} className="mt-2 flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground">
-          <GitBranch className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-all">{workspace.branch ? <><strong className="font-medium text-foreground">{workspace.branch}</strong> in </> : ''}{workspace.directory}</span></p>)}
+        {kind === 'report' && !!payload.workspaces?.length && <Folded label={`${payload.workspaces.length} branch${payload.workspaces.length === 1 ? '' : 'es'}`}>
+          {payload.workspaces.map((workspace) => <p key={workspace.directory} className="flex min-w-0 items-start gap-1.5 py-0.5 text-xs text-muted-foreground">
+            <GitBranch className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-all">{workspace.branch ? <><strong className="font-medium text-foreground">{workspace.branch}</strong> in </> : ''}{workspace.directory}</span></p>)}</Folded>}
       </div>
     </div>
   </article>;
