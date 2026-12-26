@@ -1277,6 +1277,121 @@ describe('team engine', () => {
       expect(review.prompt).not.toContain('Change: git diff');
     }
   });
+
+  it('surfaces poll errors from tick without unhandledRejection while learnEndpoints is pending', async () => {
+    const transport = new FakeTransport(({ handle }) => ({ say: `Hi from ${handle}.`, actions: [] }));
+    const [, dev, reviewer, tester] = store.members(team.id);
+    const { id: taskId } = store.createTask(team.id, 'Status', 40);
+    const d1 = store.addDelivery({ teamId: team.id, taskId, memberId: dev.id, purpose: 'chat', event: 'Hi' });
+    const d2 = store.addDelivery({ teamId: team.id, taskId, memberId: tester.id, purpose: 'chat', event: 'Hi' });
+    const d3 = store.addDelivery({ teamId: team.id, taskId, memberId: reviewer.id, purpose: 'chat', event: 'Hi' });
+    transport.sessions.set('s1', { cwd: dev.cwd, serverId: dev.serverId, handle: dev.handle, busy: false, items: [
+      { id: 'u1', kind: 'user', text: deliveryTag(d1.id) },
+      { id: 'a1', kind: 'assistant', text: '```gate-team\n{"say":"ok","actions":[]}\n```' },
+    ] });
+    transport.sessions.set('s2', { cwd: tester.cwd, serverId: tester.serverId, handle: tester.handle, busy: false, items: [
+      { id: 'u2', kind: 'user', text: deliveryTag(d2.id) },
+      { id: 'a2', kind: 'assistant', text: '```gate-team\n{"say":"ok","actions":[]}\n```' },
+    ] });
+    store.updateDelivery(d1.id, { status: 'running', serverId: dev.serverId, sessionId: 's1' });
+    store.updateDelivery(d2.id, { status: 'running', serverId: tester.serverId, sessionId: 's2' });
+
+    let releaseServers!: () => void;
+    const serversHeld = new Promise<void>((resolve) => { releaseServers = resolve; });
+    const origServers = transport.servers.bind(transport);
+    let serversEntered = false;
+    transport.servers = async () => {
+      serversEntered = true;
+      await serversHeld;
+      return origServers();
+    };
+    const origRead = transport.read.bind(transport);
+    transport.read = async (serverId, sessionId) => {
+      if (sessionId === 's2') await new Promise((resolve) => setTimeout(resolve, 15));
+      return origRead(serverId, sessionId);
+    };
+    const origDelivery = store.delivery.bind(store);
+    const deliverySpy = vi.spyOn(store, 'delivery').mockImplementation((id) => {
+      if (id === d1.id) throw new Error('sqlite busy');
+      return origDelivery(id);
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const subject = engine(transport);
+      const tick = subject.tick();
+      // Let d1 reject while learnEndpoints() is still awaiting transport.servers().
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(serversEntered).toBe(true);
+      releaseServers();
+      await expect(tick).rejects.toThrow('sqlite busy');
+      expect(unhandled).toEqual([]);
+      expect(origDelivery(d2.id)?.status).toBe('done');
+      expect(origDelivery(d3.id)?.status).toBe('running');
+      expect(transport.turns.some(({ handle }) => handle === 'reviewer')).toBe(true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      deliverySpy.mockRestore();
+    }
+  });
+
+  it('waits for in-flight polls to finish before rethrowing when startable throws', async () => {
+    const transport = new FakeTransport(() => ({ say: 'Ok.', actions: [] }));
+    const [, dev, tester] = store.members(team.id);
+    const { id: taskId } = store.createTask(team.id, 'Status', 40);
+    const d1 = store.addDelivery({ teamId: team.id, taskId, memberId: dev.id, purpose: 'chat', event: 'Hi' });
+    const d2 = store.addDelivery({ teamId: team.id, taskId, memberId: tester.id, purpose: 'chat', event: 'Hi' });
+    transport.sessions.set('s1', { cwd: dev.cwd, serverId: dev.serverId, handle: dev.handle, busy: false, items: [
+      { id: 'u1', kind: 'user', text: deliveryTag(d1.id) },
+      { id: 'a1', kind: 'assistant', text: '```gate-team\n{"say":"ok","actions":[]}\n```' },
+    ] });
+    transport.sessions.set('s2', { cwd: tester.cwd, serverId: tester.serverId, handle: tester.handle, busy: false, items: [
+      { id: 'u2', kind: 'user', text: deliveryTag(d2.id) },
+      { id: 'a2', kind: 'assistant', text: '```gate-team\n{"say":"ok","actions":[]}\n```' },
+    ] });
+    store.updateDelivery(d1.id, { status: 'running', serverId: dev.serverId, sessionId: 's1' });
+    store.updateDelivery(d2.id, { status: 'running', serverId: tester.serverId, sessionId: 's2' });
+
+    let releaseRead!: () => void;
+    const readHeld = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const origRead = transport.read.bind(transport);
+    transport.read = async (serverId, sessionId) => {
+      if (sessionId === 's1') await readHeld;
+      return origRead(serverId, sessionId);
+    };
+    const origDelivery = store.delivery.bind(store);
+    const deliverySpy = vi.spyOn(store, 'delivery').mockImplementation((id) => {
+      if (id === d2.id) throw new Error('poll db error');
+      return origDelivery(id);
+    });
+    const origDeliveries = store.deliveries.bind(store);
+    const deliveriesSpy = vi.spyOn(store, 'deliveries').mockImplementation((...statuses) => {
+      if (statuses.length === 1 && statuses[0] === 'queued') throw new Error('startable db error');
+      return origDeliveries(...statuses);
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const subject = engine(transport);
+      let settled = false;
+      const tick = subject.tick().finally(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // tick() must still wait for d1's poll to finish instead of rejecting early.
+      expect(settled).toBe(false);
+      releaseRead();
+      await expect(tick).rejects.toThrow(/poll db error|startable db error/);
+      expect(unhandled).toEqual([]);
+      expect(origDelivery(d1.id)?.status).toBe('done');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      deliverySpy.mockRestore();
+      deliveriesSpy.mockRestore();
+    }
+  });
 });
 
 describe('team replies', () => {

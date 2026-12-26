@@ -53,12 +53,19 @@ export class TeamEngine {
 
   // Starts due work and returns when that work settles. Overlapping calls never handle the same delivery twice.
   async tick(now = Date.now()) {
+    const errors: unknown[] = [];
+    const track = (promise: Promise<void>) => promise.catch((error: unknown) => { errors.push(error); });
     const running = this.store.deliveries('running');
     const work = running.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now)
-      .map((delivery) => this.exclusive(delivery, () => this.poll(delivery)));
-    await this.learnEndpoints(undefined, now);
-    for (const delivery of this.startable(now)) work.push(this.exclusive(delivery, () => this.start(delivery)));
+      .map((delivery) => track(this.exclusive(delivery, () => this.poll(delivery))));
+    try {
+      await this.learnEndpoints(undefined, now);
+      for (const delivery of this.startable(now)) work.push(track(this.exclusive(delivery, () => this.start(delivery))));
+    } catch (error) {
+      errors.push(error);
+    }
     await Promise.all(work);
+    if (errors.length) throw errors[0];
   }
 
   private async exclusive(delivery: Delivery, work: () => Promise<void>) {
