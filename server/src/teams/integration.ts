@@ -18,10 +18,11 @@ export class IntegrationGit {
 
   private async run(directory: string, command: string, allowOne = false) {
     if (!this.work.sessionId) throw new Error('The native session for this assignment is unavailable.');
-    const result = await this.transport.shell(this.work.serverId, this.work.sessionId,
-      `export LC_ALL=C
+    const script = `export LC_ALL=C
 git_here() { git -C ${quote(directory)} -c core.hooksPath=/dev/null "$@"; }
-${command}`);
+${command}`;
+    // The account's login shell supplies the environment. POSIX sh owns the script and its cleanup traps.
+    const result = await this.transport.shell(this.work.serverId, this.work.sessionId, `exec /bin/sh -c ${quote(script)}`);
     if (result.error || result.timedOut || (result.exitCode !== 0 && !(allowOne && result.exitCode === 1))) {
       throw new Error(this.failure(result));
     }

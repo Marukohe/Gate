@@ -17,6 +17,7 @@ import { routes } from '../../server/dist/routes.js';
 import { teamRoutes } from '../../server/dist/routes/teams.js';
 import { TeamEngine } from '../../server/dist/teams/engine.js';
 import { createTeamTransport } from '../../server/dist/teams/transport.js';
+import { shellCommand } from '../../server/dist/ssh.js';
 
 // Replace the SSH peer only. Browser actions still pass through Gate's routes,
 // agent dispatch and native request/response translation.
@@ -56,7 +57,8 @@ class NativeSession {
       },
       shell: async (cwd, command) => {
         if (!this.gitScratch || !cwd.startsWith(this.gitScratch + '/')) throw new Error('Shell access requires the test Git directory.');
-        const result = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8' });
+        const shell = process.env.SHELL || '/bin/sh';
+        const result = spawnSync(shell, ['-c', shellCommand(cwd, command)], { encoding: 'utf8', env: { ...process.env, SHELL: shell } });
         return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status, timedOut: false, truncated: false, error: result.error?.message };
       },
       close() {},

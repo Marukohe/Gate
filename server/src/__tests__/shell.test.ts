@@ -47,9 +47,18 @@ it('retains partial output on disconnect and times out only its own channel', as
     expect(await pending).toMatchObject({ stdout: 'partial', exitCode: null, error: expect.stringContaining('may still be running') });
     const other = fixture(); const timeout = other.run();
     await vi.advanceTimersByTimeAsync(1000);
-    expect(await timeout).toMatchObject({ timedOut: true, exitCode: null });
     expect(other.stream.signal).toHaveBeenCalledWith('TERM');
-    expect(other.stream.close).toHaveBeenCalledOnce(); expect(other.ssh.exec).toHaveBeenCalledOnce();
+    expect(other.stream.close).not.toHaveBeenCalled();
+    other.stream.emit('exit', null, 'TERM');
+    other.stream.emit('close');
+    expect(await timeout).toMatchObject({ timedOut: true, exitCode: null });
+    expect(other.ssh.exec).toHaveBeenCalledOnce();
     expect(other.ssh.listenerCount('close')).toBe(0);
+
+    const hanging = fixture(); const stuck = hanging.run();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await stuck).toMatchObject({ timedOut: true, exitCode: null });
+    expect(hanging.stream.signal).toHaveBeenCalledWith('TERM');
+    expect(hanging.stream.close).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
 });

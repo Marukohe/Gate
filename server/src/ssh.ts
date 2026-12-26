@@ -23,14 +23,15 @@ export function shellCommand(cwd: string, command: string) {
 export function runShell(ssh: Client, cwd: string, command: string, timeout = 60_000): Promise<ShellResult> {
   return new Promise((resolve) => {
     let channel: ClientChannel | undefined;
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     let remaining = 128_000;
     const result: ShellResult = { stdout: '', stderr: '', exitCode: null, timedOut: false, truncated: false };
     const finish = (error?: string) => {
       if (settled) return;
-      settled = true; clearTimeout(timer); ssh.off('close', lost);
-      if (error) result.error = error;
-      if (error || result.timedOut) {
+      settled = true; clearTimeout(timer); clearTimeout(cleanupTimer); ssh.off('close', lost);
+      if (error) {
+        result.error = error;
         // Only signal this command's channel, never the shared daemon or another session.
         try { channel?.signal('TERM'); } catch { /* The connection may already be closed. */ }
         channel?.close();
@@ -38,14 +39,21 @@ export function runShell(ssh: Client, cwd: string, command: string, timeout = 60
       resolve(result);
     };
     const lost = () => finish('SSH connection lost. The command may still be running; check before running it again.');
-    const timer = setTimeout(() => { result.timedOut = true; finish(); }, timeout);
+    const timer = setTimeout(() => {
+      result.timedOut = true;
+      if (!channel) { finish(); return; }
+      const close = () => { channel?.close(); finish(); };
+      // Keep the stream available while the command's signal and exit traps run.
+      cleanupTimer = setTimeout(close, 2_000);
+      try { channel.signal('TERM'); } catch { close(); }
+    }, timeout);
     ssh.once('close', lost);
     ssh.exec(shellCommand(cwd, command), (error, stream) => {
       if (error) { finish(error.message); return; }
       channel = stream;
       if (settled) { try { stream.signal('TERM'); } catch { /* Closed during setup. */ } stream.close(); return; }
       const append = (target: 'stdout' | 'stderr', chunk: string) => {
-        if (settled) return;
+        if (settled || result.timedOut) return;
         result[target] += chunk.slice(0, remaining);
         if (chunk.length > remaining) result.truncated = true;
         remaining = Math.max(0, remaining - chunk.length);
@@ -55,12 +63,15 @@ export function runShell(ssh: Client, cwd: string, command: string, timeout = 60
       stream.stderr.on('data', (chunk: string) => append('stderr', chunk));
       stream.on('error', (error: Error) => finish(`${error.message}. Check the command before running it again.`));
       stream.on('exit', (code: number | null, signal?: string) => {
+        if (result.timedOut) return;
         result.exitCode = typeof code === 'number' ? code : null;
         if (signal) result.signal = signal;
       });
       stream.on('close', (code?: number | null, signal?: string) => {
-        if (result.exitCode === null && typeof code === 'number') result.exitCode = code;
-        if (!result.signal && signal) result.signal = signal;
+        if (!result.timedOut) {
+          if (result.exitCode === null && typeof code === 'number') result.exitCode = code;
+          if (!result.signal && signal) result.signal = signal;
+        }
         finish();
       });
       stream.end(); // One-shot commands have no interactive stdin or PTY.

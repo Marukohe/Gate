@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import type { Database } from '../db.js';
 import type { Gateways } from '../gateways.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
+import { connectLocal } from '../local.js';
 import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
@@ -18,6 +19,7 @@ import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
 import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
 import { SessionGit } from '../session-git.js';
+import { quote, runShell, shellCommand } from '../ssh.js';
 import { IntegrationGit } from '../teams/integration.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
 
@@ -83,6 +85,8 @@ class FakeTransport implements TeamTransport {
   async shell(serverId: string, _sessionId: string, command: string) {
     if (command.includes('--no-pager')) return { stdout: 'THE PATCH', stderr: '', exitCode: 0, timedOut: false, truncated: false };
     if (command.includes('cksum')) return { stdout: this.checkout(), stderr: '', exitCode: 0, timedOut: false, truncated: false };
+    const wrapper = "exec /bin/sh -c '";
+    if (command.startsWith(wrapper)) command = command.slice(wrapper.length, -1).replaceAll("'\\''", "'");
     const path = /git -C '([^']+)'/.exec(command)?.[1];
     const worktree = this.accountTrees(serverId).find((entry) => entry.path === path);
     if (worktree && command.includes('git_here')) {
@@ -132,29 +136,10 @@ const isAccept = (turn: Turn) => turn.prompt.includes('You did not build this');
 const isReport = (turn: Turn) => turn.prompt.includes('The acceptance check passed');
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const run = (cwd: string, command: string) => {
-  const result = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8' });
-  return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status, timedOut: false, truncated: false,
-    ...(result.error && { error: result.error.message }) };
+const shellMissing = (shell: string) => {
+  const { error } = spawnSync(shell, ['-c', ':']);
+  return !!error && 'code' in error && error.code === 'ENOENT';
 };
-
-class GitTransport extends FakeTransport {
-  override async shell(_serverId: string, sessionId: string, command: string) {
-    const cwd = this.sessions.get(sessionId)!.cwd;
-    const result = run(cwd, command);
-    return { ...result, exitCode: result.exitCode ?? 128 };
-  }
-  override async worktrees(_serverId: string, cwd: string) { return new SessionGit(async (command) => run(cwd, command)).worktrees(); }
-  override async addWorktree(_serverId: string, cwd: string, branch: string, directory: string, base?: { branch: string | null; head: string }) {
-    await new SessionGit(async (command) => run(cwd, command)).addWorktree(branch, directory, base);
-  }
-  finish(handle: string, reply: object) {
-    const turn = this.turns.findLast((entry) => entry.handle === handle)!;
-    const session = this.sessions.get(turn.sessionId)!;
-    session.items.push({ id: `a${session.items.length}`, kind: 'assistant', text: '```gate-team\n' + JSON.stringify(reply) + '\n```' });
-    session.busy = false;
-  }
-}
 
 describe('team engine', () => {
   let db: GateSqlite, store: TeamStore, team: Team;
@@ -202,7 +187,31 @@ describe('team engine', () => {
     expect(publish).toHaveBeenCalledOnce();
   });
 
-  describe('Git integration', () => {
+  for (const shell of ['sh', 'bash', 'zsh']) describe.skipIf(shellMissing(shell))(`Git integration (${shell})`, () => {
+    const run = (cwd: string, command: string) => {
+      const result = spawnSync(shell, ['-c', shellCommand(cwd, command)], { encoding: 'utf8', env: { ...process.env, SHELL: shell } });
+      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status, timedOut: false, truncated: false,
+        ...(result.error && { error: result.error.message }) };
+    };
+
+    class GitTransport extends FakeTransport {
+      override async shell(_serverId: string, sessionId: string, command: string) {
+        const cwd = this.sessions.get(sessionId)!.cwd;
+        const result = run(cwd, command);
+        return { ...result, exitCode: result.exitCode ?? 128 };
+      }
+      override async worktrees(_serverId: string, cwd: string) { return new SessionGit(async (command) => run(cwd, command)).worktrees(); }
+      override async addWorktree(_serverId: string, cwd: string, branch: string, directory: string, base?: { branch: string | null; head: string }) {
+        await new SessionGit(async (command) => run(cwd, command)).addWorktree(branch, directory, base);
+      }
+      finish(handle: string, reply: object) {
+        const turn = this.turns.findLast((entry) => entry.handle === handle)!;
+        const session = this.sessions.get(turn.sessionId)!;
+        session.items.push({ id: `a${session.items.length}`, kind: 'assistant', text: '```gate-team\n' + JSON.stringify(reply) + '\n```' });
+        session.busy = false;
+      }
+    }
+
     let scratch: string, repo: string;
     const file = (directory: string, name: string, content: string) => {
       writeFileSync(join(directory, name), content);
@@ -612,6 +621,61 @@ describe('team engine', () => {
       expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain('gate-team-merge.');
     });
 
+    it.each(['lock', 'detached worktree'])('clears the integration %s after a local shell timeout', async (resource) => {
+      const transport = new GitTransport((turn) => turn.handle === 'lead' ? plan(assignment('a', 'dev')) : undefined);
+      const subject = engine(transport);
+      subject.say(team, 'Build it');
+      await until(subject, () => store.deliveries('running').some(({ purpose }) => purpose === 'work'));
+      const entry = work('a');
+      const delivery = store.deliveries('running').find(({ purpose }) => purpose === 'work')!;
+      const workspace = summary().directory;
+      const head = git(workspace, 'rev-parse', 'HEAD');
+      const privateGitDir = git(workspace, 'rev-parse', '--absolute-git-dir');
+      const lock = join(privateGitDir, 'gate-integration.lock');
+      const source = join(entry.directory, 'new');
+      file(entry.directory, 'new', 'new work');
+      const temp = join(scratch, 'integration-tmp');
+      const bin = join(scratch, 'integration-bin');
+      const ready = join(scratch, 'git-started');
+      mkdirSync(temp);
+      mkdirSync(bin);
+      const nativeGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+      const slowCommand = resource === 'lock' ? ' status --porcelain ' : ' merge --no-commit ';
+      writeFileSync(join(bin, 'git'), `#!/bin/sh
+case " $* " in
+  *${quote(slowCommand)}*)
+    : > ${quote(ready)}
+    exec sleep 4
+    ;;
+esac
+exec ${quote(nativeGit)} "$@"
+`, { mode: 0o755 });
+
+      vi.stubEnv('SHELL', execFileSync('/bin/sh', ['-c', `command -v ${quote(shell)}`], { encoding: 'utf8' }).trim());
+      const local = connectLocal();
+      let timedOut = false;
+      transport.shell = async (_serverId, _sessionId, command) => {
+        if (command.includes('git_here merge-tree --write-tree')) return oldMergeTreeError;
+        const result = await runShell(local, repo, `export PATH=${quote(bin)}:"$PATH" TMPDIR=${quote(temp)}\n${command}`, 800);
+        timedOut ||= result.timedOut;
+        return { ...result, exitCode: result.exitCode ?? 128 };
+      };
+      try {
+        const integration = new IntegrationGit(transport, { ...entry, sessionId: delivery.sessionId });
+        const command = resource === 'lock' ? integration.head() : integration.prepare(head, git(entry.directory, 'rev-parse', 'HEAD'), 'Integrate');
+        await expect(command).rejects.toThrow();
+        expect(timedOut).toBe(true);
+        expect(existsSync(ready)).toBe(true);
+        await expect.poll(() => [existsSync(lock), readdirSync(temp)], { timeout: 1200 }).toEqual([false, []]);
+        expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(temp);
+        expect(git(workspace, 'rev-parse', 'HEAD')).toBe(head);
+        expect(readFileSync(source, 'utf8')).toBe('new work');
+      } finally {
+        local.end();
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('creates and reuses a member worktree using only Gate 1.10.8 routes', async () => {
       const native = new GitTransport((turn) => {
         if (isAccept(turn)) return approve;
@@ -803,6 +867,7 @@ describe('team engine', () => {
 
     it('finishes legacy work in its shared checkout and waits for its review before integrating', async () => {
       const transport = new GitTransport((turn) => isAccept(turn) ? approve : turn.handle === 'lead' ? report : undefined);
+      transport.list[1].host = 'review-host';
       const subject = engine(transport);
       const saved = store.createTask(team.id, 'Upgrade in place', 40);
       const [, dev, reviewer, tester] = store.members(team.id);
@@ -822,8 +887,11 @@ describe('team engine', () => {
       await until(subject, () => transport.turns.some(({ handle }) => handle === dev.handle));
       expect(transport.turns.find(({ handle }) => handle === dev.handle)?.prompt).toContain(directory + ' (Git worktree on branch team/legacy');
       expect(store.itemWork(legacy.id)).toBeUndefined();
+      writeFileSync(join(repo, 'outside-worktree'), 'local change');
       transport.finish(dev.handle, done);
       await until(subject, () => [reviewer.handle, tester.handle].every((handle) => transport.turns.some((turn) => turn.handle === handle)));
+      expect(transport.turns.find(({ handle }) => handle === reviewer.handle)?.prompt).toContain('Patch:\ndiff --git a/legacy b/legacy');
+      expect(store.taskMessages(saved.id).some(({ text }) => text.includes(`Your own checkout in ${repo} changed`))).toBe(true);
       file(work('next').directory, 'next', 'new work');
       transport.finish(tester.handle, done);
       await until(subject, () => store.item(next.id)?.status === 'merging');

@@ -204,6 +204,8 @@
   Read changes from the session's actual worktree root. Parse Git porcelain with NUL delimiters and pass literal
   pathspecs so spaces, renames and unusual filenames retain their meaning. Fall back to plain porcelain for
   worktree listing when the remote Git rejects `-z`. Start a new draft to use another worktree.
+  Run team integration scripts through `/bin/sh -c` inside the account's login environment. Exercise the real shell
+  wrapper with sh, bash and zsh, including cleanup when a command's process group is interrupted.
   Verify the draft branch and commit at creation time. Keep the selected subdirectory for an in-place branch.
   Draw Git history from topologically ordered parent IDs. Invalidate pagination when refs or HEAD change, and keep
   loaded graph rows when opening and closing a commit diff.

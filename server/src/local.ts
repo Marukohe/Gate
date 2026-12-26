@@ -8,6 +8,7 @@ import { Duplex, PassThrough } from 'node:stream';
 import type { Client } from 'ssh2';
 
 type Callback<T> = (error: Error | undefined, value: T) => void;
+const processGroups = process.platform !== 'win32';
 type Pty = { term?: string; rows?: number; cols?: number };
 interface BunTerminal { write(data: string | Uint8Array): void; resize(cols: number, rows: number): void; close(): void }
 interface BunProcess { exited: Promise<number>; exitCode: number | null; signalCode: string | null; kill(signal?: string): void }
@@ -36,7 +37,8 @@ class LocalChannel extends Duplex {
     const cwd = homedir();
     if (pty) this.startTerminal(shell, command, cwd, pty);
     else {
-      const child = spawn(shell, ['-c', command], { cwd, env: toolEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] });
+      // Like an SSH exec channel, each command has its own process group for scoped interrupts.
+      const child = spawn(shell, ['-c', command], { cwd, env: toolEnvironment(), detached: processGroups, stdio: ['pipe', 'pipe', 'pipe'] });
       this.child = child;
       child.stdout!.on('data', (data: Buffer) => { if (!this.push(data)) child.stdout!.pause(); });
       child.stderr!.pipe(this.stderr);
@@ -79,7 +81,9 @@ class LocalChannel extends Duplex {
   setWindow(rows: number, cols: number) { this.terminal?.resize(cols, rows); }
   signal(name: string) {
     const signal = ('SIG' + name.replace(/^SIG/, '')) as NodeJS.Signals;
-    if (this.child) this.child.kill(signal); else this.process?.kill(signal);
+    if (this.child?.pid && processGroups) process.kill(-this.child.pid, signal);
+    else if (this.child) this.child.kill(signal);
+    else this.process?.kill(signal);
   }
   // Closing a channel ends its stdio like SSH does; a non-terminal process decides for itself when to exit.
   close() {
