@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
@@ -102,6 +103,197 @@ describe('team engine', () => {
   const kinds = () => store.messages(team.id, 500).map(({ kind }) => kind);
   const task = () => store.tasks(team.id)[0];
 
+  it.each(['delayed echo', 'older prompt'])('correlates session history: %s', async (scenario) => {
+    let reply = 'Old reply';
+    const transport = new FakeTransport(() => ({ say: reply }));
+    const subject = new TeamEngine(store, transport, () => {}, { pollInterval: 0 });
+    const [, dev] = store.members(team.id);
+    const target = { memberIds: [dev.id] };
+    subject.say(team, 'Old request', target);
+    await settle(subject);
+    reply = 'New reply';
+    const { taskId } = subject.say(team, 'New request', target);
+    await subject.tick();
+    const read = transport.read.bind(transport);
+    transport.read = async (serverId, sessionId, cursor?: string) => {
+      const state = await read(serverId, sessionId);
+      const [old, prompt, answer] = state.items.slice(-3);
+      if (scenario === 'delayed echo') return { ...state, items: [old] };
+      const later: Item = { id: 'later', kind: 'user', text: 'Unrelated follow-up' };
+      return cursor ? { ...state, items: [prompt], nextCursor: null }
+        : { ...state, items: [answer, later], nextCursor: 'older' };
+    };
+    await subject.tick();
+    if (scenario === 'delayed echo') {
+      expect(store.deliveries('running')).toHaveLength(1);
+      expect(store.taskMessages(taskId).filter(({ kind }) => kind === 'answer')).toEqual([]);
+      transport.read = read;
+      await settle(subject);
+    }
+    expect(store.task(taskId)?.phase).toBe('done');
+    expect(store.taskMessages(taskId).filter(({ kind }) => kind === 'answer').map(({ text }) => text)).toEqual(['New reply']);
+  });
+
+  it('finishes a directly addressed chat after the user answers', async () => {
+    const transport = new FakeTransport(({ prompt }) => prompt.includes('The user answered:')
+      ? { say: 'Thanks for clarifying.' } : { actions: [{ type: 'ask_user', text: 'Which format?' }] });
+    const subject = engine(transport);
+    const [, dev] = store.members(team.id);
+    const { taskId } = subject.say(team, 'Check the format', { memberIds: [dev.id] });
+    await settle(subject);
+    subject.answer(store.openMessages(taskId, 'question')[0].id, 'CSV');
+    await settle(subject);
+    expect(store.taskMessages(taskId).find(({ text }) => text === 'Thanks for clarifying.')?.to).toBe('user');
+    expect(store.task(taskId)?.phase).toBe('done');
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['dev', 'dev']);
+  });
+
+  it.each(['empty reply', 'user clarification'])('resumes a teammate question after %s', async (scenario) => {
+    let starts = 0;
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      if (handle === 'lead') return prompt.includes('@dev answered: CSV.')
+        ? { say: 'Got it.', actions: [{ type: 'finish' }] }
+        : { actions: [{ type: 'ask', to: 'dev', text: 'Which format?' }] };
+      if (starts++ > 0) return { say: 'CSV.' };
+      return scenario === 'empty reply' ? { actions: [{ type: 'notify', to: 'tester', text: 'I am checking.' }] }
+        : { actions: [{ type: 'ask_user', text: 'Which format should I recommend?' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Ask dev');
+    if (scenario === 'user clarification') {
+      await settle(subject);
+      subject.answer(store.openMessages(task().id, 'question')[0].id, 'CSV');
+    }
+    for (let i = 0; i < 10; i++) await subject.tick();
+    expect(store.openMessages(task().id, 'ask')).toEqual([]);
+    expect(store.task(task().id)?.phase).toBe('done');
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['lead', 'dev', 'dev', 'lead']);
+  });
+
+  it('includes a directed notice in the next lead prompt without starting a turn for it', async () => {
+    const transport = new FakeTransport(({ handle }) => handle === 'lead' ? { actions: [{ type: 'finish' }] }
+      : { say: 'Ready.', actions: [{ type: 'notify', to: 'lead', text: 'Review note.' }] });
+    const subject = engine(transport);
+    const [, dev] = store.members(team.id);
+    subject.say(team, 'Hi', { memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns.map(({ handle }) => handle)).toEqual(['dev']);
+    subject.say(team, 'Status?');
+    await settle(subject);
+    expect(transport.turns[1].prompt.match(/Review note\./g)).toHaveLength(1);
+  });
+
+  it.each(['queued work', 'dependent work'])('gives the lead %s left by a removed member', async (scenario) => {
+    const [, dev] = store.members(team.id);
+    let planned = false, sawOrphan = false;
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      if (handle === 'lead' && !planned) {
+        planned = true;
+        const next = { key: 'next', to: 'dev', title: 'Next', review: false, files: false };
+        return scenario === 'queued work' ? plan(next)
+          : plan({ key: 'first', to: 'tester', title: 'First', review: false, files: false }, { ...next, after: ['first'] });
+      }
+      if (handle === 'lead' && !prompt.includes('No files were changed')) {
+        sawOrphan = prompt.includes('@dev') && prompt.includes('removed');
+        return { actions: [{ type: 'assign', key: 'next', to: 'tester', title: 'Next', review: false, files: false }] };
+      }
+      if (handle === 'lead') return { actions: [{ type: 'report', text: 'Done.' }] };
+      if (prompt.includes('assignment [first]')) store.updateMember(dev.id, { removed: true });
+      return { actions: [{ type: 'done', summary: 'Finished.' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Do the work');
+    if (scenario === 'queued work') {
+      await subject.tick();
+      // Finish planning without selecting the next turn, then remove its assignee.
+      store.updateTeam(team.id, { paused: true });
+      await subject.tick();
+      store.updateMember(dev.id, { removed: true });
+      store.updateTeam(team.id, { paused: false });
+    }
+    await settle(subject);
+    expect(transport.turns.some(({ handle }) => handle === 'dev')).toBe(false);
+    expect(sawOrphan).toBe(true);
+    expect(store.items(task().id).find(({ key }) => key === 'next')?.status).toBe('done');
+  });
+
+  it('does not send a work turn if the member is removed during setup', async () => {
+    const [, dev] = store.members(team.id);
+    const transport = new FakeTransport(({ handle }) => handle === 'lead'
+      ? plan({ key: 'api', to: 'dev', title: 'API' }) : undefined);
+    const worktrees = transport.worktrees.bind(transport);
+    transport.worktrees = async (serverId, cwd) => {
+      store.updateMember(dev.id, { removed: true });
+      return worktrees(serverId, cwd);
+    };
+    const subject = engine(transport);
+    subject.say(team, 'Build API');
+    for (let i = 0; i < 5; i++) await subject.tick();
+    expect(transport.turns.some(({ handle }) => handle === 'dev')).toBe(false);
+    expect(store.deliveries('queued', 'running').some(({ memberId }) => memberId === dev.id)).toBe(false);
+  });
+
+  it('asks the user how to proceed when a final checker was removed', async () => {
+    const [, , reviewer] = store.members(team.id);
+    const transport = new FakeTransport(() => ({ actions: [{ type: 'report', text: 'Reviewed what was available.' }] }));
+    const subject = engine(transport);
+    const { id: taskId } = store.createTask(team.id, 'Check the result', 40);
+    store.updateTask(taskId, { phase: 'accepting' });
+    const handoff = store.addMessage({ teamId: team.id, taskId, from: 'gate', to: reviewer.id, kind: 'handoff',
+      text: 'Final check', payload: { acceptance: true, check: 1 } });
+    store.addDelivery({ teamId: team.id, taskId, memberId: reviewer.id, purpose: 'accept', event: 'Final check', replyTo: handoff.id });
+    store.updateMember(reviewer.id, { removed: true });
+    await subject.tick();
+    const [question] = store.openMessages(taskId, 'question');
+    expect(question.payload.options).toEqual(['Let the lead decide']);
+    expect(store.task(taskId)?.phase).toBe('accepting');
+    expect(transport.turns).toEqual([]);
+    subject.answer(question.id, 'Let the lead decide');
+    await settle(subject);
+    const report = store.taskMessages(taskId).find(({ kind }) => kind === 'report');
+    expect(report?.payload.unverified).toContain('The final check did not pass.');
+  });
+
+  it('polls running turns while endpoint discovery is still pending', async () => {
+    const transport = new FakeTransport(() => undefined);
+    const subject = engine(transport);
+    subject.say(team, 'Start running');
+    await subject.tick();
+    let reads = 0;
+    const read = transport.read.bind(transport);
+    transport.read = (...args) => { reads++; return read(...args); };
+    const missing = store.addMember(team.id, { handle: 'away', role: 'developer', duty: '', serverId: 'missing', cwd: '/repo' });
+    subject.say(team, 'Queue another turn', { memberIds: [missing.id] });
+    let discover!: () => void, release!: () => void;
+    const discovering = new Promise<void>((resolve) => { discover = resolve; });
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    transport.servers = async () => { discover(); await pending; return transport.list; };
+    const tick = subject.tick();
+    try {
+      await discovering;
+      expect(reads).toBe(1);
+    } finally {
+      release();
+      await tick;
+    }
+  });
+
+  it('backs off endpoint discovery for a missing connection', async () => {
+    const transport = new FakeTransport(() => undefined);
+    const subject = engine(transport);
+    store.addMember(team.id, { handle: 'away', role: 'tester', duty: '', serverId: 'missing', cwd: '/repo' });
+    let lookups = 0;
+    transport.servers = async () => { lookups++; return transport.list; };
+    subject.say(team, 'Hold the lead turn');
+    const now = Date.now();
+    await subject.tick(now);
+    const initial = lookups;
+    for (let i = 1; i <= 5; i++) await subject.tick(now + 1000 * i);
+    expect(lookups).toBe(initial);
+    await subject.tick(now + 31_000);
+    expect(lookups).toBe(initial + 1);
+  });
+
   // Commits once per developer turn.
   const happy = (transport: () => FakeTransport) => (turn: Turn): Reply => {
     if (turn.handle === 'lead') return isReport(turn) ? { say: '', actions: [{ type: 'report', text: 'Export works.' }] }
@@ -113,6 +305,37 @@ describe('team engine', () => {
     if (isAccept(turn)) return { say: 'It works.', actions: [{ type: 'approve', evidence: ['ran export'], unverified: ['large files'] }] };
     return { say: 'Looks right.', actions: [{ type: 'approve', evidence: ['read the diff'] }] };
   };
+
+  it.each(['Git error', 'offline author'])('handles a cross-machine patch: %s', async (scenario) => {
+    const transport: FakeTransport = new FakeTransport(happy(() => transport));
+    transport.list[1].host = 'mac';
+    let recovered = false;
+    const shell = transport.shell.bind(transport);
+    transport.shell = async (serverId, sessionId, command) => {
+      if (!command.includes('--no-pager') || recovered) return shell(serverId, sessionId, command);
+      if (scenario === 'offline author') {
+        transport.list[0].state = 'error';
+        throw new Error('Author offline');
+      }
+      const result = spawnSync('sh', ['-c', `git() { return 128; }\n${command}`], { encoding: 'utf8' });
+      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1, timedOut: false, truncated: false };
+    };
+    const subject = engine(transport);
+    subject.say(team, 'Review on another machine');
+    for (let i = 0; i < 8; i++) await subject.tick();
+    expect(transport.turns.some(({ handle }) => handle === 'reviewer')).toBe(false);
+    if (scenario === 'Git error') {
+      expect(store.deliveries('failed').some(({ purpose }) => purpose === 'review')).toBe(true);
+    } else {
+      expect(store.deliveries('queued').some(({ purpose }) => purpose === 'review')).toBe(true);
+      expect(store.openMessages(task().id, 'question')).toEqual([]);
+      transport.list[0].state = 'connected';
+      recovered = true;
+      await settle(subject);
+      expect(transport.turns.filter(({ handle }) => handle === 'reviewer')).toHaveLength(1);
+      expect(transport.turns.find(({ handle }) => handle === 'reviewer')?.prompt).toContain('THE PATCH');
+    }
+  });
 
   it('takes one sentence through planning, review, acceptance and a report', async () => {
     const transport: FakeTransport = new FakeTransport(happy(() => transport));
@@ -630,13 +853,17 @@ describe('team engine', () => {
     const paused = new Promise<void>((resolve) => { release = resolve; });
     const all = store.members(team.id);
     const transport = new FakeTransport(({ handle }) => ({ say: `Hi from ${handle}.`, actions: handle === 'lead' ? [{ type: 'finish' }] : [] }));
-    const origServers = transport.servers.bind(transport);
-    let calls = 0, blocked = 0;
-    transport.servers = async () => {
-      if (++calls > 1 && calls <= 4) { blocked++; await paused; }
-      return origServers();
-    };
     const subject = engine(transport);
+    for (const { id, cwd, serverId, handle } of all) {
+      transport.sessions.set(handle, { cwd, serverId, items: [], busy: false, handle });
+      await subject.adopt(id, handle);
+    }
+    const read = transport.read.bind(transport);
+    let blocked = 0;
+    transport.read = async (...args) => {
+      if (++blocked <= 3) await paused;
+      return read(...args);
+    };
     subject.say(team, 'Hello everyone', { memberIds: all.map(({ id }) => id) });
     const t1 = subject.tick();
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -645,6 +872,7 @@ describe('team engine', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     release();
     await Promise.all([t1, t2]);
+    expect(blocked).toBe(3);
     expect(transport.turns).toHaveLength(3);
   });
 

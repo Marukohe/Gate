@@ -3,12 +3,14 @@ import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
 import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult } from '../types.js';
 
-export interface TurnState { busy: boolean; asking: boolean; turnId: string | null; items: Item[]; name?: string; cwd?: string }
+export interface TurnState {
+  busy: boolean; asking: boolean; turnId: string | null; items: Item[]; nextCursor?: string | null; name?: string; cwd?: string;
+}
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string }): Promise<{ sessionId: string; error?: string }>;
   send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string }): Promise<void>;
-  read(serverId: string, sessionId: string): Promise<TurnState>;
+  read(serverId: string, sessionId: string, cursor?: string): Promise<TurnState>;
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   worktrees(serverId: string, cwd: string): Promise<GitWorktrees | null>;
   addWorktree(serverId: string, cwd: string, branch: string, directory: string, base: { head: string; branch: string | null }): Promise<void>;
@@ -42,11 +44,13 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       if (await gateways.call(id, `${session(sessionId)}/input`, { text: prompt, ...options })) return;
       await agents.input(id, sessionId, prompt, undefined, options.model, options.effort);
     },
-    async read(id, sessionId) {
-      const detail = (await gateways.call<SessionDetail>(id, session(sessionId)))?.value ?? await agents.detail(id, sessionId);
+    async read(id, sessionId, cursor) {
+      const path = session(sessionId) + (cursor ? `?${new URLSearchParams({ cursor })}` : '');
+      const detail = (await gateways.call<SessionDetail>(id, path))?.value ?? await agents.detail(id, sessionId, cursor);
       const { state, name, cwd } = detail.session;
       const asking = detail.requests.length > 0 || state === 'waiting';
-      return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId, items: detail.items, name, cwd };
+      return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId,
+        items: detail.items, nextCursor: detail.nextCursor, name, cwd };
     },
     async shell(id, sessionId, command) {
       return (await gateways.call<ShellResult>(id, `${session(sessionId)}/shell`, { command }))?.value ?? agents.shell(id, sessionId, command);

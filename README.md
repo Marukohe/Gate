@@ -193,6 +193,9 @@ Put several agents in one team and give it work in a single message. Press **+**
 - **Checked results:** another member reviews each change. After that, someone who did not build it checks the result against your original words on every machine with changes. The report lists what was not verified. Questions and research that change no files get no branch and no final check.
 - **Your part:** a plain message goes to the lead, and a message that starts with one or more `@name` goes to those members, and `@all` reaches everyone. Type `@` to choose a name, or select a name or avatar in the group to write to that member. Questions for you are marked **Needs you**. You can pause the team or one member, stop a task, or select a task to add to it.
 
+Removing a member cancels their queued turns. The lead can reassign unfinished work or remove it from the plan.
+Cross-machine reviews wait for the author's server to reconnect if its connection drops.
+
 Gate asks you before it repeats a turn with an unknown outcome, after three rejected reviews, and after every 40 turns in a task. Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 
 ## How It Works

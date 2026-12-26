@@ -9,8 +9,10 @@ const TURN_LIMIT = 40;
 const CONCURRENT_TURNS = 3;
 const REVIEW_ROUNDS = 3;
 const POLL_INTERVAL = 3_000;
+const ENDPOINT_RETRY = 30_000;
 // Tools can take a moment to show an accepted message or its reply in native history.
 const SETTLE_TIME = 60_000;
+const HISTORY_PAGES = 10;
 // Enough for most reviews without crowding out the reviewer's context.
 const PATCH_LIMIT = 100_000;
 const QUIET_NOTICE = 45 * 60_000;
@@ -29,8 +31,10 @@ export class TeamEngine {
   private readonly inFlight = new Set<string>();
   private readonly watches = new Map<string, Watch>();
   private readonly endpoints = new Map<string, string>();
+  private readonly missingEndpoints = new Map<string, number>();
   private readonly machines = new Map<string, string>();
   private readonly checkouts = new Map<string, { root: string; state: string }>();
+  private serverLookup?: Promise<MonitorServer[]>;
   private sending = 0;
 
   constructor(private readonly store: TeamStore, private readonly transport: TeamTransport, private readonly publish: (teamId: string) => void,
@@ -46,10 +50,10 @@ export class TeamEngine {
 
   // Starts due work and returns when that work settles. Overlapping calls never handle the same delivery twice.
   async tick(now = Date.now()) {
-    await this.learnEndpoints();
     const running = this.store.deliveries('running');
     const work = running.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now)
       .map((delivery) => this.exclusive(delivery, () => this.poll(delivery)));
+    await this.learnEndpoints(undefined, now);
     for (const delivery of this.startable(now)) work.push(this.exclusive(delivery, () => this.start(delivery)));
     await Promise.all(work);
   }
@@ -59,16 +63,27 @@ export class TeamEngine {
     try { await work(); } finally { this.inFlight.delete(delivery.id); }
   }
 
-  private async learnEndpoints(teamId?: string) {
+  private async learnEndpoints(teamId?: string, now = Date.now()) {
     const active = teamId ? [] : this.store.deliveries('queued', 'sending', 'running');
     const teams = new Set(teamId ? [teamId] : active.map((delivery) => delivery.teamId));
     const servers = new Set([
       ...active.map(({ memberId }) => this.store.member(memberId)?.serverId),
       ...[...teams].flatMap((id) => this.store.members(id).map(({ serverId }) => serverId)),
     ].filter((id): id is string => !!id));
-    if ([...servers].some((id) => !this.endpoints.has(id))) {
-      for (const server of await this.transport.servers().catch(() => [])) this.remember(server);
+    const missing = [...servers].filter((id) => !this.endpoints.has(id) && (this.missingEndpoints.get(id) ?? 0) <= now);
+    if (!missing.length) return;
+    await this.lookupServers().catch(() => []);
+    for (const id of missing) {
+      if (!this.endpoints.has(id)) this.missingEndpoints.set(id, now + ENDPOINT_RETRY);
     }
+  }
+
+  private lookupServers() {
+    this.serverLookup ??= this.transport.servers().then((servers) => {
+      for (const server of servers) this.remember(server);
+      return servers;
+    }).finally(() => { this.serverLookup = undefined; });
+    return this.serverLookup;
   }
 
   private sameMachine(a: string, b: string) {
@@ -80,11 +95,12 @@ export class TeamEngine {
   private remember(server: MonitorServer) {
     const endpoint = endpointOf(server);
     this.endpoints.set(server.id, endpoint);
+    this.missingEndpoints.delete(server.id);
     this.machines.set(server.id, server.name);
-    return endpoint;
   }
 
   private startable(now: number) {
+    for (const delivery of this.store.deliveries('queued')) this.dropRemovedTurn(delivery);
     const allQueued = this.store.deliveries('queued');
     const starting = allQueued.filter(({ id }) => this.inFlight.has(id));
     const active = [...this.store.deliveries('sending', 'running'), ...starting];
@@ -115,6 +131,27 @@ export class TeamEngine {
     }
     return chosen;
   }
+
+  private dropRemovedTurn(delivery: Delivery) {
+    const member = this.store.member(delivery.memberId);
+    if (!member?.removed || this.store.delivery(delivery.id)?.status !== 'queued') return false;
+    const task = this.store.task(delivery.taskId)!;
+    const reason = `@${member.handle} was removed from the team.`;
+    if (delivery.purpose === 'accept' && task.phase === 'accepting') {
+      this.stuck(delivery, reason);
+      return true;
+    }
+    this.store.transaction(() => {
+      this.store.updateDelivery(delivery.id, { status: 'dropped' });
+      this.watches.delete(delivery.id);
+      const source = delivery.replyTo && this.store.message(delivery.replyTo);
+      if (source && source.kind === 'ask') this.resume(task, source, member.id, reason);
+      this.advance(task);
+    });
+    this.publish(task.teamId);
+    return true;
+  }
+
   private exclusiveUse(delivery: Delivery) { return delivery.purpose === 'accept' || (delivery.purpose === 'work' && !this.readOnly(delivery)); }
   private readOnly({ purpose, itemId }: Delivery) { return purpose === 'work' && !!itemId && this.store.item(itemId)?.files === false; }
   private sharesFiles(task: TeamTask, other: Delivery, member: TeamMember) {
@@ -188,7 +225,7 @@ export class TeamEngine {
     let toInterrupt: Delivery[] = [];
     this.store.transaction(() => {
       this.settle(message, text);
-      this.post(task, 'user', 'answer', text, { to: message.from, itemId: message.itemId, payload: { replyTo: message.id } });
+      const answer = this.post(task, 'user', 'answer', text, { to: message.from, itemId: message.itemId, payload: { replyTo: message.id } });
       const chosen = payload.options?.indexOf(text) ?? -1;
       if (payload.budget) {
         if (chosen === 1) this.cancelTask(task); else this.store.updateTask(task.id, { turnLimit: task.turns + TURN_LIMIT });
@@ -202,8 +239,11 @@ export class TeamEngine {
         const item = delivery?.itemId ? this.store.item(delivery.itemId) : undefined;
         const source = delivery?.replyTo ? this.store.message(delivery.replyTo) : undefined;
         const asked = delivery?.purpose === 'chat' && source?.kind === 'ask' ? source : undefined;
-        if (chosen === 0 && delivery && member) {
+        const retry = chosen === 0 && text === 'Try again';
+        if (retry && delivery && member && !member.removed) {
           this.deliver(task, member, delivery.purpose, delivery.event, { itemId: delivery.itemId, replyTo: delivery.replyTo });
+        } else if (retry && delivery?.purpose === 'accept' && member?.removed) {
+          this.stuck(delivery, `@${member.handle} was removed from the team.`);
         } else if (chosen === 2 && item?.status === 'working') {
           this.store.updateItem(item.id, { status: 'done', unverified: [...item.unverified, 'The reviewer did not approve this. The user accepted it.'] });
         } else if (this.disputed(message) && !this.unfinished(task).length) {
@@ -231,7 +271,7 @@ export class TeamEngine {
         const item = message.itemId ? this.store.item(message.itemId) : undefined;
         const purpose = asker.role === 'lead' ? 'lead' : item && item.assigneeId === asker.id && item.status === 'working' ? 'work' : 'chat';
         this.deliver(task, asker, purpose, `You asked the user: ${message.text}\nThe user answered: ${text}`,
-          { itemId: message.itemId, replyTo: message.id });
+          { itemId: message.itemId, replyTo: purpose === 'chat' ? payload.replyTo ?? answer.id : message.id });
       }
       this.advance(this.store.task(task.id)!);
     });
@@ -308,16 +348,17 @@ export class TeamEngine {
       // The user may be talking to this session. Wait instead of steering their turn.
       const endpoint = await this.endpoint(member.serverId);
       if (existing && (await this.transport.read(existing.serverId, existing.sessionId)).busy) throw new Unavailable('Waiting for its session to become idle');
+      if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued') return;
       const place = await this.workspace(task, member, delivery, endpoint);
       task = this.store.task(task.id)!;
-      if (this.store.delivery(delivery.id)?.status !== 'queued') return;
+      if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued') return;
       const patch = await this.remotePatch(task, member, delivery);
       const told = existing?.told ?? {};
       const settings = JSON.stringify([member.model ?? '', member.effort ?? '']);
       const { prompt, told: next } = buildPrompt({ team, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
         items: this.store.items(task.id), messages: this.store.messagesAfter(team.id, told.message ?? 0, 60), taskMessages: this.store.taskMessages(task.id), told, settings,
         taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: this.otherTasks(task) });
-      if (!this.store.claim(delivery.id)) return;
+      if (this.dropRemovedTurn(delivery) || !this.store.claim(delivery.id)) return;
       this.store.updateTask(task.id, { turns: this.store.task(task.id)!.turns + 1 });
       this.sending++;
       try {
@@ -338,6 +379,7 @@ export class TeamEngine {
       if (this.store.delivery(delivery.id)?.status === 'sending') this.store.updateDelivery(delivery.id, { status: 'running' });
       this.publish(team.id);
     } catch (error) {
+      if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status === 'dropped') return;
       if (error instanceof Unavailable) {
         const now = Date.now();
         this.watches.set(delivery.id, { next: now + (this.options.pollInterval ?? POLL_INTERVAL) * 4, note: error.message, changedAt: now, stamp: '' });
@@ -364,10 +406,18 @@ export class TeamEngine {
     if (!item || !author || this.sameMachine(author.serverId, reviewer.serverId)) return undefined;
     const workspace = this.workspaceOf(task, author);
     const source = this.store.session(author.id);
-    if (!workspace || !source) return undefined;
+    if (!workspace || !source) throw new Error("Could not locate the author's worktree or session for the cross-machine review.");
     const range = item.base ? `diff ${quote(item.base)} ${quote(item.commit!)}` : `show ${quote(item.commit!)}`;
-    const result = await this.transport.shell(source.serverId, source.sessionId, `git -C ${quote(workspace.directory)} --no-pager ${range} | head -c ${PATCH_LIMIT + 1}`);
-    if (result.exitCode !== 0) throw new Error(`Could not read the change from ${this.machines.get(author.serverId) ?? 'the other machine'}.`);
+    const result = await this.transport.shell(source.serverId, source.sessionId,
+      `git -C ${quote(workspace.directory)} --no-pager ${range}`).catch(async (error) => {
+      await this.endpoint(source.serverId);
+      throw error;
+    });
+    if (result.error) await this.endpoint(source.serverId);
+    if (result.exitCode !== 0 || result.error || result.timedOut) {
+      const reason = result.stderr.trim() || result.error || (result.timedOut ? 'The command timed out.' : '');
+      throw new Error(`Could not read the change from ${this.machines.get(source.serverId) ?? 'the other machine'}.${reason ? ` ${short(reason, 500)}` : ''}`);
+    }
     return { text: result.stdout.slice(0, PATCH_LIMIT), cut: result.stdout.length > PATCH_LIMIT || result.truncated };
   }
 
@@ -377,23 +427,34 @@ export class TeamEngine {
     this.watches.set(delivery.id, watch);
     watch.next = now + (this.options.pollInterval ?? POLL_INTERVAL);
     let state: TurnState;
+    let items: Item[] | undefined;
     // An unreachable machine does not end the turn that runs there.
-    try { state = await this.transport.read(delivery.serverId!, delivery.sessionId!); } catch { return; }
+    try {
+      state = await this.transport.read(delivery.serverId!, delivery.sessionId!);
+      items = await this.deliveryItems(delivery, state);
+    } catch { return; }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
     const byUser = ({ kind, text }: Item) => kind === 'user' && !text.startsWith(COMPACT_PREFIX);
-    const sent = state.items.findLastIndex(({ kind, text }) => kind === 'user' && text.includes(deliveryTag(delivery.id)));
-    // A long turn can push the message itself onto an older history page.
-    const items = sent >= 0 ? state.items.slice(sent + 1) : state.items.some(byUser) ? [] : state.items;
-    this.observe(delivery, watch, state, items, now);
+    this.observe(delivery, watch, state, items ?? [], now);
     if (state.busy) { watch.idleSince = undefined; return; }
-    const next = items.findIndex(byUser);
-    const own = next < 0 ? items : items.slice(0, next);
+    watch.idleSince ??= now;
+    const settling = now - watch.idleSince < (this.options.settleTime ?? SETTLE_TIME);
+    if (!items) {
+      if (!settling) this.stuck(delivery, "Could not find this turn's prompt in session history.");
+      return;
+    }
+    // A later team prompt belongs to a separate delivery, even if its reply has a block.
+    const nextTeam = items.findIndex(({ kind, text }) => kind === 'user' && text.startsWith('[team message '));
+    const window = nextTeam < 0 ? items : items.slice(0, nextTeam);
+    const next = window.findIndex(byUser);
+    const own = next < 0 ? window : window.slice(0, next);
     const said = (entries: Item[]) => entries.filter(({ kind, text }) => kind === 'assistant' && text.trim()).map(({ text }) => text).join('\n\n');
     // The user may write into the session during a turn. The member can still finish it afterwards.
-    const reply = said(next >= 0 && !said(own).includes('```gate-team') && said(items).includes('```gate-team') ? items : own);
-    watch.idleSince ??= now;
+    const beforeNext = said(own);
+    const afterSteer = next >= 0 && !beforeNext.includes('```gate-team') ? said(window.slice(next + 1)) : '';
+    const reply = afterSteer.includes('```gate-team') ? [beforeNext, afterSteer].filter(Boolean).join('\n\n') : beforeNext;
     if (!reply) {
-      if (now - watch.idleSince < (this.options.settleTime ?? SETTLE_TIME)) return;
+      if (settling) return;
       const notice = own.findLast(({ kind, text }) => kind === 'notice' && text.trim())?.text;
       this.stuck(delivery, notice ? short(notice, 500) : 'The turn ended without a reply.');
       return;
@@ -403,6 +464,23 @@ export class TeamEngine {
     if ('problem' in parsed && watch.idleSince === now && (this.options.pollInterval ?? POLL_INTERVAL) > 0) return;
     await this.finish(delivery, parsed, reply);
     this.label(delivery, state.name);
+  }
+
+  private async deliveryItems(delivery: Delivery, state: TurnState): Promise<Item[] | undefined> {
+    const tag = deliveryTag(delivery.id);
+    const visited = new Set<string>();
+    let page = state;
+    let newer: Item[] = [];
+    for (let pages = 1; pages <= HISTORY_PAGES; pages++) {
+      const sent = page.items.findLastIndex(({ kind, text }) => kind === 'user' && text.startsWith(tag));
+      if (sent >= 0) return [...page.items.slice(sent + 1), ...newer];
+      const cursor = page.nextCursor;
+      // Wait for an idle snapshot before following cursors through a changing history.
+      if (state.busy || !cursor || visited.has(cursor) || pages === HISTORY_PAGES) return undefined;
+      visited.add(cursor);
+      newer = [...page.items.filter(({ kind }) => kind !== 'tool'), ...newer];
+      page = await this.transport.read(delivery.serverId!, delivery.sessionId!, cursor);
+    }
   }
 
   // Name the session once it exists in native history. The user can rename it afterwards.
@@ -446,8 +524,9 @@ export class TeamEngine {
     }
     this.store.updateDelivery(delivery.id, { status: 'failed' });
     if (!task || task.phase === 'cancelled') return;
+    const options = this.store.member(delivery.memberId)?.removed ? ['Let the lead decide'] : ['Try again', 'Let the lead decide'];
     this.post(task, 'gate', 'question', `@${this.handle(delivery.memberId)} could not finish this turn: ${reason}`, {
-      to: 'user', itemId: delivery.itemId, delivery, payload: { open: true, deliveryId: delivery.id, options: ['Try again', 'Let the lead decide'] } });
+      to: 'user', itemId: delivery.itemId, delivery, payload: { open: true, deliveryId: delivery.id, options } });
     this.publish(delivery.teamId);
   }
 
@@ -505,6 +584,7 @@ export class TeamEngine {
     const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
 
     // Actions everybody can use alongside their main one.
+    let askedUser = false;
     for (const action of reply.actions) {
       if (action.type === 'doubt' && action.text) say('doubt', action.text, { payload: { open: true } });
       if (action.type === 'notify' && action.text) {
@@ -514,18 +594,26 @@ export class TeamEngine {
       }
       if (action.type === 'resolve') this.resolveDoubt(task, member, action, say);
       if (action.type === 'ask_user' && action.text) {
-        say('question', action.text, { to: 'user', payload: { open: true, options: action.options } });
+        askedUser = true;
+        say('question', action.text, { to: 'user', payload: { open: true, options: action.options,
+          ...(delivery.purpose === 'chat' && { replyTo: delivery.replyTo }) } });
       }
     }
     if (delivery.purpose === 'lead') { this.applyLead(task, member, delivery, reply, members, say); return []; }
 
     const main = reply.actions.find(({ type }) => ['done', 'approve', 'reject', 'ask', 'blocked'].includes(type));
     if (delivery.purpose === 'chat') {
-      if (reply.say) this.answerTo(task, member, delivery, reply.say, say);
+      const source = delivery.replyTo && this.store.message(delivery.replyTo);
+      if (source && source.kind === 'ask' && source.payload.open && askedUser) {
+        if (reply.say) say('message', reply.say);
+      } else if (reply.say) this.answerTo(task, member, delivery, reply.say, say);
+      else if (source && source.kind === 'ask' && source.payload.open) {
+        this.nudge(task, member, delivery, `Answer the teammate's question in "say": ${source.text}`);
+      }
       return [];
     }
     if (!main) {
-      if (reply.actions.some(({ type }) => type === 'ask_user')) return [];
+      if (askedUser) return [];
       if (reply.say) say('message', reply.say);
       this.nudge(task, member, delivery, `Your reply had none of the actions that finish this turn (${delivery.purpose === 'work' ? 'done, ask, ask_user or blocked' : 'approve or reject'}).`);
       return [];
@@ -601,6 +689,7 @@ export class TeamEngine {
       event = asks.flatMap(({ payload }) => payload.asked?.map(({ answer }) => answer) ?? []).filter(Boolean).join('\n\n');
     }
     const item = source.itemId ? this.store.item(source.itemId) : undefined;
+    if (asker.removed) return;
     if (asker.role === 'lead') this.deliver(task, asker, 'lead', event);
     else if (item?.status === 'working' && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id });
     else if (item?.status === 'review' && item.reviewerId === asker.id) this.deliver(task, asker, 'review', event, { itemId: item.id });
@@ -864,14 +953,20 @@ export class TeamEngine {
       this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
       return;
     }
-    const open = this.unfinished(task).map(({ key }) => key);
+    const unfinished = this.unfinished(task);
+    const open = unfinished.map(({ key }) => key);
+    const removed = unfinished.flatMap(({ key, status, reviewerId, assigneeId }) => {
+      const owner = this.store.member(status === 'review' && reviewerId ? reviewerId : assigneeId);
+      return owner?.removed ? [`[${key}] (@${owner.handle} was removed)`] : [];
+    });
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
     if (last?.nudged && last.purpose === 'lead') {
       this.post(task, 'gate', 'question', `The task has stopped moving${open.length ? ` with unfinished items: ${open.join(', ')}` : ''}. What should the team do?`,
         { to: 'user', payload: { open: true, options: ['Continue with your best judgement'] } });
       return;
     }
-    this.deliver(task, lead, 'lead', `Nobody is working on this task now.${open.length ? ` Unfinished: ${open.join(', ')}. Assign an item again with the same key to restart it, or drop it.` : ' Assign what is missing, ask the user, or report.'}`, { nudged: true });
+    this.deliver(task, lead, 'lead', `Nobody is working on this task now.${removed.length ? ` Needs a new member: ${removed.join(', ')}.` : ''}` +
+      (open.length ? ` Unfinished: ${open.join(', ')}. Assign an item again with the same key to restart it, or drop it.` : ' Assign what is missing, ask the user, or report.'), { nudged: true });
   }
   private progress(task: TeamTask) {
     const items = this.store.items(task.id).filter(({ status }) => status !== 'dropped');
@@ -884,7 +979,7 @@ export class TeamEngine {
       const before = item.after.map((key) => items.find((entry) => entry.key === key)).filter((entry): entry is TeamItem => !!entry);
       if (item.status !== 'waiting' || before.some(({ status }) => status !== 'done')) continue;
       const assignee = members.find(({ id }) => id === item.assigneeId);
-      if (!assignee) continue;
+      if (!assignee || assignee.removed) continue;
       this.store.updateItem(item.id, { status: 'working' });
       const last = before.at(-1);
       if (last) {
@@ -1019,10 +1114,10 @@ export class TeamEngine {
 
   private inside(path: string, root: string) { return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`); }
   private async endpoint(serverId: string) {
-    const server = (await this.transport.servers()).find(({ id }) => id === serverId);
+    const server = (await this.lookupServers().catch(() => [])).find(({ id }) => id === serverId);
     if (!server) throw new Unavailable('Waiting for its server or tool to connect');
     if (server.state !== 'connected') throw new Unavailable(`Waiting for ${server.name} to connect${server.error ? `: ${short(server.error, 200)}` : ''}`);
-    return this.remember(server);
+    return endpointOf(server);
   }
   private workspaceOf(task: TeamTask, member: TeamMember, endpoint = this.endpoints.get(member.serverId)) {
     return task.workspaces.find((entry) => (entry.serverId === member.serverId || (!!endpoint && entry.endpoint === endpoint)) && this.inside(member.cwd, entry.root));

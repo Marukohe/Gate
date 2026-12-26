@@ -110,7 +110,8 @@ keep other project workflows out.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it.
   Claim a delivery before sending. After an uncertain send, a missing reply or a second invalid block, ask the user; never
   resend on its own. Wait for disconnected machines and busy sessions without failing the turn. Limit turns per task,
-  parallel turns per team and review rounds.
+  parallel turns per team and review rounds. Read older native history pages to correlate replies with their delivery tags.
+  Drop queued turns for removed members and let the lead reassign their unfinished work.
   Developers of one repository, machine and task share one worktree and take turns writing. Reviewers on another machine
   receive the patch from Gate. Sessions open in the member's directory, so name the task's worktree in every turn and warn the
   user when their own checkout changed during a member's work. Members must not log in to other machines. Every machine with changes gets its own final

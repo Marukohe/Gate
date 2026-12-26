@@ -133,3 +133,40 @@ test('team drafts survive navigation and a mention addresses one member', async 
   await expect(input).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('a team finds a reused session’s prompt on an older native history page', async ({ page, gate }) => {
+  const threads = script(gate.native, (_member, prompt) => ({
+    say: prompt.includes('Second request') ? 'Second answer' : 'First answer',
+  }));
+  const request = gate.native.request.bind(gate.native);
+  const cursor = 'before + / reply';
+  gate.native.request = (method, params) => {
+    const result = request(method, params);
+    const thread = threads.get(params?.threadId);
+    if (method !== 'thread/items/list' || thread?.turns.length !== 2) return result;
+    if (params.cursor === cursor) return { data: result.data.slice(1), nextCursor: null };
+    const laterUser = { id: 'later-user', type: 'userMessage', content: [{ type: 'text', text: 'Native follow-up' }] };
+    return { data: [{ item: laterUser }, result.data[0]], nextCursor: cursor };
+  };
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const response = await page.request.post(gate.origin + '/api/teams', { headers, data: { name: 'History', goal: 'Answer questions',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })) } });
+  expect(response.ok()).toBe(true);
+  const { id } = await response.json();
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'History' }).click();
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  const log = page.getByRole('log', { name: 'Group messages' });
+  for (const [text, answer] of [['First request', 'First answer'], ['Second request', 'Second answer']]) {
+    await input.fill('@developer ' + text);
+    await page.getByRole('button', { name: 'Send to developer', exact: true }).click();
+    await expect(log.getByText(answer, { exact: true })).toBeVisible();
+  }
+  await expect(log.getByText('First answer', { exact: true })).toHaveCount(1);
+  const [threadId] = threads.keys();
+  expect([...threads.keys()]).toHaveLength(1);
+  expect(gate.native.calls).toEqual(expect.arrayContaining([
+    expect.objectContaining({ method: 'thread/items/list', params: expect.objectContaining({ threadId, cursor }) }),
+  ]));
+});

@@ -202,7 +202,7 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
     const heard = news(messages).slice(purpose === 'lead' ? -30 : -15);
     if (heard.length) parts.push(`In the group since your last turn, for your information:\n${log(heard)}`);
   }
-  const notices = messages.filter(({ kind, to }) => kind === 'notify' && to === member.id && purpose !== 'lead');
+  const notices = messages.filter(({ id, kind, to }) => id !== delivery.replyTo && kind === 'notify' && to === member.id);
   if (notices.length) parts.push(`Notices for you:\n${notices.map((entry) => `- ${name(entry.from)}: ${entry.text}`).join('\n')}`);
   if (doubts.length && purpose !== 'accept') {
     parts.push(`Open doubts (someone other than the person who raised them must resolve them):\n${doubts.map((entry) => `- ${entry.id}: ${name(entry.from)}: ${entry.text}`).join('\n')}`);
