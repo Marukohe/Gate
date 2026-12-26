@@ -165,7 +165,7 @@ export interface TeamTask {
   phase: TeamTaskPhase; turns: number; turnLimit: number; acceptRounds: number; createdAt: number; finishedAt?: number;
   workspaces: TeamWorkspace[];
 }
-export type TeamItemStatus = 'waiting' | 'working' | 'review' | 'done' | 'dropped';
+export type TeamItemStatus = 'waiting' | 'working' | 'review' | 'merging' | 'conflict' | 'done' | 'dropped';
 export interface TeamItem {
   id: string; taskId: string; key: string; title: string; detail: string; assigneeId: string; after: string[]; review: boolean;
   // Set while the item may change files. Only changed or reviewed work gets a final check.
@@ -181,7 +181,7 @@ export interface TeamMessagePayload {
   open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
   // Final checks of the same result, one for each machine with changes.
   check?: number;
-  deliveryId?: string; itemId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
+  deliveryId?: string; itemId?: string; mergeId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
   workspaces?: TeamWorkspace[]; replyTo?: number;
   // Questions one turn asked together. The member continues when all are answered.
   turn?: string;

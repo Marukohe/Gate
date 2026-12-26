@@ -196,6 +196,10 @@ Put several agents in one team and give it work in a single message. Press **+**
 Removing a member cancels their queued turns. The lead can reassign unfinished work or remove it from the plan.
 Cross-machine reviews wait for the author's server to reconnect if its connection drops.
 
+Independent Git assignments can run together. Each member reuses a worktree and gets a fresh branch per assignment.
+Gate integrates reviewed changes into the task worktree before dependents and final checks start.
+A conflict goes back to the author for resolution and another review. Work outside Git runs one member at a time.
+
 Gate asks you before it repeats a turn with an unknown outcome, after three rejected reviews, and after every 40 turns in a task. Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 
 ## How It Works

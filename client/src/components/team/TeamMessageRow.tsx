@@ -23,7 +23,10 @@ function MentionTag({ member, index, children }: { member: TeamMember; index?: n
 
 const statusTone: Record<TeamItemStatus, string> = {
   waiting: 'bg-muted text-muted-foreground', working: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
-  review: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300', done: 'bg-muted text-foreground', dropped: 'bg-muted text-muted-foreground line-through',
+  review: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300',
+  merging: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300',
+  conflict: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300',
+  done: 'bg-muted text-foreground', dropped: 'bg-muted text-muted-foreground line-through',
 };
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 

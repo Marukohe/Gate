@@ -71,6 +71,7 @@ const guides: Record<Guide, string> = {
 ${workActions}`,
   lead: `You lead. Understand the request, split it, assign it and report. Read the code when you need to, but do not edit files.
 Gate starts each assignment, hands finished work to the next person, arranges reviews and an independent check of changed files. Do not relay messages yourself.
+Independent file assignments to different members can run in parallel. Give each a clear scope. Gate integrates their branches after review and starts dependent work after integration.
 Use the lightest way that serves the request: answer it yourself, ask members and finish with their answers, or assign work.
 Actions:
 - {"type":"plan","title":"short task name","understanding":"what the user wants and what is out of scope"} — always include this in your first reply.
@@ -124,7 +125,7 @@ const REINTRODUCE = 20;
 
 export interface PromptContext {
   team: Team; task: TeamTask; member: TeamMember; members: TeamMember[]; items: TeamItem[]; doubts: TeamMessage[];
-  delivery: Delivery; directory: string; branch: string | null;
+  delivery: Delivery; directory: string; branch: string | null; integrationDirectory?: string;
   // What the member's session heard before. Empty for a new session.
   told: Partial<Told>; settings: string;
   // The group since the member's last turn, and everything said in this task.
@@ -182,8 +183,12 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
         "which is the user's own checkout. Never change files there. Change to the task's directory first in every command, and use full paths when you edit."
       : `Directory for this task: ${directory} (branch ${branch}).`);
   } else if (introduce || told.directory !== directory) parts.push(`Directory for this task: ${directory}`);
+  if (context.integrationDirectory) {
+    parts.push(`Branch for this assignment: ${branch}. Gate owns the integration checkout at ${context.integrationDirectory}. Keep edits in the assignment checkout and let Gate integrate the reviewed change.`);
+  }
 
   if (purpose === 'lead') {
+    parts.push('Give independent file assignments distinct scopes so members can work in parallel. Gate integrates each reviewed branch before starting its dependents.');
     if (items.length) parts.push(`Current plan:\n${describePlan(items, members)}`);
     if (task.workspaces.length) {
       parts.push(`Work in progress is in:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}`);

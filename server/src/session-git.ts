@@ -195,6 +195,30 @@ git_root log --topo-order "$@" --no-patch --no-notes --no-show-signature --decor
     await this.createBranch(branch, base, directory);
   }
 
+  async checkoutWorktree(branch: unknown, head: unknown, previous: unknown) {
+    if (typeof branch !== 'string' || !branch || branch.length > 512 || branch.startsWith('-') ||
+        /[\s\0]/.test(branch) || typeof head !== 'string' || !objectId.test(head) ||
+        typeof previous !== 'string' || !previous || previous.includes('\0')) throw new Error('Choose a worktree branch and starting commit.');
+    const ref = quote(`refs/heads/${branch}`);
+    const result = await this.run(`git_root check-ref-format ${ref} || exit $?
+status=$(git_root status --porcelain --untracked-files=normal) || exit $?
+[ -z "$status" ] || { echo 'The member worktree has uncommitted changes. Commit or move them before trying again.' >&2; exit 2; }
+current=$(git_root symbolic-ref -q HEAD) || exit $?
+if [ "$current" = ${ref} ]; then
+  [ "$(git_root rev-parse --verify HEAD)" = ${quote(head)} ] || { echo 'The reserved work branch changed.' >&2; exit 2; }
+elif [ "$current" = ${quote(`refs/heads/${previous}`)} ]; then
+  if tip=$(git_root rev-parse --verify -q ${ref}); then
+    [ "$tip" = ${quote(head)} ] || { echo 'The reserved work branch changed.' >&2; exit 2; }
+    git_root -c core.hooksPath=/dev/null checkout --no-overwrite-ignore ${quote(branch)}
+  else
+    git_root -c core.hooksPath=/dev/null checkout --no-overwrite-ignore -b ${quote(branch)} ${quote(head)}
+  fi
+else
+  echo 'The member worktree is on an unexpected branch.' >&2; exit 2
+fi`);
+    if (!result) throw new Error('The directory is outside a Git working tree.');
+  }
+
   async createBranch(branch: unknown, base: BranchBase | undefined, directory?: string) {
     if (typeof branch !== 'string' || !branch || branch.length > 512 || branch.startsWith('-') || /[\s\0]/.test(branch)) {
       throw new Error('Enter a new branch name.');

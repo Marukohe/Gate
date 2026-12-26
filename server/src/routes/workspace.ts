@@ -70,6 +70,7 @@ export function registerWorkspaceRoutes(router: Router, { db, agents }: RouteCon
     const base = { head, branch: fromBranch };
     if (mode === 'worktree') await repo.addWorktree(branch, directory, base);
     else if (mode === 'branch') await repo.createBranch(branch, base);
+    else if (mode === 'checkout-worktree') await repo.checkoutWorktree(branch, head, fromBranch);
     else throw new Error('Choose a new branch or worktree.');
     res.status(204).end();
   });
