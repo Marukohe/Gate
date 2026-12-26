@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { api } from '@/lib/api';
 import type { ImageAttachment } from '@/lib/image-attachments';
-import type { ModelOption, TeamDetail, TeamSummary } from '@shared/types';
+import type { ModelOption, Session, SessionDetail, TeamDetail, TeamSummary } from '@shared/types';
+import { sessionKey } from './session-view-store';
 
 export interface TeamDraft { text: string; taskId?: string; images: ImageAttachment[] }
 export interface TeamAnswerDraft { text: string; images: ImageAttachment[] }
@@ -28,6 +29,8 @@ export const useTeamStore = create<{
   errors: Record<string, string>;
   drafts: Record<string, TeamDraft>;
   answerDrafts: Record<string, TeamAnswerDraft>;
+  sessionSettings: Record<string, Pick<Session, 'model' | 'effort'>>;
+  loadSessionSettings: (serverId: string, sessionId: string, signal: AbortSignal) => Promise<void>;
   modelCatalogs: Record<string, TeamModelCatalog>;
   loadModels: (serverId: string, sessionId?: string, retry?: boolean) => Promise<void>;
   setDraft: (id: string, patch: Partial<TeamDraft>) => void;
@@ -37,7 +40,15 @@ export const useTeamStore = create<{
   load: (id: string) => Promise<void>;
   loadOlder: (id: string) => Promise<void>;
 }>((set, get) => ({
-  teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {}, modelCatalogs: {},
+  teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
+  sessionSettings: {}, modelCatalogs: {},
+  loadSessionSettings: async (serverId, sessionId, signal) => {
+    const path = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(sessionId)}`;
+    const { session: { model, effort } } = await api<SessionDetail>(path, { signal, cache: 'no-store' });
+    if (signal.aborted) return;
+    const key = sessionKey(serverId, sessionId);
+    set((state) => ({ sessionSettings: { ...state.sessionSettings, [key]: { model, effort } } }));
+  },
   loadModels: async (serverId, sessionId, retry = false) => {
     const current = get().modelCatalogs[serverId];
     if (current?.status === 'loading' || current?.status === 'ready'

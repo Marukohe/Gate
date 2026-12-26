@@ -166,6 +166,11 @@ const selectMemberSetting = async (page, row, field, label) => {
   await row.getByRole('combobox', { name: field, exact: true }).click();
   await page.getByRole('option', { name: label, exact: true }).click();
 };
+function deferRead() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
 const catalog = [
   { model: 'codex-model', displayName: 'Studio', supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })) },
   { model: 'quick', displayName: 'Quick', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
@@ -206,22 +211,24 @@ test('team member models use the shared catalog and apply on the next turn', asy
     expect(turns()).toHaveLength(count);
   };
   await send('First check', 1);
+  gate.native.modelError = 'Catalog temporarily unavailable.';
   await page.getByRole('button', { name: /^developer, Developer/ }).click();
   const popover = page.getByRole('dialog', { name: 'developer' });
   await expect(popover.getByText('codex-model', { exact: true })).toBeVisible();
   await expect(popover.getByText('medium', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
 
-  gate.native.modelError = 'Catalog temporarily unavailable.';
   const form = await openTeamSettings(page, 'Team models');
   await expect(form.getByText(/Catalog temporarily unavailable/)).toHaveCount(1);
   await expect(form.getByRole('button', { name: 'Save team' })).toBeEnabled();
   gate.native.modelError = undefined;
   await form.getByRole('button', { name: 'Retry loading models' }).click();
   const row = member(form, 'developer');
-  await expect(row.getByText('Current session: Studio · medium effort')).toBeVisible();
+  await expect(row.getByText('Current model: Studio', { exact: true })).toBeVisible();
+  await expect(row.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
   await expect(member(form, 'lead').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('retired-model');
   await expect(member(form, 'lead').getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('previous-effort');
+  await expect(member(form, 'lead').getByText('Uses the configured settings on the first turn')).toBeVisible();
   await selectMemberSetting(page, row, 'Reasoning effort', 'high');
   await selectMemberSetting(page, row, 'Model', 'Quick');
   await expect(row.getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('Keep current');
@@ -289,6 +296,107 @@ claudeTest('team settings share a session-scoped model catalog', async ({ page, 
   const reopened = await openTeamSettings(page, 'Session models');
   await expect(member(reopened, 'reviewer').getByRole('combobox', model)).toHaveText('Session model');
   expect(modelRequests).toEqual([undefined, 'dev-session']);
+});
+
+claudeTest('team settings and member popovers refresh current session settings on open', async ({ page, gate }) => {
+  const { sessions, models, detailReads, beforeDetail } = gate.secondary;
+  const secondary = gate.claudeId;
+  const codex = gate.serverUrl.split('/').at(-1);
+  Object.assign(gate.native.thread, { model: 'codex-model', reasoningEffort: 'medium' });
+  gate.native.models = catalog;
+  sessions.set('developer', { id: 'developer', name: 'Developer', cwd: '/repo', state: 'idle', updatedAt: 1700000000000, model: 'opus' });
+  sessions.set('reviewer', { ...sessions.get('developer'), id: 'reviewer', name: 'Reviewer' });
+  models.set('developer', [{ id: 'opus', name: 'Opus 5.6', efforts: [] }]);
+  await page.clock.install();
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Current settings', goal: 'Check native settings',
+    members: ['lead', 'developer', 'reviewer', 'tester'].map(role => ({ handle: role, role, duty: '', serverId: role === 'lead' ? codex : secondary, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const url = gate.origin + '/api/teams/' + (await created.json()).id;
+  const { members } = await (await page.request.get(url)).json();
+  for (const [handle, sessionId] of [['lead', gate.native.thread.id], ['developer', 'developer'], ['reviewer', 'reviewer']]) {
+    const { id } = members.find(entry => entry.handle === handle);
+    expect((await page.request.put(url + '/members/' + id + '/session', { headers, data: { sessionId } })).status()).toBe(204);
+  }
+  detailReads.length = 0;
+  const { servers } = await (await page.request.get(gate.origin + '/api/monitor')).json();
+  for (const id of [codex, secondary]) {
+    const snapshot = servers.find(server => server.id === id).sessions;
+    expect(snapshot.length).toBeGreaterThan(0);
+    expect(snapshot.every(({ model, effort }) => model === undefined && effort === undefined)).toBe(true);
+  }
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Current settings', exact: true }).click();
+  const openDeveloper = () => page.getByRole('button', { name: /^developer, Developer/ }).click();
+  const popover = page.getByRole('dialog', { name: 'developer' });
+  await openDeveloper();
+  await expect(popover.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Reasoning effort: not reported by the tool', { exact: true })).toBeVisible();
+  expect(detailReads).toEqual(['developer']);
+  await page.keyboard.press('Escape');
+
+  const developerRead = deferRead();
+  const reviewerRead = deferRead();
+  beforeDetail.set('developer', () => developerRead.promise);
+  beforeDetail.set('reviewer', async () => {
+    await reviewerRead.promise;
+    throw new Error('Reviewer tool is offline.');
+  });
+  sessions.set('developer', { ...sessions.get('developer'), model: 'session-only-model', effort: 'low' });
+  try {
+    const form = await openTeamSettings(page, 'Current settings');
+    const developer = member(form, 'developer');
+    const reviewer = member(form, 'reviewer');
+    await expect(developer.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
+    await expect(reviewer.getByRole('status')).toHaveText('Loading session settings…');
+    await expect(member(form, 'tester').getByText("Starts with the tool's own settings", { exact: true })).toBeVisible();
+    await expect(member(form, 'lead').getByText('Current model: Studio', { exact: true })).toBeVisible();
+    await expect(member(form, 'lead').getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+
+    developerRead.resolve();
+    await expect(developer.getByText('Current model: session-only-model', { exact: true })).toBeVisible();
+    await expect(developer.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+    await expect(reviewer.getByRole('status')).toHaveText('Loading session settings…');
+    reviewerRead.resolve();
+    await expect(reviewer.getByText('Could not load session settings. Reviewer tool is offline.')).toBeVisible();
+
+    expect(detailReads.filter(id => id === 'developer')).toHaveLength(2);
+    expect(detailReads.filter(id => id === 'reviewer')).toHaveLength(1);
+    const teamRead = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
+    await page.clock.fastForward(31_000);
+    await teamRead;
+    expect(detailReads).toHaveLength(3);
+    await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Keep other changes');
+    expect(await saveTeamSettings(page, form, url)).toEqual({ goal: 'Keep other changes' });
+  } finally {
+    developerRead.resolve();
+    reviewerRead.resolve();
+  }
+
+  const pendingRead = deferRead();
+  beforeDetail.set('developer', () => pendingRead.promise);
+  const detailUrl = gate.origin + '/api/servers/' + secondary + '/sessions/developer';
+  try {
+    await openDeveloper();
+    await expect(popover.getByText('Current model: session-only-model', { exact: true })).toBeVisible();
+    await expect(popover.getByRole('status')).toHaveText('Loading session settings…');
+    await expect.poll(() => detailReads.filter(id => id === 'developer').length).toBe(3);
+    const cancelled = page.waitForEvent('requestfailed', request => request.url() === detailUrl);
+    await page.keyboard.press('Escape');
+    await cancelled;
+  } finally {
+    beforeDetail.delete('developer');
+    pendingRead.resolve();
+  }
+
+  sessions.set('developer', { ...sessions.get('developer'), model: 'opus', effort: 'high' });
+  await openDeveloper();
+  await expect(popover.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Reasoning effort: high', { exact: true })).toBeVisible();
+  expect(detailReads.filter(id => id === 'developer')).toHaveLength(4);
 });
 
 test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {

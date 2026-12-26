@@ -7,20 +7,76 @@ import { SelectMenu } from '@/components/ui/select-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { api, post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { sessionKey } from '@/stores/session-view-store';
 import { useTeamStore, type TeamModelCatalog } from '@/stores/team-store';
-import type { Session, Team, TeamDetail, TeamMember, TeamMemberInput, TeamProposal, TeamRole } from '@shared/types';
+import type { ModelOption, Session, Team, TeamDetail, TeamMember, TeamMemberInput, TeamProposal, TeamRole } from '@shared/types';
 import { roleNames } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 
 const roleOptions = (Object.keys(roleNames) as TeamRole[]).map((value) => ({ value, label: roleNames[value] }));
 
-function MemberModelFields({ member, session, hasSession, catalog, onChange }: {
-  member: TeamMemberInput; session?: Session; hasSession: boolean; catalog?: TeamModelCatalog; onChange: (patch: Partial<TeamMemberInput>) => void;
+interface SessionSettingsTarget {
+  serverId: string;
+  sessionId?: string;
+  snapshot?: Session;
+}
+
+function useCurrentSessionSettings({ serverId, sessionId, snapshot }: SessionSettingsTarget) {
+  const key = sessionId ? sessionKey(serverId, sessionId) : undefined;
+  const cached = useTeamStore((state) => key ? state.sessionSettings[key] : undefined);
+  const load = useTeamStore((state) => state.loadSessionSettings);
+  const [result, setResult] = useState<{ error?: string }>();
+  useEffect(() => {
+    if (!sessionId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void load(serverId, sessionId, signal).then(
+      () => { if (!signal.aborted) setResult({}); },
+      (error: Error) => { if (!signal.aborted) setResult({ error: error.message || 'Request failed.' }); },
+    );
+    return () => controller.abort();
+  }, [load, serverId, sessionId]);
+  return { model: cached?.model || snapshot?.model, effort: cached?.effort || snapshot?.effort,
+    loading: !!sessionId && !result, error: result?.error };
+}
+
+function SessionSettingsSummary({ hasSession, hasOverrides, settings, models }: {
+  hasSession: boolean; hasOverrides: boolean; settings: ReturnType<typeof useCurrentSessionSettings>; models?: ModelOption[];
 }) {
+  const { model, effort, loading, error } = settings;
+  const modelName = models?.find(({ id }) => id === model)?.name ?? model;
+  const loaded = !loading && !error;
+  const missing = 'not reported by the tool';
+  return <div className="min-w-0 space-y-0.5 break-words text-xs text-muted-foreground">
+    {!hasSession ? <p>{hasOverrides ? 'Uses the configured settings on the first turn' : "Starts with the tool's own settings"}</p> : <>
+      {(modelName || loaded) && <p>Current model: <span className={modelName ? 'text-foreground' : undefined}>{modelName ?? missing}</span></p>}
+      {(effort || loaded) && <p>Reasoning effort: <span className={effort ? 'text-foreground' : undefined}>{effort ?? missing}</span></p>}
+      {loading && <p role="status">Loading session settings…</p>}
+      {error && <p role="status" className="text-destructive">Could not load session settings. {error}</p>}
+    </>}
+  </div>;
+}
+
+export function MemberSessionSummary({ serverId, sessionId, snapshot, hasOverrides }: SessionSettingsTarget & { hasOverrides: boolean }) {
+  const catalog = useTeamStore((state) => state.modelCatalogs[serverId]);
+  const loadModels = useTeamStore((state) => state.loadModels);
+  useEffect(() => {
+    if (sessionId) void loadModels(serverId, sessionId);
+  }, [catalog, loadModels, serverId, sessionId]);
+  const settings = useCurrentSessionSettings({ serverId, sessionId, snapshot });
+  return <SessionSettingsSummary hasSession={!!sessionId} hasOverrides={hasOverrides}
+    settings={settings} models={catalog?.status === 'ready' ? catalog.models : undefined} />;
+}
+
+function MemberModelFields({ member, sessionId, snapshot, catalog, onChange }: {
+  member: TeamMemberInput; sessionId?: string; snapshot?: Session; catalog?: TeamModelCatalog; onChange: (patch: Partial<TeamMemberInput>) => void;
+}) {
+  const hasSession = !!sessionId;
+  const settings = useCurrentSessionSettings({ serverId: member.serverId, sessionId, snapshot });
   const models = catalog?.status === 'ready' && (!catalog.sessionScoped || hasSession) ? catalog.models : [];
   const modelOptions = models.map(({ id, name }) => ({ value: id, label: name }));
   if (member.model && !models.some(({ id }) => id === member.model)) modelOptions.push({ value: member.model, label: member.model });
-  const current = models.find(({ id }) => id === session?.model);
+  const current = models.find(({ id }) => id === settings.model);
   // With no selection, use the reported model when available, then the first catalog entry as on iOS.
   const choicesFor = (id?: string) => id ? models.find((model) => model.id === id) : current ?? models[0];
   const efforts = choicesFor(member.model)?.efforts ?? [];
@@ -42,9 +98,9 @@ function MemberModelFields({ member, session, hasSession, catalog, onChange }: {
       <SelectMenu aria-label="Reasoning effort" value={member.effort ?? ''} options={[{ value: '', label: automatic }, ...effortOptions]}
         onValueChange={(effort) => onChange({ effort: effort || undefined })} />
     </label>}
-    {(session?.model || session?.effort) && <p className="break-words text-xs text-muted-foreground sm:col-span-2">
-      Current session: {[current?.name ?? session.model, session.effort && `${session.effort} effort`].filter(Boolean).join(' · ')}
-    </p>}
+    <div className="min-w-0 sm:col-span-2">
+      <SessionSettingsSummary hasSession={hasSession} hasOverrides={!!(member.model || member.effort)} settings={settings} models={models} />
+    </div>
   </>;
 }
 
@@ -91,7 +147,8 @@ function MemberFields({ members, originalMembers, liveMembers, onChange }: {
           }} />
           <Input aria-label="Working directory" value={member.cwd} placeholder="/path/to/repository" required spellCheck={false}
             onChange={(event) => patch(index, { cwd: event.target.value })} />
-          <MemberModelFields member={member} catalog={catalog} session={session} hasSession={!!sessionId} onChange={(values) => patch(index, values)} />
+          <MemberModelFields key={sessionKey(member.serverId, sessionId ?? '')}
+            member={member} catalog={catalog} sessionId={sessionId} snapshot={session} onChange={(values) => patch(index, values)} />
           {firstForTool && catalog?.status === 'loading' && <p role="status" className="text-xs text-muted-foreground sm:col-span-2">Loading models…</p>}
           {firstForTool && catalog?.status === 'error' && <div className="space-y-1 sm:col-span-2">
             <p role="status" className="break-words text-xs text-destructive">Could not load models. {catalog.message}</p>
