@@ -1169,7 +1169,7 @@ test('session creation exposes the native acknowledgement for an exact interrupt
   expect(nativeTurn.status).toBe('interrupted');
 });
 
-test('two members edit separate worktrees before Gate integrates either assignment', async ({ page, gate }) => {
+async function withTeamRepo(gate, run) {
   const scratch = mkdtempSync(join(tmpdir(), 'gate-browser-team-'));
   const repo = join(scratch, 'repo');
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -1180,6 +1180,52 @@ test('two members edit separate worktrees before Gate integrates either assignme
     git(repo, 'config', 'user.email', 'test@example.invalid');
     git(repo, 'commit', '--allow-empty', '-m', 'Base');
     gate.native.gitScratch = scratch;
+    await run(repo, git);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+test('a direct mention starts work before the lead joins for the final report', async ({ page, gate }) => {
+  await withTeamRepo(gate, async (repo, git) => {
+    const turns = [];
+    script(gate.native, (member, prompt) => {
+      turns.push(member);
+      if (member === 'lead') return { actions: [{ type: 'report', text: 'Greeting integrated.' }] };
+      if (member !== 'developer') return { actions: [{ type: 'approve', evidence: ['Read greeting.txt'] }] };
+      if (prompt.includes('"type":"start"')) {
+        return { say: 'Adding the greeting.', actions: [{ type: 'start', title: 'Add greeting', detail: 'Write greeting.txt', files: true }] };
+      }
+      const directory = /^Directory for this task: (.+) \(Git worktree/m.exec(prompt)?.[1];
+      if (!directory?.startsWith(repo + '-team-')) throw new Error('Missing assignment worktree');
+      writeFileSync(join(directory, 'greeting.txt'), 'Hello');
+      git(directory, 'add', 'greeting.txt');
+      git(directory, 'commit', '-m', 'Add greeting');
+      return { actions: [{ type: 'done', summary: 'Wrote the greeting.' }] };
+    });
+    await gate.open(page);
+    const serverId = gate.serverUrl.split('/').at(-1);
+    const members = ['lead', 'developer', 'reviewer', 'tester'].map(role => ({ handle: role, role, duty: '', serverId, cwd: repo }));
+    const created = await page.request.post(gate.origin + '/api/teams', { headers: { Origin: gate.origin },
+      data: { name: 'Greetings', goal: 'Write greetings', members } });
+    expect(created.ok()).toBe(true);
+    const { id } = await created.json();
+    await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Greetings' }).click();
+    await page.getByRole('textbox', { name: 'Message the team' }).fill('@developer Add greeting.txt');
+    await page.getByRole('button', { name: 'Send to developer', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Group messages' });
+    await expect(log.locator('[data-kind="report"]')).toContainText('Greeting integrated.');
+    await expect(log.locator('[data-kind="plan"]')).toContainText('Add greeting');
+    await expect(log.getByText('Final check passed', { exact: true })).toBeVisible();
+    expect(turns).toEqual(['developer', 'developer', 'reviewer', 'tester', 'lead']);
+    const { tasks } = await (await page.request.get(gate.origin + '/api/teams/' + id)).json();
+    expect(git(tasks[0].workspaces[0].directory, 'show', 'HEAD:greeting.txt')).toBe('Hello');
+    expect(git(repo, 'ls-files')).toBe('');
+  });
+});
+
+test('two members edit separate worktrees before Gate integrates either assignment', async ({ page, gate }) => {
+  await withTeamRepo(gate, async (repo, git) => {
     const directories = new Map();
     const threads = script(gate.native, (member, prompt) => {
       if (prompt.includes('The acceptance check passed')) return { actions: [{ type: 'report', text: 'Both changes integrated.' }] };
@@ -1236,9 +1282,7 @@ test('two members edit separate worktrees before Gate integrates either assignme
     await expect(page.getByRole('log').getByText('Both changes integrated.', { exact: true })).toBeVisible();
     expect(git(workspace.directory, 'ls-files')).toBe('alice\nbob');
     expect(git(repo, 'ls-files')).toBe('');
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  });
 });
 
 test('pasting an image into team chat delivers it to Codex RPC and survives page reload', async ({ page, gate }) => {
