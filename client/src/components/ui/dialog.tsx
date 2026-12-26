@@ -2,7 +2,7 @@ import * as React from "react"
 import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
-import { cn } from "@/lib/utils"
+import { cn, focusMovedOn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 
 function Dialog({
@@ -74,7 +74,12 @@ function DialogContent({
         }}
         onCloseAutoFocus={(event) => {
           onCloseAutoFocus?.(event)
-          if (event.defaultPrevented || !opener.current?.isConnected) return
+          if (event.defaultPrevented) return
+          if (focusMovedOn(event)) {
+            event.preventDefault()
+            return
+          }
+          if (!opener.current?.isConnected) return
           event.preventDefault()
           opener.current.focus()
         }}

@@ -59,6 +59,64 @@ test('server menus keep every action reachable by keyboard and return the focus'
   await expect(page.getByLabel('Access token', { exact: true })).toBeVisible();
 });
 
+test('closing a menu or dialog leaves the focus where the user has moved it', async ({ page, gate }) => {
+  await gate.open(page);
+  // An open dialog hides the page from role queries, so find the composer by its label.
+  const composer = page.getByLabel('Message', { exact: true });
+  await expect(composer).toBeEnabled();
+  // Move on to the composer the moment the layer is gone, before its own focus handling runs.
+  const focusComposerAfter = (role) => composer.evaluate((input, selector) => {
+    if (!window.focusLog) document.addEventListener('focusin', (event) =>
+      window.focusLog.push(event.target === input ? 'composer' : event.target.outerHTML.slice(0, 80)));
+    window.focusLog = [];
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(selector)) return;
+      observer.disconnect();
+      window.focusLog = [];
+      input.focus();
+      setTimeout(() => { window.focusSettled = true; }, 100);
+    });
+    window.focusSettled = false;
+    observer.observe(document.body, { childList: true, subtree: true });
+  }, `[role="${role}"]`);
+  const staysInComposer = async () => {
+    await page.waitForFunction(() => window.focusSettled);
+    expect(await page.evaluate(() => window.focusLog)).toEqual(['composer']);
+    await expect(composer).toBeFocused();
+  };
+
+  await page.getByRole('button', { name: 'Servers', exact: true }).click();
+  const fold = page.getByRole('menuitem', { name: 'Collapse all servers' });
+  await expect(fold).toBeVisible();
+  await focusComposerAfter('menu');
+  await fold.click();
+  await staysInComposer();
+
+  await page.getByRole('button', { name: /^Manage / }).click();
+  await page.getByRole('menuitem', { name: /^Filter sessions on / }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await focusComposerAfter('dialog');
+  await page.keyboard.press('Escape');
+  await staysInComposer();
+});
+
+test('an open menu keeps its rows in place while the sidebar refreshes', async ({ page, gate }) => {
+  await gate.open(page);
+  const servers = page.getByRole('button', { name: 'Servers', exact: true });
+  await expect(page.locator('.server-group')).toHaveCount(1);
+  await servers.click();
+  const fold = page.getByRole('menuitem', { name: 'Collapse all servers' });
+  const before = await fold.boundingBox();
+  await withPeerServer(page);
+  // The list behind the menu refreshes, but a row must not move between aiming and clicking.
+  await expect(page.locator('.server-group')).toHaveCount(2, { timeout: 15_000 });
+  expect(await fold.boundingBox()).toEqual(before);
+  await expect(page.getByRole('menuitem', { name: /^Production/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await servers.click();
+  await expect(page.getByRole('menuitem', { name: /^Production/ })).toBeVisible();
+});
+
 test('the server menu shows one server and headings stay visible in a long list', async ({ page, gate }) => {
   await withPeerServer(page);
   await page.setViewportSize({ width: 1280, height: 600 });
