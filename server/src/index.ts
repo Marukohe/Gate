@@ -137,8 +137,16 @@ const clientDist = fileURLToPath(new URL('../../client/dist/', import.meta.url))
 if (fs.existsSync(path.join(clientDist, 'index.html'))) {
   app.use(compression({ filter: (req, res) => !req.headers.range && compression.filter(req, res) }));
   app.use('/assets', express.static(path.join(clientDist, 'assets'), { maxAge: '1y', immutable: true }));
-  app.use(express.static(clientDist));
-  app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: clientDist }));
+  app.use('/assets', (_req, res) => res.status(404).type('text/plain').send('Not found'));
+  app.use(express.static(clientDist, {
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) res.setHeader('Cache-Control', 'no-cache');
+    },
+  }));
+  app.get('/{*path}', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile('index.html', { root: clientDist });
+  });
 }
 const checkTasks = () => {
   if (updates.draining) return;

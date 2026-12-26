@@ -23,9 +23,10 @@ export default defineConfig({
         ],
       },
       workbox: {
+        cleanupOutdatedCaches: true,
         navigateFallback: '/index.html',
-        // File previews/downloads are server responses, including when opened as a new page.
-        navigateFallbackDenylist: [/^\/api(?:\/|\?|$)/, /^\/ws(?:\/|\?|$)/],
+        // File previews/downloads and hashed JS/CSS assets must never receive index.html as a fallback.
+        navigateFallbackDenylist: [/^\/api(?:\/|\?|$)/, /^\/ws(?:\/|\?|$)/, /^\/assets(?:\/|\?|$)/],
         // Load the terminal WASM, diagram renderer, math fonts, and on-demand syntax grammars only on first use.
         globIgnores: ['**/TerminalPane-*.js', '**/mermaid.min-*.js', '**/math-plugins-*.js', '**/KaTeX_*.ttf', '**/KaTeX_*.woff', '**/assets/prism/**'],
       },
