@@ -1419,6 +1419,70 @@ exec ${quote(nativeGit)} "$@"
   const startWork = { type: 'start', title: 'Add export', detail: 'Implement and verify CSV export', files: true };
   const report = { actions: [{ type: 'report', text: 'Export ready.' }] };
 
+  describe.each(['accept', 'report'] as const)('failed %s turn', (purpose) => {
+    async function failFinalTurn() {
+      const [, dev] = store.members(team.id);
+      const transport: FakeTransport = new FakeTransport((turn) => {
+        if (turn.prompt.includes('The user wrote to you directly')) {
+          return turn.prompt.includes('Status?') ? { say: 'Ready.' } : { actions: [startWork] };
+        }
+        if (isReport(turn)) return { say: 'Reporting now.', ...report };
+        return happy(() => transport)(turn);
+      });
+      const subject = engine(transport);
+      const memberIds = [dev.id];
+      const { taskId } = subject.say(team, 'Add CSV', { memberIds });
+      for (let i = 0; i < 20 && !store.deliveries('queued').some((d) => d.purpose === purpose); i++) await subject.tick();
+      const [old] = store.deliveries('queued');
+      expect(old.purpose).toBe(purpose);
+      transport.failStart = 'Temporary failure';
+      await subject.tick();
+      transport.failStart = '';
+      const [question] = store.openMessages(taskId, 'question');
+      expect(question.payload.deliveryId).toBe(old.id);
+      expect(question.payload.options).toContain('Try again');
+      return { transport, subject, taskId, memberIds, question, old };
+    }
+
+    it.each(['ignore', 'retry', 'legacy retry'])('retires the failed turn when a direct assignment is added: %s', async (action) => {
+      const { transport, subject, taskId, memberIds, question, old } = await failFinalTurn();
+      subject.say(team, 'Also add JSON', { taskId, memberIds });
+      await subject.tick();
+      await subject.tick();
+      expect(store.items(taskId).at(-1)?.status).toBe('working');
+      const restarted = engine(transport);
+      if (action === 'legacy retry') {
+        // A database from before the fix can still link an open question to an obsolete failure.
+        store.updateDelivery(old.id, { status: 'failed' });
+        store.updateMessage(question.id, { payload: question.payload });
+      }
+      if (action !== 'ignore') expect(() => restarted.answer(question.id, 'Try again')).toThrow('already settled');
+      expect(store.message(question.id)?.payload.open).toBe(false);
+      expect(store.delivery(old.id)?.status).toBe('dropped');
+      expect(store.deliveries('queued').map(({ purpose }) => purpose)).toEqual(['work']);
+      await settle(restarted);
+      expect(store.items(taskId).map(({ status }) => status)).toEqual(['done', 'done']);
+      expect(transport.turns.filter(isAccept)).toHaveLength(purpose === 'accept' ? 1 : 2);
+      expect(transport.turns.filter(isReport)).toHaveLength(1);
+      expect(store.taskMessages(taskId).some(({ text }) => text === 'Reporting now.')).toBe(false);
+      expect(kinds().at(-1)).toBe('report');
+      expect(task().phase).toBe('done');
+    });
+
+    it('keeps the retry available after a direct question without new work', async () => {
+      const { transport, subject, taskId, question } = await failFinalTurn();
+      const [, , reviewer] = store.members(team.id);
+      subject.say(team, 'Status?', { taskId, memberIds: [reviewer.id] });
+      await settle(subject);
+      expect(store.message(question.id)?.payload.open).toBe(true);
+      subject.answer(question.id, 'Try again');
+      await settle(subject);
+      expect(transport.turns.filter(isAccept)).toHaveLength(1);
+      expect(transport.turns.filter(isReport)).toHaveLength(1);
+      expect(task().phase).toBe('done');
+    });
+  });
+
   it.each(['checking', 'queued', 'running', 'question'])('coordinates direct follow-ups with a %s final report', async (stage) => {
     const [, dev] = store.members(team.id);
     const transport: FakeTransport = new FakeTransport((turn) => {

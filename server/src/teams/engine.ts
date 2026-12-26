@@ -281,6 +281,16 @@ export class TeamEngine {
     const task = message?.taskId ? this.store.task(message.taskId) : undefined;
     if (!message || !task || message.kind !== 'question' || !message.payload.open) throw new Error('This question is already settled.');
     const { payload } = message;
+    const delivery = payload.deliveryId ? this.store.delivery(payload.deliveryId) : undefined;
+    // Older databases may retain a retry question even after the task has moved on.
+    if (delivery && this.obsoleteFinalTurn(task, delivery)) {
+      this.store.transaction(() => {
+        this.retireFinalFailure(message, delivery);
+        this.advance(task);
+      });
+      this.publish(task.teamId);
+      throw new Error('This question is already settled.');
+    }
     const display = text || (images.length ? `(attached ${imageCountLabel(images.length)})` : '');
     let toInterrupt: Delivery[] = [];
     this.store.transaction(() => {
@@ -301,7 +311,6 @@ export class TeamEngine {
             { replyTo: message.id });
         }
       } else if (payload.deliveryId) {
-        const delivery = this.store.delivery(payload.deliveryId);
         const lead = this.lead(this.activeMembers(task.teamId, task.id));
         const member = delivery && this.store.member(delivery.memberId);
         const item = delivery?.itemId ? this.store.item(delivery.itemId) : undefined;
@@ -649,7 +658,7 @@ export class TeamEngine {
   private stuck(delivery: Delivery, reason: string, retryAllowed = true) {
     this.watches.delete(delivery.id);
     const task = this.store.task(delivery.taskId);
-    if (task && delivery.purpose === 'accept' && (task.phase !== 'accepting' || this.checkOf(task, delivery) !== this.currentCheck(task))) {
+    if (task && this.obsoleteFinalTurn(task, delivery)) {
       this.store.updateDelivery(delivery.id, { status: 'dropped' });
       return;
     }
@@ -1109,6 +1118,15 @@ export class TeamEngine {
   private checkOf(task: TeamTask, delivery: Delivery) {
     return (delivery.replyTo ? this.store.message(delivery.replyTo)?.payload.check : undefined) ?? this.currentCheck(task);
   }
+  private obsoleteFinalTurn(task: TeamTask, delivery: Delivery) {
+    if (delivery.purpose === 'report') return delivery.status === 'dropped' || task.phase !== 'reporting';
+    return delivery.purpose === 'accept' && (delivery.status === 'dropped' || task.phase !== 'accepting' ||
+      this.checkOf(task, delivery) !== this.currentCheck(task));
+  }
+  private retireFinalFailure(question: TeamMessage, delivery: Delivery) {
+    this.store.updateDelivery(delivery.id, { status: 'dropped' });
+    this.settle(question, 'This turn is no longer needed.');
+  }
   private dropFinalTurns(taskId: string, excludeId?: string) {
     const running: Delivery[] = [];
     for (const other of this.store.deliveries('queued', 'sending', 'running')) {
@@ -1116,6 +1134,15 @@ export class TeamEngine {
       if (other.status === 'running') running.push(other);
       this.store.updateDelivery(other.id, { status: 'dropped' });
       this.watches.delete(other.id);
+    }
+    // A failed turn is waiting on its question, not in the active delivery queue.
+    for (const question of this.store.openMessages(taskId, 'question')) {
+      const id = question.payload.deliveryId;
+      if (!id || id === excludeId) continue;
+      const failed = this.store.delivery(id);
+      if (failed?.taskId === taskId && failed.status === 'failed' && (failed.purpose === 'accept' || failed.purpose === 'report')) {
+        this.retireFinalFailure(question, failed);
+      }
     }
     return running;
   }
