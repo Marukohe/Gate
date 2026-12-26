@@ -1,18 +1,24 @@
-import { memo, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Undo2 } from 'lucide-react';
+import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Paperclip, Undo2, X } from 'lucide-react';
+import { ChatImage } from '@/components/chat/ChatImage';
 import { Markdown, type TextPlugin } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
+import { useTeamStore } from '@/stores/team-store';
+import { IMAGE_TYPES } from '@shared/images';
 import type { TeamItem, TeamItemStatus, TeamMember, TeamMessage, TeamTask } from '@shared/types';
 import { itemStatusNames } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { hueOf, splitMentions } from './mentions';
 
+const emptyImages: ImageAttachment[] = [];
+
 export interface RowContext {
   members: Map<string, TeamMember>; order: Map<string, number>; items: Map<string, TeamItem>; tasks: Map<string, TeamTask>; working: Set<string>;
   // Members who can be addressed now, and the plugin that shows their names as tags.
-  active: TeamMember[]; names: TextPlugin;
-  onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void; onAnswer: (id: number, text: string) => Promise<void>;
+  active: TeamMember[]; names: TextPlugin; supportsImages: boolean;
+  onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void; onAnswer: (id: number, text: string, images?: string[]) => Promise<void>;
 }
 
 // A click anywhere on data-mention starts a message to that member. The group view handles it.
@@ -64,21 +70,67 @@ function PlanCard({ ids, context }: { ids: string[]; context: RowContext }) {
   })}</ol>;
 }
 
-function QuestionCard({ message, onAnswer }: { message: TeamMessage; onAnswer: RowContext['onAnswer'] }) {
-  const [text, setText] = useState('');
+function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMessage; supportsImages: boolean; onAnswer: RowContext['onAnswer'] }) {
+  const draftKey = `${message.teamId}:${message.id}`;
+  const draft = useTeamStore((state) => state.answerDrafts[draftKey]);
+  const setAnswerDraft = useTeamStore((state) => state.setAnswerDraft);
+  const clearAnswerDraft = useTeamStore((state) => state.clearAnswerDraft);
   const [busy, setBusy] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState('');
+  const fileInput = useRef<HTMLInputElement>(null);
   if (!message.payload.open) return message.payload.answer ? <p className="mt-2 text-sm text-muted-foreground">Answered: {message.payload.answer}</p> : null;
-  const send = async (answer: string) => {
+  const text = draft?.text ?? '';
+  const images = draft?.images ?? emptyImages;
+  const attach = async (files: File[]) => {
+    if (!supportsImages || !files.length || busy || attaching) return;
+    const current = useTeamStore.getState().answerDrafts[draftKey]?.images ?? emptyImages;
+    setAttaching(true); setError('');
+    try {
+      const added = await readImages(files, current);
+      setAnswerDraft(draftKey, { images: [...current, ...added] });
+    } catch (e) { setError((e as Error).message); } finally { setAttaching(false); }
+  };
+  const send = async (answer: string, attachments = images) => {
+    if (busy || attaching || (!answer && !attachments.length)) return;
     setBusy(true); setError('');
-    try { await onAnswer(message.id, answer); } catch (error) { setError((error as Error).message); setBusy(false); }
+    try {
+      await onAnswer(message.id, answer, attachments.length ? attachments.map((image) => image.url) : undefined);
+      clearAnswerDraft(draftKey);
+    } catch (error) { setError((error as Error).message); setBusy(false); }
   };
   return <div className="mt-3 space-y-2">
     {!!message.payload.options?.length && <div className="flex flex-wrap gap-2">{message.payload.options.map((option) =>
-      <Button key={option} type="button" size="sm" variant="outline" className="h-auto min-h-8 py-1.5 text-left whitespace-normal" disabled={busy} onClick={() => void send(option)}>{option}</Button>)}</div>}
-    <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (text.trim()) void send(text.trim()); }}>
-      <Input aria-label="Your answer" placeholder="Or write an answer" value={text} disabled={busy} onChange={(event) => setText(event.target.value)} />
-      <Button size="sm" className="h-9" disabled={busy || !text.trim()}>Answer</Button>
+      <Button key={option} type="button" size="sm" variant="outline" className="h-auto min-h-8 py-1.5 text-left whitespace-normal" disabled={busy || attaching} onClick={() => void send(option)}>{option}</Button>)}</div>}
+    <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void send(text.trim()); }}
+      onDragOver={(event) => { if (supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+      onDrop={(event) => { if (!supportsImages) return; event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
+      {images.length > 0 && <div aria-label="Answer images" className="flex items-center gap-2 overflow-x-auto py-1">
+        {images.map((image) => <div key={image.id} className="relative shrink-0 rounded-lg border bg-muted/30 p-1" title={image.name}>
+          <img src={image.url} alt={image.name} className="size-14 rounded object-contain" />
+          <button type="button" aria-label={`Remove ${image.name}`} disabled={busy || attaching}
+            onClick={() => setAnswerDraft(draftKey, { images: images.filter((entry) => entry.id !== image.id) })}
+            className="absolute right-0 top-0 rounded-full border bg-background p-0.5 shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3" /></button>
+        </div>)}
+      </div>}
+      <div className="flex gap-2">
+        {supportsImages && <>
+          <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Answer attachment images" multiple hidden
+            onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+          <Button type="button" size="icon-sm" variant="outline" className="h-9 w-9 shrink-0" aria-label="Attach images to answer" title="Attach images (or paste / drop)"
+            disabled={busy || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
+        </>}
+        <Input aria-label="Your answer" placeholder="Or write an answer" value={text} disabled={busy}
+          onChange={(event) => setAnswerDraft(draftKey, { text: event.target.value })}
+          onPaste={(event) => {
+            if (!supportsImages || busy || attaching) return;
+            const files = clipboardImages(event.clipboardData);
+            if (!files.length) return;
+            event.preventDefault();
+            void attach(files);
+          }} />
+        <Button size="sm" className="h-9" disabled={busy || attaching || (!text.trim() && !images.length)}>Answer</Button>
+      </div>
     </form>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>;
@@ -103,15 +155,22 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
   if (kind === 'system') return <article className="flex min-w-0 items-start gap-2 py-1.5 pl-11 text-xs leading-relaxed text-muted-foreground" data-kind={kind}>
     {taskTag}<p className="min-w-0 break-words">{sender ? `@${sender.handle}: ` : ''}{message.text}</p>{link}</article>;
 
-  if (from === 'user') return <article className="flex justify-end py-2" data-kind={kind}>
-    <div className="max-w-[85%] min-w-0">
-      <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{recipient && recipient.role !== 'lead' && <span>to @{recipient.handle}</span>}
-        <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></div>
-      <p className="rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">{splitMentions(message.text, context.active).map((part, index) =>
-        typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)}>{part.text}</MentionTag>
-          : <span key={index} className="team-mention">{part.text}</span>)}</p>
-    </div>
-  </article>;
+  if (from === 'user') {
+    const images = payload.images ?? [];
+    return <article className="flex justify-end py-2" data-kind={kind}>
+      <div className="max-w-[85%] min-w-0">
+        <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{recipient && recipient.role !== 'lead' && <span>to @{recipient.handle}</span>}
+          <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></div>
+        {message.text && <p className="rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">{splitMentions(message.text, context.active).map((part, index) =>
+          typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)}>{part.text}</MentionTag>
+            : <span key={index} className="team-mention">{part.text}</span>)}</p>}
+        {images.length > 0 && <div className={`flex flex-wrap justify-end gap-2 ${message.text ? 'mt-2' : ''}`}>
+          {images.map((image, index) => <ChatImage key={image.id}
+            src={`/api/teams/${encodeURIComponent(message.teamId)}/images/${encodeURIComponent(image.id)}`} index={index} />)}
+        </div>}
+      </div>
+    </article>;
+  }
 
   // File links resolve on the machine and in the directory of the session that wrote the message.
   const fileEndpoint = message.serverId && message.sessionId
@@ -144,7 +203,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
       <div className={frame}>
         <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></div>
         {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
-        {kind === 'question' && <QuestionCard key={String(payload.open)} message={message} onAnswer={context.onAnswer} />}
+        {kind === 'question' && <QuestionCard key={String(payload.open)} message={message} supportsImages={context.supportsImages} onAnswer={context.onAnswer} />}
         <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
         {payload.summary && <Folded label="Full result"><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
         {payload.understanding && <Folded label="Understanding of the request"><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}

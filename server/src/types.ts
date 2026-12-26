@@ -75,6 +75,7 @@ export interface MonitorServer {
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;
   tool?: string; toolName?: string; statusNote?: string;
   supportsUsage?: boolean;
+  supportsImages?: boolean;
   gatewayId?: string; gatewayName?: string;
 }
 export interface Item {
@@ -175,8 +176,10 @@ export interface TeamItem {
 }
 export type TeamMessageKind = 'message' | 'plan' | 'handoff' | 'ask' | 'answer' | 'notify' | 'done' | 'approve' | 'reject' |
   'doubt' | 'resolved' | 'question' | 'report' | 'system';
+export interface TeamMessageImage { id: string; type: string }
 export interface TeamMessagePayload {
   items?: string[]; reasons?: string[]; evidence?: string[]; unverified?: string[]; options?: string[];
+  images?: TeamMessageImage[];
   // Doubts and questions stay open until somebody else settles them.
   open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
   // Final checks of the same result, one for each machine with changes.

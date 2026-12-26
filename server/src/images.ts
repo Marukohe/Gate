@@ -26,3 +26,16 @@ export function imageInputs(value: unknown): string[] {
   }
   return value;
 }
+
+export interface DecodedImage { type: string; data: Buffer }
+
+export function decodeImageInputs(value: unknown): DecodedImage[] {
+  return imageInputs(value).map((url) => {
+    const comma = url.indexOf(',');
+    return { type: url.slice(5, url.indexOf(';')), data: Buffer.from(url.slice(comma + 1), 'base64') };
+  });
+}
+
+export function encodeImageDataUrl(type: string, data: Buffer | Uint8Array): string {
+  return `data:${type};base64,${Buffer.from(data).toString('base64')}`;
+}

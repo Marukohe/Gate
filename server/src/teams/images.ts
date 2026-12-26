@@ -1,0 +1,141 @@
+import { IMAGE_LIMITS } from '../images.js';
+import type { TeamMember, TeamMessage, TeamTask } from '../types.js';
+import { REINTRODUCE } from './protocol.js';
+import type { Delivery, Told } from './store.js';
+
+export interface SelectedTurnImage {
+  id: string;
+  type: string;
+  messageId: number;
+  index: number;
+  source: string;
+}
+
+export interface TurnImagePlan {
+  selected: SelectedTurnImage[];
+  omitted: number;
+  unsupported: { messageId: number; count: number; source: string }[];
+  note?: string;
+}
+
+export function imageCountLabel(count: number) {
+  return count === 1 ? '1 image' : `${count} images`;
+}
+
+function describeSource(message: TeamMessage) {
+  const snippet = message.text.replace(/\s+/g, ' ').trim();
+  const short = snippet.length > 80 ? `${snippet.slice(0, 79)}…` : snippet;
+  const kind = message.kind === 'answer' ? 'answer' : 'message';
+  return short ? `user ${kind} #${message.id} ("${short}")` : `user ${kind} #${message.id} (image-only)`;
+}
+
+function collectCurrentMessages(delivery: Delivery, member: TeamMember, told: Partial<Told>, taskMessages: TeamMessage[]): TeamMessage[] {
+  const result: TeamMessage[] = [];
+  const seen = new Set<number>();
+  const add = (entry?: TeamMessage) => {
+    if (!entry || entry.from !== 'user' || !entry.payload.images?.length || seen.has(entry.id)) return;
+    seen.add(entry.id);
+    result.push(entry);
+  };
+  if (delivery.replyTo) {
+    add(taskMessages.find((entry) => entry.id === delivery.replyTo));
+    // Answering a question links the user's answer via payload.replyTo = question.id.
+    for (const entry of taskMessages) {
+      if (entry.from === 'user' && entry.kind === 'answer' && entry.payload.replyTo === delivery.replyTo) add(entry);
+    }
+  }
+  // Answers to questions where delivery.replyTo kept an earlier message (e.g. teammate ask) or was omitted (hire / stuck).
+  const lastSeen = told.message ?? 0;
+  for (const entry of [...taskMessages].reverse()) {
+    if (entry.id <= lastSeen) break;
+    if (entry.from === 'user' && entry.kind === 'answer' && (entry.to === member.id || (delivery.purpose === 'lead' && entry.to === 'gate'))) {
+      add(entry);
+    }
+  }
+  return result;
+}
+
+export function planTurnImages(context: {
+  task: TeamTask;
+  member: TeamMember;
+  delivery: Delivery;
+  told: Partial<Told>;
+  taskMessages: TeamMessage[];
+  supportsImages: boolean;
+  sizes: Map<string, number>;
+}): TurnImagePlan {
+  const { task, member, delivery, told, taskMessages, supportsImages, sizes } = context;
+  const introduce = !told.turns || told.turns >= REINTRODUCE;
+  const newTask = introduce || !told.tasks?.includes(task.id);
+  const alreadySent = introduce ? new Set<string>() : new Set<string>(told.images ?? []);
+  const current = collectCurrentMessages(delivery, member, told, taskMessages);
+  const currentIds = new Set(current.map(({ id }) => id));
+  const lastSeen = told.message ?? 0;
+
+  // Include all task images when joining a task or running the final check; otherwise include newly added task images.
+  const earlier: TeamMessage[] = [];
+  for (const entry of [...taskMessages].reverse()) {
+    if (entry.from !== 'user' || !entry.payload.images?.length || currentIds.has(entry.id)) continue;
+    if (newTask || delivery.purpose === 'accept' || entry.id > lastSeen) earlier.push(entry);
+  }
+
+  type Candidate = SelectedTurnImage & { size: number };
+  const candidates: Candidate[] = [];
+  const addedImageIds = new Set<string>();
+  const pushFrom = (messages: TeamMessage[]) => {
+    for (const msg of messages) {
+      const source = describeSource(msg);
+      msg.payload.images?.forEach((img, index) => {
+        if (alreadySent.has(img.id) || addedImageIds.has(img.id)) return;
+        const size = sizes.get(img.id);
+        if (size === undefined) return;
+        addedImageIds.add(img.id);
+        candidates.push({ id: img.id, type: img.type, messageId: msg.id, index, source, size });
+      });
+    }
+  };
+  pushFrom(current);
+  pushFrom(earlier);
+
+  if (!candidates.length) return { selected: [], omitted: 0, unsupported: [] };
+
+  if (!supportsImages) {
+    const byMessage = new Map<number, { messageId: number; count: number; source: string }>();
+    const ordered = [...candidates].sort((a, b) => a.messageId - b.messageId || a.index - b.index);
+    for (const entry of ordered) {
+      const existing = byMessage.get(entry.messageId);
+      if (existing) existing.count++;
+      else byMessage.set(entry.messageId, { messageId: entry.messageId, count: 1, source: entry.source });
+    }
+    const unsupported = [...byMessage.values()];
+    const lines = unsupported.map(({ count, source }) => `- ${imageCountLabel(count)} from ${source}`);
+    return {
+      selected: [],
+      omitted: 0,
+      unsupported,
+      note: `The user attached images, but your current tool cannot view images:\n${lines.join('\n')}\nAsk the user or another member who can view images if you need details from them.`,
+    };
+  }
+
+  const picked: Candidate[] = [];
+  let totalBytes = 0;
+  let omitted = 0;
+  for (const candidate of candidates) {
+    if (picked.length < IMAGE_LIMITS.count && candidate.size <= IMAGE_LIMITS.fileBytes && totalBytes + candidate.size <= IMAGE_LIMITS.totalBytes) {
+      picked.push(candidate);
+      totalBytes += candidate.size;
+    } else {
+      omitted++;
+    }
+  }
+  picked.sort((a, b) => a.messageId - b.messageId || a.index - b.index);
+  const selected: SelectedTurnImage[] = picked.map(({ size: _size, ...rest }) => rest);
+  const lines = selected.map((entry, idx) => `- Image ${idx + 1} (${entry.type}): from ${entry.source}`);
+  const omitLine = omitted > 0
+    ? `\n(${omitted} ${omitted === 1 ? 'image was' : 'images were'} omitted because each turn carries at most ${IMAGE_LIMITS.count} images and 10 MB total.)`
+    : '';
+  const note = selected.length
+    ? `Attached images (in order):\n${lines.join('\n')}${omitLine}`
+    : `${omitted} ${omitted === 1 ? 'image was' : 'images were'} omitted because of the attachment size limit.`;
+  return { selected, omitted, unsupported: [], note };
+}

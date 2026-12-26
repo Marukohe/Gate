@@ -253,6 +253,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       return { id: entry.settings.id, name: entry.settings.name, host: entry.settings.host, username: entry.settings.username,
         port: entry.settings.port, createdAt: entry.settings.createdAt,
         tool: this.tool.id, toolName: this.tool.name, statusNote, state: entry.error ? 'error' : entry.rpc ? 'connected' : 'connecting', error: entry.error,
+        ...(entry.rpc && { supportsImages: !!entry.rpc.capabilities.promptCapabilities?.image }),
         hasMore: entry.hasMore, sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
     }) };
   }

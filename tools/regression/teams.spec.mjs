@@ -203,3 +203,66 @@ test('session creation exposes the native acknowledgement for an exact interrupt
   ]);
   expect(nativeTurn.status).toBe('interrupted');
 });
+
+test('pasting an image into team chat delivers it to Codex RPC and survives page reload', async ({ page, gate }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  script(gate.native, () => ({ say: 'I see the image.', actions: [{ type: 'finish' }] }));
+  await gate.open(page);
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers: { Origin: gate.origin },
+    data: {
+      name: 'Visual', goal: 'Review screenshots',
+      members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+    },
+  });
+  expect(created.ok()).toBe(true);
+  const { id } = await created.json();
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Visual' }).click();
+  await expect(page).toHaveURL(new RegExp(`#team/${id}$`));
+
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  await expect(page.getByRole('button', { name: 'Attach images', exact: true })).toBeVisible();
+  await input.evaluate((target, bytes) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(bytes)], 'bug.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+    target.dispatchEvent(event);
+  }, [...pngBytes]);
+  const staged = page.getByLabel('Attached images', { exact: true });
+  await expect(staged.getByRole('img', { name: 'bug.png' })).toBeVisible();
+  await input.fill('Check this screenshot');
+  await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
+
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByText('I see the image.', { exact: true })).toBeVisible();
+  await expect(staged).toHaveCount(0);
+
+  // Verify isolated Codex RPC received the pasted image alongside the prompt.
+  const turnStart = gate.native.calls.find(({ method }) => method === 'turn/start');
+  expect(turnStart).toBeTruthy();
+  const imagePart = turnStart.params.input.find(({ type }) => type === 'image');
+  expect(imagePart?.url).toBe(`data:image/png;base64,${pngBytes.toString('base64')}`);
+  const textPart = turnStart.params.input.find(({ type }) => type === 'text');
+  expect(textPart?.text).toContain('Attached images (in order):');
+  expect(textPart?.text).toContain('Check this screenshot');
+
+  // Verify thumbnail renders, opens full-size preview, and still loads after reload.
+  const thumb = log.getByRole('img', { name: 'Attached image 1' });
+  await expect(thumb).toBeVisible();
+  await expect.poll(() => thumb.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+  await log.getByRole('button', { name: 'Preview image 1' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Image 1' });
+  await expect(dialog.getByRole('img', { name: 'Attached image 1, full size' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  await page.reload();
+  const reloadedThumb = page.getByRole('log', { name: 'Group messages' }).getByRole('img', { name: 'Attached image 1' });
+  await expect(reloadedThumb).toBeVisible();
+  await expect.poll(() => reloadedThumb.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+});

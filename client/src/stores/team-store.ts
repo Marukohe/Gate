@@ -1,9 +1,12 @@
 import { create } from 'zustand';
 import { api } from '@/lib/api';
+import type { ImageAttachment } from '@/lib/image-attachments';
 import type { TeamDetail, TeamSummary } from '@shared/types';
 
-export interface TeamDraft { text: string; taskId?: string }
-const emptyDraft: TeamDraft = { text: '' };
+export interface TeamDraft { text: string; taskId?: string; images: ImageAttachment[] }
+export interface TeamAnswerDraft { text: string; images: ImageAttachment[] }
+const emptyDraft: TeamDraft = { text: '', images: [] };
+const emptyAnswerDraft: TeamAnswerDraft = { text: '', images: [] };
 
 // Older pages stay loaded while the newest page refreshes.
 function merge(previous: TeamDetail | undefined, next: TeamDetail): TeamDetail {
@@ -16,20 +19,31 @@ export const useTeamStore = create<{
   teams: TeamSummary[] | null;
   // Session keys the teams work in.
   sessions: Set<string>;
+  supportsImages: boolean;
   details: Record<string, TeamDetail>;
   errors: Record<string, string>;
   drafts: Record<string, TeamDraft>;
+  answerDrafts: Record<string, TeamAnswerDraft>;
   setDraft: (id: string, patch: Partial<TeamDraft>) => void;
+  setAnswerDraft: (key: string, patch: Partial<TeamAnswerDraft>) => void;
+  clearAnswerDraft: (key: string) => void;
   refresh: () => Promise<void>;
   load: (id: string) => Promise<void>;
   loadOlder: (id: string) => Promise<void>;
 }>((set, get) => ({
-  teams: null, sessions: new Set(), details: {}, errors: {}, drafts: {},
+  teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
   setDraft: (id, patch) => set((state) => ({ drafts: { ...state.drafts, [id]: { ...(state.drafts[id] ?? emptyDraft), ...patch } } })),
+  setAnswerDraft: (key, patch) => set((state) => ({ answerDrafts: { ...state.answerDrafts, [key]: { ...(state.answerDrafts[key] ?? emptyAnswerDraft), ...patch } } })),
+  clearAnswerDraft: (key) => set((state) => {
+    if (!(key in state.answerDrafts)) return state;
+    const answerDrafts = { ...state.answerDrafts };
+    delete answerDrafts[key];
+    return { answerDrafts };
+  }),
   refresh: async () => {
     try {
-      const { teams, sessions } = await api<{ teams: TeamSummary[]; sessions: string[] }>('/teams');
-      set({ teams, sessions: new Set(sessions) });
+      const { teams, sessions, images } = await api<{ teams: TeamSummary[]; sessions: string[]; images?: boolean }>('/teams');
+      set({ teams, sessions: new Set(sessions), supportsImages: images === true });
     } catch { /* Keep the last list; the monitor reports connection errors. */ }
   },
   load: async (id) => {
