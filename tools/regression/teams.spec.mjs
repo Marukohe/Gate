@@ -39,19 +39,27 @@ function script(native, reply) {
 }
 
 test('a team turns one message into planned, reviewed and checked work in the group chat', async ({ page, gate }) => {
-  let asked = false, returned = false;
+  let asked = false, returned = false, secondReview = false;
   gate.native.models = catalog;
-  let reviewStarted, completeReview;
+  let reviewStarted, completeReview, secondReviewStarted, completeSecondReview;
   const reviewReady = new Promise((resolve) => { reviewStarted = resolve; });
+  const secondReviewReady = new Promise((resolve) => { secondReviewStarted = resolve; });
   const threads = script(gate.native, (member, prompt) => {
-    if (prompt.includes('Quick check') || prompt.includes('follow-up')) return { say: 'Noted.', actions: [{ type: 'finish' }] };
     if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Export is ready.' }] };
+    if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nSecond export\n"""')) {
+      return { say: 'Starting second export.', actions: [{ type: 'plan', title: 'Second export', understanding: 'Second export' }, { type: 'assign', key: 'export2', to: 'ServerC', title: 'Write second export' }] };
+    }
+    if (member === 'lead' && (prompt.includes('Quick check') || prompt.includes('follow-up'))) return { say: 'Noted.', actions: [{ type: 'finish' }] };
     if (member === 'lead' && !asked) {
       asked = true;
       return { say: 'Which format?', actions: [{ type: 'ask_user', text: 'CSV or JSON?', options: ['CSV', 'JSON'] }] };
     }
     if (member === 'lead') return { say: 'Starting with CSV.', actions: [{ type: 'plan', title: 'Export', understanding: 'CSV only' }, { type: 'assign', key: 'export', to: 'repo', title: 'Write the export' }] };
-    if (member === 'repo') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
+    if (member === 'repo' || member === 'ServerC') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
+    if ((member === 'reviewer' || member === 'Reviewer') && prompt.includes('Write second export') && !secondReview) {
+      secondReview = true;
+      return { hold: 'second', say: 'Approved.', actions: [{ type: 'approve', evidence: ['checked'] }] };
+    }
     if (member === 'reviewer' && !returned) { returned = true; return { say: 'Quotes break it.', actions: [{ type: 'reject', reasons: ['Escape quotes'] }] }; }
     if (member === 'reviewer') return { hold: true, say: 'Good now.', actions: [{ type: 'approve', evidence: ['read the change'] }] };
     return { say: 'It exports.', actions: [{ type: 'approve', evidence: ['ran the export'], unverified: ['large files'] }] };
@@ -62,7 +70,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
     if (method === 'turn/start') {
       const thread = threads.get(params?.threadId);
       const last = thread?.items.at(-1);
-      if (thread?.member === 'reviewer' && last?.text.includes('"hold":true')) {
+      if (last?.text.includes('"hold":true')) {
         const turn = thread.turns.at(-1);
         const replyItem = thread.items.pop();
         turn.status = 'inProgress';
@@ -74,6 +82,18 @@ test('a team turns one message into planned, reviewed and checked work in the gr
           thread.thread.status = { type: 'idle' };
         };
         reviewStarted();
+      } else if (last?.text.includes('"hold":"second"')) {
+        const turn = thread.turns.at(-1);
+        const replyItem = thread.items.pop();
+        turn.status = 'inProgress';
+        thread.thread.status = { type: 'active', activeFlags: [] };
+        completeSecondReview = () => {
+          replyItem.text = replyItem.text.replace('"hold":"second",', '');
+          thread.items.push(replyItem);
+          turn.status = 'completed';
+          thread.thread.status = { type: 'idle' };
+        };
+        secondReviewStarted();
       }
     }
     return result;
@@ -152,9 +172,64 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(headerMetrics.height).toBeLessThanOrEqual(24);
   expect(headerMetrics.span).toBeLessThanOrEqual(24);
 
+  // Double-digit task number with realistic handles and a wide PM timestamp ("Reviewer to ServerC Approved #10 11:33 PM") also fits on one line at 390px.
+  const detailBefore = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+  const renamed = detailBefore.members.map((entry) => ({
+    id: entry.id,
+    handle: entry.handle === 'reviewer' ? 'Reviewer' : entry.handle === 'repo' ? 'ServerC' : entry.handle,
+    role: entry.role, duty: entry.duty, serverId: entry.serverId, cwd: entry.cwd,
+  }));
+  expect((await page.request.put(`${gate.origin}/api/teams/${teamId}`, { headers, data: { members: renamed } })).status()).toBe(200);
+  for (let n = 6; n < 8; n++) {
+    const res = await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: `Quick check ${n + 1}` } });
+    expect(res.status()).toBe(201);
+  }
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(9);
+  expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Second export' } })).status()).toBe(201);
+  await secondReviewReady;
+  expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Quick check 9' } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(10);
+  completeSecondReview();
+  await expect.poll(async () => {
+    const { tasks } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+    return tasks.filter(({ phase }) => phase === 'done').length;
+  }).toBe(11);
+
+  await page.reload();
+  const wideApproveHeader = log.locator('[data-kind="approve"]').filter({ has: page.getByRole('button', { name: '#10', exact: true }) }).first().locator('header');
+  await expect(wideApproveHeader.getByRole('button', { name: '#10', exact: true })).toBeVisible();
+  await expect(wideApproveHeader).toContainText('Reviewer');
+  await expect(wideApproveHeader).toContainText('ServerC');
+  const wideMetrics = await wideApproveHeader.evaluate((header) => {
+    const measure = () => {
+      const height = header.getBoundingClientRect().height;
+      const items = [...header.querySelectorAll(':scope > div > *, :scope > button')].map((el) => el.getBoundingClientRect());
+      const minTop = Math.min(...items.map((r) => r.top));
+      const maxBottom = Math.max(...items.map((r) => r.bottom));
+      return { height, span: maxBottom - minTop };
+    };
+    const live = measure();
+    const timeEl = header.querySelector('time');
+    const prev = timeEl?.textContent ?? null;
+    if (timeEl) timeEl.textContent = '11:33 PM';
+    const worst = measure();
+    if (timeEl && prev !== null) timeEl.textContent = prev;
+    return { live, worst };
+  });
+  expect(wideMetrics.live.height).toBeLessThanOrEqual(24);
+  expect(wideMetrics.live.span).toBeLessThanOrEqual(24);
+  expect(wideMetrics.worst.height).toBeLessThanOrEqual(24);
+  expect(wideMetrics.worst.span).toBeLessThanOrEqual(24);
+
   // Task menu lists all finished tasks (not truncated to 6).
   await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: /^#\d+ / })).toHaveCount(7);
+  await expect(page.getByRole('menuitem', { name: /^#\d+ / })).toHaveCount(11);
   await page.getByRole('menuitem', { name: /#1 / }).click();
 
   // Consecutive user messages in the same task within 5 minutes do not leave an empty header container.
@@ -168,6 +243,276 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   const secondUser = log.locator('article[data-kind="message"]').filter({ hasText: 'Second follow-up' });
   await expect(secondUser).toBeVisible();
   expect(await secondUser.locator('div.mb-1').count()).toBe(0);
+});
+
+test('team top bar keeps the task menu, member strip and controls clear across narrow and resized widths', async ({ page, gate }) => {
+  let planned = false;
+  const heldWorkers = [];
+  let finishAcceptance = null;
+  const threads = script(gate.native, (member, prompt) => {
+    if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'All done.' }] };
+    if (member === 'lead' && !planned) {
+      planned = true;
+      return {
+        say: 'Split across three workers.',
+        actions: [
+          { type: 'plan', title: 'Refactor team page narrow toolbar layout and prevent status overlap across sidebar widths', understanding: 'Check toolbar' },
+          { type: 'assign', key: 'api', to: 'backend', title: 'API part', review: true, files: false },
+          { type: 'assign', key: 'web', to: 'frontend', title: 'Web part', review: false, files: false },
+          { type: 'assign', key: 'ui', to: 'designer', title: 'UI part', review: false, files: false },
+        ],
+      };
+    }
+    if (['backend', 'frontend', 'designer'].includes(member)) {
+      return { hold: 'worker', say: `${member} done.`, actions: [{ type: 'done', summary: `${member} finished`, evidence: ['ok'] }] };
+    }
+    if (prompt.includes('The team says the task is finished')) {
+      return { hold: 'accept', say: 'Checked.', actions: [{ type: 'approve', evidence: ['ok'] }] };
+    }
+    return { say: 'Looks good.', actions: [{ type: 'approve', evidence: ['ok'] }] };
+  });
+  const baseRequest = gate.native.request;
+  gate.native.request = (method, params) => {
+    const result = baseRequest(method, params);
+    if (method === 'turn/start') {
+      const thread = threads.get(params?.threadId);
+      const last = thread?.items.at(-1);
+      const holdMatch = last?.text.match(/"hold":"(worker|accept)",/);
+      if (holdMatch) {
+        const turn = thread.turns.at(-1);
+        const replyItem = thread.items.pop();
+        turn.status = 'inProgress';
+        thread.thread.status = { type: 'active', activeFlags: [] };
+        const release = () => {
+          replyItem.text = replyItem.text.replace(holdMatch[0], '');
+          thread.items.push(replyItem);
+          turn.status = 'completed';
+          thread.thread.status = { type: 'idle' };
+        };
+        if (holdMatch[1] === 'worker') heldWorkers.push(release);
+        else finishAcceptance = release;
+      }
+    }
+    return result;
+  };
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Narrow bar', goal: 'Check responsive team toolbar',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+      { handle: 'backend', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'frontend', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'reviewer', role: 'reviewer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'tester', role: 'tester', duty: '', serverId, cwd: '/repo' },
+      { handle: 'designer', role: 'developer', duty: '', serverId, cwd: '/repo' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Refactor team page narrow toolbar layout and prevent status overlap across sidebar widths' } })).status()).toBe(201);
+  await expect.poll(() => heldWorkers.length).toBe(3);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Narrow bar/ }).click();
+  await expect(page.getByRole('list', { name: 'Working now' }).locator('li')).toHaveCount(3);
+  const selectLongTask = async () => {
+    const trigger = page.getByRole('button', { name: 'Filter by task', exact: true });
+    await expect(trigger).toBeVisible();
+    if (!(await trigger.textContent())?.includes('#1 ')) {
+      await trigger.click();
+      await page.getByRole('menuitem', { name: /#1 Refactor team page/ }).click();
+      await expect(trigger).toContainText('#1 Refactor team page');
+    }
+  };
+  await selectLongTask();
+
+  const cases = [
+    { width: 320, height: 640, sidebar: null },
+    { width: 390, height: 844, sidebar: null },
+    { width: 768, height: 700, sidebar: 320 },
+    { width: 768, height: 700, sidebar: 520 },
+    { width: 800, height: 700, sidebar: 320 },
+    { width: 800, height: 700, sidebar: 520 },
+    { width: 1024, height: 768, sidebar: 320 },
+    { width: 1024, height: 768, sidebar: 520 },
+    { width: 1440, height: 900, sidebar: 320 },
+    { width: 1440, height: 900, sidebar: 520 },
+  ];
+
+  const checkLayout = async (label, viewportWidth, expectedStatus) => {
+    const layout = await page.evaluate(() => {
+      const trigger = document.querySelector('button[aria-label="Filter by task"]');
+      const bar = trigger?.parentElement;
+      const pause = document.querySelector('button[aria-label="Pause team"], button[aria-label="Resume team"]');
+      const settings = document.querySelector('button[aria-label="Team settings"]');
+      const memberStrip = bar?.querySelector('.overflow-x-auto');
+      const spans = trigger ? [...trigger.querySelectorAll(':scope > span')] : [];
+      const titleRect = spans[0]?.getBoundingClientRect();
+      const statusEl = spans[1];
+      const statusVisible = !!statusEl && getComputedStyle(statusEl).display !== 'none';
+      const statusRect = statusVisible ? statusEl.getBoundingClientRect() : null;
+      const chevronRect = trigger?.querySelector(':scope > svg')?.getBoundingClientRect();
+      const barRect = bar?.getBoundingClientRect();
+      const triggerRect = trigger?.getBoundingClientRect();
+      const stripRect = memberStrip?.getBoundingClientRect();
+      const pauseRect = pause?.getBoundingClientRect();
+      const settingsRect = settings?.getBoundingClientRect();
+      const namesVisible = [...(memberStrip?.querySelectorAll('button span.truncate') ?? [])]
+        .some((el) => getComputedStyle(el).display !== 'none');
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        barWidth: barRect?.width ?? 0,
+        barRight: barRect?.right ?? 0,
+        triggerRect: triggerRect ? { left: triggerRect.left, right: triggerRect.right, width: triggerRect.width } : null,
+        titleWidth: titleRect?.width ?? 0,
+        titleRight: titleRect?.right ?? 0,
+        statusText: statusVisible ? statusEl.textContent?.trim() ?? '' : null,
+        statusRect: statusRect ? { left: statusRect.left, right: statusRect.right, width: statusRect.width } : null,
+        chevronLeft: chevronRect?.left ?? 0,
+        chevronRight: chevronRect?.right ?? 0,
+        stripRect: stripRect ? { left: stripRect.left, right: stripRect.right, width: stripRect.width } : null,
+        stripCanScroll: !!memberStrip && memberStrip.scrollWidth > memberStrip.clientWidth + 1,
+        namesVisible,
+        pauseRect: pauseRect ? { left: pauseRect.left, right: pauseRect.right, width: pauseRect.width, height: pauseRect.height } : null,
+        settingsRect: settingsRect ? { left: settingsRect.left, right: settingsRect.right, width: settingsRect.width, height: settingsRect.height } : null,
+      };
+    });
+    expect(layout.pageOverflow, `${label}: page overflow`).toBe(false);
+    expect(layout.triggerRect, `${label}: trigger present`).not.toBeNull();
+    expect(layout.titleWidth, `${label}: legible task title width`).toBeGreaterThanOrEqual(viewportWidth <= 320 ? 55 : 70);
+    expect(layout.triggerRect.right, `${label}: trigger does not overlap member strip`).toBeLessThanOrEqual(layout.stripRect.left + 1);
+    expect(layout.chevronRight, `${label}: chevron stays inside trigger`).toBeLessThanOrEqual(layout.triggerRect.right + 1);
+    if (layout.barWidth >= 560) {
+      expect(layout.statusRect, `${label}: status visible in wide pane`).not.toBeNull();
+      if (expectedStatus) expect(layout.statusText, `${label}: status text`).toBe(expectedStatus);
+    }
+    if (layout.statusRect) {
+      expect(layout.statusRect.left, `${label}: status does not overlap title`).toBeGreaterThanOrEqual(layout.titleRight - 1);
+      expect(layout.statusRect.right, `${label}: status stays before chevron`).toBeLessThanOrEqual(layout.chevronLeft + 1);
+      expect(layout.statusRect.right, `${label}: status does not overlap member strip`).toBeLessThanOrEqual(layout.stripRect.left + 1);
+    }
+    if (layout.barWidth < 780) {
+      expect(layout.namesVisible, `${label}: member names hidden in narrow pane`).toBe(false);
+    }
+    expect(layout.stripRect.right, `${label}: member strip does not overlap pause`).toBeLessThanOrEqual(layout.pauseRect.left + 1);
+    expect(layout.pauseRect.width, `${label}: pause button visible`).toBeGreaterThanOrEqual(24);
+    expect(layout.pauseRect.right, `${label}: pause inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
+    expect(layout.settingsRect.width, `${label}: settings button visible`).toBeGreaterThanOrEqual(24);
+    expect(layout.settingsRect.left, `${label}: settings after pause`).toBeGreaterThanOrEqual(layout.pauseRect.right - 1);
+    expect(layout.settingsRect.right, `${label}: settings inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
+  };
+
+  const applyViewport = async ({ width, height, sidebar }) => {
+    if (sidebar !== null) {
+      await page.evaluate((w) => {
+        localStorage.setItem('gate-sidebar-open', 'true');
+        localStorage.setItem('gate-sidebar-widths', JSON.stringify({ sessions: w, files: 352 }));
+      }, sidebar);
+      await page.setViewportSize({ width, height });
+      await page.reload();
+    } else {
+      await page.setViewportSize({ width, height });
+    }
+    await selectLongTask();
+  };
+
+  for (const spec of cases) {
+    await applyViewport(spec);
+    await checkLayout(`${spec.width}px (sidebar=${spec.sidebar ?? 'mobile'})`, spec.width, 'Working');
+  }
+
+  // Advance to Final check phase and verify the longer "Final check" status never overlaps avatars.
+  for (const done of heldWorkers) done();
+  await expect.poll(() => finishAcceptance !== null).toBe(true);
+  await expect(page.getByRole('button', { name: 'Filter by task', exact: true })).toContainText('Final check');
+  for (const spec of [
+    { width: 768, height: 700, sidebar: 320 },
+    { width: 768, height: 700, sidebar: 520 },
+    { width: 1024, height: 768, sidebar: 320 },
+    { width: 1024, height: 768, sidebar: 520 },
+    { width: 1440, height: 900, sidebar: 520 },
+  ]) {
+    await applyViewport(spec);
+    await checkLayout(`Final check ${spec.width}px (sidebar=${spec.sidebar})`, spec.width, 'Final check');
+  }
+
+  // Confirm Pause/Resume and Settings buttons stay visible and clickable at the narrowest desktop + widest sidebar width.
+  await applyViewport({ width: 768, height: 700, sidebar: 520 });
+  await page.getByRole('button', { name: 'Pause team', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Resume team', exact: true })).toBeVisible();
+  await checkLayout('Paused 768px (sidebar=520)', 768, 'Final check');
+  await page.getByRole('button', { name: 'Resume team', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pause team', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+  await expect(page.getByRole('form', { name: 'Team settings' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('form', { name: 'Team settings' })).toHaveCount(0);
+
+  finishAcceptance();
+});
+
+test('multi-recipient questions wrap cleanly without horizontal overflow on narrow screens', async ({ page, gate }) => {
+  let asked = false;
+  script(gate.native, (member) => {
+    if (member === 'lead' && !asked) {
+      asked = true;
+      return {
+        say: 'Please check in on the release checklist.',
+        actions: [{ type: 'ask', to: ['backend-dev', 'frontend-dev', 'code-reviewer', 'qa-engineer', 'ux-designer'], text: 'Confirm readiness?' }],
+      };
+    }
+    return { say: 'Ready.', actions: [] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Group question', goal: 'Test multi-recipient wrapping',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+      { handle: 'backend-dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'frontend-dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'code-reviewer', role: 'reviewer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'qa-engineer', role: 'tester', duty: '', serverId, cwd: '/repo' },
+      { handle: 'ux-designer', role: 'developer', duty: '', serverId, cwd: '/repo' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask everyone to confirm readiness' } })).status()).toBe(201);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Group question/ }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  const askRow = log.locator('article[data-kind="ask"]').first();
+  await expect(askRow).toBeVisible();
+
+  for (const [width, height] of [[320, 640], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    const lastRecipient = askRow.locator('header').getByRole('button', { name: 'ux-designer', exact: true });
+    await expect(lastRecipient).toBeVisible();
+    const bounds = await askRow.evaluate((article) => {
+      const scroller = article.closest('[role="log"]').parentElement;
+      const header = article.querySelector('header');
+      const last = [...article.querySelectorAll('header [data-mention]')].at(-1);
+      const lastRect = last.getBoundingClientRect();
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        scrollerOverflow: scroller.scrollWidth > scroller.clientWidth + 1,
+        lastRight: lastRect.right,
+        lastLeft: lastRect.left,
+        headerRight: header.getBoundingClientRect().right,
+        viewport: window.innerWidth,
+      };
+    });
+    expect(bounds.pageOverflow, `${width}px page overflow`).toBe(false);
+    expect(bounds.scrollerOverflow, `${width}px chat scroller overflow`).toBe(false);
+    expect(bounds.lastLeft, `${width}px last recipient inside left`).toBeGreaterThanOrEqual(0);
+    expect(bounds.lastRight, `${width}px last recipient inside header`).toBeLessThanOrEqual(bounds.headerRight + 1);
+    expect(bounds.lastRight, `${width}px last recipient inside right`).toBeLessThanOrEqual(bounds.viewport + 1);
+  }
 });
 
 test('team drafts survive navigation and a mention addresses one member', async ({ page, gate }) => {
@@ -478,6 +823,500 @@ claudeTest('team settings and member popovers refresh current session settings o
   expect(detailReads.filter(id => id === 'developer')).toHaveLength(4);
 });
 
+test('closing team settings restores the previous scroll position', async ({ page, gate }) => {
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Scroll restore', goal: 'Keep reading position',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true);
+  for (let n = 1; n <= 18; n++) {
+    const res = await page.request.post(url + '/messages', { headers, data: {
+      text: `Message ${n}\n\n${'Long detail line to fill vertical viewport height. '.repeat(6)}`,
+    } });
+    expect(res.status()).toBe(201);
+  }
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Scroll restore/ }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByText('Message 18')).toBeVisible();
+  const metrics = () => log.evaluate((el) => {
+    const scroller = el.parentElement;
+    return {
+      top: scroller.scrollTop,
+      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      max: scroller.scrollHeight - scroller.clientHeight,
+    };
+  });
+  await expect.poll(async () => (await metrics()).max).toBeGreaterThan(600);
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  const openHere = async () => {
+    await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+    return page.getByRole('form', { name: 'Team settings' });
+  };
+
+  // At bottom with no new messages -> Cancel and Save stay at bottom (do not jump to scrollTop 0).
+  let form = await openHere();
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  form = await openHere();
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 0');
+  await saveTeamSettings(page, form, url);
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  // At bottom -> open settings -> new message arrives while open -> Cancel stays at bottom with new message.
+  form = await openHere();
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Message 19 while settings open' } })).status()).toBe(201);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(log.getByText('Message 19 while settings open')).toBeVisible();
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  // At bottom -> open settings -> new message arrives -> Save stays at bottom.
+  form = await openHere();
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Message 20 before save' } })).status()).toBe(201);
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 1');
+  await saveTeamSettings(page, form, url);
+  await expect(log.getByText('Message 20 before save')).toBeVisible();
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  // Scrolled up viewing older messages -> open settings -> new message arrives -> Cancel restores exact position.
+  const readingTop = 260;
+  await log.evaluate((el, y) => { el.parentElement.scrollTop = y; }, readingTop);
+  await expect.poll(async () => Math.round((await metrics()).top)).toBe(readingTop);
+  expect((await metrics()).gap).toBeGreaterThan(200);
+
+  form = await openHere();
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Message 21 while scrolled up' } })).status()).toBe(201);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect.poll(async () => Math.abs((await metrics()).top - readingTop)).toBeLessThanOrEqual(4);
+
+  // Scrolled up -> open settings -> Save restores exact position.
+  form = await openHere();
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 2');
+  await saveTeamSettings(page, form, url);
+  await expect.poll(async () => Math.abs((await metrics()).top - readingTop)).toBeLessThanOrEqual(4);
+});
+
+test('closing team settings keeps expanded details open and preserves reading position', async ({ page, gate }) => {
+  const longSummary = Array.from({ length: 45 }, (_, i) => `Expanded section marker ${i + 1}: detailed verification paragraph for long summary reading position.`).join('\n\n');
+  let planned = false;
+  script(gate.native, (member, prompt) => {
+    if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Done.' }] };
+    if (member === 'lead' && !planned) {
+      planned = true;
+      return { say: 'Planning work.', actions: [{ type: 'plan', title: 'Long summary', understanding: 'Test details' }, { type: 'assign', key: 'work', to: 'developer', title: 'Write summary', review: false, files: false }] };
+    }
+    if (member === 'developer') return { say: 'Finished the long report.', actions: [{ type: 'done', summary: longSummary, evidence: ['checked'] }] };
+    return { say: 'Noted.', actions: [{ type: 'finish' }] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Expanded details', goal: 'Keep details open across settings',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Start the long summary task' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.some((m) => m.kind === 'done')).toBe(true);
+  expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true);
+  for (let n = 1; n <= 12; n++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Follow-up note ${n}\n\n${'Trailing text line. '.repeat(6)}` } })).status()).toBe(201);
+  }
+
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Expanded details/ }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByText('Follow-up note 12')).toBeVisible();
+
+  const summaryToggle = log.locator('[data-kind="done"]').getByText('Full result', { exact: true });
+  await summaryToggle.click();
+  const details = summaryToggle.locator('..');
+  await expect(details).toHaveAttribute('open', '');
+  const marker = log.getByText('Expanded section marker 22:', { exact: false });
+  await expect(marker).toBeVisible();
+
+  // Scroll so the middle of the expanded Full result sits near the top of the viewport.
+  const positionOfMarker = () => marker.evaluate((el) => {
+    const scroller = el.closest('[role="log"]').parentElement;
+    return {
+      offset: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+    };
+  });
+  await marker.evaluate((el) => {
+    const scroller = el.closest('[role="log"]').parentElement;
+    scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 80;
+  });
+  await expect.poll(async () => Math.abs((await positionOfMarker()).offset - 80)).toBeLessThanOrEqual(4);
+  const before = await positionOfMarker();
+  expect(before.scrollTop).toBeGreaterThan(200);
+
+  const openHere = async () => {
+    await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+    return page.getByRole('form', { name: 'Team settings' });
+  };
+
+  // Cancel preserves expanded details and exact reading position inside it.
+  let form = await openHere();
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(details).toHaveAttribute('open', '');
+  await expect(marker).toBeVisible();
+  const afterCancel = await positionOfMarker();
+  expect(Math.abs(afterCancel.offset - before.offset)).toBeLessThanOrEqual(4);
+  expect(afterCancel.scrollHeight).toBe(before.scrollHeight);
+
+  // Save also preserves expanded details and exact reading position inside it.
+  form = await openHere();
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal while reading details');
+  await saveTeamSettings(page, form, url);
+  await expect(details).toHaveAttribute('open', '');
+  await expect(marker).toBeVisible();
+  const afterSave = await positionOfMarker();
+  expect(Math.abs(afterSave.offset - before.offset)).toBeLessThanOrEqual(4);
+  expect(afterSave.scrollHeight).toBe(before.scrollHeight);
+});
+
+test('saving team settings waits for fresh data and handles refresh failures without duplicating writes', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Refresh guard', goal: 'Original goal',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+
+  let putCount = 0;
+  let interceptGetAfterPut = 0;
+  let refreshMode = 'pass';
+  let holdRefresh;
+  let refreshStarted;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.path === `/teams/${id}`) {
+      if (req.method === 'PUT') {
+        putCount++;
+        next();
+        return;
+      }
+      if (req.method === 'GET' && putCount >= interceptGetAfterPut && refreshMode !== 'pass') {
+        const mode = refreshMode;
+        refreshStarted?.();
+        if (holdRefresh) await holdRefresh.promise;
+        if (mode === 'fail') {
+          res.status(500).json({ error: 'Temporary refresh outage' });
+          return;
+        }
+      }
+    }
+    next();
+  };
+
+  try {
+    // 1) Save waits for the follow-up GET with button feedback, and reports refresh failure without re-submitting PUT.
+    const form = await openTeamSettings(page, 'Refresh guard');
+    await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Saved goal');
+    await selectMemberSetting(page, member(form, 'developer'), 'Model', 'Quick');
+
+    holdRefresh = deferRead();
+    const started = new Promise((resolve) => { refreshStarted = resolve; });
+    const putDone = page.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
+    interceptGetAfterPut = 1;
+    refreshMode = 'fail';
+    await form.getByRole('button', { name: 'Save team', exact: true }).click();
+    expect((await putDone).ok()).toBe(true);
+    await started;
+    // PUT succeeded, GET is still pending: form remains open and shows saving feedback.
+    await expect(form).toBeVisible();
+    await expect(form.getByRole('button', { name: /Saving/ })).toBeDisabled();
+
+    // Fail the refresh GET: user must be told changes were saved, and retrying must NOT send another PUT.
+    holdRefresh.resolve();
+    await expect(form.getByRole('alert')).toContainText(/saved/i);
+    await expect(form.getByRole('alert')).toContainText('Temporary refresh outage');
+    await expect(form.getByRole('button', { name: 'Save team', exact: true })).toHaveCount(0);
+    const retry = form.getByRole('button', { name: 'Retry refresh', exact: true });
+    await expect(retry).toBeVisible();
+
+    refreshMode = 'pass';
+    holdRefresh = undefined;
+    refreshStarted = undefined;
+    await retry.click();
+    await expect(form).toHaveCount(0);
+    expect(putCount).toBe(1);
+
+    // Immediately reopening settings shows the refreshed saved values.
+    const reopened = await openTeamSettings(page, 'Refresh guard');
+    await expect(reopened.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Saved goal');
+    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
+
+    // 2) Happy path with slow refresh: form stays open until GET resolves, then closes with fresh state.
+    await reopened.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second saved goal');
+    holdRefresh = deferRead();
+    const slowStarted = new Promise((resolve) => { refreshStarted = resolve; });
+    const secondPut = page.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
+    interceptGetAfterPut = 2;
+    refreshMode = 'hold';
+    await reopened.getByRole('button', { name: 'Save team', exact: true }).click();
+    expect((await secondPut).ok()).toBe(true);
+    await slowStarted;
+    await expect(reopened).toBeVisible();
+    await expect(reopened.getByRole('button', { name: /Saving/ })).toBeDisabled();
+    refreshMode = 'pass';
+    holdRefresh.resolve();
+    await expect(reopened).toHaveCount(0);
+    expect(putCount).toBe(2);
+
+    const after = await openTeamSettings(page, 'Refresh guard');
+    await expect(after.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Second saved goal');
+  } finally {
+    gate.native.beforeApi = undefined;
+    holdRefresh?.resolve();
+  }
+});
+
+test('team settings and member popovers show pending next-turn model settings until they take effect', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  const nativeThread = gate.native.thread;
+  Object.assign(nativeThread, { model: 'codex-model', reasoningEffort: 'medium' });
+  const reviewThread = { id: 'review-thread', name: 'Review', cwd: '/repo', updatedAt: 1700000000, status: { type: 'idle' }, canAcceptDirectInput: true, model: 'codex-model', reasoningEffort: 'medium' };
+  const threads = script(gate.native, () => ({ say: 'Turn done.' }));
+  threads.set(nativeThread.id, { thread: nativeThread, turns: [], items: [{ id: 'previous', type: 'agentMessage', text: 'Existing history' }] });
+  threads.set(reviewThread.id, { thread: reviewThread, turns: [], items: [{ id: 'r-prev', type: 'agentMessage', text: 'Review history' }] });
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Pending models', goal: 'Show next-turn settings',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo', model: 'analysis', effort: 'high' },
+      { handle: 'developer', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'reviewer', role: 'reviewer', duty: '', serverId, cwd: '/repo', model: 'retired-model' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const { members } = await (await page.request.get(url)).json();
+  const dev = members.find(({ handle }) => handle === 'developer');
+  const rev = members.find(({ handle }) => handle === 'reviewer');
+  expect((await page.request.put(url + '/members/' + dev.id + '/session', { headers, data: { sessionId: nativeThread.id } })).status()).toBe(204);
+  expect((await page.request.put(url + '/members/' + rev.id + '/session', { headers, data: { sessionId: reviewThread.id } })).status()).toBe(204);
+
+  // Save Analysis / low for developer (currently running Studio / medium).
+  const form = await openTeamSettings(page, 'Pending models');
+  await expect(member(form, 'lead').getByText('Uses the configured settings on the first turn', { exact: true })).toBeVisible();
+  await expect(member(form, 'lead').getByText(/Next turn:/)).toHaveCount(0);
+  await expect(member(form, 'reviewer').getByText('Next turn: retired-model', { exact: true })).toBeVisible();
+  const devRow = member(form, 'developer');
+  await selectMemberSetting(page, devRow, 'Model', 'Analysis');
+  await selectMemberSetting(page, devRow, 'Reasoning effort', 'low');
+  await saveTeamSettings(page, form, url);
+
+  // Before developer takes its next turn: both popover and Team Settings show Next turn: Analysis · low.
+  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  const popover = page.getByRole('dialog', { name: 'developer' });
+  await expect(popover.getByText('Current model: Studio', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const checkPending = await openTeamSettings(page, 'Pending models');
+  await expect(member(checkPending, 'developer').getByText('Current model: Studio', { exact: true })).toBeVisible();
+  await expect(member(checkPending, 'developer').getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+  await expect(member(checkPending, 'developer').getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
+  await checkPending.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  // Run one turn for developer so Analysis / low takes effect natively.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Apply model', memberIds: [dev.id] } })).status()).toBe(201);
+  await expect(page.getByRole('log').getByText('Turn done.', { exact: true })).toHaveCount(1);
+
+  // Now current session matches saved settings -> Next turn disappears in both popover and Team Settings.
+  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  await expect(popover.getByText('Current model: Analysis', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+  await expect(popover.getByText(/Next turn:/)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  const afterApply = await openTeamSettings(page, 'Pending models');
+  await expect(member(afterApply, 'developer').getByText('Current model: Analysis', { exact: true })).toBeVisible();
+  await expect(member(afterApply, 'developer').getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+  await expect(member(afterApply, 'developer').getByText(/Next turn:/)).toHaveCount(0);
+
+  // Change ONLY reasoning effort to high -> Next turn shows only the pending effort.
+  await selectMemberSetting(page, member(afterApply, 'developer'), 'Reasoning effort', 'high');
+  await saveTeamSettings(page, afterApply, url);
+  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  await expect(popover.getByText('Next turn: high effort', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+});
+
+test('stale team detail responses do not overwrite newer saved settings', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  const nativeThread = gate.native.thread;
+  Object.assign(nativeThread, { model: 'codex-model', reasoningEffort: 'medium' });
+  const threads = script(gate.native, () => ({ say: 'Noted.' }));
+  threads.set(nativeThread.id, { thread: nativeThread, turns: [], items: [{ id: 'previous', type: 'agentMessage', text: 'Existing history' }] });
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Out of order', goal: 'Keep fresh snapshot',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const { members } = await (await page.request.get(url)).json();
+  const dev = members.find(({ handle }) => handle === 'developer');
+  expect((await page.request.put(url + '/members/' + dev.id + '/session', { headers, data: { sessionId: nativeThread.id } })).status()).toBe(204);
+
+  const form = await openTeamSettings(page, 'Out of order');
+  await expect(member(form, 'developer').getByText('Current model: Studio', { exact: true })).toBeVisible();
+
+  // Hold a pre-save event-triggered GET /teams/:id with the stale pre-save payload.
+  const stalePayload = await (await page.request.get(url)).json();
+  const staleGate = deferRead();
+  let staleHeld;
+  const staleArrived = new Promise((resolve) => { staleHeld = resolve; });
+  let capturedStale = false;
+  let sawSavePut = false;
+  let postSaveGets = 0;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.path === `/teams/${id}` && req.method === 'PUT' && req.body?.members) {
+      sawSavePut = true;
+    }
+    if (req.path === `/teams/${id}` && req.method === 'GET') {
+      if (!capturedStale) {
+        capturedStale = true;
+        staleHeld();
+        await staleGate.promise;
+        res.json(stalePayload);
+        return;
+      }
+      if (sawSavePut) postSaveGets++;
+    }
+    next();
+  };
+
+  try {
+    // Trigger a team event from another client so TeamView starts a pre-save GET /teams/:id.
+    expect((await page.request.put(url, { headers, data: { goal: 'Event before save' } })).ok()).toBe(true);
+    await staleArrived;
+
+    // Now save Quick / low for developer; wait for both save's reload and the post-save event GET to finish.
+    await selectMemberSetting(page, member(form, 'developer'), 'Model', 'Quick');
+    await selectMemberSetting(page, member(form, 'developer'), 'Reasoning effort', 'low');
+    await saveTeamSettings(page, form, url);
+    await expect.poll(() => postSaveGets).toBeGreaterThanOrEqual(2);
+
+    await page.getByRole('button', { name: /^developer, Developer/ }).click();
+    const popover = page.getByRole('dialog', { name: 'developer' });
+    await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
+
+    // Release the delayed pre-save GET and confirm it cannot clobber the newer saved snapshot.
+    const staleResponse = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
+    staleGate.resolve();
+    await staleResponse;
+    await page.waitForTimeout(150);
+    await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+    const reopened = page.getByRole('form', { name: 'Team settings' });
+    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
+    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('low');
+    await expect(member(reopened, 'developer').getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
+  } finally {
+    gate.native.beforeApi = undefined;
+    staleGate.resolve();
+  }
+});
+
+test('open team settings refresh a member session after its next turn without polling idle members', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  const nativeThread = gate.native.thread;
+  Object.assign(nativeThread, { model: 'codex-model', reasoningEffort: 'medium' });
+  const leadThread = { id: 'lead-thread', name: 'Lead', cwd: '/repo', updatedAt: 1700000000, status: { type: 'idle' }, canAcceptDirectInput: true, model: 'codex-model', reasoningEffort: 'medium' };
+  const threads = script(gate.native, () => ({ say: 'Completed with updated model.' }));
+  threads.set(nativeThread.id, { thread: nativeThread, turns: [], items: [{ id: 'previous', type: 'agentMessage', text: 'Existing history' }] });
+  threads.set(leadThread.id, { thread: leadThread, turns: [], items: [{ id: 'lead-prev', type: 'agentMessage', text: 'Lead history' }] });
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Live settings', goal: 'Refresh after member turn',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+      { handle: 'developer', role: 'developer', duty: '', serverId, cwd: '/repo', model: 'analysis', effort: 'low' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const { members } = await (await page.request.get(url)).json();
+  const lead = members.find(({ handle }) => handle === 'lead');
+  const dev = members.find(({ handle }) => handle === 'developer');
+  expect((await page.request.put(url + '/members/' + lead.id + '/session', { headers, data: { sessionId: leadThread.id } })).status()).toBe(204);
+  expect((await page.request.put(url + '/members/' + dev.id + '/session', { headers, data: { sessionId: nativeThread.id } })).status()).toBe(204);
+
+  const sessionReads = [];
+  gate.native.beforeApi = (req, _res, next) => {
+    const match = /\/servers\/[^/]+\/sessions\/([^/?]+)$/.exec(req.path);
+    if (req.method === 'GET' && match) sessionReads.push(decodeURIComponent(match[1]));
+    next();
+  };
+
+  try {
+    const form = await openTeamSettings(page, 'Live settings');
+    const devRow = member(form, 'developer');
+    await expect(devRow.getByText('Current model: Studio', { exact: true })).toBeVisible();
+    await expect(devRow.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+    await expect(devRow.getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
+    await expect(member(form, 'lead').getByText('Current model: Studio', { exact: true })).toBeVisible();
+
+    const beforeDevReads = sessionReads.filter((sid) => sid === nativeThread.id).length;
+    const beforeLeadReads = sessionReads.filter((sid) => sid === leadThread.id).length;
+
+    // A normal team event/reload without a member turn must NOT re-read session details.
+    const idleReload = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
+    expect((await page.request.put(url, { headers, data: { goal: 'Still idle' } })).ok()).toBe(true);
+    await idleReload;
+    await page.waitForTimeout(200);
+    expect(sessionReads.filter((sid) => sid === nativeThread.id).length).toBe(beforeDevReads);
+    expect(sessionReads.filter((sid) => sid === leadThread.id).length).toBe(beforeLeadReads);
+
+    // Another client triggers developer's next turn while Team Settings stays open.
+    expect((await page.request.post(url + '/messages', { headers, data: { text: 'Apply analysis now', memberIds: [dev.id] } })).status()).toBe(201);
+
+    // Without closing Team Settings, developer's summary updates live and Next turn disappears; idle lead is not re-read.
+    await expect(devRow.getByText('Current model: Analysis', { exact: true })).toBeVisible();
+    await expect(devRow.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+    await expect(devRow.getByText(/Next turn:/)).toHaveCount(0);
+    expect(sessionReads.filter((sid) => sid === nativeThread.id).length).toBe(beforeDevReads + 1);
+    expect(sessionReads.filter((sid) => sid === leadThread.id).length).toBe(beforeLeadReads);
+  } finally {
+    gate.native.beforeApi = undefined;
+  }
+});
+
 test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {
   await Promise.all([gate.open(page), gate.open(other)]);
   const headers = { Origin: gate.origin };
@@ -756,7 +1595,7 @@ test('session creation exposes the native acknowledgement for an exact interrupt
   expect(nativeTurn.status).toBe('interrupted');
 });
 
-test('two members edit separate worktrees before Gate integrates either assignment', async ({ page, gate }) => {
+async function withTeamRepo(gate, run) {
   const scratch = mkdtempSync(join(tmpdir(), 'gate-browser-team-'));
   const repo = join(scratch, 'repo');
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -767,6 +1606,52 @@ test('two members edit separate worktrees before Gate integrates either assignme
     git(repo, 'config', 'user.email', 'test@example.invalid');
     git(repo, 'commit', '--allow-empty', '-m', 'Base');
     gate.native.gitScratch = scratch;
+    await run(repo, git);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+test('a direct mention starts work before the lead joins for the final report', async ({ page, gate }) => {
+  await withTeamRepo(gate, async (repo, git) => {
+    const turns = [];
+    script(gate.native, (member, prompt) => {
+      turns.push(member);
+      if (member === 'lead') return { actions: [{ type: 'report', text: 'Greeting integrated.' }] };
+      if (member !== 'developer') return { actions: [{ type: 'approve', evidence: ['Read greeting.txt'] }] };
+      if (prompt.includes('"type":"start"')) {
+        return { say: 'Adding the greeting.', actions: [{ type: 'start', title: 'Add greeting', detail: 'Write greeting.txt', files: true }] };
+      }
+      const directory = /^Directory for this task: (.+) \(Git worktree/m.exec(prompt)?.[1];
+      if (!directory?.startsWith(repo + '-team-')) throw new Error('Missing assignment worktree');
+      writeFileSync(join(directory, 'greeting.txt'), 'Hello');
+      git(directory, 'add', 'greeting.txt');
+      git(directory, 'commit', '-m', 'Add greeting');
+      return { actions: [{ type: 'done', summary: 'Wrote the greeting.' }] };
+    });
+    await gate.open(page);
+    const serverId = gate.serverUrl.split('/').at(-1);
+    const members = ['lead', 'developer', 'reviewer', 'tester'].map(role => ({ handle: role, role, duty: '', serverId, cwd: repo }));
+    const created = await page.request.post(gate.origin + '/api/teams', { headers: { Origin: gate.origin },
+      data: { name: 'Greetings', goal: 'Write greetings', members } });
+    expect(created.ok()).toBe(true);
+    const { id } = await created.json();
+    await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Greetings' }).click();
+    await page.getByRole('textbox', { name: 'Message the team' }).fill('@developer Add greeting.txt');
+    await page.getByRole('button', { name: 'Send to developer', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Group messages' });
+    await expect(log.locator('[data-kind="report"]')).toContainText('Greeting integrated.');
+    await expect(log.locator('[data-kind="plan"]')).toContainText('Add greeting');
+    await expect(log.getByText('Final check passed', { exact: true })).toBeVisible();
+    expect(turns).toEqual(['developer', 'developer', 'reviewer', 'tester', 'lead']);
+    const { tasks } = await (await page.request.get(gate.origin + '/api/teams/' + id)).json();
+    expect(git(tasks[0].workspaces[0].directory, 'show', 'HEAD:greeting.txt')).toBe('Hello');
+    expect(git(repo, 'ls-files')).toBe('');
+  });
+});
+
+test('two members edit separate worktrees before Gate integrates either assignment', async ({ page, gate }) => {
+  await withTeamRepo(gate, async (repo, git) => {
     const directories = new Map();
     const threads = script(gate.native, (member, prompt) => {
       if (prompt.includes('The acceptance check passed')) return { actions: [{ type: 'report', text: 'Both changes integrated.' }] };
@@ -823,9 +1708,7 @@ test('two members edit separate worktrees before Gate integrates either assignme
     await expect(page.getByRole('log').getByText('Both changes integrated.', { exact: true })).toBeVisible();
     expect(git(workspace.directory, 'ls-files')).toBe('alice\nbob');
     expect(git(repo, 'ls-files')).toBe('');
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  });
 });
 
 test('pasting an image into team chat delivers it to Codex RPC and survives page reload', async ({ page, gate }) => {

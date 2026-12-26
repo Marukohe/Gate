@@ -191,7 +191,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   if (kind === 'reject') {
     badge = <span className="flex items-center gap-1 text-xs font-medium text-destructive"><Undo2 className="size-3.5" />{payload.acceptance ? 'Final check failed' : `Returned${payload.round ? `, round ${payload.round}` : ''}`}</span>;
   } else if (kind === 'approve') {
-    badge = <span className="flex items-center gap-1 text-xs font-medium whitespace-nowrap monitor-passed"><CircleCheck className="size-3.5" />{payload.acceptance ? 'Final check passed' : 'Approved'}</span>;
+    badge = <span className="flex items-center gap-0.5 text-xs font-medium whitespace-nowrap monitor-passed sm:gap-1"><CircleCheck className="size-3.5" />{payload.acceptance ? 'Final check passed' : 'Approved'}</span>;
   } else if (kind === 'doubt') {
     badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'monitor-waiting' : 'text-muted-foreground'}`}><CircleAlert className="size-3.5" />{payload.open ? 'Open doubt' : 'Doubt settled'}</span>;
   } else if (kind === 'question') {
@@ -207,9 +207,9 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
       <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
     <div className="min-w-0 flex-1">
       <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:gap-x-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 sm:gap-x-2">
           <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
-          {directed.length > 0 && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="hover:text-foreground">{member.handle}</button>)}</span>}
+          {directed.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="max-w-full break-all text-left hover:text-foreground">{member.handle}</button>)}</span>}
           {badge}{taskTag}
           {showTime && <time className="text-xs whitespace-nowrap text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}
         </div>
