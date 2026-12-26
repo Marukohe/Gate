@@ -130,7 +130,7 @@ export interface PromptContext {
   // The group since the member's last turn, and everything said in this task.
   messages: TeamMessage[]; taskMessages: TeamMessage[]; taskNumber: (taskId?: string) => number | undefined;
   machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
-  imageNote?: string; sentImages?: string[];
+  imageNote?: string; sentImages?: string[]; notedImages?: string[];
   otherTasks: (TeamTask & { result?: string })[];
 }
 
@@ -141,7 +141,7 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
 }
 
 export function buildPrompt(context: PromptContext): { prompt: string; told: Told } {
-  const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, imageNote, sentImages, told } = context;
+  const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, imageNote, sentImages, notedImages, told } = context;
   const { purpose } = delivery;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
@@ -234,10 +234,13 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   const explain = introduce || delivery.nudged || !told.guides?.includes(guide);
   parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
   const nextImages = [...new Set([...(introduce ? [] : told.images ?? []), ...(sentImages ?? [])])].slice(-200);
+  const sentSet = new Set(nextImages);
+  const nextNoted = [...new Set([...(introduce ? [] : told.notedImages ?? []), ...(notedImages ?? [])].filter((id) => !sentSet.has(id)))].slice(-200);
   return { prompt: parts.join('\n\n'), told: {
     turns: introduce ? 1 : told.turns! + 1, team: about, guides: [...new Set([...introduce ? [] : told.guides ?? [], ...explain ? [guide] : []])],
     tasks: [...new Set([...told.tasks ?? [], task.id])].slice(-50), directory, settings: context.settings,
     ...(nextImages.length ? { images: nextImages } : {}),
+    ...(nextNoted.length ? { notedImages: nextNoted } : {}),
     // Reviews leave the discussion out, so the next other turn still brings it.
     message: purpose === 'review' ? told.message ?? 0 : Math.max(told.message ?? 0, ...messages.map(({ id }) => id)),
   } };

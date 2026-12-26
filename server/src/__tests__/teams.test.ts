@@ -1490,6 +1490,18 @@ describe('team engine', () => {
     expect(devTurn.prompt).toContain(`user message #${m2.id} ("Second batch")`);
     expect(devTurn.prompt).toContain('1 image was omitted');
 
+    // Next turn for @dev in the same task automatically backfills the 1 omitted image, then stops resending.
+    subject.say(team, 'Continue with the rest', { taskId, memberIds: [dev.id] });
+    await settle(subject);
+    const backfillTurn = transport.turns.filter((t) => t.handle === 'dev')[1];
+    expect(backfillTurn.images).toEqual([m1Imgs[2]]);
+    expect(backfillTurn.prompt).toContain(`user message #${m1.id} ("First batch")`);
+    expect(backfillTurn.prompt).not.toContain('omitted');
+
+    subject.say(team, 'Any more images?', { taskId, memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns.filter((t) => t.handle === 'dev')[2].images).toBeUndefined();
+
     // Byte-size cap (10 MB total): three 4 MB images -> only 2 fit (8 MB <= 10 MB), prioritizing current message.
     const big = (ch: string) => {
       const body = Buffer.alloc(4 * 1024 * 1024, ch);
@@ -1505,6 +1517,38 @@ describe('team engine', () => {
     const revTurn = transport.turns.find((t) => t.handle === 'reviewer')!;
     expect(revTurn.images).toEqual([big1, big3]);
     expect(revTurn.prompt).toContain('1 image was omitted');
+  });
+
+  it('delivers unseen task images even after the member handled a newer message in another task', async () => {
+    const transport = new FakeTransport((turn) => ({
+      say: 'Noted.',
+      actions: turn.handle === 'lead' ? [{ type: 'finish' }] : [],
+    }));
+    const subject = engine(transport);
+    const [lead, dev] = store.members(team.id);
+
+    // Member @dev participates in Task B and Task A first.
+    const { taskId: taskB } = subject.say(team, 'Task B start', { memberIds: [dev.id] });
+    await settle(subject);
+    const { taskId: taskA } = subject.say(team, 'Task A start', { memberIds: [dev.id] });
+    await settle(subject);
+
+    // User sends a design screenshot to @lead in Task B.
+    const design = png('design-b');
+    const { message: designMsg } = subject.say(team, 'Design spec for B', { taskId: taskB, memberIds: [lead.id], images: decoded(design) });
+    await settle(subject);
+
+    // @dev answers a newer turn in Task A, advancing told.message past designMsg.id.
+    subject.say(team, 'Quick question in A', { taskId: taskA, memberIds: [dev.id] });
+    await settle(subject);
+    expect(store.session(dev.id)!.told.message!).toBeGreaterThanOrEqual(designMsg.id);
+
+    // Later in Task B, @dev is asked to build from the design spec and MUST receive the unseen image.
+    subject.say(team, 'Build according to the design spec', { taskId: taskB, memberIds: [dev.id] });
+    await settle(subject);
+    const devB = transport.turns.filter((t) => t.handle === 'dev').at(-1)!;
+    expect(devB.images).toEqual([design]);
+    expect(devB.prompt).toContain(`user message #${designMsg.id} ("Design spec for B")`);
   });
 
   it('preserves images across failed sends + Try again, restart recovery, question answers, and merge_into', async () => {
@@ -1536,18 +1580,31 @@ describe('team engine', () => {
     expect(transport.turns[0].images).toEqual([img1]);
     expect(store.session(store.members(team.id)[0].id)?.told.images).toHaveLength(1);
 
-    // 2. Answering ask_user with an image-only reply delivers the answer image.
+    // 2. Answering ask_user with an image-only reply delivers the answer image and settles payload.answer to "".
     const askQuestion = store.openMessages(taskId, 'question')[0];
     expect(askQuestion).toBeTruthy();
     const answerImg = png('error-screen');
     subject.answer(askQuestion.id, '', decoded(answerImg));
     await settle(subject);
+    expect(store.message(askQuestion.id)?.payload.answer).toBe('');
     expect(transport.turns.at(-1)?.images).toEqual([answerImg]);
+    expect(transport.turns.at(-1)?.prompt).toContain('(attached 1 image)');
     expect(transport.turns.at(-1)?.prompt).toContain('image-only');
+
+    // 2b. Replying directly in the group with only an image settles an open lead question with payload.answer === "".
+    const leadQuestion = store.addMessage({ teamId: team.id, taskId, from: store.members(team.id)[0].id, kind: 'question', text: 'Send another shot', payload: { open: true } });
+    const groupImg = png('group-answer');
+    subject.say(team, '', { taskId, images: decoded(groupImg) });
+    await settle(subject);
+    expect(store.message(leadQuestion.id)?.payload.open).toBe(false);
+    expect(store.message(leadQuestion.id)?.payload.answer).toBe('');
+    expect(transport.turns.at(-1)?.prompt).toContain('(attached 1 image)');
+    expect(transport.turns.at(-1)?.images).toEqual([groupImg]);
 
     // 3. merge_into moves an image-only follow-up message into task #1 so other members see it.
     const mergedImg = png('followup');
     const { taskId: tempTaskId } = subject.say(team, '', { images: decoded(mergedImg) });
+    expect(store.task(tempTaskId)?.title).toBe('1 image');
     await settle(subject);
     expect(store.task(tempTaskId)?.phase).toBe('cancelled');
     // Lead already received mergedImg on the merge_into turn; no duplicate on the merged task turn.
@@ -1560,10 +1617,10 @@ describe('team engine', () => {
     const restarted = engine(transport);
     await settle(restarted);
     const devTurn = transport.turns.find((t) => t.handle === 'dev')!;
-    expect(devTurn.images).toEqual([img1, answerImg, mergedImg]);
+    expect(devTurn.images).toEqual([img1, answerImg, groupImg, mergedImg]);
   });
 
-  it('sends text-only, informs the member, and posts one group notice when a tool does not support images', async () => {
+  it('sends text-only, remembers noted images per session, and posts one group notice when a tool does not support images', async () => {
     const transport = new FakeTransport(() => ({ say: 'I can help with the text.', actions: [] }));
     transport.list = [
       server('claude', 'claude', { supportsImages: true }),
@@ -1573,19 +1630,38 @@ describe('team engine', () => {
     const [, , reviewer] = store.members(team.id);
     const img1 = png('ui-1'), img2 = png('ui-2');
 
-    const { taskId } = subject.say(team, 'Review this mockup', { memberIds: [reviewer.id], images: decoded(img1) });
+    const { message: m1, taskId } = subject.say(team, 'Review this mockup', { memberIds: [reviewer.id], images: decoded(img1) });
     await settle(subject);
     expect(transport.turns[0].images).toBeUndefined();
     expect(transport.turns[0].prompt).toContain('cannot view images');
+    expect(transport.turns[0].prompt).toContain(`user message #${m1.id}`);
     expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
     expect(store.session(reviewer.id)?.told.images ?? []).toEqual([]);
+    expect(store.session(reviewer.id)?.told.notedImages).toEqual([m1.payload.images![0].id]);
 
-    // Second turn with another image on the same task does NOT spam another group notice.
-    subject.say(team, 'Second mockup', { taskId, memberIds: [reviewer.id], images: decoded(img2) });
+    // Follow-up without new images does NOT repeat the unviewable-image note or the group notice.
+    subject.say(team, 'Follow-up text only', { taskId, memberIds: [reviewer.id] });
     await settle(subject);
     expect(transport.turns[1].images).toBeUndefined();
-    expect(transport.turns[1].prompt).toContain('cannot view images');
+    expect(transport.turns[1].prompt).not.toContain('cannot view images');
     expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
+
+    // New image in a later message notes ONLY the new image and does NOT spam another group notice.
+    const { message: m2 } = subject.say(team, 'Second mockup', { taskId, memberIds: [reviewer.id], images: decoded(img2) });
+    await settle(subject);
+    expect(transport.turns[2].images).toBeUndefined();
+    expect(transport.turns[2].prompt).toContain('cannot view images');
+    expect(transport.turns[2].prompt).toContain(`user message #${m2.id}`);
+    expect(transport.turns[2].prompt).not.toContain(`user message #${m1.id}`);
+    expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
+
+    // Renewing the session clears notedImages so the fresh session is reminded again.
+    subject.renew(reviewer.id);
+    subject.say(team, 'Fresh session check', { taskId, memberIds: [reviewer.id] });
+    await settle(subject);
+    expect(transport.turns[3].prompt).toContain('cannot view images');
+    expect(transport.turns[3].prompt).toContain(`user message #${m1.id}`);
+    expect(transport.turns[3].prompt).toContain(`user message #${m2.id}`);
   });
 
   it('respects existing session supportsImages: false from transport.read() without retrying', async () => {
@@ -1678,6 +1754,9 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect((await postJson(`/teams/${teamA.id}/messages/${question.id}/answer`, { text: '' })).status).toBe(400);
     const answered = await postJson(`/teams/${teamA.id}/messages/${question.id}/answer`, { text: '', images: [jpeg('proof')] });
     expect(answered.status).toBe(204);
+    const detailAfter = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    const settledQuestion = detailAfter.messages.find((m: { id: number }) => m.id === question.id);
+    expect(settledQuestion.payload).toMatchObject({ open: false, answer: '' });
     const answerMsg = store.taskMessages(task.id).find((m) => m.kind === 'answer' && m.from === 'user')!;
     expect(answerMsg.payload.images).toEqual([{ id: expect.any(String), type: 'image/jpeg' }]);
 

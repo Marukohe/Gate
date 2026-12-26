@@ -15,6 +15,7 @@ export interface TurnImagePlan {
   selected: SelectedTurnImage[];
   omitted: number;
   unsupported: { messageId: number; count: number; source: string }[];
+  notedImages?: string[];
   note?: string;
 }
 
@@ -29,7 +30,7 @@ function describeSource(message: TeamMessage) {
   return short ? `user ${kind} #${message.id} ("${short}")` : `user ${kind} #${message.id} (image-only)`;
 }
 
-function collectCurrentMessages(delivery: Delivery, member: TeamMember, told: Partial<Told>, taskMessages: TeamMessage[]): TeamMessage[] {
+function collectCurrentMessages(delivery: Delivery, member: TeamMember, taskMessages: TeamMessage[], seenImages: Set<string>): TeamMessage[] {
   const result: TeamMessage[] = [];
   const seen = new Set<number>();
   const add = (entry?: TeamMessage) => {
@@ -45,12 +46,10 @@ function collectCurrentMessages(delivery: Delivery, member: TeamMember, told: Pa
     }
   }
   // Answers to questions where delivery.replyTo kept an earlier message (e.g. teammate ask) or was omitted (hire / stuck).
-  const lastSeen = told.message ?? 0;
   for (const entry of [...taskMessages].reverse()) {
-    if (entry.id <= lastSeen) break;
-    if (entry.from === 'user' && entry.kind === 'answer' && (entry.to === member.id || (delivery.purpose === 'lead' && entry.to === 'gate'))) {
-      add(entry);
-    }
+    if (entry.from !== 'user' || entry.kind !== 'answer' || !entry.payload.images?.length) continue;
+    if (entry.to !== member.id && !(delivery.purpose === 'lead' && entry.to === 'gate')) continue;
+    if (entry.payload.images.some(({ id }) => !seenImages.has(id))) add(entry);
   }
   return result;
 }
@@ -64,19 +63,18 @@ export function planTurnImages(context: {
   supportsImages: boolean;
   sizes: Map<string, number>;
 }): TurnImagePlan {
-  const { task, member, delivery, told, taskMessages, supportsImages, sizes } = context;
+  const { member, delivery, told, taskMessages, supportsImages, sizes } = context;
   const introduce = !told.turns || told.turns >= REINTRODUCE;
-  const newTask = introduce || !told.tasks?.includes(task.id);
   const alreadySent = introduce ? new Set<string>() : new Set<string>(told.images ?? []);
-  const current = collectCurrentMessages(delivery, member, told, taskMessages);
+  const alreadySeen = supportsImages ? alreadySent : new Set<string>([...alreadySent, ...(introduce ? [] : told.notedImages ?? [])]);
+  const current = collectCurrentMessages(delivery, member, taskMessages, alreadySeen);
   const currentIds = new Set(current.map(({ id }) => id));
-  const lastSeen = told.message ?? 0;
 
-  // Include all task images when joining a task or running the final check; otherwise include newly added task images.
+  // Every image in this task not yet received (or noted) by this session is a candidate, newest first after the current message(s).
   const earlier: TeamMessage[] = [];
   for (const entry of [...taskMessages].reverse()) {
     if (entry.from !== 'user' || !entry.payload.images?.length || currentIds.has(entry.id)) continue;
-    if (newTask || delivery.purpose === 'accept' || entry.id > lastSeen) earlier.push(entry);
+    earlier.push(entry);
   }
 
   type Candidate = SelectedTurnImage & { size: number };
@@ -86,7 +84,7 @@ export function planTurnImages(context: {
     for (const msg of messages) {
       const source = describeSource(msg);
       msg.payload.images?.forEach((img, index) => {
-        if (alreadySent.has(img.id) || addedImageIds.has(img.id)) return;
+        if (alreadySeen.has(img.id) || addedImageIds.has(img.id)) return;
         const size = sizes.get(img.id);
         if (size === undefined) return;
         addedImageIds.add(img.id);
@@ -113,6 +111,7 @@ export function planTurnImages(context: {
       selected: [],
       omitted: 0,
       unsupported,
+      notedImages: ordered.map(({ id }) => id),
       note: `The user attached images, but your current tool cannot view images:\n${lines.join('\n')}\nAsk the user or another member who can view images if you need details from them.`,
     };
   }

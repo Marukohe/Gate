@@ -79,7 +79,10 @@ function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMess
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
-  if (!message.payload.open) return message.payload.answer ? <p className="mt-2 text-sm text-muted-foreground">Answered: {message.payload.answer}</p> : null;
+  if (!message.payload.open) {
+    if (message.payload.answer === undefined) return null;
+    return <p className="mt-2 text-sm text-muted-foreground">{message.payload.answer ? `Answered: ${message.payload.answer}` : 'Answered with images'}</p>;
+  }
   const text = draft?.text ?? '';
   const images = draft?.images ?? emptyImages;
   const attach = async (files: File[]) => {

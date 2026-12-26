@@ -225,7 +225,7 @@ export class TeamEngine {
         notes.push(`Still waiting for the user's answer: ${short(question.text, 500)}`);
         continue;
       }
-      this.settle(question, short(display, 300));
+      this.settle(question, text ? short(text, 300) : '');
       notes.push(`This was open when they wrote, so read their message as the answer: ${short(question.text, 1000)}`);
       if (overrules && !this.unfinished(task).length) {
         this.store.updateTask(task.id, { phase: 'reporting' });
@@ -248,7 +248,7 @@ export class TeamEngine {
     const display = text || (images.length ? `(attached ${imageCountLabel(images.length)})` : '');
     let toInterrupt: Delivery[] = [];
     this.store.transaction(() => {
-      this.settle(message, display);
+      this.settle(message, text);
       const answer = this.post(task, 'user', 'answer', text, { to: message.from, itemId: message.itemId, payload: { replyTo: message.id } }, images);
       const chosen = payload.options?.indexOf(text) ?? -1;
       if (payload.budget) {
@@ -392,7 +392,7 @@ export class TeamEngine {
       const attachedImages = selectedIds.map((id) => dataUrls?.get(id)).filter((url): url is string => !!url);
       const { prompt, told: next } = buildPrompt({ team, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
         items: this.store.items(task.id), messages: this.store.messagesAfter(team.id, told.message ?? 0, 60), taskMessages, told, settings,
-        imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined,
+        imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
         taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: this.otherTasks(task) });
       if (this.dropRemovedTurn(delivery) || !this.store.claim(delivery.id)) return;
       if (imagePlan?.unsupported.length) {

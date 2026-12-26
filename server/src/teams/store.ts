@@ -10,8 +10,9 @@ export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
   tasks: string[]; directory: string; message: number; settings: string;
-  // Image IDs already sent to this session. Cleared on re-introduction or session renewal.
+  // Image IDs already sent to (or noted as unviewable for) this session. Cleared on re-introduction or session renewal.
   images?: string[];
+  notedImages?: string[];
   // The user's own session that joined the team. It keeps its name.
   adopted?: boolean;
 }
