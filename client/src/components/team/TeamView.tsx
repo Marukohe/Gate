@@ -38,7 +38,7 @@ function MemberChip({ member, index, activity, lastMessageId, onPause, onMention
     <Popover.Trigger asChild><button type="button" aria-label={`${member.handle}, ${roleNames[member.role]}, ${state}`}
       className="member-button" title={`${member.handle} · ${state}`}>
       <MemberAvatar member={member} index={index} active={!!running} size="size-6" />
-      {(running || member.paused || state === 'Offline') && <span className="hidden max-w-28 truncate sm:block">{member.handle}{!running && <span className="text-muted-foreground"> {state}</span>}</span>}
+      {(running || member.paused || state === 'Offline') && <span className="hidden max-w-28 truncate @[780px]:block">{member.handle}{!running && <span className="text-muted-foreground"> {state}</span>}</span>}
     </button></Popover.Trigger>
     <Popover.Portal><Popover.Content align="start" sideOffset={6} collisionPadding={12} aria-label={member.handle}
       // The message takes the focus, not the button that opened this.
@@ -253,11 +253,11 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
       onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
     <main aria-label={`Team ${team.name}`} hidden={settings} className={settings ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b px-4 sm:gap-3 sm:px-6">
+    <div className="@container team-toolbar flex h-11 shrink-0 items-center gap-2 border-b px-4 @[640px]:gap-3 @[640px]:px-6">
       {detail.tasks.length > 0 && <Menu>
         <MenuTrigger asChild><button type="button" className="task-trigger" aria-label="Filter by task" title={task?.request}>
-          <span className="truncate">{task ? `#${task.number} ${task.title}` : 'All tasks'}</span>
-          <span className="hidden shrink-0 font-normal text-muted-foreground sm:block">{task ? phaseNames[task.phase] : openTasks.length ? `${openTasks.length} open` : ''}</span>
+          <span className="min-w-0 flex-1 truncate">{task ? `#${task.number} ${task.title}` : 'All tasks'}</span>
+          <span className="hidden shrink-0 whitespace-nowrap font-normal text-muted-foreground @[560px]:block">{task ? phaseNames[task.phase] : openTasks.length ? `${openTasks.length} open` : ''}</span>
           <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" /></button></MenuTrigger>
         <MenuContent align="start" className="w-96">
           <MenuItem onSelect={() => selectTask()}><Check className={taskId ? 'opacity-0' : ''} />All tasks</MenuItem>
@@ -267,15 +267,17 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
               <Check className={entry.id === taskId ? '' : 'opacity-0'} /><span className="min-w-0 flex-1 truncate">#{entry.number} {entry.title}</span><small>{phaseNames[entry.phase]}</small></MenuItem>)}
           </div>)}
         </MenuContent></Menu>}
-      <div className="ml-auto flex min-w-0 shrink items-center gap-0.5 sm:shrink-0 sm:gap-1">
-        <div className="flex min-w-0 gap-1 overflow-x-auto px-0.5 [scrollbar-width:none] sm:gap-0.5 sm:px-1">
+      <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 @[640px]:gap-1">
+        <div className="flex min-w-0 gap-1 overflow-x-auto px-0.5 [scrollbar-width:none] @[640px]:gap-0.5 @[640px]:px-1">
           {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} lastMessageId={memberTurns.get(member.id)?.lastMessageId} onOpenSession={onOpenSession}
             onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
             onMention={mentionable.includes(member) ? () => mentionMember(member.handle) : undefined} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
         </div>
-        <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
-          className={team.paused ? '' : 'text-muted-foreground'} onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
-        <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="Team settings" title="Team settings" onClick={openSettings}><Settings2 /></Button>
+        <div className="flex shrink-0 items-center gap-0.5 @[640px]:gap-1">
+          <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
+            className={team.paused ? '' : 'text-muted-foreground'} onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
+          <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="Team settings" title="Team settings" onClick={openSettings}><Settings2 /></Button>
+        </div>
       </div>
     </div>
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {

@@ -209,7 +209,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
       <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:gap-x-2">
           <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
-          {directed.length > 0 && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="hover:text-foreground">{member.handle}</button>)}</span>}
+          {directed.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="max-w-full break-all text-left hover:text-foreground">{member.handle}</button>)}</span>}
           {badge}{taskTag}
           {showTime && <time className="text-xs whitespace-nowrap text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}
         </div>

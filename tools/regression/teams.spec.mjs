@@ -170,6 +170,276 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(await secondUser.locator('div.mb-1').count()).toBe(0);
 });
 
+test('team top bar keeps the task menu, member strip and controls clear across narrow and resized widths', async ({ page, gate }) => {
+  let planned = false;
+  const heldWorkers = [];
+  let finishAcceptance = null;
+  const threads = script(gate.native, (member, prompt) => {
+    if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'All done.' }] };
+    if (member === 'lead' && !planned) {
+      planned = true;
+      return {
+        say: 'Split across three workers.',
+        actions: [
+          { type: 'plan', title: 'Refactor team page narrow toolbar layout and prevent status overlap across sidebar widths', understanding: 'Check toolbar' },
+          { type: 'assign', key: 'api', to: 'backend', title: 'API part', review: true, files: false },
+          { type: 'assign', key: 'web', to: 'frontend', title: 'Web part', review: false, files: false },
+          { type: 'assign', key: 'ui', to: 'designer', title: 'UI part', review: false, files: false },
+        ],
+      };
+    }
+    if (['backend', 'frontend', 'designer'].includes(member)) {
+      return { hold: 'worker', say: `${member} done.`, actions: [{ type: 'done', summary: `${member} finished`, evidence: ['ok'] }] };
+    }
+    if (prompt.includes('The team says the task is finished')) {
+      return { hold: 'accept', say: 'Checked.', actions: [{ type: 'approve', evidence: ['ok'] }] };
+    }
+    return { say: 'Looks good.', actions: [{ type: 'approve', evidence: ['ok'] }] };
+  });
+  const baseRequest = gate.native.request;
+  gate.native.request = (method, params) => {
+    const result = baseRequest(method, params);
+    if (method === 'turn/start') {
+      const thread = threads.get(params?.threadId);
+      const last = thread?.items.at(-1);
+      const holdMatch = last?.text.match(/"hold":"(worker|accept)",/);
+      if (holdMatch) {
+        const turn = thread.turns.at(-1);
+        const replyItem = thread.items.pop();
+        turn.status = 'inProgress';
+        thread.thread.status = { type: 'active', activeFlags: [] };
+        const release = () => {
+          replyItem.text = replyItem.text.replace(holdMatch[0], '');
+          thread.items.push(replyItem);
+          turn.status = 'completed';
+          thread.thread.status = { type: 'idle' };
+        };
+        if (holdMatch[1] === 'worker') heldWorkers.push(release);
+        else finishAcceptance = release;
+      }
+    }
+    return result;
+  };
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Narrow bar', goal: 'Check responsive team toolbar',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+      { handle: 'backend', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'frontend', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'reviewer', role: 'reviewer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'tester', role: 'tester', duty: '', serverId, cwd: '/repo' },
+      { handle: 'designer', role: 'developer', duty: '', serverId, cwd: '/repo' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Refactor team page narrow toolbar layout and prevent status overlap across sidebar widths' } })).status()).toBe(201);
+  await expect.poll(() => heldWorkers.length).toBe(3);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Narrow bar/ }).click();
+  await expect(page.getByRole('list', { name: 'Working now' }).locator('li')).toHaveCount(3);
+  const selectLongTask = async () => {
+    const trigger = page.getByRole('button', { name: 'Filter by task', exact: true });
+    await expect(trigger).toBeVisible();
+    if (!(await trigger.textContent())?.includes('#1 ')) {
+      await trigger.click();
+      await page.getByRole('menuitem', { name: /#1 Refactor team page/ }).click();
+      await expect(trigger).toContainText('#1 Refactor team page');
+    }
+  };
+  await selectLongTask();
+
+  const cases = [
+    { width: 320, height: 640, sidebar: null },
+    { width: 390, height: 844, sidebar: null },
+    { width: 768, height: 700, sidebar: 320 },
+    { width: 768, height: 700, sidebar: 520 },
+    { width: 800, height: 700, sidebar: 320 },
+    { width: 800, height: 700, sidebar: 520 },
+    { width: 1024, height: 768, sidebar: 320 },
+    { width: 1024, height: 768, sidebar: 520 },
+    { width: 1440, height: 900, sidebar: 320 },
+    { width: 1440, height: 900, sidebar: 520 },
+  ];
+
+  const checkLayout = async (label, viewportWidth, expectedStatus) => {
+    const layout = await page.evaluate(() => {
+      const trigger = document.querySelector('button[aria-label="Filter by task"]');
+      const bar = trigger?.parentElement;
+      const pause = document.querySelector('button[aria-label="Pause team"], button[aria-label="Resume team"]');
+      const settings = document.querySelector('button[aria-label="Team settings"]');
+      const memberStrip = bar?.querySelector('.overflow-x-auto');
+      const spans = trigger ? [...trigger.querySelectorAll(':scope > span')] : [];
+      const titleRect = spans[0]?.getBoundingClientRect();
+      const statusEl = spans[1];
+      const statusVisible = !!statusEl && getComputedStyle(statusEl).display !== 'none';
+      const statusRect = statusVisible ? statusEl.getBoundingClientRect() : null;
+      const chevronRect = trigger?.querySelector(':scope > svg')?.getBoundingClientRect();
+      const barRect = bar?.getBoundingClientRect();
+      const triggerRect = trigger?.getBoundingClientRect();
+      const stripRect = memberStrip?.getBoundingClientRect();
+      const pauseRect = pause?.getBoundingClientRect();
+      const settingsRect = settings?.getBoundingClientRect();
+      const namesVisible = [...(memberStrip?.querySelectorAll('button span.truncate') ?? [])]
+        .some((el) => getComputedStyle(el).display !== 'none');
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        barWidth: barRect?.width ?? 0,
+        barRight: barRect?.right ?? 0,
+        triggerRect: triggerRect ? { left: triggerRect.left, right: triggerRect.right, width: triggerRect.width } : null,
+        titleWidth: titleRect?.width ?? 0,
+        titleRight: titleRect?.right ?? 0,
+        statusText: statusVisible ? statusEl.textContent?.trim() ?? '' : null,
+        statusRect: statusRect ? { left: statusRect.left, right: statusRect.right, width: statusRect.width } : null,
+        chevronLeft: chevronRect?.left ?? 0,
+        chevronRight: chevronRect?.right ?? 0,
+        stripRect: stripRect ? { left: stripRect.left, right: stripRect.right, width: stripRect.width } : null,
+        stripCanScroll: !!memberStrip && memberStrip.scrollWidth > memberStrip.clientWidth + 1,
+        namesVisible,
+        pauseRect: pauseRect ? { left: pauseRect.left, right: pauseRect.right, width: pauseRect.width, height: pauseRect.height } : null,
+        settingsRect: settingsRect ? { left: settingsRect.left, right: settingsRect.right, width: settingsRect.width, height: settingsRect.height } : null,
+      };
+    });
+    expect(layout.pageOverflow, `${label}: page overflow`).toBe(false);
+    expect(layout.triggerRect, `${label}: trigger present`).not.toBeNull();
+    expect(layout.titleWidth, `${label}: legible task title width`).toBeGreaterThanOrEqual(viewportWidth <= 320 ? 55 : 70);
+    expect(layout.triggerRect.right, `${label}: trigger does not overlap member strip`).toBeLessThanOrEqual(layout.stripRect.left + 1);
+    expect(layout.chevronRight, `${label}: chevron stays inside trigger`).toBeLessThanOrEqual(layout.triggerRect.right + 1);
+    if (layout.barWidth >= 560) {
+      expect(layout.statusRect, `${label}: status visible in wide pane`).not.toBeNull();
+      if (expectedStatus) expect(layout.statusText, `${label}: status text`).toBe(expectedStatus);
+    }
+    if (layout.statusRect) {
+      expect(layout.statusRect.left, `${label}: status does not overlap title`).toBeGreaterThanOrEqual(layout.titleRight - 1);
+      expect(layout.statusRect.right, `${label}: status stays before chevron`).toBeLessThanOrEqual(layout.chevronLeft + 1);
+      expect(layout.statusRect.right, `${label}: status does not overlap member strip`).toBeLessThanOrEqual(layout.stripRect.left + 1);
+    }
+    if (layout.barWidth < 780) {
+      expect(layout.namesVisible, `${label}: member names hidden in narrow pane`).toBe(false);
+    }
+    expect(layout.stripRect.right, `${label}: member strip does not overlap pause`).toBeLessThanOrEqual(layout.pauseRect.left + 1);
+    expect(layout.pauseRect.width, `${label}: pause button visible`).toBeGreaterThanOrEqual(24);
+    expect(layout.pauseRect.right, `${label}: pause inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
+    expect(layout.settingsRect.width, `${label}: settings button visible`).toBeGreaterThanOrEqual(24);
+    expect(layout.settingsRect.left, `${label}: settings after pause`).toBeGreaterThanOrEqual(layout.pauseRect.right - 1);
+    expect(layout.settingsRect.right, `${label}: settings inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
+  };
+
+  const applyViewport = async ({ width, height, sidebar }) => {
+    if (sidebar !== null) {
+      await page.evaluate((w) => {
+        localStorage.setItem('gate-sidebar-open', 'true');
+        localStorage.setItem('gate-sidebar-widths', JSON.stringify({ sessions: w, files: 352 }));
+      }, sidebar);
+      await page.setViewportSize({ width, height });
+      await page.reload();
+    } else {
+      await page.setViewportSize({ width, height });
+    }
+    await selectLongTask();
+  };
+
+  for (const spec of cases) {
+    await applyViewport(spec);
+    await checkLayout(`${spec.width}px (sidebar=${spec.sidebar ?? 'mobile'})`, spec.width, 'Working');
+  }
+
+  // Advance to Final check phase and verify the longer "Final check" status never overlaps avatars.
+  for (const done of heldWorkers) done();
+  await expect.poll(() => finishAcceptance !== null).toBe(true);
+  await expect(page.getByRole('button', { name: 'Filter by task', exact: true })).toContainText('Final check');
+  for (const spec of [
+    { width: 768, height: 700, sidebar: 320 },
+    { width: 768, height: 700, sidebar: 520 },
+    { width: 1024, height: 768, sidebar: 320 },
+    { width: 1024, height: 768, sidebar: 520 },
+    { width: 1440, height: 900, sidebar: 520 },
+  ]) {
+    await applyViewport(spec);
+    await checkLayout(`Final check ${spec.width}px (sidebar=${spec.sidebar})`, spec.width, 'Final check');
+  }
+
+  // Confirm Pause/Resume and Settings buttons stay visible and clickable at the narrowest desktop + widest sidebar width.
+  await applyViewport({ width: 768, height: 700, sidebar: 520 });
+  await page.getByRole('button', { name: 'Pause team', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Resume team', exact: true })).toBeVisible();
+  await checkLayout('Paused 768px (sidebar=520)', 768, 'Final check');
+  await page.getByRole('button', { name: 'Resume team', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pause team', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+  await expect(page.getByRole('form', { name: 'Team settings' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('form', { name: 'Team settings' })).toHaveCount(0);
+
+  finishAcceptance();
+});
+
+test('multi-recipient questions wrap cleanly without horizontal overflow on narrow screens', async ({ page, gate }) => {
+  let asked = false;
+  script(gate.native, (member) => {
+    if (member === 'lead' && !asked) {
+      asked = true;
+      return {
+        say: 'Please check in on the release checklist.',
+        actions: [{ type: 'ask', to: ['backend-dev', 'frontend-dev', 'code-reviewer', 'qa-engineer', 'ux-designer'], text: 'Confirm readiness?' }],
+      };
+    }
+    return { say: 'Ready.', actions: [] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Group question', goal: 'Test multi-recipient wrapping',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+      { handle: 'backend-dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'frontend-dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'code-reviewer', role: 'reviewer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'qa-engineer', role: 'tester', duty: '', serverId, cwd: '/repo' },
+      { handle: 'ux-designer', role: 'developer', duty: '', serverId, cwd: '/repo' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask everyone to confirm readiness' } })).status()).toBe(201);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Group question/ }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  const askRow = log.locator('article[data-kind="ask"]').first();
+  await expect(askRow).toBeVisible();
+
+  for (const [width, height] of [[320, 640], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    const lastRecipient = askRow.locator('header').getByRole('button', { name: 'ux-designer', exact: true });
+    await expect(lastRecipient).toBeVisible();
+    const bounds = await askRow.evaluate((article) => {
+      const scroller = article.closest('[role="log"]').parentElement;
+      const header = article.querySelector('header');
+      const last = [...article.querySelectorAll('header [data-mention]')].at(-1);
+      const lastRect = last.getBoundingClientRect();
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        scrollerOverflow: scroller.scrollWidth > scroller.clientWidth + 1,
+        lastRight: lastRect.right,
+        lastLeft: lastRect.left,
+        headerRight: header.getBoundingClientRect().right,
+        viewport: window.innerWidth,
+      };
+    });
+    expect(bounds.pageOverflow, `${width}px page overflow`).toBe(false);
+    expect(bounds.scrollerOverflow, `${width}px chat scroller overflow`).toBe(false);
+    expect(bounds.lastLeft, `${width}px last recipient inside left`).toBeGreaterThanOrEqual(0);
+    expect(bounds.lastRight, `${width}px last recipient inside header`).toBeLessThanOrEqual(bounds.headerRight + 1);
+    expect(bounds.lastRight, `${width}px last recipient inside right`).toBeLessThanOrEqual(bounds.viewport + 1);
+  }
+});
+
 test('team drafts survive navigation and a mention addresses one member', async ({ page, gate }) => {
   const threads = script(gate.native, (member) => ({ say: `${member} here.`, actions: member === 'lead' ? [{ type: 'finish' }] : [] }));
   await gate.open(page);
