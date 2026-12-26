@@ -10,7 +10,7 @@ import { sessionKey } from '@/stores/session-view-store';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
 import type { TeamActivity, TeamMember } from '@shared/types';
-import { MemberSessionSummary, TeamSettings } from './TeamEditor';
+import { MemberSessionSummary, TeamSettings, type MemberTurnState } from './TeamEditor';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
 import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
 import { MentionInput } from './MentionInput';
@@ -25,8 +25,8 @@ const elapsed = (from?: number) => {
   return minutes < 1 ? 'just started' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 };
 
-function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOpenSession }: {
-  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onMention?: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
+function MemberChip({ member, index, activity, lastMessageId, onPause, onMention, onRenew, onOpenSession }: {
+  member: TeamMember; index: number; activity: TeamActivity[]; lastMessageId?: number; onPause: (paused: boolean) => void; onMention?: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
 }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
   const session = server?.sessions.find(({ id }) => id === member.sessionId);
@@ -48,7 +48,8 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
         <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
       <p className="text-xs break-all text-muted-foreground">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
       <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')}
-        serverId={member.serverId} sessionId={member.sessionId} snapshot={session} savedModel={member.model} savedEffort={member.effort} />
+        serverId={member.serverId} sessionId={member.sessionId} snapshot={session}
+        lastMessageId={lastMessageId} running={!!running} savedModel={member.model} savedEffort={member.effort} />
       {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
         <p className="font-medium">{entry.state === 'running' ? `Working, ${elapsed(entry.startedAt)}` : 'Up next'}</p>
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
@@ -194,8 +195,22 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     setSettings(true);
   };
 
+  const memberTurns = useMemo(() => {
+    const map = new Map<string, MemberTurnState>();
+    for (const message of detail?.messages ?? []) {
+      const entry = map.get(message.from);
+      if (!entry || (entry.lastMessageId ?? 0) < message.id) map.set(message.from, { lastMessageId: message.id, running: entry?.running ?? false });
+    }
+    for (const entry of detail?.activity ?? []) {
+      if (entry.state !== 'running') continue;
+      const prev = map.get(entry.memberId);
+      map.set(entry.memberId, { lastMessageId: prev?.lastMessageId, running: true });
+    }
+    return map;
+  }, [detail?.messages, detail?.activity]);
+
   if (!detail) return <p role="status" className="p-6 text-sm text-muted-foreground">{loadError || 'Loading team…'}</p>;
-  if (settings) return <TeamSettings team={detail.team} members={detail.members} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
+  if (settings) return <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
     onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />;
 
   const { team, activity } = detail;
@@ -240,7 +255,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     <div className="shrink-0 space-y-2 border-b px-4 py-2.5 sm:px-6">
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
-          {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} onOpenSession={onOpenSession}
+          {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} lastMessageId={memberTurns.get(member.id)?.lastMessageId} onOpenSession={onOpenSession}
             onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
             onMention={mentionable.includes(member) ? () => mentionMember(member.handle) : undefined} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
         </div>

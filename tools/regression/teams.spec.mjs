@@ -660,6 +660,155 @@ test('team settings and member popovers show pending next-turn model settings un
   await page.keyboard.press('Escape');
 });
 
+test('stale team detail responses do not overwrite newer saved settings', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  const nativeThread = gate.native.thread;
+  Object.assign(nativeThread, { model: 'codex-model', reasoningEffort: 'medium' });
+  const threads = script(gate.native, () => ({ say: 'Noted.' }));
+  threads.set(nativeThread.id, { thread: nativeThread, turns: [], items: [{ id: 'previous', type: 'agentMessage', text: 'Existing history' }] });
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Out of order', goal: 'Keep fresh snapshot',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const { members } = await (await page.request.get(url)).json();
+  const dev = members.find(({ handle }) => handle === 'developer');
+  expect((await page.request.put(url + '/members/' + dev.id + '/session', { headers, data: { sessionId: nativeThread.id } })).status()).toBe(204);
+
+  const form = await openTeamSettings(page, 'Out of order');
+  await expect(member(form, 'developer').getByText('Current model: Studio', { exact: true })).toBeVisible();
+
+  // Hold a pre-save event-triggered GET /teams/:id with the stale pre-save payload.
+  const stalePayload = await (await page.request.get(url)).json();
+  const staleGate = deferRead();
+  let staleHeld;
+  const staleArrived = new Promise((resolve) => { staleHeld = resolve; });
+  let capturedStale = false;
+  let sawSavePut = false;
+  let postSaveGets = 0;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.path === `/teams/${id}` && req.method === 'PUT' && req.body?.members) {
+      sawSavePut = true;
+    }
+    if (req.path === `/teams/${id}` && req.method === 'GET') {
+      if (!capturedStale) {
+        capturedStale = true;
+        staleHeld();
+        await staleGate.promise;
+        res.json(stalePayload);
+        return;
+      }
+      if (sawSavePut) postSaveGets++;
+    }
+    next();
+  };
+
+  try {
+    // Trigger a team event from another client so TeamView starts a pre-save GET /teams/:id.
+    expect((await page.request.put(url, { headers, data: { goal: 'Event before save' } })).ok()).toBe(true);
+    await staleArrived;
+
+    // Now save Quick / low for developer; wait for both save's reload and the post-save event GET to finish.
+    await selectMemberSetting(page, member(form, 'developer'), 'Model', 'Quick');
+    await selectMemberSetting(page, member(form, 'developer'), 'Reasoning effort', 'low');
+    await saveTeamSettings(page, form, url);
+    await expect.poll(() => postSaveGets).toBeGreaterThanOrEqual(2);
+
+    await page.getByRole('button', { name: /^developer, Developer/ }).click();
+    const popover = page.getByRole('dialog', { name: 'developer' });
+    await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
+
+    // Release the delayed pre-save GET and confirm it cannot clobber the newer saved snapshot.
+    const staleResponse = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
+    staleGate.resolve();
+    await staleResponse;
+    await page.waitForTimeout(150);
+    await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+    const reopened = page.getByRole('form', { name: 'Team settings' });
+    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
+    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('low');
+    await expect(member(reopened, 'developer').getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
+  } finally {
+    gate.native.beforeApi = undefined;
+    staleGate.resolve();
+  }
+});
+
+test('open team settings refresh a member session after its next turn without polling idle members', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  const nativeThread = gate.native.thread;
+  Object.assign(nativeThread, { model: 'codex-model', reasoningEffort: 'medium' });
+  const leadThread = { id: 'lead-thread', name: 'Lead', cwd: '/repo', updatedAt: 1700000000, status: { type: 'idle' }, canAcceptDirectInput: true, model: 'codex-model', reasoningEffort: 'medium' };
+  const threads = script(gate.native, () => ({ say: 'Completed with updated model.' }));
+  threads.set(nativeThread.id, { thread: nativeThread, turns: [], items: [{ id: 'previous', type: 'agentMessage', text: 'Existing history' }] });
+  threads.set(leadThread.id, { thread: leadThread, turns: [], items: [{ id: 'lead-prev', type: 'agentMessage', text: 'Lead history' }] });
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Live settings', goal: 'Refresh after member turn',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+      { handle: 'developer', role: 'developer', duty: '', serverId, cwd: '/repo', model: 'analysis', effort: 'low' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const { members } = await (await page.request.get(url)).json();
+  const lead = members.find(({ handle }) => handle === 'lead');
+  const dev = members.find(({ handle }) => handle === 'developer');
+  expect((await page.request.put(url + '/members/' + lead.id + '/session', { headers, data: { sessionId: leadThread.id } })).status()).toBe(204);
+  expect((await page.request.put(url + '/members/' + dev.id + '/session', { headers, data: { sessionId: nativeThread.id } })).status()).toBe(204);
+
+  const sessionReads = [];
+  gate.native.beforeApi = (req, _res, next) => {
+    const match = /\/servers\/[^/]+\/sessions\/([^/?]+)$/.exec(req.path);
+    if (req.method === 'GET' && match) sessionReads.push(decodeURIComponent(match[1]));
+    next();
+  };
+
+  try {
+    const form = await openTeamSettings(page, 'Live settings');
+    const devRow = member(form, 'developer');
+    await expect(devRow.getByText('Current model: Studio', { exact: true })).toBeVisible();
+    await expect(devRow.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+    await expect(devRow.getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
+    await expect(member(form, 'lead').getByText('Current model: Studio', { exact: true })).toBeVisible();
+
+    const beforeDevReads = sessionReads.filter((sid) => sid === nativeThread.id).length;
+    const beforeLeadReads = sessionReads.filter((sid) => sid === leadThread.id).length;
+
+    // A normal team event/reload without a member turn must NOT re-read session details.
+    const idleReload = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
+    expect((await page.request.put(url, { headers, data: { goal: 'Still idle' } })).ok()).toBe(true);
+    await idleReload;
+    await page.waitForTimeout(200);
+    expect(sessionReads.filter((sid) => sid === nativeThread.id).length).toBe(beforeDevReads);
+    expect(sessionReads.filter((sid) => sid === leadThread.id).length).toBe(beforeLeadReads);
+
+    // Another client triggers developer's next turn while Team Settings stays open.
+    expect((await page.request.post(url + '/messages', { headers, data: { text: 'Apply analysis now', memberIds: [dev.id] } })).status()).toBe(201);
+
+    // Without closing Team Settings, developer's summary updates live and Next turn disappears; idle lead is not re-read.
+    await expect(devRow.getByText('Current model: Analysis', { exact: true })).toBeVisible();
+    await expect(devRow.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+    await expect(devRow.getByText(/Next turn:/)).toHaveCount(0);
+    expect(sessionReads.filter((sid) => sid === nativeThread.id).length).toBe(beforeDevReads + 1);
+    expect(sessionReads.filter((sid) => sid === leadThread.id).length).toBe(beforeLeadReads);
+  } finally {
+    gate.native.beforeApi = undefined;
+  }
+});
+
 test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {
   await Promise.all([gate.open(page), gate.open(other)]);
   const headers = { Origin: gate.origin };

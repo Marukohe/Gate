@@ -15,17 +15,30 @@ import { MemberAvatar } from './MemberAvatar';
 
 const roleOptions = (Object.keys(roleNames) as TeamRole[]).map((value) => ({ value, label: roleNames[value] }));
 
-interface SessionSettingsTarget {
+export interface MemberTurnState {
+  lastMessageId?: number;
+  running?: boolean;
+}
+
+interface SessionSettingsTarget extends MemberTurnState {
   serverId: string;
   sessionId?: string;
   snapshot?: Session;
 }
 
-function useCurrentSessionSettings({ serverId, sessionId, snapshot }: SessionSettingsTarget) {
+function useCurrentSessionSettings({ serverId, sessionId, snapshot, lastMessageId, running }: SessionSettingsTarget) {
   const key = sessionId ? sessionKey(serverId, sessionId) : undefined;
   const cached = useTeamStore((state) => key ? state.sessionSettings[key] : undefined);
   const load = useTeamStore((state) => state.loadSessionSettings);
   const [result, setResult] = useState<{ error?: string }>();
+  const isRunning = !!running;
+  const [seen, setSeen] = useState({ lastMessageId, running: isRunning, tick: 0 });
+  let refreshTick = seen.tick;
+  if (seen.lastMessageId !== lastMessageId || seen.running !== isRunning) {
+    const changed = (lastMessageId !== undefined && lastMessageId !== seen.lastMessageId) || (seen.running && !isRunning);
+    refreshTick = changed ? seen.tick + 1 : seen.tick;
+    setSeen({ lastMessageId, running: isRunning, tick: refreshTick });
+  }
   useEffect(() => {
     if (!sessionId) return;
     const controller = new AbortController();
@@ -35,8 +48,8 @@ function useCurrentSessionSettings({ serverId, sessionId, snapshot }: SessionSet
       (error: Error) => { if (!signal.aborted) setResult({ error: error.message || 'Request failed.' }); },
     );
     return () => controller.abort();
-  }, [load, serverId, sessionId]);
-  return { model: cached?.model || snapshot?.model, effort: cached?.effort || snapshot?.effort,
+  }, [load, serverId, sessionId, refreshTick]);
+  return { model: cached ? cached.model : snapshot?.model, effort: cached ? cached.effort : snapshot?.effort,
     loading: !!sessionId && !result, error: result?.error };
 }
 
@@ -66,23 +79,23 @@ function SessionSettingsSummary({ hasSession, hasOverrides, savedModel, savedEff
   </div>;
 }
 
-export function MemberSessionSummary({ serverId, sessionId, snapshot, savedModel, savedEffort }: SessionSettingsTarget & { savedModel?: string; savedEffort?: string }) {
+export function MemberSessionSummary({ serverId, sessionId, snapshot, lastMessageId, running, savedModel, savedEffort }: SessionSettingsTarget & { savedModel?: string; savedEffort?: string }) {
   const catalog = useTeamStore((state) => state.modelCatalogs[serverId]);
   const loadModels = useTeamStore((state) => state.loadModels);
   useEffect(() => {
     if (sessionId) void loadModels(serverId, sessionId);
   }, [catalog, loadModels, serverId, sessionId]);
-  const settings = useCurrentSessionSettings({ serverId, sessionId, snapshot });
+  const settings = useCurrentSessionSettings({ serverId, sessionId, snapshot, lastMessageId, running });
   return <SessionSettingsSummary hasSession={!!sessionId} hasOverrides={!!(savedModel || savedEffort)}
     savedModel={savedModel} savedEffort={savedEffort}
     settings={settings} models={catalog?.status === 'ready' ? catalog.models : undefined} />;
 }
 
-function MemberModelFields({ member, sessionId, savedModel, savedEffort, snapshot, catalog, disabled, onChange }: {
-  member: TeamMemberInput; sessionId?: string; savedModel?: string; savedEffort?: string; snapshot?: Session; catalog?: TeamModelCatalog; disabled?: boolean; onChange: (patch: Partial<TeamMemberInput>) => void;
+function MemberModelFields({ member, sessionId, savedModel, savedEffort, snapshot, lastMessageId, running, catalog, disabled, onChange }: {
+  member: TeamMemberInput; sessionId?: string; savedModel?: string; savedEffort?: string; snapshot?: Session; lastMessageId?: number; running?: boolean; catalog?: TeamModelCatalog; disabled?: boolean; onChange: (patch: Partial<TeamMemberInput>) => void;
 }) {
   const hasSession = !!sessionId;
-  const settings = useCurrentSessionSettings({ serverId: member.serverId, sessionId, snapshot });
+  const settings = useCurrentSessionSettings({ serverId: member.serverId, sessionId, snapshot, lastMessageId, running });
   const models = catalog?.status === 'ready' && (!catalog.sessionScoped || hasSession) ? catalog.models : [];
   const modelOptions = models.map(({ id, name }) => ({ value: id, label: name }));
   if (member.model && !models.some(({ id }) => id === member.model)) modelOptions.push({ value: member.model, label: member.model });
@@ -115,8 +128,8 @@ function MemberModelFields({ member, sessionId, savedModel, savedEffort, snapsho
   </>;
 }
 
-function MemberFields({ members, originalMembers, liveMembers, disabled, onChange }: {
-  members: TeamMemberInput[]; originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; disabled?: boolean; onChange: (members: TeamMemberInput[]) => void;
+function MemberFields({ members, originalMembers, liveMembers, memberTurns, disabled, onChange }: {
+  members: TeamMemberInput[]; originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; memberTurns?: Map<string, MemberTurnState>; disabled?: boolean; onChange: (members: TeamMemberInput[]) => void;
 }) {
   const servers = useMonitorStore((state) => state.servers);
   const catalogs = useTeamStore((state) => state.modelCatalogs);
@@ -160,7 +173,8 @@ function MemberFields({ members, originalMembers, liveMembers, disabled, onChang
             onChange={(event) => patch(index, { cwd: event.target.value })} />
           <MemberModelFields key={sessionKey(member.serverId, sessionId ?? '')}
             member={member} catalog={catalog} sessionId={sessionId} savedModel={live?.model} savedEffort={live?.effort}
-            snapshot={session} disabled={disabled} onChange={(values) => patch(index, values)} />
+            snapshot={session} lastMessageId={live && memberTurns?.get(live.id)?.lastMessageId} running={live && memberTurns?.get(live.id)?.running}
+            disabled={disabled} onChange={(values) => patch(index, values)} />
           {firstForTool && catalog?.status === 'loading' && <p role="status" className="text-xs text-muted-foreground sm:col-span-2">Loading models…</p>}
           {firstForTool && catalog?.status === 'error' && <div className="space-y-1 sm:col-span-2">
             <p role="status" className="break-words text-xs text-destructive">Could not load models. {catalog.message}</p>
@@ -241,7 +255,9 @@ const editableMembers = (members: TeamMember[]) => members.filter(({ taskId, rem
 const connectionFields = ['serverId', 'cwd', 'model', 'effort'] as const;
 const memberFields = ['handle', 'role', 'duty', ...connectionFields] as const;
 
-export function TeamSettings({ team, members: current, onClose, onDeleted }: { team: Team; members: TeamMember[]; onClose: (refreshed?: boolean) => void; onDeleted: () => void }) {
+export function TeamSettings({ team, members: current, memberTurns, onClose, onDeleted }: {
+  team: Team; members: TeamMember[]; memberTurns?: Map<string, MemberTurnState>; onClose: (refreshed?: boolean) => void; onDeleted: () => void;
+}) {
   const [initial] = useState(() => ({ name: team.name, goal: team.goal, handbook: team.handbook, members: editableMembers(current) }));
   const [name, setName] = useState(initial.name);
   const [goal, setGoal] = useState(initial.goal);
@@ -335,7 +351,7 @@ export function TeamSettings({ team, members: current, onClose, onDeleted }: { t
       <label className="form-field">Handbook<Textarea rows={5} maxLength={20_000} disabled={locked} value={handbook} placeholder="Agreements and lessons every member reads"
         onChange={(event) => setHandbook(event.target.value)} /></label>
       <section aria-label="Members" className="space-y-2"><h2 className="text-sm font-medium">Members</h2>
-        <MemberFields members={members} originalMembers={initial.members} liveMembers={current} disabled={locked} onChange={setMembers} /></section>
+        <MemberFields members={members} originalMembers={initial.members} liveMembers={current} memberTurns={memberTurns} disabled={locked} onChange={setMembers} /></section>
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
       {refreshError && <p role="alert" className="break-words text-sm text-muted-foreground">
         Changes were saved, but the latest team details could not be refreshed. {refreshError}

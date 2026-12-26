@@ -12,6 +12,13 @@ export type TeamModelCatalog =
   | { status: 'error'; message: string; sessionScoped?: boolean };
 const emptyDraft: TeamDraft = { text: '', images: [] };
 const emptyAnswerDraft: TeamAnswerDraft = { text: '', images: [] };
+const detailRequests = new Map<string, number>();
+const detailApplied = new Map<string, number>();
+const nextDetailRequest = (id: string) => {
+  const seq = (detailRequests.get(id) ?? 0) + 1;
+  detailRequests.set(id, seq);
+  return seq;
+};
 
 // Older pages stay loaded while the newest page refreshes.
 function merge(previous: TeamDetail | undefined, next: TeamDetail): TeamDetail {
@@ -92,12 +99,23 @@ export const useTeamStore = create<{
     } catch { /* Keep the last list; the monitor reports connection errors. */ }
   },
   load: async (id) => {
+    const seq = nextDetailRequest(id);
     try {
-      await get().reload(id);
-    } catch (error) { set((state) => ({ errors: { ...state.errors, [id]: (error as Error).message } })); }
+      const detail = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}`, { cache: 'no-store' });
+      if (seq <= (detailApplied.get(id) ?? 0)) return;
+      detailApplied.set(id, seq);
+      set((state) => ({ details: { ...state.details, [id]: merge(state.details[id], detail) }, errors: { ...state.errors, [id]: '' } }));
+    } catch (error) {
+      if (detailRequests.get(id) === seq) set((state) => ({ errors: { ...state.errors, [id]: (error as Error).message } }));
+    }
   },
   reload: async (id) => {
+    const seq = nextDetailRequest(id);
+    // Any detail request started before this post-write reload cannot overwrite newer state.
+    detailApplied.set(id, Math.max(detailApplied.get(id) ?? 0, seq - 1));
     const detail = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}`, { cache: 'no-store' });
+    if (seq <= (detailApplied.get(id) ?? 0)) return;
+    detailApplied.set(id, seq);
     set((state) => ({ details: { ...state.details, [id]: merge(state.details[id], detail) }, errors: { ...state.errors, [id]: '' } }));
   },
   loadOlder: async (id) => {
