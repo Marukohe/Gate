@@ -196,7 +196,10 @@
   }
 
   /* Table scroll mode — horizontal scroll, no wrap */
-  .table-scroll {
+  .table-scroll,
+  .table-wrap {
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
     overflow-x: auto;
   }
   .table-scroll table {
@@ -208,6 +211,9 @@
   }
 
   /* Table wrap mode — cells wrap text, no scroll */
+  .table-wrap {
+    overflow-x: hidden;
+  }
   .table-wrap table {
     width: 100%;
     table-layout: fixed;
@@ -218,13 +224,25 @@
   }
 
   table {
-    border-collapse: collapse;
+    border-collapse: separate;
+    border-spacing: 0;
     font-size: 0.875em;
   }
   th, td {
-    border: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
     padding: 0.375em 0.625em;
     text-align: left;
+  }
+  th:last-child, td:last-child {
+    border-right: 0;
+  }
+  tbody tr:last-child td,
+  tbody tr:last-child th,
+  thead:last-child tr:last-child th,
+  table > tr:last-child td,
+  table > tr:last-child th {
+    border-bottom: 0;
   }
   th {
     font-weight: 600;
