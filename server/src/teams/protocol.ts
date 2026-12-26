@@ -1,5 +1,5 @@
 import type { Team, TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
-import type { Delivery, DeliveryPurpose, Told } from './store.js';
+import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
   type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
@@ -8,12 +8,14 @@ export interface TeamAction {
 }
 export interface TeamReply { say: string; actions: TeamAction[] }
 
-const allowed: Record<DeliveryPurpose, string[]> = {
+// Automatic reports use the lead protocol but can be withdrawn without cancelling unrelated lead turns.
+type Protocol = Exclude<DeliveryPurpose, 'report'>;
+const allowed: Record<Protocol, string[]> = {
   lead: ['plan', 'assign', 'drop', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt'],
   work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve'],
   review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked'],
   accept: ['approve', 'reject', 'doubt', 'blocked'],
-  chat: ['doubt', 'notify', 'resolve', 'ask_user'],
+  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user'],
 };
 
 const words = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) || undefined : undefined;
@@ -24,12 +26,15 @@ const count = (value: unknown) => {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined;
 };
 
+export const hasReplyFence = (text: string) => /^[ \t]*`{3,}gate-team\b/m.test(text);
+
 export function replyBlock(text: string): string | undefined {
   const blocks = [...text.matchAll(/^[ \t]*(`{3,})gate-team[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm)];
   return blocks.at(-1)?.[2];
 }
 
 export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | { problem: string } {
+  if (purpose === 'report') purpose = 'lead';
   const block = replyBlock(text);
   if (block === undefined) return { problem: 'Your reply did not end with a gate-team block.' };
   let value: unknown;
@@ -65,7 +70,7 @@ const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
 - {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
 - {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
 You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`;
-type Guide = DeliveryPurpose | 'read';
+type Guide = Protocol | 'read';
 const guides: Record<Guide, string> = {
   read: `Do the work yourself, but do not change files. Put the complete result in "summary"; the group reads it there.
 ${workActions}`,
@@ -98,7 +103,7 @@ You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you ran and the result"],"unverified":["what you could not check"]}
 - {"type":"reject","reasons":["what does not match the request"]}`,
-  chat: `Answer in "say". Run or read what you need to answer, but do not change files. No action is needed. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
+  chat: `Answer in "say". Run or read what you need to answer, but do not change files. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
 or {"type":"notify","to":"handle","text":"..."}.`,
 };
 
@@ -132,6 +137,8 @@ export interface PromptContext {
   messages: TeamMessage[]; taskMessages: TeamMessage[]; taskNumber: (taskId?: string) => number | undefined;
   machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
   imageNote?: string; sentImages?: string[]; notedImages?: string[];
+  directRequest?: boolean;
+  directStarts?: DirectStart[];
   otherTasks: (TeamTask & { result?: string })[];
 }
 
@@ -143,7 +150,7 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
 
 export function buildPrompt(context: PromptContext): { prompt: string; told: Told } {
   const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, imageNote, sentImages, notedImages, told } = context;
-  const { purpose } = delivery;
+  const purpose = delivery.purpose === 'report' ? 'lead' : delivery.purpose;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
   const describeImages = (count?: number) => count ? `[${count} image${count === 1 ? '' : 's'}]` : '';
@@ -233,11 +240,19 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   if (doubts.length && purpose !== 'accept') {
     parts.push(`Open doubts (someone other than the person who raised them must resolve them):\n${doubts.map((entry) => `- ${entry.id}: ${name(entry.from)}: ${entry.text}`).join('\n')}`);
   }
+  if (context.directStarts?.length) {
+    const started = context.directStarts.map(({ number, handle, key, title }) => `- #${number} @${handle} started [${key}] ${title}`);
+    parts.push(`Members started these assignments directly for the user. Do not assign them again.\n${started.join('\n')}`);
+  }
   parts.push(delivery.event);
   if (patch) parts.push(`Patch${patch.cut ? ' (cut off; ask the author for the rest)' : ''}:\n${patch.text}`);
   if (imageNote) parts.push(imageNote);
 
   const guide = purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files) ? 'read' : purpose;
+  if (context.directRequest) parts.push(`The user addressed only you. For a question, answer in "say". If the user asks you to do work, start it yourself now. Do not refer them to the lead or ask them to send it again.
+Use one action {"type":"start","title":"short title","detail":"what to do and how to verify it","files":true}. Set "files":false for work that changes no files. Gate queues a separate work turn for you, with a branch and review for file changes.
+If a decision is essential, use {"type":"ask_user","text":"..."} before starting.`);
+  else if (purpose === 'chat') parts.push('You cannot start work from this message. The lead arranges work addressed to several people.');
   const explain = introduce || delivery.nudged || !told.guides?.includes(guide);
   parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
   const nextImages = [...new Set([...(introduce ? [] : told.images ?? []), ...(sentImages ?? [])])].slice(-200);

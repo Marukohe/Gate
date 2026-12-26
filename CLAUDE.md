@@ -110,8 +110,11 @@ keep other project workflows out.
   (`PUT /teams/:id/members/:member/session`); keep its name and wait while it is busy. Introduce the team, rules and reply format once;
   later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
-  actions: dependencies, review, rejected rounds, doubts, the final check and the report. Members never mark their own work as
-  accepted. A doubt must be settled by somebody else before the final check.
+  actions: dependencies, review, rejected rounds, doubts, the final check and the report.
+  Only a user message addressed to a single non-lead member lets that member use `start` in chat. Gate queues a separate
+  assignment for that member in the same task, including the original images. File changes follow normal review and
+  integration. The lead sees the plan on its next turn and reports the result. The lead coordinates multi-member requests.
+  Members never mark their own work as accepted. A doubt must be settled by somebody else before the final check.
   One question message may address several members; the asker continues once, after all have answered. Items with `files: false` get no worktree.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it.
   Claim a delivery before sending. After an uncertain send, a missing reply or a second invalid block, ask the user; never
