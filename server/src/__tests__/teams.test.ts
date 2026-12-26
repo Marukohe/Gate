@@ -1,16 +1,22 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import type { Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentService } from '../agents/service.js';
+import type { Database } from '../db.js';
+import type { Gateways } from '../gateways.js';
+import { HttpError } from '../http-error.js';
+import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
+import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
 import { deliveryTag, parseReply } from '../teams/protocol.js';
 import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
 import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
-import type { AgentService } from '../agents/service.js';
-import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
 import { IntegrationGit } from '../teams/integration.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
@@ -18,13 +24,17 @@ import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, Tea
 const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
   ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasMore: false, tool, toolName: tool, ...extra });
 
-interface Turn { handle: string; prompt: string; sessionId: string; cwd: string; fresh: boolean }
+const png = (label = 'a') => `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`png-${label}`)]).toString('base64')}`;
+const jpeg = (label = 'b') => `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`jpeg-${label}`)]).toString('base64')}`;
+const decoded = (...urls: string[]) => decodeImageInputs(urls);
+
+interface Turn { handle: string; prompt: string; sessionId: string; cwd: string; fresh: boolean; images?: string[] }
 type Reply = object | string | undefined;
 
 class FakeTransport implements TeamTransport {
   list: MonitorServer[] = [server('claude', 'claude'), server('codex', 'codex')];
   turns: Turn[] = [];
-  sessions = new Map<string, { cwd: string; serverId: string; items: Item[]; busy: boolean; handle: string }>();
+  sessions = new Map<string, { cwd: string; serverId: string; items: Item[]; busy: boolean; handle: string; supportsImages?: boolean }>();
   worktreeCalls: string[] = [];
   private readonly trees = new Map<string, GitWorktree[]>();
   git = true;
@@ -32,13 +42,14 @@ class FakeTransport implements TeamTransport {
   dirty = false;
   checkout = () => 'same';
   failStart = '';
+  failSend = '';
   hold = false;
   constructor(private script: (turn: Turn) => Reply) {}
   async servers() { return this.list; }
-  private turn(sessionId: string, prompt: string, fresh: boolean) {
+  private turn(sessionId: string, prompt: string, fresh: boolean, images?: string[]) {
     const session = this.sessions.get(sessionId)!;
     session.handle = /You are @(\S+),/.exec(prompt)?.[1] ?? session.handle;
-    const turn = { handle: session.handle, prompt, sessionId, cwd: session.cwd, fresh };
+    const turn: Turn = { handle: session.handle, prompt, sessionId, cwd: session.cwd, fresh, ...(images?.length ? { images } : {}) };
     this.turns.push(turn);
     const reply = this.script(turn);
     session.items.push({ id: `u${session.items.length}`, kind: 'user', text: prompt });
@@ -48,19 +59,21 @@ class FakeTransport implements TeamTransport {
         text: typeof reply === 'string' ? reply : `Working notes.\n\n\`\`\`gate-team\n${JSON.stringify(reply)}\n\`\`\`` });
     }
   }
-  async start(serverId: string, cwd: string, prompt: string) {
+  async start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] } = {}) {
     if (this.failStart) throw new Error(this.failStart);
     const sessionId = `s${this.sessions.size + 1}`;
-    this.sessions.set(sessionId, { cwd, serverId, items: [], busy: false, handle: '' });
-    this.turn(sessionId, prompt, true);
+    const entry = this.list.find((s) => s.id === serverId);
+    this.sessions.set(sessionId, { cwd, serverId, items: [], busy: false, handle: '', supportsImages: entry?.supportsImages });
+    this.turn(sessionId, prompt, true, options.images);
     return { sessionId };
   }
-  async send(_serverId: string, sessionId: string, prompt: string): Promise<{ turnId?: string } | void> {
-    this.turn(sessionId, prompt, false);
+  async send(_serverId: string, sessionId: string, prompt: string, options: { model?: string; effort?: string; images?: string[] } = {}): Promise<{ turnId?: string } | void> {
+    if (this.failSend) throw new Error(this.failSend);
+    this.turn(sessionId, prompt, false, options.images);
   }
   async read(_serverId: string, sessionId: string) {
     const session = this.sessions.get(sessionId)!;
-    return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items, cwd: session.cwd };
+    return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items, cwd: session.cwd, supportsImages: session.supportsImages };
   }
   private accountTrees(serverId: string) {
     const host = this.list.find(({ id }) => id === serverId)?.host ?? serverId;
@@ -163,6 +176,32 @@ describe('team engine', () => {
   const kinds = () => store.messages(team.id, 500).map(({ kind }) => kind);
   const task = () => store.tasks(team.id)[0];
 
+  it('rolls back tasks, question answers, messages and image data if queuing a delivery fails', () => {
+    const publish = vi.fn();
+    const subject = new TeamEngine(store, new FakeTransport(() => undefined), publish);
+    const old = store.createTask(team.id, 'Existing task', 40);
+    const lead = store.members(team.id)[0];
+    const question = store.addMessage({ teamId: team.id, taskId: old.id, from: lead.id, to: 'user',
+      kind: 'question', text: 'Which layout?', payload: { open: true } });
+    db.exec(`CREATE TRIGGER reject_delivery BEFORE INSERT ON team_deliveries
+      BEGIN SELECT RAISE(ABORT, 'could not queue delivery'); END;`);
+    const images = decoded(png('atomic'));
+    expect(() => subject.say(team, 'New task', { images })).toThrow('could not queue delivery');
+    expect(() => subject.say(team, 'See screenshot', { taskId: old.id, images })).toThrow('could not queue delivery');
+    expect(store.tasks(team.id)).toEqual([old]);
+    expect(store.taskMessages(old.id)).toEqual([question]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM team_images').get()).toMatchObject({ n: 0 });
+    expect(store.deliveries('queued')).toEqual([]);
+    expect(publish).not.toHaveBeenCalled();
+
+    db.exec('DROP TRIGGER reject_delivery');
+    const { message } = subject.say(team, 'See screenshot', { taskId: old.id, images });
+    expect(store.message(question.id)?.payload).toMatchObject({ open: false });
+    expect(store.image(team.id, message.payload.images![0].id)?.data).toEqual(images[0].data);
+    expect(store.deliveries('queued')).toHaveLength(1);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
   describe('Git integration', () => {
     let scratch: string, repo: string;
     const file = (directory: string, name: string, content: string) => {
@@ -229,9 +268,15 @@ describe('team engine', () => {
 
     it.each([false, true])('returns a real conflict and reviews only the author’s diff, legacy Git: %s', async (legacyGit) => {
       let reviews = 0;
+      const originalImage = png('initial');
+      const updatedImage = png('conflict-update');
       const transport = new GitTransport((turn) => {
         if (isAccept(turn)) return approve;
-        if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('a', 'dev'), assignment('b', 'tester', [], true));
+        if (turn.handle === 'lead') {
+          if (isReport(turn)) return report;
+          if (turn.prompt.includes('Updated screenshot')) return { say: 'Noted.' };
+          return plan(assignment('a', 'dev'), assignment('b', 'tester', [], true));
+        }
         if (turn.handle === 'reviewer') {
           reviews++;
           expect(turn.prompt).toContain("The author's worktree is");
@@ -244,6 +289,7 @@ describe('team engine', () => {
           return approve;
         }
         if (turn.prompt.includes('conflicted')) {
+          expect(turn.images).toEqual([updatedImage]);
           const directory = work('b').directory;
           const merge = run(directory, `git merge --no-edit ${summary().branch}`);
           expect(merge.exitCode).toBe(1);
@@ -259,13 +305,15 @@ describe('team engine', () => {
           : shell(serverId, sessionId, command);
       }
       const subject = engine(transport);
-      subject.say(team, 'Overlapping edits');
+      const { taskId } = subject.say(team, 'Overlapping edits', { images: decoded(originalImage) });
       await until(subject, () => store.deliveries('running').filter(({ purpose }) => purpose === 'work').length === 2);
+      expect(transport.turns.find(({ handle }) => handle === 'tester')?.images).toEqual([originalImage]);
       file(work('a').directory, 'common', 'first\n');
       file(work('a').directory, 'only-a', 'other member');
       file(work('b').directory, 'common', 'second\n');
       transport.finish('dev', done);
       await until(subject, () => store.item(work('a').itemId)?.status === 'done');
+      subject.say(team, 'Updated screenshot', { taskId, images: decoded(updatedImage) });
       transport.finish('tester', done);
       await settle(subject);
       expect(reviews).toBe(2);
@@ -273,6 +321,117 @@ describe('team engine', () => {
       expect(git(summary().directory, 'status', '--porcelain')).toBe('');
       expect(readFileSync(join(summary().directory, 'common'), 'utf8')).toBe('resolved\n');
       expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain('gate-team-merge.');
+    });
+
+    it('delivers an amendment image on the next turn in the original member worktree', async () => {
+      const screenshot = png('amendment');
+      const details = 'Follow the screenshot';
+      const transport = new GitTransport((turn) => {
+        if (isAccept(turn)) return approve;
+        if (turn.handle !== 'lead') return undefined;
+        if (isReport(turn)) return report;
+        return plan({ ...assignment('a', 'dev'), detail: turn.images?.includes(screenshot) ? details : 'Initial export' });
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build an export');
+      const devTurns = () => transport.turns.filter(({ handle }) => handle === 'dev');
+      await until(subject, () => devTurns().length === 1);
+      const original = work('a');
+      file(original.directory, 'partial', 'original work');
+      subject.say(team, details, { taskId, images: decoded(screenshot) });
+      await until(subject, () => store.item(original.itemId)?.detail === details);
+      expect(store.deliveries('running').some(({ itemId }) => itemId === original.itemId)).toBe(true);
+      expect(devTurns().map(({ images }) => images)).toEqual([undefined]);
+      transport.finish('dev', { ...done, say: 'The first part is done.' });
+      await until(subject, () => devTurns().length === 2);
+      expect(store.taskMessages(taskId)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'message', text: 'The first part is done.' }),
+      ]));
+      expect(devTurns()[1]).toMatchObject({ sessionId: devTurns()[0].sessionId, images: [screenshot] });
+      expect(devTurns()[1].prompt).toContain(details);
+      expect(work('a')).toMatchObject({ id: original.id, directory: original.directory, branch: original.branch, base: original.base });
+      expect(readFileSync(join(original.directory, 'partial'), 'utf8')).toBe('original work');
+      file(original.directory, 'partial', 'updated export');
+      transport.finish('dev', done);
+      await settle(subject);
+      expect(readFileSync(join(summary().directory, 'partial'), 'utf8')).toBe('updated export');
+    });
+
+    it('sends task images to the new assignee starting in a separate worktree', async () => {
+      const screenshot = png('handoff');
+      const transport = new GitTransport((turn) => {
+        if (isAccept(turn)) return approve;
+        if (turn.handle !== 'lead') return undefined;
+        if (isReport(turn)) return report;
+        return plan(assignment('a', turn.prompt.includes('Change the owner') ? 'tester' : 'dev'));
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build an export', { images: decoded(screenshot) });
+      await until(subject, () => transport.turns.some(({ handle }) => handle === 'dev'));
+      const original = work('a');
+      file(original.directory, 'old', 'original assignee');
+      const oldHead = git(original.directory, 'rev-parse', 'HEAD');
+      expect(transport.turns.find(({ handle }) => handle === 'dev')?.images).toEqual([screenshot]);
+      subject.say(team, 'Change the owner', { taskId });
+      await until(subject, () => transport.turns.some(({ handle }) => handle === 'tester'));
+      const handoff = transport.turns.find(({ handle }) => handle === 'tester')!;
+      const replacement = work('a');
+      expect(handoff.images).toEqual([screenshot]);
+      expect(handoff.prompt).toContain(original.branch);
+      expect(handoff.prompt).toContain(replacement.directory);
+      expect(replacement.directory).not.toBe(original.directory);
+      expect(replacement.branch).not.toBe(original.branch);
+      expect(replacement.base).toBe(git(summary().directory, 'rev-parse', 'HEAD'));
+      expect(existsSync(join(replacement.directory, 'old'))).toBe(false);
+      file(replacement.directory, 'new', 'new assignee');
+      transport.finish('dev', done);
+      transport.finish('tester', done);
+      await settle(subject);
+      expect(git(repo, 'rev-parse', original.branch)).toBe(oldHead);
+      expect(git(summary().directory, 'ls-files')).toBe('common\nnew');
+    });
+
+    it.each([
+      { stage: 'workspace', supportsImages: false },
+      { stage: 'acknowledgement', supportsImages: false },
+      { stage: 'acknowledgement', supportsImages: true },
+    ])('keeps images unrecorded when cancelled during $stage (supports images: $supportsImages)', async ({ stage, supportsImages }) => {
+      const transport = new GitTransport((turn) => turn.handle === 'lead' ? plan(assignment('a', 'dev')) : undefined);
+      transport.list[1].supportsImages = supportsImages;
+      const dev = store.members(team.id).find(({ handle }) => handle === 'dev')!;
+      store.updateMember(dev.id, { serverId: transport.list[1].id });
+      let entered!: () => void, release!: () => void;
+      const enteredStage = new Promise<void>((resolve) => { entered = resolve; });
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      const addWorktree = transport.addWorktree.bind(transport);
+      transport.addWorktree = async (...args) => {
+        if (stage === 'workspace' && args[2].startsWith('team-work/')) { entered(); await hold; }
+        return addWorktree(...args);
+      };
+      const start = transport.start.bind(transport);
+      transport.start = async (...args) => {
+        const result = await start(...args);
+        if (stage === 'acknowledgement' && args[2].includes('You are @dev,')) { entered(); await hold; }
+        return result;
+      };
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build an export', { images: decoded(png('before-cancel')) });
+      await until(subject, () => store.deliveries('queued').some(({ purpose }) => purpose === 'work'));
+      const starting = subject.tick();
+      const notices = () => store.taskMessages(taskId).filter(({ text }) => text.includes('@dev cannot view images'));
+      try {
+        await enteredStage;
+        expect(transport.turns.filter(({ handle }) => handle === 'dev')).toHaveLength(stage === 'workspace' ? 0 : 1);
+        expect(notices()).toEqual([]);
+        await subject.cancel(taskId);
+      } finally {
+        release();
+        await starting;
+      }
+      expect(store.task(taskId)?.phase).toBe('cancelled');
+      expect(store.session(dev.id)?.told.images).toBeUndefined();
+      expect(store.session(dev.id)?.told.notedImages).toBeUndefined();
+      expect(notices()).toEqual([]);
     });
 
     it.each([false, true])('recovers a merge journal after restart, already published: %s', async (published) => {
@@ -1990,6 +2149,472 @@ describe('team engine', () => {
       deliverySpy.mockRestore();
       deliveriesSpy.mockRestore();
     }
+  });
+
+  it('delivers images to mentioned members, joining members, and final check without resending to the same session', async () => {
+    const transport = new FakeTransport((turn) => {
+      if (isReport(turn)) return { say: 'Done.', actions: [{ type: 'report', text: 'Shipped.' }] };
+      if (isAccept(turn)) return { say: 'Matches screenshot.', actions: [{ type: 'approve', evidence: ['checked UI'] }] };
+      if (turn.handle === 'lead') return plan({ key: 'ui', to: 'dev', title: 'Fix layout', reviewer: 'reviewer' });
+      if (turn.handle === 'dev') return { say: 'Fixed.', actions: [{ type: 'done', summary: 'Fixed', evidence: ['ok'] }] };
+      return { say: 'Looks good.', actions: [{ type: 'approve', evidence: ['ok'] }] };
+    });
+    const subject = engine(transport);
+    const img1 = png('layout');
+    const { message, taskId } = subject.say(team, 'Fix this button overlap', { images: decoded(img1) });
+    expect(message.payload.images).toHaveLength(1);
+    expect(message.payload.images![0]).toEqual({ id: expect.any(String), type: 'image/png' });
+    await settle(subject);
+
+    const byHandle = (h: string) => transport.turns.filter((t) => t.handle === h);
+    expect(byHandle('lead')[0].images).toEqual([img1]);
+    expect(byHandle('lead')[0].prompt).toContain(`user message #${message.id} ("Fix this button overlap")`);
+    expect(byHandle('dev')[0].images).toEqual([img1]);
+    expect(byHandle('reviewer')[0].images).toEqual([img1]);
+    expect(byHandle('tester')[0].images).toEqual([img1]);
+    // Lead's report turn stays in the same session and does not resend the already-seen image.
+    expect(byHandle('lead')[1].images).toBeUndefined();
+
+    // Multi-mention (@dev @reviewer): every addressed member receives the new image.
+    const [, dev, reviewer] = store.members(team.id);
+    const img2 = jpeg('closeup');
+    subject.say(team, 'Check this detail', { taskId, memberIds: [dev.id, reviewer.id], images: decoded(img2) });
+    await settle(subject);
+    expect(byHandle('dev').at(-1)?.images).toEqual([img2]);
+    expect(byHandle('reviewer').at(-1)?.images).toEqual([img2]);
+  });
+
+  it('allows resending images after renewing a session or re-introducing after 20 turns', async () => {
+    const transport = new FakeTransport(() => ({ say: 'Noted.', actions: [] }));
+    const subject = engine(transport);
+    const [, dev] = store.members(team.id);
+    const img = png('spec');
+    const { taskId } = subject.say(team, 'Look at this spec', { memberIds: [dev.id], images: decoded(img) });
+    await settle(subject);
+    expect(transport.turns[0].images).toEqual([img]);
+
+    // Same session follow-up does not resend the earlier image.
+    subject.say(team, 'Any update?', { taskId, memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns[1].images).toBeUndefined();
+
+    // Renewing the member's session resets told state so the task's image is sent again.
+    subject.renew(dev.id);
+    subject.say(team, 'Fresh eyes?', { taskId, memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns[2].images).toEqual([img]);
+
+    // After 20 turns (re-introduction), the task image can be sent again.
+    const current = store.session(dev.id)!;
+    store.saveSession(dev.id, { ...current, told: { ...current.told, turns: 20 } });
+    subject.say(team, 'Long session check', { taskId, memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns[3].images).toEqual([img]);
+  });
+
+  it('prioritizes current message images, caps at 4 images and 10 MB total, and reports omissions with message attribution', async () => {
+    const transport = new FakeTransport(() => ({ say: 'Got it.', actions: [] }));
+    const subject = engine(transport);
+    const [lead, dev] = store.members(team.id);
+
+    // Three earlier images in message 1, then two images in message 2 -> total 5 images for @dev joining the task.
+    const m1Imgs = [png('m1-1'), png('m1-2'), png('m1-3')];
+    const m2Imgs = [png('m2-1'), png('m2-2')];
+    const { message: m1, taskId } = subject.say(team, 'First batch', { memberIds: [lead.id], images: decoded(...m1Imgs) });
+    await settle(subject);
+    const { message: m2 } = subject.say(team, 'Second batch', { taskId, memberIds: [dev.id], images: decoded(...m2Imgs) });
+    await settle(subject);
+
+    const devTurn = transport.turns.find((t) => t.handle === 'dev')!;
+    // Current message (m2) keeps both images; newest earlier message (m1) contributes 2 of 3; 1 omitted.
+    expect(devTurn.images).toHaveLength(4);
+    expect(devTurn.images).toEqual([m1Imgs[0], m1Imgs[1], m2Imgs[0], m2Imgs[1]]);
+    expect(devTurn.prompt).toContain(`user message #${m1.id} ("First batch")`);
+    expect(devTurn.prompt).toContain(`user message #${m2.id} ("Second batch")`);
+    expect(devTurn.prompt).toContain('1 image was omitted');
+
+    // Next turn for @dev in the same task automatically backfills the 1 omitted image, then stops resending.
+    subject.say(team, 'Continue with the rest', { taskId, memberIds: [dev.id] });
+    await settle(subject);
+    const backfillTurn = transport.turns.filter((t) => t.handle === 'dev')[1];
+    expect(backfillTurn.images).toEqual([m1Imgs[2]]);
+    expect(backfillTurn.prompt).toContain(`user message #${m1.id} ("First batch")`);
+    expect(backfillTurn.prompt).not.toContain('omitted');
+
+    subject.say(team, 'Any more images?', { taskId, memberIds: [dev.id] });
+    await settle(subject);
+    expect(transport.turns.filter((t) => t.handle === 'dev')[2].images).toBeUndefined();
+
+    // Byte-size cap (10 MB total): three 4 MB images -> only 2 fit (8 MB <= 10 MB), prioritizing current message.
+    const big = (ch: string) => {
+      const body = Buffer.alloc(4 * 1024 * 1024, ch);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(body, 0);
+      return `data:image/png;base64,${body.toString('base64')}`;
+    };
+    const big1 = big('1'), big2 = big('2'), big3 = big('3');
+    const [, , reviewer] = store.members(team.id);
+    const { taskId: t2 } = subject.say(team, 'Old big', { memberIds: [lead.id], images: decoded(big1, big2) });
+    await settle(subject);
+    subject.say(team, 'New big', { taskId: t2, memberIds: [reviewer.id], images: decoded(big3) });
+    await settle(subject);
+    const revTurn = transport.turns.find((t) => t.handle === 'reviewer')!;
+    expect(revTurn.images).toEqual([big1, big3]);
+    expect(revTurn.prompt).toContain('1 image was omitted');
+  });
+
+  it('delivers unseen task images even after the member handled a newer message in another task', async () => {
+    const transport = new FakeTransport((turn) => ({
+      say: 'Noted.',
+      actions: turn.handle === 'lead' ? [{ type: 'finish' }] : [],
+    }));
+    const subject = engine(transport);
+    const [lead, dev] = store.members(team.id);
+
+    // Member @dev participates in Task B and Task A first.
+    const { taskId: taskB } = subject.say(team, 'Task B start', { memberIds: [dev.id] });
+    await settle(subject);
+    const { taskId: taskA } = subject.say(team, 'Task A start', { memberIds: [dev.id] });
+    await settle(subject);
+
+    // User sends a design screenshot to @lead in Task B.
+    const design = png('design-b');
+    const { message: designMsg } = subject.say(team, 'Design spec for B', { taskId: taskB, memberIds: [lead.id], images: decoded(design) });
+    await settle(subject);
+
+    // @dev answers a newer turn in Task A, advancing told.message past designMsg.id.
+    subject.say(team, 'Quick question in A', { taskId: taskA, memberIds: [dev.id] });
+    await settle(subject);
+    expect(store.session(dev.id)!.told.message!).toBeGreaterThanOrEqual(designMsg.id);
+
+    // Later in Task B, @dev is asked to build from the design spec and MUST receive the unseen image.
+    subject.say(team, 'Build according to the design spec', { taskId: taskB, memberIds: [dev.id] });
+    await settle(subject);
+    const devB = transport.turns.filter((t) => t.handle === 'dev').at(-1)!;
+    expect(devB.images).toEqual([design]);
+    expect(devB.prompt).toContain(`user message #${designMsg.id} ("Design spec for B")`);
+  });
+
+  it('preserves images across failed sends + Try again, restart recovery, question answers, and merge_into', async () => {
+    let answerStep = false;
+    const transport = new FakeTransport((turn) => {
+      if (turn.prompt.includes('This is a new request') && turn.prompt.includes('merge_into')) {
+        return { say: 'Belongs to #1.', actions: [{ type: 'merge_into', task: 1 }] };
+      }
+      if (turn.handle === 'lead' && !answerStep) {
+        answerStep = true;
+        return { say: 'Need a screenshot.', actions: [{ type: 'ask_user', text: 'Share the error screen' }] };
+      }
+      return { say: 'Handled.', actions: turn.handle === 'lead' ? [{ type: 'finish' }] : [] };
+    });
+    const subject = engine(transport);
+    const img1 = png('initial');
+
+    // 1. Failed send must NOT mark images as seen; "Try again" sends the image cleanly.
+    transport.failStart = 'transient disconnect';
+    const { taskId } = subject.say(team, 'Start with image', { images: decoded(img1) });
+    await subject.tick();
+    const stuckQuestion = store.openMessages(taskId, 'question')[0];
+    expect(stuckQuestion).toBeTruthy();
+    expect(store.session(store.members(team.id)[0].id)?.told.images ?? []).toEqual([]);
+
+    transport.failStart = '';
+    subject.answer(stuckQuestion.id, 'Try again');
+    await settle(subject);
+    expect(transport.turns[0].images).toEqual([img1]);
+    expect(store.session(store.members(team.id)[0].id)?.told.images).toHaveLength(1);
+
+    // 2. Answering ask_user with an image-only reply delivers the answer image and settles payload.answer to "".
+    const askQuestion = store.openMessages(taskId, 'question')[0];
+    expect(askQuestion).toBeTruthy();
+    const answerImg = png('error-screen');
+    subject.answer(askQuestion.id, '', decoded(answerImg));
+    await settle(subject);
+    expect(store.message(askQuestion.id)?.payload.answer).toBe('');
+    expect(transport.turns.at(-1)?.images).toEqual([answerImg]);
+    expect(transport.turns.at(-1)?.prompt).toContain('(attached 1 image)');
+    expect(transport.turns.at(-1)?.prompt).toContain('image-only');
+
+    // 2b. Replying directly in the group with only an image settles an open lead question with payload.answer === "".
+    const leadQuestion = store.addMessage({ teamId: team.id, taskId, from: store.members(team.id)[0].id, kind: 'question', text: 'Send another shot', payload: { open: true } });
+    const groupImg = png('group-answer');
+    subject.say(team, '', { taskId, images: decoded(groupImg) });
+    await settle(subject);
+    expect(store.message(leadQuestion.id)?.payload.open).toBe(false);
+    expect(store.message(leadQuestion.id)?.payload.answer).toBe('');
+    expect(transport.turns.at(-1)?.prompt).toContain('(attached 1 image)');
+    expect(transport.turns.at(-1)?.images).toEqual([groupImg]);
+
+    // 3. merge_into moves an image-only follow-up message into task #1 so other members see it.
+    const mergedImg = png('followup');
+    const { taskId: tempTaskId } = subject.say(team, '', { images: decoded(mergedImg) });
+    expect(store.task(tempTaskId)?.title).toBe('1 image');
+    await settle(subject);
+    expect(store.task(tempTaskId)?.phase).toBe('cancelled');
+    // Lead already received mergedImg on the merge_into turn; no duplicate on the merged task turn.
+    expect(transport.turns.at(-2)?.images).toEqual([mergedImg]);
+    expect(transport.turns.at(-1)?.images).toBeUndefined();
+
+    // 4. Restart recovery: create a fresh TeamEngine on the same DB with a queued delivery for @dev.
+    const [, dev] = store.members(team.id);
+    subject.say(team, 'Check all task images', { taskId, memberIds: [dev.id] });
+    const restarted = engine(transport);
+    await settle(restarted);
+    const devTurn = transport.turns.find((t) => t.handle === 'dev')!;
+    expect(devTurn.images).toEqual([img1, answerImg, groupImg, mergedImg]);
+  });
+
+  it('sends text-only, remembers noted images per session, and posts one group notice when a tool does not support images', async () => {
+    const transport = new FakeTransport(() => ({ say: 'I can help with the text.', actions: [] }));
+    transport.list = [
+      server('claude', 'claude', { supportsImages: true }),
+      server('codex', 'codex', { supportsImages: false }),
+    ];
+    const subject = engine(transport);
+    const [, , reviewer] = store.members(team.id);
+    const img1 = png('ui-1'), img2 = png('ui-2');
+
+    const { message: m1, taskId } = subject.say(team, 'Review this mockup', { memberIds: [reviewer.id], images: decoded(img1) });
+    await settle(subject);
+    expect(transport.turns[0].images).toBeUndefined();
+    expect(transport.turns[0].prompt).toContain('cannot view images');
+    expect(transport.turns[0].prompt).toContain(`user message #${m1.id}`);
+    expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
+    expect(store.session(reviewer.id)?.told.images ?? []).toEqual([]);
+    expect(store.session(reviewer.id)?.told.notedImages).toEqual([m1.payload.images![0].id]);
+
+    // Follow-up without new images does NOT repeat the unviewable-image note or the group notice.
+    subject.say(team, 'Follow-up text only', { taskId, memberIds: [reviewer.id] });
+    await settle(subject);
+    expect(transport.turns[1].images).toBeUndefined();
+    expect(transport.turns[1].prompt).not.toContain('cannot view images');
+    expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
+
+    // New image in a later message notes ONLY the new image and does NOT spam another group notice.
+    const { message: m2 } = subject.say(team, 'Second mockup', { taskId, memberIds: [reviewer.id], images: decoded(img2) });
+    await settle(subject);
+    expect(transport.turns[2].images).toBeUndefined();
+    expect(transport.turns[2].prompt).toContain('cannot view images');
+    expect(transport.turns[2].prompt).toContain(`user message #${m2.id}`);
+    expect(transport.turns[2].prompt).not.toContain(`user message #${m1.id}`);
+    expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
+
+    // Renewing the session clears notedImages so the fresh session is reminded again.
+    subject.renew(reviewer.id);
+    subject.say(team, 'Fresh session check', { taskId, memberIds: [reviewer.id] });
+    await settle(subject);
+    expect(transport.turns[3].prompt).toContain('cannot view images');
+    expect(transport.turns[3].prompt).toContain(`user message #${m1.id}`);
+    expect(transport.turns[3].prompt).toContain(`user message #${m2.id}`);
+  });
+
+  it('respects existing session supportsImages: false from transport.read() without retrying', async () => {
+    const transport = new FakeTransport(() => ({ say: 'Working.', actions: [] }));
+    const subject = engine(transport);
+    const [, dev] = store.members(team.id);
+    const { taskId } = subject.say(team, 'Hello', { memberIds: [dev.id] });
+    await settle(subject);
+    // Simulate an existing session whose tool reports capabilities.images === false.
+    transport.sessions.get(store.session(dev.id)!.sessionId)!.supportsImages = false;
+    subject.say(team, 'See screenshot', { taskId, memberIds: [dev.id], images: decoded(png('shot')) });
+    await settle(subject);
+    expect(transport.turns.at(-1)?.images).toBeUndefined();
+    expect(transport.turns.at(-1)?.prompt).toContain('cannot view images');
+    expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
+  });
+});
+
+describe('team images routes, storage, and DB upgrade', () => {
+  let db: GateSqlite, store: TeamStore, teamA: Team, teamB: Team;
+  let http: HttpServer, origin: string;
+  let transport: FakeTransport, eng: TeamEngine;
+
+  beforeEach(async () => {
+    db = openSqlite(':memory:');
+    db.exec('PRAGMA foreign_keys = ON');
+    store = createTeamStore(db);
+    teamA = store.createTeam('Alpha', 'Goal A', members);
+    teamB = store.createTeam('Beta', 'Goal B', members);
+    transport = new FakeTransport(() => ({ say: 'Ok.', actions: [] }));
+    eng = new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    const app = express();
+    app.use(express.json({ limit: INPUT_BODY_LIMIT }));
+    app.use(teamRoutes({ teams: store, recentDirectories: () => [] } as unknown as Database, eng, transport, () => {}));
+    app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      res.status(error instanceof HttpError ? error.status : 400).json({ error: error.message });
+    });
+    http = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => http.once('listening', resolve));
+    const address = http.address();
+    origin = `http://127.0.0.1:${typeof address === 'object' && address?.port}`;
+  });
+  afterEach(async () => {
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+    db.close();
+  });
+
+  const postJson = (path: string, body: object) => fetch(origin + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+
+  it('advertises images: true, validates uploads, serves team-scoped images, omits bytes from detail, and cascades delete', async () => {
+    const list = await (await fetch(`${origin}/teams`)).json();
+    expect(list.images).toBe(true);
+
+    // Rejects empty text without images and invalid image payloads.
+    expect((await postJson(`/teams/${teamA.id}/messages`, { text: '   ' })).status).toBe(400);
+    expect((await postJson(`/teams/${teamA.id}/messages`, { text: 'x', images: ['data:text/plain;base64,aGk='] })).status).toBe(400);
+    expect((await postJson(`/teams/${teamA.id}/messages`, { text: 'x', images: [png('1'), png('2'), png('3'), png('4'), png('5')] })).status).toBe(400);
+
+    // Accepts image-only message and stores metadata only in payload.
+    const raw = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('raw-png-bytes')]);
+    const dataUrl = `data:image/png;base64,${raw.toString('base64')}`;
+    const created = await postJson(`/teams/${teamA.id}/messages`, { text: '', images: [dataUrl] });
+    expect(created.status).toBe(201);
+    const { message } = await created.json();
+    expect(message.payload.images).toEqual([{ id: expect.any(String), type: 'image/png' }]);
+    const imageId = message.payload.images[0].id as string;
+
+    // Team detail / polling never carries image bytes.
+    const detailText = await (await fetch(`${origin}/teams/${teamA.id}`)).text();
+    expect(detailText).toContain(imageId);
+    expect(detailText).not.toContain(raw.toString('base64'));
+    expect(detailText).not.toContain('data:image/');
+
+    // Image endpoint serves raw bytes with safe headers and rejects wrong team.
+    const imgRes = await fetch(`${origin}/teams/${teamA.id}/images/${imageId}`);
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get('content-type')).toBe('image/png');
+    expect(imgRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(imgRes.headers.get('cache-control')).toContain('private');
+    expect(Buffer.from(await imgRes.arrayBuffer())).toEqual(raw);
+
+    expect((await fetch(`${origin}/teams/${teamB.id}/images/${imageId}`)).status).toBe(404);
+    expect((await fetch(`${origin}/teams/${teamA.id}/images/missing`)).status).toBe(404);
+
+    // Answer endpoint accepts image-only answer and rejects both empty.
+    const task = store.tasks(teamA.id)[0];
+    const question = store.addMessage({ teamId: teamA.id, taskId: task.id, from: store.members(teamA.id)[0].id, kind: 'question', text: 'Send proof', payload: { open: true } });
+    expect((await postJson(`/teams/${teamA.id}/messages/${question.id}/answer`, { text: '' })).status).toBe(400);
+    const answered = await postJson(`/teams/${teamA.id}/messages/${question.id}/answer`, { text: '', images: [jpeg('proof')] });
+    expect(answered.status).toBe(204);
+    const detailAfter = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    const settledQuestion = detailAfter.messages.find((m: { id: number }) => m.id === question.id);
+    expect(settledQuestion.payload).toMatchObject({ open: false, answer: '' });
+    const answerMsg = store.taskMessages(task.id).find((m) => m.kind === 'answer' && m.from === 'user')!;
+    expect(answerMsg.payload.images).toEqual([{ id: expect.any(String), type: 'image/jpeg' }]);
+
+    // Deleting the team cascades and removes team_images rows.
+    expect((await fetch(`${origin}/teams/${teamA.id}`, { method: 'DELETE' })).status).toBe(204);
+    expect(store.image(teamA.id, imageId)).toBeUndefined();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM team_images').get()).toEqual({ n: 0 });
+  });
+
+  it('upgrades an existing database created before team_images existed', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'gate-team-upgrade-'));
+    const path = join(scratch, 'legacy.sqlite');
+    let legacy = openSqlite(path);
+    try {
+      legacy.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
+          paused INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_members (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          handle TEXT NOT NULL, role TEXT NOT NULL, duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
+          model TEXT, effort TEXT, paused INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, taskId TEXT);
+        CREATE TABLE team_tasks (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          number INTEGER NOT NULL, title TEXT NOT NULL, request TEXT NOT NULL, understanding TEXT NOT NULL DEFAULT '',
+          phase TEXT NOT NULL DEFAULT 'planning', turns INTEGER NOT NULL DEFAULT 0, turnLimit INTEGER NOT NULL,
+          acceptRounds INTEGER NOT NULL DEFAULT 0, workspaces TEXT NOT NULL DEFAULT '[]', createdAt INTEGER NOT NULL, finishedAt INTEGER);
+        CREATE TABLE team_items (id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE,
+          key TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, assigneeId TEXT NOT NULL,
+          dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1, files INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
+          evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT, itemId TEXT, sender TEXT NOT NULL, recipient TEXT, kind TEXT NOT NULL, text TEXT NOT NULL,
+          payload TEXT NOT NULL DEFAULT '{}', serverId TEXT, sessionId TEXT, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_deliveries (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT NOT NULL, itemId TEXT, memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
+          nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER);
+        CREATE TABLE team_sessions (memberId TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE,
+          serverId TEXT NOT NULL, cwd TEXT NOT NULL, sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}');
+      `);
+      legacy.exec(`
+        INSERT INTO teams (id, name, goal, createdAt) VALUES ('t1', 'Legacy', 'Old', 1);
+        INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd)
+          VALUES ('m1', 't1', 'dev', 'developer', 'Build', 'server', '/repo');
+        INSERT INTO team_tasks (id, teamId, number, title, request, turnLimit, createdAt)
+          VALUES ('task1', 't1', 1, 'Original work', 'Build it', 40, 2);
+        INSERT INTO team_items (id, taskId, key, title, detail, assigneeId)
+          VALUES ('item1', 'task1', 'a', 'Original work', '', 'm1');
+        INSERT INTO team_messages (teamId, taskId, itemId, sender, kind, text, createdAt)
+          VALUES ('t1', 'task1', 'item1', 'user', 'message', 'Before upgrade', 3);
+        INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told)
+          VALUES ('m1', 'server', '/repo', 's1', '{"turns":1}');
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event)
+          VALUES ('d1', 't1', 'task1', 'item1', 'm1', 'work', 'Continue');
+      `);
+      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions', 'team_deliveries']
+        .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+      const before = readExisting();
+      legacy.close();
+      legacy = openSqlite(path);
+      const upgraded = createTeamStore(legacy);
+      expect(readExisting()).toEqual(before);
+      const workspace = { serverId: 'server', endpoint: 'local', root: '/repo', directory: '/repo-team-1', branch: 'team/1', base: 'a'.repeat(40) };
+      upgraded.addWork({ id: 'w1', taskId: 'task1', itemId: 'item1', memberId: 'm1', workspace, serverId: 'server',
+        checkoutRoot: '/repo', directory: '/repo-team-1-m1', branch: 'team-work/1-a', base: workspace.base });
+      const msg = upgraded.addMessage({ teamId: 't1', from: 'user', kind: 'message', text: 'After upgrade' }, decoded(png('upgraded')));
+      expect(msg.payload.images).toHaveLength(1);
+      legacy.close();
+      legacy = openSqlite(path);
+      const reopened = createTeamStore(legacy);
+      expect(reopened.itemWork('item1')).toMatchObject({ workspace, branch: 'team-work/1-a' });
+      const stored = reopened.image('t1', msg.payload.images![0].id);
+      expect(stored?.type).toBe('image/png');
+      expect(stored?.data.subarray(8).toString()).toBe('png-upgraded');
+    } finally {
+      legacy.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('team transport image forwarding', () => {
+  it('passes images through local agents and remote gateways and reads supportsImages', async () => {
+    const agents = {
+      monitor: () => ({ servers: [] }),
+      create: vi.fn(async () => ({ id: 'local-1' })),
+      input: vi.fn(async () => ({ turnId: 'turn-local' })),
+      detail: vi.fn(async () => ({
+        session: { id: 'local-1', name: 'Local', cwd: '/repo', preview: '', updatedAt: 1, state: 'idle', canInput: true },
+        items: [], requests: [], turnId: null, capabilities: { images: false },
+      })),
+    };
+    const call = vi.fn(async (id: string, path: string) => {
+      if (!id.startsWith('remote:')) return null;
+      if (path === '/sessions') return { value: { session: { id: 'rem-1' }, turnId: 'turn-rem' } };
+      if (path.endsWith('/input')) return { value: { turnId: 'turn-rem-2' } };
+      return { value: {
+        session: { id: 'rem-1', name: 'Rem', cwd: '/repo', preview: '', updatedAt: 1, state: 'idle', canInput: true },
+        items: [], requests: [], turnId: null, capabilities: { images: true },
+      } };
+    });
+    const gateways = { monitor: async () => ({ servers: [] }), call };
+    const transport = createTeamTransport(agents as unknown as AgentService, gateways as unknown as Gateways);
+    const img = png('tx');
+
+    await transport.start('local', '/repo', 'Hi', { images: [img] });
+    expect(agents.input).toHaveBeenCalledWith('local', 'local-1', 'Hi', undefined, undefined, undefined, [img]);
+    await transport.send('local', 'local-1', 'More', { images: [img] });
+    expect(agents.input).toHaveBeenLastCalledWith('local', 'local-1', 'More', undefined, undefined, undefined, [img]);
+    expect((await transport.read('local', 'local-1')).supportsImages).toBe(false);
+
+    await transport.start('remote:s1', '/repo', 'Hi', { images: [img] });
+    expect(call).toHaveBeenCalledWith('remote:s1', '/sessions', { cwd: '/repo', prompt: 'Hi', images: [img] });
+    await transport.send('remote:s1', 'rem-1', 'More', { images: [img] });
+    expect(call).toHaveBeenCalledWith('remote:s1', '/sessions/rem-1/input', { text: 'More', images: [img] });
+    expect((await transport.read('remote:s1', 'rem-1')).supportsImages).toBe(true);
   });
 });
 

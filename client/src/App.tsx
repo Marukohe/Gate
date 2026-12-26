@@ -436,7 +436,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           onFork={() => forkConversation(selected.serverId, selected.threadId)}
           onContinue={(directory) => continueConversation(selected.serverId, selected.threadId, directory)} />
           : teamId ? <Suspense fallback={null}>{teamId === 'new' ? <NewTeam onCreated={openTeam} />
-            : <TeamView key={teamId} id={teamId} onOpenSession={openFromSidebar} onClosed={() => {
+            : <TeamView key={teamId} id={teamId} visible={!mobile || !sidebarOpen} onOpenSession={openFromSidebar} onClosed={() => {
               history.replaceState(null, '', location.pathname + location.search); setView(null); setMobileOpen(true);
             }} />}</Suspense>
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}

@@ -121,7 +121,7 @@ const format = `End your final reply with this block and nothing after it. It is
 export const deliveryTag = (id: string) => `[team message ${id.slice(0, 8)}]`;
 
 // The introduction is long, and tools compress long sessions. Repeat it now and then.
-const REINTRODUCE = 20;
+export const REINTRODUCE = 20;
 
 export interface PromptContext {
   team: Team; task: TeamTask; member: TeamMember; members: TeamMember[]; items: TeamItem[]; doubts: TeamMessage[];
@@ -131,6 +131,7 @@ export interface PromptContext {
   // The group since the member's last turn, and everything said in this task.
   messages: TeamMessage[]; taskMessages: TeamMessage[]; taskNumber: (taskId?: string) => number | undefined;
   machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
+  imageNote?: string; sentImages?: string[]; notedImages?: string[];
   otherTasks: (TeamTask & { result?: string })[];
 }
 
@@ -141,12 +142,18 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
 }
 
 export function buildPrompt(context: PromptContext): { prompt: string; told: Told } {
-  const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, told } = context;
+  const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, imageNote, sentImages, notedImages, told } = context;
   const { purpose } = delivery;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
+  const describeImages = (count?: number) => count ? `[${count} image${count === 1 ? '' : 's'}]` : '';
+  const entryText = (entry: TeamMessage) => {
+    const body = entry.text.replace(/\s+/g, ' ').trim().slice(0, 400);
+    const images = describeImages(entry.payload.images?.length);
+    return [body, images].filter(Boolean).join(' ');
+  };
   const log = (entries: TeamMessage[]) => entries.map((entry) => `- ${entry.taskId && entry.taskId !== task.id ? `[#${context.taskNumber(entry.taskId)}] ` : ''}` +
-    `${name(entry.from)}${recipients(entry).length ? ` to ${recipients(entry).map(name).join(', ')}` : ''}: ${entry.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
+    `${name(entry.from)}${recipients(entry).length ? ` to ${recipients(entry).map(name).join(', ')}` : ''}: ${entryText(entry)}`).join('\n');
 
   const introduce = !told.turns || told.turns >= REINTRODUCE;
   const newTask = introduce || !told.tasks?.includes(task.id);
@@ -172,9 +179,17 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   }
   // The final check always gets all of the user's words, because it judges the result against them.
   if (newTask || purpose === 'accept') {
-    const later = taskMessages.filter(({ from, text }) => from === 'user' && text !== task.request);
-    parts.push(`The user asked, in their own words:\n"""\n${task.request}\n"""` +
-      (later.length ? `\nLater they added:\n${later.map(({ text }) => `"""\n${text}\n"""`).join('\n')}` : '') +
+    const firstUser = taskMessages.find(({ from }) => from === 'user');
+    const later = taskMessages.filter((entry) => entry.from === 'user' && (firstUser ? entry.id !== firstUser.id : entry.text !== task.request));
+    const firstImages = describeImages(firstUser?.payload.images?.length);
+    const requestText = task.request || firstImages || '(no text)';
+    const laterBlock = later.map((entry) => {
+      const images = describeImages(entry.payload.images?.length);
+      const body = [entry.text, images].filter(Boolean).join('\n');
+      return `"""\n${body}\n"""`;
+    }).join('\n');
+    parts.push(`The user asked, in their own words:\n"""\n${requestText}\n"""` +
+      (later.length ? `\nLater they added:\n${laterBlock}` : '') +
       (task.understanding && purpose !== 'accept' ? `\nThe lead's understanding: ${task.understanding}` : ''));
   }
   if (branch && purpose === 'review' && context.integrationDirectory) {
@@ -220,13 +235,19 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   }
   parts.push(delivery.event);
   if (patch) parts.push(`Patch${patch.cut ? ' (cut off; ask the author for the rest)' : ''}:\n${patch.text}`);
+  if (imageNote) parts.push(imageNote);
 
   const guide = purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files) ? 'read' : purpose;
   const explain = introduce || delivery.nudged || !told.guides?.includes(guide);
   parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
+  const nextImages = [...new Set([...(introduce ? [] : told.images ?? []), ...(sentImages ?? [])])].slice(-200);
+  const sentSet = new Set(nextImages);
+  const nextNoted = [...new Set([...(introduce ? [] : told.notedImages ?? []), ...(notedImages ?? [])].filter((id) => !sentSet.has(id)))].slice(-200);
   return { prompt: parts.join('\n\n'), told: {
     turns: introduce ? 1 : told.turns! + 1, team: about, guides: [...new Set([...introduce ? [] : told.guides ?? [], ...explain ? [guide] : []])],
     tasks: [...new Set([...told.tasks ?? [], task.id])].slice(-50), directory, settings: context.settings,
+    ...(nextImages.length ? { images: nextImages } : {}),
+    ...(nextNoted.length ? { notedImages: nextNoted } : {}),
     // Reviews leave the discussion out, so the next other turn still brings it.
     message: purpose === 'review' ? told.message ?? 0 : Math.max(told.message ?? 0, ...messages.map(({ id }) => id)),
   } };

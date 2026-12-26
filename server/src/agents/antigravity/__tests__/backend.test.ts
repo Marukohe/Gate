@@ -72,7 +72,10 @@ it('reads grouped account quotas without loading a session or prompting ACP', as
 
 it('lists saved native sessions without running work, shares one load, and pages replayed history', async () => {
   await service.refresh(server.id);
-  expect(service.monitor().servers[0]).toMatchObject({ tool: 'agy', state: 'connected', sessions: [{ state: 'saved' }] });
+  expect(service.monitor().servers[0]).toMatchObject({ tool: 'agy', state: 'connected', supportsImages: true, sessions: [{ state: 'saved' }] });
+  (peer as unknown as { capabilities: { promptCapabilities?: { image?: boolean } } }).capabilities = { promptCapabilities: { image: false } };
+  expect(service.monitor().servers[0].supportsImages).toBe(false);
+  (peer as unknown as { capabilities: { promptCapabilities?: { image?: boolean } } }).capabilities = { promptCapabilities: { image: true } };
   expect(peer.request.mock.calls.map(([method]) => method)).toEqual(['session/list']);
   const [detail, models] = await Promise.all([service.detail(server.id, 'native'), service.models(server.id, 'native')]);
   expect(peer.request.mock.calls.filter(([method]) => method === 'session/load')).toHaveLength(1);

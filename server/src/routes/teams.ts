@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { Database } from '../db.js';
 import { HttpError } from '../http-error.js';
+import { decodeImageInputs } from '../images.js';
 import type { TeamEngine } from '../teams/engine.js';
 import { proposeTeam } from '../teams/propose.js';
 import type { TeamTransport } from '../teams/transport.js';
@@ -51,7 +52,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
       return { ...entry, ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }), activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
         needsUser: store.tasks(entry.id).flatMap(({ id }) => store.openMessages(id, 'question')).length };
     });
-    res.json({ teams, sessions: store.activeSessions() });
+    res.json({ teams, sessions: store.activeSessions(), images: true });
   });
   router.post('/teams/proposal', async (req, res) => {
     const selected: unknown = req.body?.projects;
@@ -99,17 +100,35 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     changed(found.id);
     res.sendStatus(204);
   });
+  const optionalText = (value: unknown, name: string, max: number) =>
+    value === undefined || value === null || (typeof value === 'string' && !value.trim()) ? '' : text(value, name, max);
+  router.get('/teams/:id/images/:image', (req, res) => {
+    const found = team(req.params.id);
+    const image = store.image(found.id, req.params.image);
+    if (!image) throw new HttpError(404, 'Image not found.');
+    res.set('Content-Type', image.type);
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Cache-Control', 'private, max-age=31536000, immutable');
+    res.send(image.data);
+  });
   router.post('/teams/:id/messages', (req, res) => {
     const found = team(req.params.id);
-    res.status(201).json(engine.say(found, text(req.body?.text, 'message', 20_000), {
+    const images = decodeImageInputs(req.body?.images);
+    const message = optionalText(req.body?.text, 'message', 20_000);
+    if (!message && !images.length) throw new Error('Invalid message');
+    res.status(201).json(engine.say(found, message, {
       taskId: req.body?.taskId ? text(req.body.taskId, 'task ID', 100) : undefined,
       memberIds: Array.isArray(req.body?.memberIds) ? req.body.memberIds.slice(0, 50).map((value: unknown) => text(value, 'member ID', 100)) : undefined,
+      images,
     }));
   });
   router.post('/teams/:id/messages/:message/answer', (req, res) => {
     const found = team(req.params.id);
     if (store.message(Number(req.params.message))?.teamId !== found.id) throw new Error('Message not found.');
-    engine.answer(Number(req.params.message), text(req.body?.text, 'answer', 20_000));
+    const images = decodeImageInputs(req.body?.images);
+    const answer = optionalText(req.body?.text, 'answer', 20_000);
+    if (!answer && !images.length) throw new Error('Invalid answer');
+    engine.answer(Number(req.params.message), answer, images);
     res.sendStatus(204);
   });
   router.post('/teams/:id/tasks/:task/stop', async (req, res) => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { encodeImageDataUrl, type DecodedImage } from '../images.js';
 import type { GateSqlite } from '../sqlite.js';
-import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessagePayload, TeamTask, TeamWorkspace } from '../types.js';
+import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamTask, TeamWorkspace } from '../types.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat';
@@ -9,9 +10,13 @@ export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
   tasks: string[]; directory: string; message: number; settings: string;
+  // Image IDs already sent to (or noted as unviewable for) this session. Cleared on re-introduction or session renewal.
+  images?: string[];
+  notedImages?: string[];
   // The user's own session that joined the team. It keeps its name.
   adopted?: boolean;
 }
+export interface StoredTeamImage { id: string; teamId: string; messageId: number; type: string; data: Buffer; size: number }
 export interface MemberSession { serverId: string; cwd: string; sessionId: string; told: Partial<Told> }
 export interface Delivery {
   id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
@@ -119,7 +124,15 @@ export function createTeamStore(db: GateSqlite) {
     active INTEGER NOT NULL DEFAULT 1, ready INTEGER NOT NULL DEFAULT 0, sessionId TEXT, merge TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS team_member_work_active ON team_member_work(itemId) WHERE active = 1;
-  CREATE INDEX IF NOT EXISTS team_member_work_task ON team_member_work(taskId)`);
+  CREATE INDEX IF NOT EXISTS team_member_work_task ON team_member_work(taskId);
+  CREATE TABLE IF NOT EXISTS team_images (
+    id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    messageId INTEGER NOT NULL REFERENCES team_messages(id) ON DELETE CASCADE,
+    mimeType TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL, createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId)`);
+
+  let txDepth = 0;
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -137,7 +150,13 @@ export function createTeamStore(db: GateSqlite) {
   };
 
   const store = {
-    transaction: <T>(work: () => T): T => db.transaction(work)(),
+    transaction: <T>(work: () => T): T => {
+      if (txDepth > 0) return work();
+      return db.transaction(() => {
+        txDepth++;
+        try { return work(); } finally { txDepth--; }
+      })();
+    },
     teams: () => all(team, 'SELECT * FROM teams ORDER BY createdAt'),
     team: (id: string) => one(team, 'SELECT * FROM teams WHERE id = ?', id),
     createTeam(name: string, goal: string, members: TeamMemberInput[]) {
@@ -165,10 +184,10 @@ export function createTeamStore(db: GateSqlite) {
     tasks: (teamId: string) => all(task, 'SELECT * FROM team_tasks WHERE teamId = ? ORDER BY number', teamId),
     task: (id: string) => one(task, 'SELECT * FROM team_tasks WHERE id = ?', id),
     openTasks: () => all(task, "SELECT * FROM team_tasks WHERE phase NOT IN ('done', 'cancelled') ORDER BY createdAt"),
-    createTask(teamId: string, request: string, turnLimit: number) {
+    createTask(teamId: string, request: string, turnLimit: number, fallbackTitle = '') {
       const id = randomUUID();
       const number = Number((db.prepare('SELECT coalesce(max(number), 0) + 1 AS next FROM team_tasks WHERE teamId = ?').get(teamId) as { next: number }).next);
-      const title = request.replace(/\s+/g, ' ').slice(0, 60);
+      const title = (request.replace(/\s+/g, ' ').trim() || fallbackTitle).slice(0, 60);
       run('INSERT INTO team_tasks (id, teamId, number, title, request, turnLimit, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
         id, teamId, number, title, request, turnLimit, Date.now());
       return store.task(id)!;
@@ -195,10 +214,41 @@ export function createTeamStore(db: GateSqlite) {
     },
     updateWork: (id: string, values: Partial<Pick<MemberWork, 'active' | 'ready' | 'sessionId' | 'merge' | 'base'>>) =>
       patch('team_member_work', id, values),
-    addMessage(value: NewMessage) {
-      return one(message, `INSERT INTO team_messages (teamId, taskId, itemId, sender, recipient, kind, text, payload, serverId, sessionId, createdAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, value.teamId, value.taskId ?? null, value.itemId ?? null, value.from, value.to ?? null,
-      value.kind, value.text, JSON.stringify(value.payload ?? {}), value.serverId ?? null, value.sessionId ?? null, Date.now())!;
+    addMessage(value: NewMessage, images?: DecodedImage[]) {
+      const insert = () => {
+        const now = Date.now();
+        const records = images?.length ? images.map((entry) => ({ id: randomUUID(), type: entry.type, data: entry.data })) : [];
+        const refs: TeamMessageImage[] | undefined = records.length ? records.map(({ id, type }) => ({ id, type })) : undefined;
+        const payload: TeamMessagePayload = refs ? { ...(value.payload ?? {}), images: refs } : value.payload ?? {};
+        const created = one(message, `INSERT INTO team_messages (teamId, taskId, itemId, sender, recipient, kind, text, payload, serverId, sessionId, createdAt)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, value.teamId, value.taskId ?? null, value.itemId ?? null, value.from, value.to ?? null,
+        value.kind, value.text, JSON.stringify(payload), value.serverId ?? null, value.sessionId ?? null, now)!;
+        for (const record of records) {
+          db.prepare('INSERT INTO team_images (id, teamId, messageId, mimeType, data, size, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(record.id, value.teamId, created.id, record.type, record.data, record.data.byteLength, now);
+        }
+        return created;
+      };
+      return images?.length ? store.transaction(insert) : insert();
+    },
+    image(teamId: string, id: string): StoredTeamImage | undefined {
+      const row = db.prepare('SELECT id, teamId, messageId, mimeType, data, size FROM team_images WHERE id = ? AND teamId = ?')
+        .get(id, teamId) as { id: string; teamId: string; messageId: number; mimeType: string; data: Buffer | Uint8Array; size: number } | undefined;
+      if (!row) return undefined;
+      return { id: row.id, teamId: row.teamId, messageId: row.messageId, type: row.mimeType,
+        data: Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data), size: row.size };
+    },
+    imageSizes(teamId: string, ids: string[]): Map<string, number> {
+      if (!ids.length) return new Map();
+      const rows = db.prepare(`SELECT id, size FROM team_images WHERE teamId = ? AND id IN (${ids.map(() => '?').join(', ')})`)
+        .all(teamId, ...ids) as { id: string; size: number }[];
+      return new Map(rows.map(({ id, size }) => [id, size]));
+    },
+    imageDataUrls(teamId: string, ids: string[]): Map<string, string> {
+      if (!ids.length) return new Map();
+      const rows = db.prepare(`SELECT id, mimeType, data FROM team_images WHERE teamId = ? AND id IN (${ids.map(() => '?').join(', ')})`)
+        .all(teamId, ...ids) as { id: string; mimeType: string; data: Buffer | Uint8Array }[];
+      return new Map(rows.map(({ id, mimeType, data }) => [id, encodeImageDataUrl(mimeType, data)]));
     },
     message: (id: number) => one(message, 'SELECT * FROM team_messages WHERE id = ?', id),
     updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string }) => patch('team_messages', id, values),

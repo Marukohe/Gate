@@ -5,11 +5,12 @@ import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult } fr
 
 export interface TurnState {
   busy: boolean; asking: boolean; turnId: string | null; items: Item[]; nextCursor?: string | null; name?: string; cwd?: string;
+  supportsImages?: boolean;
 }
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
-  start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
-  send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string }): Promise<{ turnId?: string } | void>;
+  start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
+  send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string; images?: string[] }): Promise<{ turnId?: string } | void>;
   read(serverId: string, sessionId: string, cursor?: string): Promise<TurnState>;
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   worktrees(serverId: string, cwd: string): Promise<GitWorktrees | null>;
@@ -32,19 +33,23 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       return [...agents.monitor().servers, ...remote.servers];
     },
     async start(id, cwd, prompt, options) {
-      const remote = await gateways.call<{ session: { id: string }; error?: string; turnId?: string }>(id, '/sessions', { cwd, prompt, ...options });
+      const body = { cwd, prompt, ...(options.model !== undefined && { model: options.model }), ...(options.effort !== undefined && { effort: options.effort }),
+        ...(options.images?.length ? { images: options.images } : {}) };
+      const remote = await gateways.call<{ session: { id: string }; error?: string; turnId?: string }>(id, '/sessions', body);
       if (remote) return { sessionId: remote.value.session.id, error: remote.value.error, turnId: inputTurnId(remote.value) };
       const created = await agents.create(id, cwd);
       try {
-        const result = await agents.input(id, created.id, prompt, undefined, options.model, options.effort);
+        const result = await agents.input(id, created.id, prompt, undefined, options.model, options.effort, options.images);
         return { sessionId: created.id, turnId: inputTurnId(result) };
       } catch (error) {
         return { sessionId: created.id, error: (error as Error).message };
       }
     },
     async send(id, sessionId, prompt, options = {}) {
-      const remote = await gateways.call(id, `${session(sessionId)}/input`, { text: prompt, ...options });
-      const result = remote ? remote.value : await agents.input(id, sessionId, prompt, undefined, options.model, options.effort);
+      const body = { text: prompt, ...(options.model !== undefined && { model: options.model }), ...(options.effort !== undefined && { effort: options.effort }),
+        ...(options.images?.length ? { images: options.images } : {}) };
+      const remote = await gateways.call(id, `${session(sessionId)}/input`, body);
+      const result = remote ? remote.value : await agents.input(id, sessionId, prompt, undefined, options.model, options.effort, options.images);
       return { turnId: inputTurnId(result) };
     },
     async read(id, sessionId, cursor) {
@@ -53,7 +58,7 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       const { state, name, cwd } = detail.session;
       const asking = detail.requests.length > 0 || state === 'waiting';
       return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId,
-        items: detail.items, nextCursor: detail.nextCursor, name, cwd };
+        items: detail.items, nextCursor: detail.nextCursor, name, cwd, supportsImages: detail.capabilities?.images };
     },
     async shell(id, sessionId, command) {
       return (await gateways.call<ShellResult>(id, `${session(sessionId)}/shell`, { command }))?.value ?? agents.shell(id, sessionId, command);

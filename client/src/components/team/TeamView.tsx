@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, AtSign, CircleStop, ExternalLink, LoaderCircle, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
+import { ArrowUp, AtSign, CircleStop, ExternalLink, LoaderCircle, Paperclip, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Button } from '@/components/ui/button';
 import { useEvents } from '@/hooks/use-events';
 import { api, post } from '@/lib/api';
+import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useTeamStore } from '@/stores/team-store';
+import { IMAGE_TYPES } from '@shared/images';
 import type { TeamActivity, TeamMember } from '@shared/types';
 import { TeamSettings } from './TeamEditor';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
@@ -15,6 +17,7 @@ import { addressTo, mentionPlugin, recipients } from './mentions';
 import { MemberAvatar } from './MemberAvatar';
 
 const quietMembers: TeamMember[] = [];
+const emptyImages: ImageAttachment[] = [];
 const elapsed = (from?: number) => {
   if (!from) return '';
   const minutes = Math.floor((Date.now() - from) / 60_000);
@@ -58,14 +61,16 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
   </Popover.Root>;
 }
 
-export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSession: RowContext['onOpenSession']; onClosed: () => void }) {
+export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: string; visible?: boolean; onOpenSession: RowContext['onOpenSession']; onClosed: () => void }) {
   const detail = useTeamStore((state) => state.details[id]);
   const loadError = useTeamStore((state) => state.errors[id]);
   const draft = useTeamStore((state) => state.drafts[id]);
+  const supportsImages = useTeamStore((state) => state.supportsImages);
   const load = useTeamStore((state) => state.load);
   const setDraft = useTeamStore((state) => state.setDraft);
   const [settings, setSettings] = useState(false);
   const [sending, setSending] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState('');
   const [loadingOlder, setLoadingOlder] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -73,8 +78,16 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
   const anchor = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const input = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const mentioned = useRef(false);
+  const focusAfterPaste = useRef(false);
+  const alive = useRef(true);
   const path = `/teams/${encodeURIComponent(id)}`;
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   // Before the next key arrives, so that fast typing continues after the inserted name.
   useLayoutEffect(() => {
@@ -85,6 +98,7 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
   }, [draft?.text]);
 
   useEffect(() => {
+    if (useTeamStore.getState().teams === null) void useTeamStore.getState().refresh();
     void load(id);
     const poll = setInterval(() => { if (!document.hidden) void load(id); }, 15_000);
     return () => { clearInterval(poll); clearTimeout(timer.current); };
@@ -95,25 +109,65 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
     timer.current = setTimeout(() => void load(id), 150);
   });
 
+  const attach = useCallback(async (files: File[]) => {
+    if (!supportsImages || !files.length || sending || attaching) return;
+    const current = useTeamStore.getState().drafts[id]?.images ?? emptyImages;
+    setAttaching(true); setError('');
+    try {
+      const added = await readImages(files, current);
+      if (alive.current) setDraft(id, { images: [...current, ...added] });
+    } catch (e) {
+      if (alive.current) setError((e as Error).message);
+    } finally {
+      if (alive.current) setAttaching(false);
+    }
+  }, [attaching, id, sending, setDraft, supportsImages]);
+
+  useLayoutEffect(() => {
+    if (visible && !sending && !attaching && focusAfterPaste.current) {
+      focusAfterPaste.current = false;
+      if (!document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) {
+        input.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [visible, sending, attaching]);
+
+  useEffect(() => {
+    const paste = (event: ClipboardEvent) => {
+      if (!visible || !supportsImages || settings || event.defaultPrevented || !event.clipboardData || sending || attaching) return;
+      const target = event.target instanceof Element ? event.target : null;
+      // Leave other editors (including answer inputs) and dialogs alone; plain text keeps normal paste behavior.
+      if (target?.closest('#session-sidebar, #session-tools, [role="dialog"], [role="alertdialog"]') || document.querySelector('[role="dialog"][data-state="open"]')) return;
+      if (target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]') && target !== input.current) return;
+      const files = clipboardImages(event.clipboardData);
+      if (!files.length) return;
+      event.preventDefault();
+      focusAfterPaste.current = true;
+      void attach(files);
+    };
+    document.addEventListener('paste', paste);
+    return () => document.removeEventListener('paste', paste);
+  }, [attach, attaching, sending, settings, supportsImages, visible]);
+
   const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
   const taskId = detail?.tasks.some((task) => task.id === draft?.taskId) ? draft?.taskId : undefined;
   const task = detail?.tasks.find((entry) => entry.id === taskId);
   const messages = useMemo(() => detail?.messages.filter((message) => !taskId || message.taskId === taskId) ?? [], [detail?.messages, taskId]);
   const lastId = messages.at(-1)?.id;
   const selectTask = useCallback((next?: string) => { atBottom.current = true; setDraft(id, { taskId: next }); }, [id, setDraft]);
-  const answer = useCallback(async (message: number, text: string) => {
-    await post(`${path}/messages/${message}/answer`, { text });
+  const answer = useCallback(async (message: number, text: string, images?: string[]) => {
+    await post(`${path}/messages/${message}/answer`, images?.length ? { text, images } : { text });
     await load(id);
   }, [id, load, path]);
   const order = useMemo(() => new Map(detail?.members.map((member, index) => [member.id, index])), [detail?.members]);
   const names = useMemo(() => mentionPlugin(members, order), [members, order]);
   const context = useMemo<RowContext>(() => ({
-    active: members, names, order,
+    active: members, names, order, supportsImages,
     members: new Map(detail?.members.map((member) => [member.id, member])), items: new Map(detail?.items.map((item) => [item.id, item])),
     tasks: new Map(detail?.tasks.map((entry) => [entry.id, entry])),
     working: new Set(detail?.activity.flatMap(({ state, itemId }) => state === 'running' && itemId ? [itemId] : [])),
     onOpenSession, onTask: selectTask, onAnswer: answer,
-  }), [detail, members, names, order, onOpenSession, selectTask, answer]);
+  }), [detail, members, names, order, supportsImages, onOpenSession, selectTask, answer]);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -132,8 +186,10 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
     try { await work(); await load(id); } catch (error) { setError((error as Error).message); }
   };
   const text = draft?.text ?? '';
+  const images = draft?.images ?? emptyImages;
   // Names at the start pick the recipients; anything else goes to the lead.
   const { targets, rest } = recipients(text, members);
+  const canSend = !!rest.trim() || images.length > 0;
   const mentionMember = (name: string) => {
     const next = addressTo(text, name, members);
     input.current?.focus();
@@ -142,12 +198,17 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
     setDraft(id, { text: next });
   };
   const send = async () => {
-    if (!rest.trim() || sending) return;
+    if (!canSend || sending || attaching) return;
     setSending(true); setError('');
     atBottom.current = true;
     try {
-      await post(`${path}/messages`, { text: text.trim(), taskId, memberIds: targets.map((member) => member.id) });
-      setDraft(id, { text: '' });
+      await post(`${path}/messages`, {
+        text: text.trim(),
+        taskId,
+        memberIds: targets.map((member) => member.id),
+        ...(images.length ? { images: images.map((image) => image.url) } : {}),
+      });
+      setDraft(id, { text: '', images: [] });
       await load(id);
     } catch (error) { setError((error as Error).message); } finally { setSending(false); }
   };
@@ -216,11 +277,29 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
           }}><CircleStop />Stop task</Button>}
         </div>}
         {(error || loadError) && <p role="alert" className="break-words text-sm text-destructive">{error || loadError}</p>}
-        <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-          <MentionInput ref={input} value={text} disabled={sending} members={members} order={context.order}
-            placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(next) => setDraft(id, { text: next })} />
-          <Button type="submit" size="icon-lg" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || !rest.trim()}>
-            {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>
+        <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void send(); }}
+          onDragOver={(event) => { if (supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          onDrop={(event) => { if (!supportsImages) return; event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
+          {images.length > 0 && <div aria-label="Attached images" className="flex items-center gap-2 overflow-x-auto py-1">
+            {images.map((image) => <div key={image.id} className="relative shrink-0 rounded-lg border bg-muted/30 p-1" title={image.name}>
+              <img src={image.url} alt={image.name} className="size-16 rounded object-contain" />
+              <button type="button" aria-label={`Remove ${image.name}`} disabled={sending || attaching}
+                onClick={() => setDraft(id, { images: images.filter((entry) => entry.id !== image.id) })}
+                className="absolute right-0 top-0 rounded-full border bg-background p-0.5 shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3.5" /></button>
+            </div>)}
+          </div>}
+          <div className="flex items-end gap-2">
+            {supportsImages && <>
+              <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Attachment images" multiple hidden
+                onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+              <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"
+                disabled={sending || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
+            </>}
+            <MentionInput ref={input} value={text} disabled={sending} members={members} order={context.order}
+              placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(next) => setDraft(id, { text: next })} />
+            <Button type="submit" size="icon-lg" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || attaching || !canSend}>
+              {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>
+          </div>
         </form>
       </div>
     </div>

@@ -122,6 +122,13 @@ keep other project workflows out.
   user when their own checkout changed during a member's work. Members must not log in to other machines. Every machine with changes gets its own final
   check by somebody who did not build it, and the report lists what was not verified.
   Team instructions ask the user before publishing, pushing, merging or deleting. They are not enforced; say so in user docs.
+  Team messages and question answers accept optional images (same format and size limits as normal chats), stored in `team_images`
+  in the same transaction and served team-scoped from `GET /teams/:id/images/:image`; team detail and polling carry only image IDs
+  and types. Once the worktree is ready, Gate includes unseen task images in the new, continued or reassigned turn through the
+  session transport. Prioritize the current message and backfill omitted images on later turns (up to 4 images / 10 MB per turn).
+  Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
+  Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
+  question answers settle `payload.answer` to `""` so clients localize the label cleanly.
   Mute completion notices for single team turns and announce questions and reports of the team instead.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
