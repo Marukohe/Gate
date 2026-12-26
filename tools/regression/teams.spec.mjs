@@ -72,6 +72,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   const plan = log.locator('[data-kind="plan"]').filter({ hasText: 'Starting with CSV.' });
   await expect(plan.getByText('Done', { exact: true })).toBeVisible();
   await expect(plan.getByText('returned 1×')).toBeVisible();
+  await expect(log.locator('[data-kind="report"]').getByText('Result', { exact: true })).toBeVisible();
   await expect(log.locator('[data-kind="report"]').getByText('large files', { exact: true })).toBeVisible();
   // The original conversation stays untouched, and each role works in its own session.
   expect(gate.native.writes.filter(({ params }) => params.threadId === 'native')).toEqual([]);
@@ -335,14 +336,16 @@ test('@all and mention suggestions use only members available to the current tas
   await expect(suggestions()).toHaveText([/lead/, /developer/, /all/]);
   await expect(log.locator('button[data-mention="tester-2"]').first()).toBeVisible();
 
-  await page.getByRole('button', { name: /#1 First scoped request/ }).click();
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#1 First scoped request/ }).click();
   await input.clear();
   await input.fill('@');
   await expect(suggestions()).toHaveText([/lead/, /developer/, /tester/, /all/]);
   await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toHaveCount(0);
   await submit('Follow-up for everyone', ids('lead', 'developer', 'tester'), firstTask.id);
   await expect(log.getByText('Reply from tester.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /#2 Second scoped request/ }).click();
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#2 Second scoped request/ }).click();
   await input.fill('@');
   await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toBeVisible();
   await expect(page.getByRole('option', { name: 'tester', exact: true })).toHaveCount(0);
