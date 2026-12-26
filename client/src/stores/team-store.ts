@@ -38,6 +38,7 @@ export const useTeamStore = create<{
   clearAnswerDraft: (key: string) => void;
   refresh: () => Promise<void>;
   load: (id: string) => Promise<void>;
+  reload: (id: string) => Promise<void>;
   loadOlder: (id: string) => Promise<void>;
 }>((set, get) => ({
   teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
@@ -92,9 +93,12 @@ export const useTeamStore = create<{
   },
   load: async (id) => {
     try {
-      const detail = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}`);
-      set((state) => ({ details: { ...state.details, [id]: merge(state.details[id], detail) }, errors: { ...state.errors, [id]: '' } }));
+      await get().reload(id);
     } catch (error) { set((state) => ({ errors: { ...state.errors, [id]: (error as Error).message } })); }
+  },
+  reload: async (id) => {
+    const detail = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}`, { cache: 'no-store' });
+    set((state) => ({ details: { ...state.details, [id]: merge(state.details[id], detail) }, errors: { ...state.errors, [id]: '' } }));
   },
   loadOlder: async (id) => {
     const current = get().details[id];

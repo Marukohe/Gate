@@ -178,6 +178,7 @@ export const test = base.extend({
         if (native.uploadError && req.method === 'POST' && req.path.endsWith('/files/upload')) {
           return res.status(500).json({ error: native.uploadError });
         }
+        if (native.beforeApi) return void Promise.resolve(native.beforeApi(req, res, next)).catch(next);
         next();
       });
       app.get('/api/update', (_req, res) => res.json(null));

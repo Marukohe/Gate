@@ -48,7 +48,7 @@ function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOp
         <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
       <p className="text-xs break-all text-muted-foreground">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
       <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')}
-        serverId={member.serverId} sessionId={member.sessionId} snapshot={session} hasOverrides={!!(member.model || member.effort)} />
+        serverId={member.serverId} sessionId={member.sessionId} snapshot={session} savedModel={member.model} savedEffort={member.effort} />
       {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
         <p className="font-medium">{entry.state === 'running' ? `Working, ${elapsed(entry.startedAt)}` : 'Up next'}</p>
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
@@ -79,6 +79,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  const savedScroll = useRef<number | null>(null);
   const anchor = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -175,14 +176,26 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   }), [detail, members, names, order, supportsImages, onOpenSession, selectTask, answer]);
 
   useLayoutEffect(() => {
+    if (settings) return;
     const element = scroller.current;
     if (!element) return;
     if (anchor.current !== null) { element.scrollTop = element.scrollHeight - anchor.current; anchor.current = null; }
     else if (atBottom.current) element.scrollTop = element.scrollHeight;
-  }, [lastId, messages.length, taskId, detail?.activity.length]);
+    else if (savedScroll.current !== null) element.scrollTop = savedScroll.current;
+    savedScroll.current = null;
+  }, [settings, lastId, messages.length, taskId, detail?.activity.length]);
+
+  const openSettings = () => {
+    const element = scroller.current;
+    if (element) {
+      atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
+      savedScroll.current = atBottom.current ? null : element.scrollTop;
+    }
+    setSettings(true);
+  };
 
   if (!detail) return <p role="status" className="p-6 text-sm text-muted-foreground">{loadError || 'Loading team…'}</p>;
-  if (settings) return <TeamSettings team={detail.team} members={detail.members} onClose={() => { setSettings(false); void load(id); }}
+  if (settings) return <TeamSettings team={detail.team} members={detail.members} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
     onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />;
 
   const { team, activity } = detail;
@@ -233,7 +246,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </div>
         <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
           onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Team settings" title="Team settings" onClick={() => setSettings(true)}><Settings2 /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Team settings" title="Team settings" onClick={openSettings}><Settings2 /></Button>
       </div>
       {detail.tasks.length > 0 && <div role="group" aria-label="Filter by task" className="flex gap-1.5 overflow-x-auto [scrollbar-width:none]">
         <button type="button" aria-pressed={!taskId} onClick={() => selectTask()} className="team-task-chip">All</button>

@@ -40,36 +40,46 @@ function useCurrentSessionSettings({ serverId, sessionId, snapshot }: SessionSet
     loading: !!sessionId && !result, error: result?.error };
 }
 
-function SessionSettingsSummary({ hasSession, hasOverrides, settings, models }: {
-  hasSession: boolean; hasOverrides: boolean; settings: ReturnType<typeof useCurrentSessionSettings>; models?: ModelOption[];
+function SessionSettingsSummary({ hasSession, hasOverrides, savedModel, savedEffort, settings, models }: {
+  hasSession: boolean; hasOverrides: boolean; savedModel?: string; savedEffort?: string;
+  settings: ReturnType<typeof useCurrentSessionSettings>; models?: ModelOption[];
 }) {
   const { model, effort, loading, error } = settings;
-  const modelName = models?.find(({ id }) => id === model)?.name ?? model;
+  const displayModel = (id?: string) => id ? (models?.find((option) => option.id === id)?.name ?? id) : undefined;
+  const modelName = displayModel(model);
   const loaded = !loading && !error;
   const missing = 'not reported by the tool';
+  const modelPending = Boolean(savedModel && (model ? savedModel !== model : loaded));
+  const effortPending = Boolean(savedEffort && (effort ? savedEffort !== effort : loaded));
+  const nextTurn = [
+    modelPending && displayModel(savedModel),
+    effortPending && (modelPending ? savedEffort : `${savedEffort} effort`),
+  ].filter(Boolean).join(' · ');
   return <div className="min-w-0 space-y-0.5 break-words text-xs text-muted-foreground">
     {!hasSession ? <p>{hasOverrides ? 'Uses the configured settings on the first turn' : "Starts with the tool's own settings"}</p> : <>
       {(modelName || loaded) && <p>Current model: <span className={modelName ? 'text-foreground' : undefined}>{modelName ?? missing}</span></p>}
       {(effort || loaded) && <p>Reasoning effort: <span className={effort ? 'text-foreground' : undefined}>{effort ?? missing}</span></p>}
+      {nextTurn && <p>Next turn: <span className="text-foreground">{nextTurn}</span></p>}
       {loading && <p role="status">Loading session settings…</p>}
       {error && <p role="status" className="text-destructive">Could not load session settings. {error}</p>}
     </>}
   </div>;
 }
 
-export function MemberSessionSummary({ serverId, sessionId, snapshot, hasOverrides }: SessionSettingsTarget & { hasOverrides: boolean }) {
+export function MemberSessionSummary({ serverId, sessionId, snapshot, savedModel, savedEffort }: SessionSettingsTarget & { savedModel?: string; savedEffort?: string }) {
   const catalog = useTeamStore((state) => state.modelCatalogs[serverId]);
   const loadModels = useTeamStore((state) => state.loadModels);
   useEffect(() => {
     if (sessionId) void loadModels(serverId, sessionId);
   }, [catalog, loadModels, serverId, sessionId]);
   const settings = useCurrentSessionSettings({ serverId, sessionId, snapshot });
-  return <SessionSettingsSummary hasSession={!!sessionId} hasOverrides={hasOverrides}
+  return <SessionSettingsSummary hasSession={!!sessionId} hasOverrides={!!(savedModel || savedEffort)}
+    savedModel={savedModel} savedEffort={savedEffort}
     settings={settings} models={catalog?.status === 'ready' ? catalog.models : undefined} />;
 }
 
-function MemberModelFields({ member, sessionId, snapshot, catalog, onChange }: {
-  member: TeamMemberInput; sessionId?: string; snapshot?: Session; catalog?: TeamModelCatalog; onChange: (patch: Partial<TeamMemberInput>) => void;
+function MemberModelFields({ member, sessionId, savedModel, savedEffort, snapshot, catalog, disabled, onChange }: {
+  member: TeamMemberInput; sessionId?: string; savedModel?: string; savedEffort?: string; snapshot?: Session; catalog?: TeamModelCatalog; disabled?: boolean; onChange: (patch: Partial<TeamMemberInput>) => void;
 }) {
   const hasSession = !!sessionId;
   const settings = useCurrentSessionSettings({ serverId: member.serverId, sessionId, snapshot });
@@ -87,7 +97,7 @@ function MemberModelFields({ member, sessionId, snapshot, catalog, onChange }: {
   const automatic = hasSession ? 'Keep current' : 'Use tool settings';
   return <>
     {modelOptions.length > 0 && <label className="form-field min-w-0">Model
-      <SelectMenu aria-label="Model" value={member.model ?? ''} options={[{ value: '', label: automatic }, ...modelOptions]}
+      <SelectMenu aria-label="Model" disabled={disabled} value={member.model ?? ''} options={[{ value: '', label: automatic }, ...modelOptions]}
         onValueChange={(value) => {
           const model = value || undefined;
           const choice = choicesFor(model);
@@ -95,17 +105,18 @@ function MemberModelFields({ member, sessionId, snapshot, catalog, onChange }: {
         }} />
     </label>}
     {effortOptions.length > 0 && <label className="form-field min-w-0">Reasoning effort
-      <SelectMenu aria-label="Reasoning effort" value={member.effort ?? ''} options={[{ value: '', label: automatic }, ...effortOptions]}
+      <SelectMenu aria-label="Reasoning effort" disabled={disabled} value={member.effort ?? ''} options={[{ value: '', label: automatic }, ...effortOptions]}
         onValueChange={(effort) => onChange({ effort: effort || undefined })} />
     </label>}
     <div className="min-w-0 sm:col-span-2">
-      <SessionSettingsSummary hasSession={hasSession} hasOverrides={!!(member.model || member.effort)} settings={settings} models={models} />
+      <SessionSettingsSummary hasSession={hasSession} hasOverrides={!!(member.model || member.effort)}
+        savedModel={savedModel} savedEffort={savedEffort} settings={settings} models={models} />
     </div>
   </>;
 }
 
-function MemberFields({ members, originalMembers, liveMembers, onChange }: {
-  members: TeamMemberInput[]; originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; onChange: (members: TeamMemberInput[]) => void;
+function MemberFields({ members, originalMembers, liveMembers, disabled, onChange }: {
+  members: TeamMemberInput[]; originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; disabled?: boolean; onChange: (members: TeamMemberInput[]) => void;
 }) {
   const servers = useMonitorStore((state) => state.servers);
   const catalogs = useTeamStore((state) => state.modelCatalogs);
@@ -118,7 +129,7 @@ function MemberFields({ members, originalMembers, liveMembers, onChange }: {
       const live = liveMembers?.find(({ id, serverId, cwd }) => id === member.id && serverId === member.serverId && cwd === member.cwd);
       const sessionId = live?.sessionId;
       if (member.serverId && !connections.get(member.serverId)) connections.set(member.serverId, sessionId);
-      return { member, sessionId };
+      return { member, live, sessionId };
     });
     return { rows, connections };
   }, [members, liveMembers]);
@@ -128,7 +139,7 @@ function MemberFields({ members, originalMembers, liveMembers, onChange }: {
   }, [catalogs, connections, loadModels]);
   const patch = (index: number, value: Partial<TeamMemberInput>) => onChange(members.map((member, at) => at === index ? { ...member, ...value } : member));
   return <div className="space-y-3">
-    {rows.map(({ member, sessionId }, index) => {
+    {rows.map(({ member, live, sessionId }, index) => {
       const session = servers?.find(({ id }) => id === member.serverId)?.sessions.find(({ id }) => id === sessionId);
       const catalog = catalogs[member.serverId];
       const firstForTool = members.findIndex(({ serverId }) => serverId === member.serverId) === index;
@@ -136,19 +147,20 @@ function MemberFields({ members, originalMembers, liveMembers, onChange }: {
         className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-2 rounded-xl border bg-card p-3">
         <MemberAvatar member={member} index={index} />
         <div className="grid min-w-0 gap-2 sm:grid-cols-2">
-          <Input aria-label="Name" value={member.handle} maxLength={40} required onChange={(event) => patch(index, { handle: event.target.value.replace(/\s+/g, '-') })} />
-          <SelectMenu aria-label="Role" value={member.role} options={roleOptions} onValueChange={(role) => patch(index, { role: role as TeamRole })} />
-          <Input aria-label="Duty" className="sm:col-span-2" placeholder="What this member is responsible for" value={member.duty} maxLength={500}
+          <Input aria-label="Name" disabled={disabled} value={member.handle} maxLength={40} required onChange={(event) => patch(index, { handle: event.target.value.replace(/\s+/g, '-') })} />
+          <SelectMenu aria-label="Role" disabled={disabled} value={member.role} options={roleOptions} onValueChange={(role) => patch(index, { role: role as TeamRole })} />
+          <Input aria-label="Duty" disabled={disabled} className="sm:col-span-2" placeholder="What this member is responsible for" value={member.duty} maxLength={500}
             onChange={(event) => patch(index, { duty: event.target.value })} />
-          <SelectMenu aria-label="Tool and server" value={member.serverId} placeholder="Choose a tool" options={tools} onValueChange={(serverId) => {
+          <SelectMenu aria-label="Tool and server" disabled={disabled} value={member.serverId} placeholder="Choose a tool" options={tools} onValueChange={(serverId) => {
             const original = originalMembers?.find(({ id }) => id === member.id && id !== undefined);
             const restored = original?.serverId === serverId ? original : undefined;
             patch(index, { serverId, model: restored?.model, effort: restored?.effort });
           }} />
-          <Input aria-label="Working directory" value={member.cwd} placeholder="/path/to/repository" required spellCheck={false}
+          <Input aria-label="Working directory" disabled={disabled} value={member.cwd} placeholder="/path/to/repository" required spellCheck={false}
             onChange={(event) => patch(index, { cwd: event.target.value })} />
           <MemberModelFields key={sessionKey(member.serverId, sessionId ?? '')}
-            member={member} catalog={catalog} sessionId={sessionId} snapshot={session} onChange={(values) => patch(index, values)} />
+            member={member} catalog={catalog} sessionId={sessionId} savedModel={live?.model} savedEffort={live?.effort}
+            snapshot={session} disabled={disabled} onChange={(values) => patch(index, values)} />
           {firstForTool && catalog?.status === 'loading' && <p role="status" className="text-xs text-muted-foreground sm:col-span-2">Loading models…</p>}
           {firstForTool && catalog?.status === 'error' && <div className="space-y-1 sm:col-span-2">
             <p role="status" className="break-words text-xs text-destructive">Could not load models. {catalog.message}</p>
@@ -156,10 +168,10 @@ function MemberFields({ members, originalMembers, liveMembers, onChange }: {
           </div>}
         </div>
         <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${member.handle || 'member'}`} title="Remove"
-          disabled={members.length <= 2} onClick={() => onChange(members.filter((_, at) => at !== index))}><Trash2 /></Button>
+          disabled={disabled || members.length <= 2} onClick={() => onChange(members.filter((_, at) => at !== index))}><Trash2 /></Button>
       </fieldset>;
     })}
-    <Button type="button" variant="outline" size="sm" onClick={() => {
+    <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => {
       const base = members.at(-1);
       onChange([...members, { handle: `member-${members.length + 1}`, role: 'developer', duty: '', serverId: base?.serverId ?? '', cwd: base?.cwd ?? '' }]);
     }}><Plus />Add member</Button>
@@ -229,77 +241,120 @@ const editableMembers = (members: TeamMember[]) => members.filter(({ taskId, rem
 const connectionFields = ['serverId', 'cwd', 'model', 'effort'] as const;
 const memberFields = ['handle', 'role', 'duty', ...connectionFields] as const;
 
-export function TeamSettings({ team, members: current, onClose, onDeleted }: { team: Team; members: TeamMember[]; onClose: () => void; onDeleted: () => void }) {
+export function TeamSettings({ team, members: current, onClose, onDeleted }: { team: Team; members: TeamMember[]; onClose: (refreshed?: boolean) => void; onDeleted: () => void }) {
   const [initial] = useState(() => ({ name: team.name, goal: team.goal, handbook: team.handbook, members: editableMembers(current) }));
   const [name, setName] = useState(initial.name);
   const [goal, setGoal] = useState(initial.goal);
   const [handbook, setHandbook] = useState(initial.handbook);
   const [members, setMembers] = useState<TeamMemberInput[]>(initial.members);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'saving' | 'refreshing' | 'deleting' | null>(null);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
-  const run = async (work: () => Promise<void>) => {
-    setBusy(true); setError('');
-    try { await work(); } catch (error) { setError((error as Error).message); setBusy(false); }
-  };
+  const [refreshError, setRefreshError] = useState('');
   const path = `/teams/${encodeURIComponent(team.id)}`;
-  const save = async () => {
-    const update: Partial<Pick<Team, 'name' | 'goal' | 'handbook'>> & { members?: TeamMemberInput[] } = {};
-    if (name !== initial.name) update.name = name;
-    if (goal !== initial.goal) update.goal = goal;
-    if (handbook !== initial.handbook) update.handbook = handbook;
-
-    const drafts = new Map(members.map((member) => [member.id, member]));
-    const added = members.filter(({ id }) => !id);
-    const removed = new Set<string>();
-    const edited = new Map<string, { originalTool: string; draft: TeamMemberInput; fields: Partial<TeamMemberInput> }>();
-    for (const before of initial.members) {
-      const draft = drafts.get(before.id);
-      if (!draft) { removed.add(before.id); continue; }
-      const changed = memberFields.filter((field) => before[field] !== draft[field]);
-      if (changed.length) edited.set(before.id, {
-        originalTool: before.serverId, draft, fields: Object.fromEntries(changed.map((field) => [field, draft[field]])),
-      });
+  const reloadAfterSave = async () => {
+    try {
+      await useTeamStore.getState().reload(team.id);
+      onClose(true);
+    } catch (reloadError) {
+      setRefreshError((reloadError as Error).message || 'Request failed.');
+      setBusy(null);
     }
-    if (added.length || removed.size || edited.size) {
-      // The members field replaces the roster. Apply the draft's edits to a fresh copy before sending it.
-      const latest = await api<TeamDetail>(path, { cache: 'no-store' });
-      const merged = new Map<string, TeamMemberInput>(editableMembers(latest.members).filter(({ id }) => !removed.has(id))
-        .map((member) => [member.id, member]));
-      for (const [id, { originalTool, draft, fields }] of edited) {
-        const member = merged.get(id);
-        const changedTool = draft.serverId !== originalTool;
-        const connection = { serverId: draft.serverId, cwd: draft.cwd, model: draft.model, effort: draft.effort };
-        if (!member) {
-          merged.set(id, { ...draft, ...connection, id: undefined });
-          continue;
-        }
-        // Keep the tool, directory and model settings from the same version of the member.
-        const useDraftConnection = changedTool || (member.serverId !== originalTool && connectionFields.some((field) => field in fields));
-        merged.set(id, { ...member, ...fields, ...(useDraftConnection && connection) });
-      }
-      update.members = [...merged.values(), ...added];
-    }
-    if (Object.keys(update).length) await api(path, { method: 'PUT', body: JSON.stringify(update) });
-    onClose();
   };
+  const save = async () => {
+    setBusy('saving'); setError(''); setRefreshError('');
+    try {
+      const update: Partial<Pick<Team, 'name' | 'goal' | 'handbook'>> & { members?: TeamMemberInput[] } = {};
+      if (name !== initial.name) update.name = name;
+      if (goal !== initial.goal) update.goal = goal;
+      if (handbook !== initial.handbook) update.handbook = handbook;
+
+      const drafts = new Map(members.map((member) => [member.id, member]));
+      const added = members.filter(({ id }) => !id);
+      const removed = new Set<string>();
+      const edited = new Map<string, { originalTool: string; draft: TeamMemberInput; fields: Partial<TeamMemberInput> }>();
+      for (const before of initial.members) {
+        const draft = drafts.get(before.id);
+        if (!draft) { removed.add(before.id); continue; }
+        const changed = memberFields.filter((field) => before[field] !== draft[field]);
+        if (changed.length) edited.set(before.id, {
+          originalTool: before.serverId, draft, fields: Object.fromEntries(changed.map((field) => [field, draft[field]])),
+        });
+      }
+      if (added.length || removed.size || edited.size) {
+        // The members field replaces the roster. Apply the draft's edits to a fresh copy before sending it.
+        const latest = await api<TeamDetail>(path, { cache: 'no-store' });
+        const merged = new Map<string, TeamMemberInput>(editableMembers(latest.members).filter(({ id }) => !removed.has(id))
+          .map((member) => [member.id, member]));
+        for (const [id, { originalTool, draft, fields }] of edited) {
+          const member = merged.get(id);
+          const changedTool = draft.serverId !== originalTool;
+          const connection = { serverId: draft.serverId, cwd: draft.cwd, model: draft.model, effort: draft.effort };
+          if (!member) {
+            merged.set(id, { ...draft, ...connection, id: undefined });
+            continue;
+          }
+          // Keep the tool, directory and model settings from the same version of the member.
+          const useDraftConnection = changedTool || (member.serverId !== originalTool && connectionFields.some((field) => field in fields));
+          merged.set(id, { ...member, ...fields, ...(useDraftConnection && connection) });
+        }
+        update.members = [...merged.values(), ...added];
+      }
+      if (!Object.keys(update).length) {
+        onClose(false);
+        return;
+      }
+      await api(path, { method: 'PUT', body: JSON.stringify(update) });
+      setSaved(true);
+      void useTeamStore.getState().refresh();
+    } catch (saveError) {
+      setError((saveError as Error).message);
+      setBusy(null);
+      return;
+    }
+    await reloadAfterSave();
+  };
+  const retryRefresh = async () => {
+    if (busy) return;
+    setBusy('refreshing'); setRefreshError('');
+    await reloadAfterSave();
+  };
+  const remove = async () => {
+    setBusy('deleting'); setError('');
+    try { await api(path, { method: 'DELETE' }); onDeleted(); } catch (deleteError) { setError((deleteError as Error).message); setBusy(null); }
+  };
+  const locked = !!busy || saved;
+  const showRefreshRecovery = saved && busy !== 'saving';
   return <form aria-label="Team settings" className="h-full overflow-y-auto" onSubmit={(event) => {
     event.preventDefault();
-    if (!busy) void run(save);
+    if (!busy && !saved) void save();
   }}>
     <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6">
-      <label className="form-field">Team name<Input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
-      <label className="form-field">Goal<Textarea required rows={2} maxLength={4000} value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
-      <label className="form-field">Handbook<Textarea rows={5} maxLength={20_000} value={handbook} placeholder="Agreements and lessons every member reads"
+      <label className="form-field">Team name<Input required maxLength={80} disabled={locked} value={name} onChange={(event) => setName(event.target.value)} /></label>
+      <label className="form-field">Goal<Textarea required rows={2} maxLength={4000} disabled={locked} value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
+      <label className="form-field">Handbook<Textarea rows={5} maxLength={20_000} disabled={locked} value={handbook} placeholder="Agreements and lessons every member reads"
         onChange={(event) => setHandbook(event.target.value)} /></label>
       <section aria-label="Members" className="space-y-2"><h2 className="text-sm font-medium">Members</h2>
-        <MemberFields members={members} originalMembers={initial.members} liveMembers={current} onChange={setMembers} /></section>
+        <MemberFields members={members} originalMembers={initial.members} liveMembers={current} disabled={locked} onChange={setMembers} /></section>
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+      {refreshError && <p role="alert" className="break-words text-sm text-muted-foreground">
+        Changes were saved, but the latest team details could not be refreshed. {refreshError}
+      </p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button type="button" variant="ghost" className="mr-auto text-destructive" disabled={busy} onClick={() => {
-          if (window.confirm(`Delete ${team.name} and its group history? Sessions and branches stay.`)) void run(async () => { await api(path, { method: 'DELETE' }); onDeleted(); });
-        }}>Delete team</Button>
-        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button disabled={busy}>Save team</Button>
+        {!showRefreshRecovery && <Button type="button" variant="ghost" className="mr-auto text-destructive" disabled={!!busy} onClick={() => {
+          if (window.confirm(`Delete ${team.name} and its group history? Sessions and branches stay.`)) void remove();
+        }}>Delete team</Button>}
+        {showRefreshRecovery ? <>
+          <Button type="button" variant="ghost" disabled={!!busy} onClick={() => onClose(false)}>Close</Button>
+          <Button type="button" disabled={!!busy} onClick={() => void retryRefresh()}>
+            {busy === 'refreshing' && <LoaderCircle className="motion-safe:animate-spin" />}{busy === 'refreshing' ? 'Refreshing…' : 'Retry refresh'}
+          </Button>
+        </> : <>
+          <Button type="button" variant="ghost" disabled={!!busy} onClick={() => onClose(false)}>Cancel</Button>
+          <Button disabled={!!busy}>
+            {busy === 'saving' && <LoaderCircle className="motion-safe:animate-spin" />}{busy === 'saving' ? 'Saving…' : 'Save team'}
+          </Button>
+        </>}
       </div>
     </div>
   </form>;

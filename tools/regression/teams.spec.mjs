@@ -399,6 +399,267 @@ claudeTest('team settings and member popovers refresh current session settings o
   expect(detailReads.filter(id => id === 'developer')).toHaveLength(4);
 });
 
+test('closing team settings restores the previous scroll position', async ({ page, gate }) => {
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Scroll restore', goal: 'Keep reading position',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true);
+  for (let n = 1; n <= 18; n++) {
+    const res = await page.request.post(url + '/messages', { headers, data: {
+      text: `Message ${n}\n\n${'Long detail line to fill vertical viewport height. '.repeat(6)}`,
+    } });
+    expect(res.status()).toBe(201);
+  }
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Scroll restore/ }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByText('Message 18')).toBeVisible();
+  const metrics = () => log.evaluate((el) => {
+    const scroller = el.parentElement;
+    return {
+      top: scroller.scrollTop,
+      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      max: scroller.scrollHeight - scroller.clientHeight,
+    };
+  });
+  await expect.poll(async () => (await metrics()).max).toBeGreaterThan(600);
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  const openHere = async () => {
+    await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+    return page.getByRole('form', { name: 'Team settings' });
+  };
+
+  // At bottom with no new messages -> Cancel and Save stay at bottom (do not jump to scrollTop 0).
+  let form = await openHere();
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  form = await openHere();
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 0');
+  await saveTeamSettings(page, form, url);
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  // At bottom -> open settings -> new message arrives while open -> Cancel stays at bottom with new message.
+  form = await openHere();
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Message 19 while settings open' } })).status()).toBe(201);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(log.getByText('Message 19 while settings open')).toBeVisible();
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  // At bottom -> open settings -> new message arrives -> Save stays at bottom.
+  form = await openHere();
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Message 20 before save' } })).status()).toBe(201);
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 1');
+  await saveTeamSettings(page, form, url);
+  await expect(log.getByText('Message 20 before save')).toBeVisible();
+  await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
+
+  // Scrolled up viewing older messages -> open settings -> new message arrives -> Cancel restores exact position.
+  const readingTop = 260;
+  await log.evaluate((el, y) => { el.parentElement.scrollTop = y; }, readingTop);
+  await expect.poll(async () => Math.round((await metrics()).top)).toBe(readingTop);
+  expect((await metrics()).gap).toBeGreaterThan(200);
+
+  form = await openHere();
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Message 21 while scrolled up' } })).status()).toBe(201);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect.poll(async () => Math.abs((await metrics()).top - readingTop)).toBeLessThanOrEqual(4);
+
+  // Scrolled up -> open settings -> Save restores exact position.
+  form = await openHere();
+  await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 2');
+  await saveTeamSettings(page, form, url);
+  await expect.poll(async () => Math.abs((await metrics()).top - readingTop)).toBeLessThanOrEqual(4);
+});
+
+test('saving team settings waits for fresh data and handles refresh failures without duplicating writes', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Refresh guard', goal: 'Original goal',
+    members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+
+  let putCount = 0;
+  let interceptGetAfterPut = 0;
+  let refreshMode = 'pass';
+  let holdRefresh;
+  let refreshStarted;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.path === `/teams/${id}`) {
+      if (req.method === 'PUT') {
+        putCount++;
+        next();
+        return;
+      }
+      if (req.method === 'GET' && putCount >= interceptGetAfterPut && refreshMode !== 'pass') {
+        const mode = refreshMode;
+        refreshStarted?.();
+        if (holdRefresh) await holdRefresh.promise;
+        if (mode === 'fail') {
+          res.status(500).json({ error: 'Temporary refresh outage' });
+          return;
+        }
+      }
+    }
+    next();
+  };
+
+  try {
+    // 1) Save waits for the follow-up GET with button feedback, and reports refresh failure without re-submitting PUT.
+    const form = await openTeamSettings(page, 'Refresh guard');
+    await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Saved goal');
+    await selectMemberSetting(page, member(form, 'developer'), 'Model', 'Quick');
+
+    holdRefresh = deferRead();
+    const started = new Promise((resolve) => { refreshStarted = resolve; });
+    const putDone = page.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
+    interceptGetAfterPut = 1;
+    refreshMode = 'fail';
+    await form.getByRole('button', { name: 'Save team', exact: true }).click();
+    expect((await putDone).ok()).toBe(true);
+    await started;
+    // PUT succeeded, GET is still pending: form remains open and shows saving feedback.
+    await expect(form).toBeVisible();
+    await expect(form.getByRole('button', { name: /Saving/ })).toBeDisabled();
+
+    // Fail the refresh GET: user must be told changes were saved, and retrying must NOT send another PUT.
+    holdRefresh.resolve();
+    await expect(form.getByRole('alert')).toContainText(/saved/i);
+    await expect(form.getByRole('alert')).toContainText('Temporary refresh outage');
+    await expect(form.getByRole('button', { name: 'Save team', exact: true })).toHaveCount(0);
+    const retry = form.getByRole('button', { name: 'Retry refresh', exact: true });
+    await expect(retry).toBeVisible();
+
+    refreshMode = 'pass';
+    holdRefresh = undefined;
+    refreshStarted = undefined;
+    await retry.click();
+    await expect(form).toHaveCount(0);
+    expect(putCount).toBe(1);
+
+    // Immediately reopening settings shows the refreshed saved values.
+    const reopened = await openTeamSettings(page, 'Refresh guard');
+    await expect(reopened.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Saved goal');
+    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
+
+    // 2) Happy path with slow refresh: form stays open until GET resolves, then closes with fresh state.
+    await reopened.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second saved goal');
+    holdRefresh = deferRead();
+    const slowStarted = new Promise((resolve) => { refreshStarted = resolve; });
+    const secondPut = page.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
+    interceptGetAfterPut = 2;
+    refreshMode = 'hold';
+    await reopened.getByRole('button', { name: 'Save team', exact: true }).click();
+    expect((await secondPut).ok()).toBe(true);
+    await slowStarted;
+    await expect(reopened).toBeVisible();
+    await expect(reopened.getByRole('button', { name: /Saving/ })).toBeDisabled();
+    refreshMode = 'pass';
+    holdRefresh.resolve();
+    await expect(reopened).toHaveCount(0);
+    expect(putCount).toBe(2);
+
+    const after = await openTeamSettings(page, 'Refresh guard');
+    await expect(after.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Second saved goal');
+  } finally {
+    gate.native.beforeApi = undefined;
+    holdRefresh?.resolve();
+  }
+});
+
+test('team settings and member popovers show pending next-turn model settings until they take effect', async ({ page, gate }) => {
+  gate.native.models = catalog;
+  const nativeThread = gate.native.thread;
+  Object.assign(nativeThread, { model: 'codex-model', reasoningEffort: 'medium' });
+  const reviewThread = { id: 'review-thread', name: 'Review', cwd: '/repo', updatedAt: 1700000000, status: { type: 'idle' }, canAcceptDirectInput: true, model: 'codex-model', reasoningEffort: 'medium' };
+  const threads = script(gate.native, () => ({ say: 'Turn done.' }));
+  threads.set(nativeThread.id, { thread: nativeThread, turns: [], items: [{ id: 'previous', type: 'agentMessage', text: 'Existing history' }] });
+  threads.set(reviewThread.id, { thread: reviewThread, turns: [], items: [{ id: 'r-prev', type: 'agentMessage', text: 'Review history' }] });
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const created = await page.request.post(gate.origin + '/api/teams', { headers, data: {
+    name: 'Pending models', goal: 'Show next-turn settings',
+    members: [
+      { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo', model: 'analysis', effort: 'high' },
+      { handle: 'developer', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      { handle: 'reviewer', role: 'reviewer', duty: '', serverId, cwd: '/repo', model: 'retired-model' },
+    ],
+  } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = gate.origin + '/api/teams/' + id;
+  const { members } = await (await page.request.get(url)).json();
+  const dev = members.find(({ handle }) => handle === 'developer');
+  const rev = members.find(({ handle }) => handle === 'reviewer');
+  expect((await page.request.put(url + '/members/' + dev.id + '/session', { headers, data: { sessionId: nativeThread.id } })).status()).toBe(204);
+  expect((await page.request.put(url + '/members/' + rev.id + '/session', { headers, data: { sessionId: reviewThread.id } })).status()).toBe(204);
+
+  // Save Analysis / low for developer (currently running Studio / medium).
+  const form = await openTeamSettings(page, 'Pending models');
+  await expect(member(form, 'lead').getByText('Uses the configured settings on the first turn', { exact: true })).toBeVisible();
+  await expect(member(form, 'lead').getByText(/Next turn:/)).toHaveCount(0);
+  await expect(member(form, 'reviewer').getByText('Next turn: retired-model', { exact: true })).toBeVisible();
+  const devRow = member(form, 'developer');
+  await selectMemberSetting(page, devRow, 'Model', 'Analysis');
+  await selectMemberSetting(page, devRow, 'Reasoning effort', 'low');
+  await saveTeamSettings(page, form, url);
+
+  // Before developer takes its next turn: both popover and Team Settings show Next turn: Analysis · low.
+  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  const popover = page.getByRole('dialog', { name: 'developer' });
+  await expect(popover.getByText('Current model: Studio', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const checkPending = await openTeamSettings(page, 'Pending models');
+  await expect(member(checkPending, 'developer').getByText('Current model: Studio', { exact: true })).toBeVisible();
+  await expect(member(checkPending, 'developer').getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+  await expect(member(checkPending, 'developer').getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
+  await checkPending.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  // Run one turn for developer so Analysis / low takes effect natively.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Apply model', memberIds: [dev.id] } })).status()).toBe(201);
+  await expect(page.getByRole('log').getByText('Turn done.', { exact: true })).toHaveCount(1);
+
+  // Now current session matches saved settings -> Next turn disappears in both popover and Team Settings.
+  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  await expect(popover.getByText('Current model: Analysis', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+  await expect(popover.getByText(/Next turn:/)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  const afterApply = await openTeamSettings(page, 'Pending models');
+  await expect(member(afterApply, 'developer').getByText('Current model: Analysis', { exact: true })).toBeVisible();
+  await expect(member(afterApply, 'developer').getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+  await expect(member(afterApply, 'developer').getByText(/Next turn:/)).toHaveCount(0);
+
+  // Change ONLY reasoning effort to high -> Next turn shows only the pending effort.
+  await selectMemberSetting(page, member(afterApply, 'developer'), 'Reasoning effort', 'high');
+  await saveTeamSettings(page, afterApply, url);
+  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  await expect(popover.getByText('Next turn: high effort', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+});
+
 test('saving team settings preserves concurrent changes from another browser', async ({ page, other, gate }) => {
   await Promise.all([gate.open(page), gate.open(other)]);
   const headers = { Origin: gate.origin };
