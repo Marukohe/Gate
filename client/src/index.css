@@ -480,6 +480,25 @@ button.monitor-summary:focus-visible { outline: 2px solid var(--ring); outline-o
   content: ''; position: absolute; inset: -3px; border-radius: 9999px; border: 2px solid oklch(0.7 0.15 155); border-top-color: transparent;
 }
 @media (prefers-reduced-motion: no-preference) { .team-avatar[data-active]::after { animation: spin 1.4s linear infinite; } }
+.team-mention, .team-input-tags mark {
+  border-radius: 0.3rem; background: var(--muted); color: inherit;
+  background: oklch(0.93 0.045 var(--team-hue)); color: oklch(0.38 0.1 var(--team-hue));
+}
+/* Lower than a text line, so tags do not push lines apart. */
+.team-mention { display: inline-block; padding: 0 0.3rem; font: inherit; font-weight: 500; line-height: 1.35; }
+.team-mention:not([style]) { background: var(--accent); color: var(--foreground); }
+.dark :is(.team-mention, .team-input-tags mark) { background: oklch(0.34 0.07 var(--team-hue)); color: oklch(0.88 0.07 var(--team-hue)); }
+.dark .team-mention:not([style]) { background: var(--accent); color: var(--foreground); }
+button.team-mention:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* Lies behind the transparent text area with the same text metrics, so names look like tags while they stay editable text. */
+.team-input-tags {
+  position: absolute; inset: 0; overflow: hidden; border: 1px solid transparent; padding: 9px 0.75rem; pointer-events: none;
+  color: transparent; font-size: 1rem; line-height: 1.25rem; white-space: pre-wrap; overflow-wrap: break-word;
+}
+@media (min-width: 48rem) { .team-input-tags { font-size: 0.875rem; } }
+.team-input-tags mark, .dark .team-input-tags mark { color: transparent; box-shadow: 0 0 0 2px oklch(0.93 0.045 var(--team-hue)); }
+.dark .team-input-tags mark { box-shadow: 0 0 0 2px oklch(0.34 0.07 var(--team-hue)); }
+.team-input-tags mark:not([style]) { background: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .team-task-chip {
   display: flex; flex-shrink: 0; align-items: center; gap: 0.375rem; padding: 0.2rem 0.625rem;
   border: 1px solid var(--border); border-radius: 9999px; font-size: 0.75rem;

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, CircleStop, ExternalLink, LoaderCircle, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
+import { ArrowUp, AtSign, CircleStop, ExternalLink, LoaderCircle, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
-import { MessageInput } from '@/components/chat/MessageInput';
 import { Button } from '@/components/ui/button';
 import { useEvents } from '@/hooks/use-events';
 import { api, post } from '@/lib/api';
@@ -11,7 +10,8 @@ import type { TeamActivity, TeamMember } from '@shared/types';
 import { TeamSettings } from './TeamEditor';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
 import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
-import { addressees, everyone } from './mentions';
+import { MentionInput } from './MentionInput';
+import { addressTo, mentionPlugin, recipients } from './mentions';
 import { MemberAvatar } from './MemberAvatar';
 
 const quietMembers: TeamMember[] = [];
@@ -21,10 +21,11 @@ const elapsed = (from?: number) => {
   return minutes < 1 ? 'just started' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 };
 
-function MemberChip({ member, index, activity, onPause, onRenew, onOpenSession }: {
-  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
+function MemberChip({ member, index, activity, onPause, onMention, onRenew, onOpenSession }: {
+  member: TeamMember; index: number; activity: TeamActivity[]; onPause: (paused: boolean) => void; onMention: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
 }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
+  const mentioning = useRef(false);
   const running = activity.find(({ state }) => state === 'running');
   const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : server && server.state !== 'connected' ? 'Offline' : 'Idle';
   return <Popover.Root>
@@ -35,6 +36,8 @@ function MemberChip({ member, index, activity, onPause, onRenew, onOpenSession }
         <span className={`block text-[11px] ${running ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'}`}>{state}</span></span>
     </button></Popover.Trigger>
     <Popover.Portal><Popover.Content align="start" sideOffset={6} collisionPadding={12} aria-label={member.handle}
+      // The message takes the focus, not the button that opened this.
+      onCloseAutoFocus={(event) => { if (mentioning.current) { mentioning.current = false; event.preventDefault(); onMention(); } }}
       className="z-50 w-80 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-lg">
       <div><p className="font-semibold">{member.handle} <span className="font-normal text-muted-foreground">{roleNames[member.role]}{member.taskId ? ', for one task' : ''}</span></p>
         <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
@@ -44,6 +47,7 @@ function MemberChip({ member, index, activity, onPause, onRenew, onOpenSession }
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
       </div>)}
       <div className="flex flex-wrap gap-2">
+        <Popover.Close asChild><Button type="button" variant="outline" size="sm" onClick={() => { mentioning.current = true; }}><AtSign />Mention</Button></Popover.Close>
         {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => onOpenSession(member.serverId, member.sessionId!)}><ExternalLink />Open session</Button>}
         <Button type="button" variant="outline" size="sm" onClick={() => onPause(!member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
         {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
@@ -69,7 +73,16 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
   const anchor = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const input = useRef<HTMLTextAreaElement>(null);
+  const mentioned = useRef(false);
   const path = `/teams/${encodeURIComponent(id)}`;
+
+  // Before the next key arrives, so that fast typing continues after the inserted name.
+  useLayoutEffect(() => {
+    if (!mentioned.current) return;
+    mentioned.current = false;
+    const end = input.current?.value.length ?? 0;
+    input.current?.setSelectionRange(end, end);
+  }, [draft?.text]);
 
   useEffect(() => {
     void load(id);
@@ -92,13 +105,15 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
     await post(`${path}/messages/${message}/answer`, { text });
     await load(id);
   }, [id, load, path]);
+  const order = useMemo(() => new Map(detail?.members.map((member, index) => [member.id, index])), [detail?.members]);
+  const names = useMemo(() => mentionPlugin(members, order), [members, order]);
   const context = useMemo<RowContext>(() => ({
+    active: members, names, order,
     members: new Map(detail?.members.map((member) => [member.id, member])), items: new Map(detail?.items.map((item) => [item.id, item])),
-    order: new Map(detail?.members.map((member, index) => [member.id, index])),
     tasks: new Map(detail?.tasks.map((entry) => [entry.id, entry])),
     working: new Set(detail?.activity.flatMap(({ state, itemId }) => state === 'running' && itemId ? [itemId] : [])),
     onOpenSession, onTask: selectTask, onAnswer: answer,
-  }), [detail, onOpenSession, selectTask, answer]);
+  }), [detail, members, names, order, onOpenSession, selectTask, answer]);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -117,17 +132,17 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
     try { await work(); await load(id); } catch (error) { setError((error as Error).message); }
   };
   const text = draft?.text ?? '';
-  const mention = /(?:^|\s)@([\p{L}\p{N}_-]*)$/u.exec(text);
-  const typed = mention?.[1].toLowerCase() ?? '';
-  // The rest of the text counts as the message while a name is still being typed.
-  const chosen = mention ? addressees(`${text.slice(0, mention.index)} …`, members) : [];
-  const suggestions = mention ? members.filter((member) => member.handle.toLowerCase().startsWith(typed) && member.handle.toLowerCase() !== typed && !chosen.includes(member)) : [];
-  const everybody = mention && !chosen.length && members.length > 1 ? everyone.find((name) => name.startsWith(typed) && name !== typed) : undefined;
-  const complete = (name: string) => { setDraft(id, { text: `${text.slice(0, text.length - typed.length)}${name} ` }); input.current?.focus(); };
   // Names at the start pick the recipients; anything else goes to the lead.
-  const targets = addressees(text, members);
+  const { targets, rest } = recipients(text, members);
+  const mentionMember = (name: string) => {
+    const next = addressTo(text, name, members);
+    input.current?.focus();
+    if (next === text) return;
+    mentioned.current = true;
+    setDraft(id, { text: next });
+  };
   const send = async () => {
-    if (!text.trim() || sending) return;
+    if (!rest.trim() || sending) return;
     setSending(true); setError('');
     atBottom.current = true;
     try {
@@ -146,7 +161,7 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
           {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} onOpenSession={onOpenSession}
-            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
+            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))} onMention={() => mentionMember(member.handle)} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
         </div>
         <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
           onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
@@ -162,7 +177,10 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
       atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
     }}>
-      <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
+      <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6" onClick={(event) => {
+        const name = (event.target as Element).closest<HTMLElement>('[data-mention]')?.dataset.mention;
+        if (name && (name === 'all' || name === '所有人' || members.some(({ handle }) => handle === name))) mentionMember(name);
+      }}>
         {detail.hasMore && <div className="pb-3 text-center"><Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => {
           setLoadingOlder(true);
           anchor.current = scroller.current ? scroller.current.scrollHeight - scroller.current.scrollTop : null;
@@ -197,15 +215,11 @@ export function TeamView({ id, onOpenSession, onClosed }: { id: string; onOpenSe
             if (window.confirm(`Stop #${task.number}? Running turns are interrupted. Finished work stays on its branch.`)) void act(() => post(`${path}/tasks/${task.id}/stop`, {}));
           }}><CircleStop />Stop task</Button>}
         </div>}
-        {(suggestions.length > 0 || everybody) && <div role="group" aria-label="Mention a member" className="flex flex-wrap gap-1.5">
-          {everybody && <button type="button" className="rounded-full border px-2.5 py-0.5 text-xs hover:bg-accent" onClick={() => complete(everybody)}>{everybody}</button>}
-          {suggestions.map((member) =>
-          <button key={member.id} type="button" className="flex items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-0.5 text-xs hover:bg-accent" onClick={() => complete(member.handle)}><MemberAvatar member={member} index={context.order.get(member.id)} size="size-5" />{member.handle}</button>)}</div>}
         {(error || loadError) && <p role="alert" className="break-words text-sm text-destructive">{error || loadError}</p>}
         <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-          <MessageInput ref={input} aria-label="Message the team" value={text} disabled={sending}
-            placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(event) => setDraft(id, { text: event.target.value })} />
-          <Button type="submit" size="icon-lg" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || !text.trim()}>
+          <MentionInput ref={input} value={text} disabled={sending} members={members} order={context.order}
+            placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(next) => setDraft(id, { text: next })} />
+          <Button type="submit" size="icon-lg" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || !rest.trim()}>
             {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>
         </form>
       </div>

@@ -1,15 +1,24 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Undo2 } from 'lucide-react';
-import { Markdown } from '@/components/Markdown';
+import { Markdown, type TextPlugin } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { TeamItem, TeamItemStatus, TeamMember, TeamMessage, TeamTask } from '@shared/types';
 import { itemStatusNames } from './labels';
 import { MemberAvatar } from './MemberAvatar';
+import { hueOf, splitMentions } from './mentions';
 
 export interface RowContext {
   members: Map<string, TeamMember>; order: Map<string, number>; items: Map<string, TeamItem>; tasks: Map<string, TeamTask>; working: Set<string>;
+  // Members who can be addressed now, and the plugin that shows their names as tags.
+  active: TeamMember[]; names: TextPlugin;
   onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void; onAnswer: (id: number, text: string) => Promise<void>;
+}
+
+// A click anywhere on data-mention starts a message to that member. The group view handles it.
+function MentionTag({ member, index, children }: { member: TeamMember; index?: number; children?: ReactNode }) {
+  return <button type="button" className="team-mention" data-mention={member.handle} title={`Write to ${member.handle}`}
+    style={{ '--team-hue': hueOf(index) } as CSSProperties}>{children ?? `@${member.handle}`}</button>;
 }
 
 const statusTone: Record<TeamItemStatus, string> = {
@@ -98,7 +107,9 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
     <div className="max-w-[85%] min-w-0">
       <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{recipient && recipient.role !== 'lead' && <span>to @{recipient.handle}</span>}
         <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></div>
-      <p className="rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">{message.text}</p>
+      <p className="rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">{splitMentions(message.text, context.active).map((part, index) =>
+        typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)}>{part.text}</MentionTag>
+          : <span key={index} className="team-mention">{part.text}</span>)}</p>
     </div>
   </article>;
 
@@ -117,24 +128,25 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, context, s
     if (payload.open) frame = 'rounded-xl border border-amber-300 bg-amber-50/60 p-3 dark:border-amber-800 dark:bg-amber-950/30';
   } else if (kind === 'done') badge = <span className="text-xs text-muted-foreground">finished{item ? ` ${item.title}` : ''}</span>;
   else if (kind === 'report') frame = 'rounded-xl border bg-card p-4 shadow-sm';
-  const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? ''
-    : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).flatMap((member) => member ? `@${member.handle}` : []).join(' ');
+  const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? []
+    : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).filter((member): member is TeamMember => !!member);
 
   return <article className="flex min-w-0 gap-3 py-2" data-kind={kind}>
-    {sender ? <MemberAvatar member={sender} index={context.order.get(from)} /> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
+    {sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
+      <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
     <div className="min-w-0 flex-1">
       <header className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
-        {directed && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><ArrowRight className="size-3 shrink-0" aria-label="to" /><span className="min-w-0 break-words">{directed}</span></span>}
+        {directed.length > 0 && <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><ArrowRight className="size-3 shrink-0" aria-label="to" /><span className="flex min-w-0 flex-wrap gap-1">{directed.map((member) => <MentionTag key={member.id} member={member} index={context.order.get(member.id)} />)}</span></span>}
         {badge}{taskTag}
         <time className="text-xs text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>{link}
       </header>
       <div className={frame}>
-        <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} /></div>
+        <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></div>
         {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
         {kind === 'question' && <QuestionCard key={String(payload.open)} message={message} onAnswer={context.onAnswer} />}
         <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
-        {payload.summary && <Folded label="Full result"><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} /></div></Folded>}
+        {payload.summary && <Folded label="Full result"><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
         {payload.understanding && <Folded label="Understanding of the request"><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
         {kind === 'report' ? <>
           <Notes title="Not verified" entries={payload.unverified} tone="open" />

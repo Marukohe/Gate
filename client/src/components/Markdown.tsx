@@ -15,6 +15,9 @@ type MathPluginBundle = {
   rehypePlugins: NonNullable<Options['rehypePlugins']>;
 };
 
+// Lets a caller mark up its own words. The ID tells cached results of different settings apart.
+export interface TextPlugin { id: string; applies: (text: string) => boolean; plugin: () => (tree: never) => void }
+
 const baseRemarkPlugins: NonNullable<Options['remarkPlugins']> = [remarkGfm];
 let loadedMath: MathPluginBundle | null = null;
 let mathLoader: Promise<MathPluginBundle> | null = null;
@@ -125,13 +128,15 @@ function renderMarkdownChunk(
   transformUrl: (url: string) => string,
   cacheable: boolean,
   math: MathPluginBundle | null,
+  words?: TextPlugin,
 ): ReactNode {
   if (!text) return null;
-  if (isPlainParagraph(text)) return <p>{text}</p>;
+  const marked = words?.applies(text) ? words : undefined;
+  if (!marked && isPlainParagraph(text)) return <p>{text}</p>;
   const withMath = math && hasMathSyntax(text);
   const effectiveCacheable = cacheable && (!hasMathSyntax(text) || !!math);
   const cacheKey = effectiveCacheable && text.length <= MARKDOWN_CACHE_TEXT_LIMIT
-    ? `${withMath ? '1' : '0'}\0${fileEndpoint}\0${directory ?? ''}\0${text}` : '';
+    ? `${withMath ? '1' : '0'}\0${fileEndpoint}\0${directory ?? ''}\0${marked?.id ?? ''}\0${text}` : '';
   if (cacheKey) {
     const hit = markdownCache.get(cacheKey);
     if (hit !== undefined) {
@@ -142,7 +147,7 @@ function renderMarkdownChunk(
   }
   const source = withMath ? normalizeMathDelimiters(text) : text;
   const tree = ReactMarkdown({
-    remarkPlugins: withMath ? math.remarkPlugins : baseRemarkPlugins,
+    remarkPlugins: [...withMath ? math.remarkPlugins : baseRemarkPlugins, ...marked ? [marked.plugin as () => () => void] : []],
     rehypePlugins: withMath ? math.rehypePlugins : undefined,
     components,
     urlTransform: transformUrl,
@@ -167,8 +172,8 @@ const MarkdownChunk = memo(function MarkdownChunk({ text, fileEndpoint, director
   )}</>;
 });
 
-export const Markdown = memo(function Markdown({ text, fileEndpoint, directory, streaming }: {
-  text: string; fileEndpoint: string; directory?: string; streaming?: boolean;
+export const Markdown = memo(function Markdown({ text, fileEndpoint, directory, streaming, words }: {
+  text: string; fileEndpoint: string; directory?: string; streaming?: boolean; words?: TextPlugin;
 }) {
   const transformUrl = useCallback((url: string) => messageUrl(url, fileEndpoint, directory), [fileEndpoint, directory]);
   const needsMath = useMemo(() => hasMathSyntax(text), [text]);
@@ -181,7 +186,7 @@ export const Markdown = memo(function Markdown({ text, fileEndpoint, directory, 
   }, [needsMath, math]);
   const content = useMemo(() => {
     if (!text) return null;
-    if (!streaming) return renderMarkdownChunk(text, fileEndpoint, directory, transformUrl, true, math);
+    if (!streaming) return renderMarkdownChunk(text, fileEndpoint, directory, transformUrl, true, math, words);
     const blocks = splitStableMarkdownBlocks(text);
     if (blocks.length === 1) return renderMarkdownChunk(blocks[0], fileEndpoint, directory, transformUrl, false, math);
     const last = blocks.length - 1;
@@ -196,7 +201,7 @@ export const Markdown = memo(function Markdown({ text, fileEndpoint, directory, 
         math={math}
       />
     ));
-  }, [text, fileEndpoint, directory, transformUrl, streaming, math]);
+  }, [text, fileEndpoint, directory, transformUrl, streaming, math, words]);
   return <div className="markdown-prose" onClick={directory ? (event) => {
     const href = (event.target as Element).closest('a')?.getAttribute('href');
     if (!href?.startsWith('#')) return;

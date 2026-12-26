@@ -1,4 +1,4 @@
-import { useRef, type ComponentProps } from 'react';
+import { useRef, type ComponentProps, type KeyboardEvent } from 'react';
 import { Textarea } from '@/components/ui/textarea';
 import { useSessionViewStore } from '@/stores/session-view-store';
 
@@ -8,7 +8,10 @@ export function SessionMessageInput({ viewKey, ...props }: Pick<ComponentProps<t
     onChange={event => useSessionViewStore.getState().update(viewKey, { text: event.target.value })} />;
 }
 
-export function MessageInput(props: Omit<ComponentProps<typeof Textarea>, 'onKeyDown' | 'onBlur' | 'onCompositionStart' | 'onCompositionEnd'>) {
+// onKey sees keys outside an IME composition first and returns true for those it used.
+export function MessageInput({ onKey, ...props }: Omit<ComponentProps<typeof Textarea>, 'onKeyDown' | 'onBlur' | 'onCompositionStart' | 'onCompositionEnd'> & {
+  onKey?: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
+}) {
   const composing = useRef(false);
   return <Textarea aria-label="Message" placeholder="Message" rows={1} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none py-[9px] max-[359px]:px-2 leading-5" {...props}
     onCompositionStart={() => { composing.current = true; }}
@@ -17,6 +20,7 @@ export function MessageInput(props: Omit<ComponentProps<typeof Textarea>, 'onKey
     onKeyDown={(event) => {
       // IME confirmation can arrive after compositionend with isComposing already false.
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (onKey?.(event)) { event.preventDefault(); return; }
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         event.currentTarget.form?.requestSubmit();

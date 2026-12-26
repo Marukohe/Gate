@@ -1,19 +1,69 @@
+import type { TextPlugin } from '@/components/Markdown';
 import type { TeamMember } from '@shared/types';
 
 export const everyone = ['all', '所有人'];
+export interface Mention { text: string; name: string; member?: TeamMember }
 
-// Names at the start of a message decide who receives it. Chinese text often follows a name without a space.
-export function addressees(text: string, members: TeamMember[]): TeamMember[] {
-  const names = [...members.map(({ handle }) => handle), ...everyone].sort((a, b) => b.length - a.length);
-  const found = new Set<TeamMember>();
-  let rest = text.trimStart();
-  while (rest.startsWith('@')) {
-    const after = rest.slice(1);
-    const name = names.find((entry) => after.toLowerCase().startsWith(entry.toLowerCase()) && !/^[\w-]{2}/.test(entry.slice(-1) + after.slice(entry.length, entry.length + 1)));
-    if (!name) break;
-    const member = members.find(({ handle }) => handle === name);
-    for (const entry of member ? [member] : members.filter(({ paused }) => !paused)) found.add(entry);
-    rest = after.slice(name.length).replace(/^[\s,，、:：]+/, '');
+// Chinese text often follows a name without a space, so take the longest known name instead of splitting at spaces.
+function nameAt(text: string, members: TeamMember[]): Mention | undefined {
+  if (!/^[@＠]/.test(text)) return undefined;
+  const after = text.slice(1), lower = after.toLowerCase();
+  const name = [...members.map(({ handle }) => handle), ...everyone].sort((a, b) => b.length - a.length)
+    .find((entry) => lower.startsWith(entry.toLowerCase()) && !/^[\w-]{2}/.test(entry.slice(-1) + after.charAt(entry.length)));
+  return name === undefined ? undefined : { text: text.slice(0, name.length + 1), name, member: members.find(({ handle }) => handle === name) };
+}
+
+// Names in running text. Addresses and package names such as a@b or @scope/name stay as they are.
+export function splitMentions(text: string, members: TeamMember[]): (string | Mention)[] {
+  const parts: (string | Mention)[] = [];
+  let start = 0;
+  for (const { index } of text.matchAll(/(?<![\w@＠./-])[@＠]/g)) {
+    const found = index >= start ? nameAt(text.slice(index), members) : undefined;
+    if (!found || text[index + found.text.length] === '/') continue;
+    if (index > start) parts.push(text.slice(start, index));
+    parts.push(found);
+    start = index + found.text.length;
   }
-  return rest ? [...found] : [];
+  if (start < text.length) parts.push(text.slice(start));
+  return parts;
+}
+
+// Names at the start of a message decide who receives it.
+export function recipients(text: string, members: TeamMember[]) {
+  const targets = new Set<TeamMember>(), names: { start: number; end: number; member?: TeamMember }[] = [];
+  let at = text.length - text.trimStart().length;
+  for (let found = nameAt(text.slice(at), members); found; found = nameAt(text.slice(at), members)) {
+    for (const entry of found.member ? [found.member] : members.filter(({ paused }) => !paused)) targets.add(entry);
+    names.push({ start: at, end: at + found.text.length, member: found.member });
+    at += found.text.length;
+    at += /^[\s,，、:：]*/.exec(text.slice(at))![0].length;
+  }
+  return { targets: [...targets], names, rest: text.slice(at) };
+}
+
+// Adds one more recipient and keeps what is already written.
+export function addressTo(text: string, name: string, members: TeamMember[]) {
+  const { names, rest } = recipients(text, members);
+  const handles = names.map(({ start, end }) => text.slice(start + 1, end));
+  return handles.some((handle) => handle.toLowerCase() === name.toLowerCase()) ? text : `${[...handles, name].map((handle) => `@${handle} `).join('')}${rest}`;
+}
+
+const hues = [270, 30, 160, 330, 90, 220, 0, 120, 300, 190];
+// Neighbours in the member list get clearly different colours.
+export const hueOf = (index = 0) => hues[index % hues.length];
+
+interface Node { type: string; value?: string; children?: Node[]; data?: object }
+// Shows names in rendered Markdown as tags. Code and links stay untouched.
+export function mentionPlugin(members: TeamMember[], order: Map<string, number>): TextPlugin {
+  const visit = (node: Node) => {
+    if (!node.children || node.type === 'link' || node.type === 'linkReference') return;
+    node.children = node.children.flatMap((child) => {
+      if (child.type !== 'text' || !child.value) { visit(child); return [child]; }
+      return splitMentions(child.value, members).map((part): Node => typeof part === 'string' ? { type: 'text', value: part } : {
+        type: 'mention', children: [{ type: 'text', value: part.text }], data: { hName: 'button', hProperties: { type: 'button', className: ['team-mention'],
+          dataMention: part.name, ...(part.member && { style: `--team-hue: ${hueOf(order.get(part.member.id))}` }) } },
+      });
+    });
+  };
+  return { id: JSON.stringify(members.map(({ id, handle }) => [handle, order.get(id)])), applies: (text) => /[@＠]/.test(text), plugin: () => (tree: Node) => { visit(tree); } };
 }
