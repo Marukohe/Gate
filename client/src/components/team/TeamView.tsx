@@ -251,7 +251,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
           <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
         {messages.map((message) => <TeamMessageRow key={message.id} message={message} context={context} showTask={!taskId && detail.tasks.length > 1} />)}
-        {(live.length > 0 || waiting.length > 0) && <ul aria-label="Working now" className="mt-2 space-y-1.5">
+        {(live.length > 0 || waiting.length > 0) && <ul aria-label="Working now" className="mt-3 space-y-3">
           {[...live, ...waiting].map((entry) => {
             const member = context.members.get(entry.memberId);
             const item = entry.itemId ? context.items.get(entry.itemId) : undefined;
