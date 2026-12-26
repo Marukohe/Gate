@@ -97,3 +97,44 @@ test('the server menu shows one server and headings stay visible in a long list'
   await page.getByRole('menuitem', { name: 'Expand all servers' }).click();
   await expect(peer.getByRole('button', { name: /^Collapse Production/ })).toBeVisible();
 });
+
+test('a server with an outdated tool shows a dot and opens its updates from the menu', async ({ page, gate }) => {
+  let latest = '1.1.0';
+  await page.route('**/api/monitor', async (route) => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const snapshot = await response.json();
+    const connection = snapshot.servers.find((server) => server.tool !== 'ssh');
+    snapshot.servers = snapshot.servers.filter((server) => server.tool !== 'ssh');
+    snapshot.servers.push({ ...connection, id: 'update-account', tool: 'ssh', sessions: [],
+      installableTools: [{ id: connection.tool || 'codex', name: 'Codex', version: '1.0.0', latest }] });
+    const headers = { ...response.headers() };
+    delete headers.etag;
+    await route.fulfill({ status: 200, headers, json: snapshot });
+  });
+  await page.route('**/update-account/ai-tools', (route) => route.fulfill({ json: { platform: 'Linux x64', tools: [
+    { id: 'codex', name: 'Codex', source: 'openai.com', state: 'installed', signedIn: true, version: '1.0.0', latest: '1.1.0' },
+  ] } }));
+  await gate.open(page);
+  const manage = page.getByRole('button', { name: /^Manage / });
+  const dot = manage.locator('.monitor-dot.monitor-waiting');
+  await expect(dot).toBeVisible();
+  const [button, mark] = [await manage.boundingBox(), await dot.boundingBox()];
+  expect(mark.width).toBeGreaterThan(4);
+  expect(mark.x + mark.width).toBeLessThanOrEqual(button.x + button.width);
+  expect(mark.y).toBeGreaterThanOrEqual(button.y);
+
+  await manage.click();
+  await page.getByRole('menuitem', { name: /^Update AI tools on / }).click();
+  const tools = page.getByRole('dialog', { name: 'AI tools', exact: true });
+  await expect(tools.getByRole('button', { name: 'Update', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tools).toBeHidden();
+  await expect(manage).toBeFocused();
+
+  // Once the tool is current, both hints disappear.
+  latest = '1.0.0';
+  await expect(dot).toHaveCount(0, { timeout: 15_000 });
+  await manage.click();
+  await expect(page.getByRole('menuitem', { name: /^Edit / })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /^Update AI tools on / })).toHaveCount(0);
+});

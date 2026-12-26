@@ -342,12 +342,25 @@ page.setDefaultTimeout(10000);
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 const shotDir = process.env.GATE_SCREENSHOT_DIR;
 async function shot(name) { if (shotDir) { await mkdir(shotDir, { recursive: true }); await page.screenshot({ path: `${shotDir}/${name}.png` }); } }
+// Layout settles a moment after a resize. Wait briefly for it, then fail if anything is still outside the viewport.
 async function bounded() {
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'Page overflows viewport');
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    const problem = await outsideViewport();
+    if (!problem) return;
+    assert.ok(Date.now() < deadline, problem);
+    await page.waitForTimeout(50);
+  }
+}
+async function outsideViewport() {
+  if (!await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)) return 'Page overflows viewport';
   const controls = page.getByRole('button', { name: 'Send message', exact: true });
   if (await controls.count()) {
     const box = await controls.boundingBox();
-    assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height);
+    const { width, height } = page.viewportSize();
+    if (!box || box.x < 0 || box.x + box.width > width || box.y + box.height > height) {
+      return `Send button is outside the ${width}x${height} viewport: ${JSON.stringify(box)}`;
+    }
   }
 }
 async function chooseOption(trigger, label) {
