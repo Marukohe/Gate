@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { test as base, expect } from 'playwright/test';
 import { WebSocket, WebSocketServer } from 'ws';
+import { claudeAdapter } from '../../server/dist/agents/claude/index.js';
 import { CodexService } from '../../server/dist/agents/codex/backend.js';
 import { codexAdapter } from '../../server/dist/agents/codex/index.js';
 import { AgentService } from '../../server/dist/agents/service.js';
@@ -99,20 +100,38 @@ class NativeSession {
   }
 }
 
+// The second tool is only selected in settings. Publish its connection without launching a native tool.
+function idleBackend(tool) {
+  let servers = [];
+  return Object.assign(new EventEmitter(), {
+    sync: (connections) => { servers = connections; },
+    monitor: () => ({ servers: servers.map(({ id, name, host, port, username, createdAt }) => ({
+      id, name, host, port, username, createdAt, tool: tool.id, toolName: tool.name, state: 'connected', sessions: [], hasMore: false,
+    })) }),
+    monitorVersion: () => 0,
+    close() {},
+  });
+}
+
 export const test = base.extend({
+  withClaude: [false, { option: true }],
   other: async ({ browser }, use) => {
     const page = await browser.newPage();
     try { await use(page); } finally { await page.close(); }
   },
-  gate: async ({}, use) => {
+  gate: async ({ withClaude }, use) => {
     const db = createDb(':memory:');
     // This Gate plays the account Gate that runs Codex for its own local account.
     const account = db.ensureLocalAccount('Development', 'tester');
     const server = db.createServer({ name: 'Development', host: 'localhost', username: 'tester',
       port: 0, authType: 'local', tool: 'codex', sshAccountId: account.id });
+    const claude = withClaude ? db.createServer({ name: 'Development', host: 'localhost', username: 'tester',
+      port: 0, authType: 'local', tool: 'claude', sshAccountId: account.id }) : undefined;
     const native = new NativeSession();
     const backend = new CodexService(async () => native.connect());
-    const agents = new AgentService([{ ...codexAdapter, createBackend: () => backend }], 'codex');
+    const adapters = [{ ...codexAdapter, createBackend: () => backend }];
+    if (claude) adapters.push({ ...claudeAdapter, createBackend: () => idleBackend(claudeAdapter.tool) });
+    const agents = new AgentService(adapters, 'codex');
     const app = express();
     const http = createServer(app);
     const token = 'test-access-token';
@@ -157,7 +176,7 @@ export const test = base.extend({
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
         await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
       }
-      await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview });
+      await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview, claudeId: claude?.id });
     } finally {
       clearInterval(teamTimer);
       htmlPreview.close();

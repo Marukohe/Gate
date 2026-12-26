@@ -195,17 +195,10 @@ test('saving team settings preserves concurrent changes from another browser', a
   expect(await saveTeamSettings(page, rename, url)).toEqual({ name: 'Final name' });
 });
 
-test('team settings keep a tool and its model configuration together', async ({ page, gate }) => {
+const claudeTest = test.extend({ withClaude: true });
+claudeTest('team settings keep a tool and its model configuration together', async ({ page, gate }) => {
   const originalTool = gate.serverUrl.split('/').at(-1);
-  const otherTool = 'secondary-claude';
-  await page.route(gate.origin + '/api/monitor', async (route) => {
-    const response = await route.fetch();
-    if (!response.ok()) { await route.fulfill({ response }); return; }
-    const data = await response.json();
-    const original = data.servers.find(({ id }) => id === originalTool);
-    if (original) data.servers.push({ ...original, id: otherTool, name: 'Secondary', tool: 'claude', toolName: 'Claude Code', sessions: [] });
-    await route.fulfill({ response, json: data });
-  });
+  const otherTool = gate.claudeId;
   await gate.open(page);
   const headers = { Origin: gate.origin };
   const originalConfig = { serverId: originalTool, cwd: '/repo', model: 'codex-model', effort: 'high' };
@@ -239,7 +232,7 @@ test('team settings keep a tool and its model configuration together', async ({ 
 
   expect(await developer()).toMatchObject(originalConfig);
   const form = await openTeamSettings(page, 'Tool settings');
-  await changeTool(form, 'Claude Code · Secondary');
+  await changeTool(form, 'Claude Code · Development');
   await saveTeamSettings(page, form, url);
   const switched = await developer();
   expect(switched.serverId).toBe(otherTool);
@@ -256,7 +249,7 @@ test('team settings keep a tool and its model configuration together', async ({ 
   expect(await developer()).toMatchObject({ ...originalConfig, cwd: '/my-repo' });
 
   const reverted = await openTeamSettings(page, 'Tool settings');
-  await changeTool(reverted, 'Claude Code · Secondary');
+  await changeTool(reverted, 'Claude Code · Development');
   await changeTool(reverted, 'Codex · Development');
   await setConfiguration(otherConfig);
   await reverted.getByRole('textbox', { name: 'Goal', exact: true }).fill('New goal');
