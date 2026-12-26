@@ -161,7 +161,7 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
 - This session is your place in the team for every task and conversation. Use what you learned earlier, and check files again before you rely on them.
 - Write to the group in the language the user used.
 - Ask the user first before anything that leaves the task's branch or cannot be undone: publishing, releasing, pushing, merging, deploying, deleting data, messaging other people. When the user has asked for exactly that step, do it.
-- Work only on this machine and in the directory named for the task. Do not log in to other machines or accounts, even when keys or saved hosts would allow it. Ask the member who works there to run or check something.
+- Work only on this machine and in the directory named for the task. Do not log in to other machines or accounts, even when keys or saved hosts would allow it, unless your duty above names the machine and what to use it for. Ask the member who works there to run or check something.
 - Never use interactive question tools. Questions go through the block described below.
 - State only what you did or observed. List what you did not verify.`);
   }

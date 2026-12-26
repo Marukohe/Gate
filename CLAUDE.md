@@ -98,9 +98,10 @@ keep other project workflows out.
   prompts. Claim tasks before sending and correlate completion with the exact native turn. Pause on a failed or uncertain
   turn until the user removes that task.
 - Agent teams run on the Gate that owns them, never on account Gates. Gate stores teams, members, tasks, group messages and
-  deliveries; tools keep the native history. Each member has one lasting session that Gate created for the team, through the same session
+  deliveries; tools keep the native history. Each member has one lasting session, normally created by Gate for the team, through the same session
   API as the browser, so account Gates and peers need no team code. Conversations, work, reviews and final checks all use it,
-  one turn at a time. Never put team work into a session the user created. Introduce the team, rules and reply format once;
+  one turn at a time. Put team work into a session the user created only when the user names it for that member
+  (`PUT /teams/:id/members/:member/session`); keep its name and wait while it is busy. Introduce the team, rules and reply format once;
   later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
   actions: dependencies, review, rejected rounds, doubts, the final check and the report. Members never mark their own work as

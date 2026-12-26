@@ -3,7 +3,7 @@ import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
 import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult } from '../types.js';
 
-export interface TurnState { busy: boolean; asking: boolean; turnId: string | null; items: Item[]; name?: string }
+export interface TurnState { busy: boolean; asking: boolean; turnId: string | null; items: Item[]; name?: string; cwd?: string }
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string }): Promise<{ sessionId: string; error?: string }>;
@@ -44,9 +44,9 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
     },
     async read(id, sessionId) {
       const detail = (await gateways.call<SessionDetail>(id, session(sessionId)))?.value ?? await agents.detail(id, sessionId);
-      const { state, name } = detail.session;
+      const { state, name, cwd } = detail.session;
       const asking = detail.requests.length > 0 || state === 'waiting';
-      return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId, items: detail.items, name };
+      return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId, items: detail.items, name, cwd };
     },
     async shell(id, sessionId, command) {
       return (await gateways.call<ShellResult>(id, `${session(sessionId)}/shell`, { command }))?.value ?? agents.shell(id, sessionId, command);

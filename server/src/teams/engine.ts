@@ -241,8 +241,23 @@ export class TeamEngine {
 
   // Gives a member a new session, for example when the native one was deleted.
   renew(memberId: string) {
-    if (this.store.deliveries('sending', 'running').some((delivery) => delivery.memberId === memberId)) throw new Error('Wait until the member has finished its turn.');
+    this.settled(memberId);
     this.store.forgetSession(memberId);
+  }
+
+  // Lets a session the user already works in take a member's place, with everything it knows.
+  async adopt(memberId: string, sessionId: string) {
+    const { serverId, cwd } = this.store.member(memberId)!;
+    const taken = () => { if (this.store.sessionTaken(serverId, sessionId, memberId)) throw new Error('This session already belongs to another member.'); };
+    taken();
+    const state = await this.transport.read(serverId, sessionId);
+    if (state.cwd !== cwd) throw new Error(`This session works in ${state.cwd ?? 'an unknown directory'}. Give the member the same directory first.`);
+    this.settled(memberId);
+    taken();
+    this.store.saveSession(memberId, { serverId, cwd, sessionId, told: { adopted: true } });
+  }
+  private settled(memberId: string) {
+    if (this.store.deliveries('sending', 'running').some((delivery) => delivery.memberId === memberId)) throw new Error('Wait until the member has finished its turn.');
   }
 
   activity(teamId: string): TeamActivity[] {
@@ -283,7 +298,7 @@ export class TeamEngine {
           const { serverId, sessionId } = existing;
           this.store.updateDelivery(delivery.id, { serverId, sessionId, startedAt: Date.now() });
           await this.transport.send(serverId, sessionId, prompt, told.settings === settings ? {} : { model: member.model, effort: member.effort });
-          this.store.saveSession(member.id, { ...existing, told: next });
+          this.store.saveSession(member.id, { ...existing, told: { ...next, ...(told.adopted && { adopted: true }) } });
         } else {
           const { sessionId, error } = await this.transport.start(member.serverId, member.cwd, prompt, { model: member.model, effort: member.effort });
           this.store.saveSession(member.id, { serverId: member.serverId, cwd: member.cwd, sessionId, told: error ? {} : next });
@@ -366,7 +381,7 @@ export class TeamEngine {
   // Name the session once it exists in native history. The user can rename it afterwards.
   private label({ id, serverId, sessionId, teamId, memberId }: Delivery, current = '') {
     const team = this.store.team(teamId);
-    if (!team || this.store.turnsIn(serverId!, sessionId!).some((other) => other.id !== id)) return;
+    if (!team || this.store.session(memberId)?.told.adopted || this.store.turnsIn(serverId!, sessionId!).some((other) => other.id !== id)) return;
     const name = short(`${team.name} @${this.handle(memberId)}`, 100);
     if (current !== name) void this.transport.rename(serverId!, sessionId!, name).catch(() => {});
   }

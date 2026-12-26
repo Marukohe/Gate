@@ -9,6 +9,8 @@ export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
   tasks: string[]; directory: string; message: number; settings: string;
+  // The user's own session that joined the team. It keeps its name.
+  adopted?: boolean;
 }
 export interface MemberSession { serverId: string; cwd: string; sessionId: string; told: Partial<Told> }
 export interface Delivery {
@@ -178,6 +180,9 @@ export function createTeamStore(db: GateSqlite) {
       run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
         DO UPDATE SET serverId = excluded.serverId, cwd = excluded.cwd, sessionId = excluded.sessionId, told = excluded.told`,
       memberId, serverId, cwd, sessionId, JSON.stringify(told)),
+    sessionTaken: (serverId: string, sessionId: string, memberId: string) =>
+      !!one((row) => row, `SELECT 1 FROM team_sessions s JOIN team_members m ON m.id = s.memberId
+        WHERE s.serverId = ? AND s.sessionId = ? AND s.memberId <> ? AND m.removed = 0`, serverId, sessionId, memberId),
     forgetSession: (memberId: string) => run('DELETE FROM team_sessions WHERE memberId = ?', memberId),
     // Sessions with turns for open and just finished tasks. The team reports their results, so single turns need no notice.
     activeSessions: () => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d

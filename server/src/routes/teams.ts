@@ -131,5 +131,13 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     changed(found.id);
     res.sendStatus(204);
   });
+  router.put('/teams/:id/members/:member/session', async (req, res) => {
+    const found = team(req.params.id);
+    const member = store.member(req.params.member);
+    if (member?.teamId !== found.id || member.removed) throw new Error('Member not found.');
+    await engine.adopt(member.id, text(req.body?.sessionId, 'session ID', 300));
+    changed(found.id);
+    res.sendStatus(204);
+  });
   return router;
 }

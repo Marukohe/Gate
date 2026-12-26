@@ -49,7 +49,7 @@ class FakeTransport implements TeamTransport {
   async send(_serverId: string, sessionId: string, prompt: string) { this.turn(sessionId, prompt, false); }
   async read(_serverId: string, sessionId: string) {
     const session = this.sessions.get(sessionId)!;
-    return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items };
+    return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items, cwd: session.cwd };
   }
   async shell(_serverId: string, _sessionId: string, command: string) {
     if (command.includes('--no-pager')) return { stdout: 'THE PATCH', stderr: '', exitCode: 0, timedOut: false, truncated: false };
@@ -63,7 +63,8 @@ class FakeTransport implements TeamTransport {
   }
   async addWorktree(_serverId: string, _cwd: string, branch: string, directory: string) { this.worktreeCalls.push(`${branch} ${directory}`); }
   async interrupt() {}
-  async rename() {}
+  renamed: string[] = [];
+  async rename(_serverId: string, sessionId: string) { this.renamed.push(sessionId); }
 }
 
 const members: TeamMemberInput[] = [
@@ -162,6 +163,25 @@ describe('team engine', () => {
     subject.say(team, 'Hello', { memberIds: [dev.id] });
     await settle(subject);
     expect(transport.turns.at(-1)).toMatchObject({ fresh: true, prompt: expect.stringContaining('Hi from lead.') });
+  });
+
+  it("lets the user's own session take a member's place without renaming it", async () => {
+    const transport: FakeTransport = new FakeTransport(({ handle }) => ({ say: 'Hi.', actions: handle === 'lead' ? [{ type: 'finish' }] : [] }));
+    const subject = engine(transport);
+    const [lead, dev] = store.members(team.id);
+    transport.sessions.set('mine', { cwd: '/repo', serverId: 'claude', items: [], busy: false, handle: '' });
+    await expect(subject.adopt(dev.id, 'mine')).rejects.toThrow('This session works in /repo');
+    await subject.adopt(lead.id, 'mine');
+    await expect(subject.adopt(store.members(team.id)[3].id, 'mine')).rejects.toThrow('already belongs');
+    for (const text of ['Hello', 'Again']) {
+      subject.say(team, text, { memberIds: [lead.id, dev.id] });
+      await settle(subject);
+    }
+    const own = transport.turns.filter(({ handle }) => handle === 'lead');
+    expect(own.map(({ sessionId, fresh }) => [sessionId, fresh])).toEqual([['mine', false], ['mine', false]]);
+    expect(own[0].prompt).toContain('You are @lead');
+    expect(own[1].prompt).not.toContain('You are @lead');
+    expect(new Set(transport.renamed)).toEqual(new Set([store.session(dev.id)!.sessionId]));
   });
 
   it('reads a reply that follows a compressed history and warns about a changed checkout', async () => {
