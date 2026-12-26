@@ -8,11 +8,11 @@ import { useUIStore } from '@/stores/ui-store';
 import type { TeamSummary } from '@shared/types';
 
 function status(team: TeamSummary) {
-  if (team.needsUser) return { label: `${team.needsUser} need${team.needsUser === 1 ? 's' : ''} you`, tone: 'bg-amber-500' };
-  if (team.paused) return { label: 'Paused', tone: 'bg-muted-foreground/40' };
-  if (team.running) return { label: `${team.running} working`, tone: 'bg-emerald-500' };
-  if (team.activeTasks) return { label: `${team.activeTasks} open`, tone: 'bg-sky-500' };
-  return { label: '', tone: 'bg-muted-foreground/30' };
+  if (team.needsUser) return { label: `${team.needsUser} need${team.needsUser === 1 ? 's' : ''} you`, tone: 'waiting' };
+  if (team.paused) return { label: 'Paused', tone: 'saved' };
+  if (team.running) return { label: `${team.running} working`, tone: 'running' };
+  if (team.activeTasks) return { label: `${team.activeTasks} open`, tone: 'idle' };
+  return { label: '', tone: 'saved' };
 }
 
 export function TeamList({ current, onOpen }: { current: string | null; onOpen: (id: string) => void }) {
@@ -47,23 +47,23 @@ export function TeamList({ current, onOpen }: { current: string | null; onOpen: 
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void refresh(), 200);
   });
-  return <nav aria-label="Teams" className="shrink-0 px-2 pb-2">
-    <div className="flex items-center justify-between pr-1 pl-2">
-      <h2 className="text-xs font-semibold text-muted-foreground">Teams</h2>
-      <Button variant="ghost" size="icon-sm" aria-label="New team" title="New team" onClick={() => onOpen('new')}><Plus /></Button>
+  return <nav aria-label="Teams" className="sidebar-section shrink-0">
+    <div className="sidebar-section-header">
+      <h2>Teams</h2>
+      <Button variant="ghost" size="icon-sm" className="sidebar-action" aria-label="New team" title="New team" onClick={() => onOpen('new')}><Plus /></Button>
     </div>
     <div className="max-h-44 overflow-y-auto">
       {teams?.map((team) => {
         const { label, tone } = status(team);
         return <button key={team.id} type="button" aria-current={current === team.id ? 'page' : undefined} onClick={() => onOpen(team.id)}
-          className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent aria-[current=page]:bg-accent">
-          <span className={`size-2 shrink-0 rounded-full ${tone}`} aria-hidden="true" />
+          className="sidebar-row">
+          <span className="glyph-slot"><span className={`monitor-dot monitor-${tone}`} aria-hidden="true" /></span>
           <span className="min-w-0 flex-1 truncate">{team.name}</span>
-          {label && <span className={`shrink-0 text-xs ${team.needsUser ? 'font-medium text-amber-700 dark:text-amber-300' : 'text-muted-foreground'}`}>{label}</span>}
+          {label && <span className={`shrink-0 text-[11px] ${team.needsUser ? 'font-medium monitor-waiting' : 'text-muted-foreground'}`}>{label}</span>}
         </button>;
       })}
       {teams?.length === 0 && <button type="button" onClick={() => onOpen('new')}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent"><Users className="size-4" />Set up your first team</button>}
+        className="sidebar-row text-muted-foreground"><Users className="size-4" />Set up your first team</button>}
     </div>
   </nav>;
 }

@@ -388,6 +388,10 @@ async function dragSidebar(side, dx) {
   await page.mouse.move(x + dx, y, { steps: 8 }); await page.mouse.up();
   assert.equal(await handle.getAttribute('data-dragging'), 'false');
 }
+async function serverAction(server, action) {
+  await page.getByRole('button', { name: `Manage ${server}`, exact: true }).click();
+  await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
 async function sidebarWidth(side, expected) {
   await page.waitForFunction(({ side, expected }) => {
     const pane = document.getElementById(side === 'sessions' ? 'session-sidebar' : 'session-files');
@@ -857,7 +861,7 @@ try {
   await page.getByRole('button', { name: /^api Needs you/ }).waitFor();
   assert.equal(await runningCard.getAttribute('aria-pressed'), 'false');
   // Exercise real visibility routes and SQLite through the browser, then reload the page.
-  await page.getByRole('button', { name: 'Filter sessions on Development' }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   await page.getByRole('button', { name: 'Hide /home/alex/projects/api', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: 'Hide /home/alex/projects/api/src', exact: true }).count(), 0);
   assert.equal(await page.getByRole('list', { name: 'Blocked directories', exact: true }).isVisible(), false);
@@ -874,7 +878,7 @@ try {
   assert.deepEqual(db.getVisibility(server.id).excludedDirectories, ['/home/alex/projects/website']);
   await page.reload();
   await showSidebar();
-  await page.getByRole('button', { name: 'Filter sessions on Development' }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   assert.equal(await page.getByRole('button', { name: 'Hide /home/alex/projects/website', exact: true }).count(), 0);
   assert.equal(await page.getByRole('list', { name: 'Blocked directories', exact: true }).isVisible(), false);
   await page.getByText('Blocked directories (1)', { exact: true }).click();
@@ -887,7 +891,7 @@ try {
   assert.equal(db.getVisibility(server.id).archivedSessions[0].id, 'api-worktree');
   await page.reload();
   await showSidebar();
-  await page.getByRole('button', { name: 'Filter sessions on Development' }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   await page.getByText('Archived sessions (1)', { exact: true }).click();
   await page.getByRole('button', { name: 'Restore Validate migrations', exact: true }).waitFor();
   await bounded(); await shot('session-filters-mobile');
@@ -903,7 +907,7 @@ try {
   const dated = (id, cwd) => ({ ...session(id, id, 'saved', 'Dated work'), cwd });
   sessions.push(dated('dated-old', `${parent}/2026-11-05`), dated('dated-neighbor', `${parent}-backup`));
   await page.getByRole('group', { name: `Project ${parent}/2026-11-05`, exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Filter sessions on Development' }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   assert.equal(await page.getByRole('button', { name: `Hide ${parent}`, exact: true }).count(), 0);
   await page.getByLabel('Add another directory', { exact: true }).fill('relative/path');
   await page.getByRole('button', { name: 'Add', exact: true }).click();
@@ -922,7 +926,7 @@ try {
   assert.equal((await futureSnapshot.json()).servers[0].sessions.some(s => s.id === 'dated-future'), false);
   await page.reload();
   await showSidebar();
-  await page.getByRole('button', { name: 'Filter sessions on Development' }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   await page.getByText('Blocked directories (1)', { exact: true }).click();
   await page.getByRole('button', { name: `Show ${parent}`, exact: true }).click();
   // Saving also includes a typed path when the user skips the Add button.
@@ -930,7 +934,7 @@ try {
   await page.getByRole('button', { name: 'Save filters', exact: true }).click();
   assert.deepEqual(db.getVisibility(server.id).excludedDirectories, ['/home/alex/not-yet-created']);
   await page.getByRole('group', { name: `Project ${parent}/2026-11-07`, exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Filter sessions on Development' }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   await page.getByText('Blocked directories (1)', { exact: true }).click();
   await page.getByRole('button', { name: 'Show /home/alex/not-yet-created', exact: true }).click();
   await page.getByRole('button', { name: 'Save filters', exact: true }).click();
@@ -2450,7 +2454,7 @@ try {
   assert.equal(await newMessage.inputValue(), 'Keep my draft.');
   assert.equal(await workingFolder.getAttribute('title'), '/home/alex');
   await showSidebar();
-  await page.getByRole('button', { name: 'Edit Imported host', exact: true }).click();
+  await serverAction('Imported host', 'Edit Imported host');
   await page.getByRole('button', { name: 'AI tools', exact: true }).click();
   await toolDialog.getByText('v1.2.3', { exact: true }).first().waitFor();
   assert.equal(await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).count(), 1);
@@ -2516,7 +2520,7 @@ try {
   await agyRow.waitFor();
   assert.equal(await page.locator('.server-group').count(), 2);
   assert.equal(await page.getByRole('region', { name: 'Development · Antigravity sessions', exact: true }).count(), 0);
-  assert.match(await page.getByRole('group', { name: 'Session summary', exact: true }).innerText(), /Servers\s*2/);
+  assert.match(await page.getByRole('button', { name: 'Servers', exact: true }).innerText(), /Servers\s*2/);
   assert.equal(await sharedCard.getByRole('group', { name: 'Project /home/alex/projects/shared', exact: true }).count(), 1);
   assert.equal(await codexRow.getByText('Codex', { exact: true }).isVisible(), true);
   assert.equal(await agyRow.getByText('Antigravity', { exact: true }).isVisible(), true);
@@ -2539,7 +2543,8 @@ try {
   await expandServer.click();
   await agyRow.waitFor();
   const pinned = page.getByRole('region', { name: 'Pinned sessions', exact: true });
-  await pinned.getByRole('button', { name: 'Choose pinned sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'Servers', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Choose pinned sessions…', exact: true }).click();
   const pinPicker = page.getByRole('dialog', { name: 'Pin sessions', exact: true });
   const pinSearch = pinPicker.getByLabel('Search sessions to pin');
   await pinSearch.fill('Shared conversation');
@@ -2679,7 +2684,7 @@ try {
   await agyRow.waitFor({ state: 'hidden' }); await codexRow.waitFor();
   assert.ok(db.getVisibility(agy.id).archivedSessions.some(s => s.id === shared.id));
   assert.equal(db.getVisibility(server.id).archivedSessions.some(s => s.id === shared.id), false);
-  await page.getByRole('button', { name: 'Filter sessions on Development', exact: true }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   await chooseOption(page.getByLabel('Tool', { exact: true }), 'Antigravity');
   await page.getByText('Archived sessions (1)', { exact: true }).click();
   await page.getByRole('button', { name: 'Restore Shared conversation', exact: true }).click();
@@ -2688,12 +2693,12 @@ try {
   await agyRow.waitFor({ state: 'hidden' }); await codexRow.waitFor();
   assert.deepEqual(db.getVisibility(agy.id).excludedDirectories, [shared.cwd]);
   assert.equal(db.getVisibility(server.id).excludedDirectories.includes(shared.cwd), false);
-  await page.getByRole('button', { name: 'Filter sessions on Development', exact: true }).click();
+  await serverAction('Development', 'Filter sessions on Development');
   await chooseOption(page.getByLabel('Tool', { exact: true }), 'Antigravity');
   await page.getByText('Blocked directories (1)', { exact: true }).click();
   await page.getByRole('button', { name: `Show ${shared.cwd}`, exact: true }).click();
   await page.getByRole('button', { name: 'Save filters', exact: true }).click(); await agyRow.waitFor();
-  await page.getByRole('button', { name: 'Edit Development', exact: true }).click();
+  await serverAction('Development', 'Edit Development');
   await chooseOption(page.getByLabel('Tool', { exact: true }), 'Antigravity');
   assert.equal(await page.getByLabel('Tool executable', { exact: true }).inputValue(), 'agy');
   const codexSettings = db.getServer(server.id);

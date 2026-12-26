@@ -11,8 +11,8 @@ export function SessionLink({ session, selected, stale, source, onOpen }: {
     title={source ? label : `${session.name} · ${status}`} className="monitor-session min-w-0 flex-1"
     onClick={() => onOpen(session)}>
     <span className={`monitor-dot monitor-${stale ? 'unknown' : session.state}`} aria-hidden="true" />
-    <span className="flex min-w-0 flex-1 items-center gap-1.5">
-      <span className="min-w-0 flex-1 truncate text-xs">{session.name}</span>
+    <span className="flex min-w-0 flex-1 items-center gap-2">
+      <span className="min-w-0 flex-1 truncate text-[13px]">{session.name}</span>
       <ToolTag name={session.toolName} title={[session.toolName, session.username, session.toolNote].filter(Boolean).join(' · ')} />
     </span>
   </button>;

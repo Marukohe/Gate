@@ -18,6 +18,7 @@
   matches without rewriting the saved server preference.
   Repository names should stand out above smaller, regular-weight session names; keep path hints secondary.
   Put the card border and spacing around the project. Use slim separators and a selection fill inside the session list.
+  Use `overflow: clip` on cards with sticky headings; `hidden` turns the card into the scroller and stops them sticking.
 - Keep quick status filters above the monitor's component lifetime so returning from chat preserves the choice.
   Summary counts use the visible server snapshot before quick status filtering; filtered results expand automatically.
 - Keep monitoring alive while viewing a session, with one shared poller. Notify on observed waiting/error transitions,
