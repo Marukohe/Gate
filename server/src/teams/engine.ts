@@ -651,11 +651,8 @@ export class TeamEngine {
       if (work && work.memberId === member.id) this.store.updateWork(work.id, { sessionId: delivery.sessionId });
       if (moved) this.post(task, 'gate', 'system', `Your own checkout in ${moved} changed while @${member.handle} was working. Check it if you did not change it yourself.`, { itemId: delivery.itemId, delivery });
       if (superseded()) {
-        const say = 'problem' in parsed ? short(raw, 1500) : parsed.say;
-        const summary = 'problem' in parsed ? undefined : parsed.actions.find(({ type }) => type === 'done')?.summary;
-        if (say || summary) this.post(task, member.id, 'message', say || summary!, {
-          itemId: delivery.itemId, delivery, ...(say && summary && say !== summary && { payload: { summary } }),
-        });
+        const reply = 'problem' in parsed ? { say: short(raw, 1500), actions: [] } : parsed;
+        this.apply(task, member, delivery, reply, undefined, true);
       } else if ('problem' in parsed) {
         if (delivery.purpose === 'chat') cancelled = this.apply(task, member, delivery, { say: short(raw, 1500), actions: [] }, inspected);
         else this.nudge(task, member, delivery, parsed.problem, raw);
@@ -675,7 +672,7 @@ export class TeamEngine {
 
   // --- Replies ----------------------------------------------------------------------------------------------------
 
-  private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection) {
+  private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection, superseded = false) {
     const say = (kind: TeamMessageKind, text: string, options: Parameters<TeamEngine['post']>[4] = {}) =>
       this.post(task, member.id, kind, text, { itemId: delivery.itemId, delivery, ...options });
     const members = this.activeMembers(task.teamId, task.id);
@@ -690,12 +687,19 @@ export class TeamEngine {
         // The recipient reads it with their next turn; a notice alone does not start one.
         say('notify', action.text, { to: target?.id });
       }
+      if (superseded) continue;
       if (action.type === 'resolve') this.resolveDoubt(task, member, action, say);
       if (action.type === 'ask_user' && action.text) {
         askedUser = true;
         say('question', action.text, { to: 'user', payload: { open: true, options: action.options,
           ...(delivery.purpose === 'chat' && { replyTo: delivery.replyTo }) } });
       }
+    }
+    if (superseded) {
+      const summary = reply.actions.find(({ type }) => type === 'done')?.summary;
+      const text = reply.say || summary;
+      if (text) say('message', text, summary && summary !== text ? { payload: { summary } } : {});
+      return [];
     }
     if (delivery.purpose === 'lead') return this.applyLead(task, member, delivery, reply, members, say);
 
@@ -1510,7 +1514,8 @@ export class TeamEngine {
           this.store.updateItem(item.id, { base: work.base });
         }
       } catch (error) {
-        if (!work || !(error instanceof Error) || !error.message.includes(`a branch named '${work.branch}' already exists`)) throw error;
+        const occupied = error instanceof Error && /a branch named '([^']+)' already exists/i.exec(error.message)?.[1];
+        if (!work || occupied !== work.branch) throw error;
         this.store.updateWork(work.id, { active: false });
         throw new Unavailable('Choosing a different assignment branch name');
       } finally {

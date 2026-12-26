@@ -4,7 +4,7 @@ import type { MemberWork } from './store.js';
 import type { TeamTransport } from './transport.js';
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const unsupportedMergeTree = /(?:unknown|unrecognized) option.{0,40}write-tree|usage: git merge-tree/i;
+const unsupportedMergeTree = /unknown rev --write-tree\b|(?:unknown|unrecognized) option.{0,40}write-tree|usage: git merge-tree/i;
 
 function oid(value: string) {
   if (!objectId.test(value)) throw new Error('Git did not return a commit or tree ID.');

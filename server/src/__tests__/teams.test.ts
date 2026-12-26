@@ -174,6 +174,7 @@ describe('team engine', () => {
     const done = { actions: [{ type: 'done', summary: 'Built.' }] };
     const approve = { actions: [{ type: 'approve' }] };
     const report = { actions: [{ type: 'report', text: 'Ready.' }] };
+    const oldMergeTreeError = { stdout: '', stderr: 'fatal: unknown rev --write-tree\n', exitCode: 128, timedOut: false, truncated: false };
     const until = async (subject: TeamEngine, condition: () => unknown) => {
       for (let i = 0; i < 35 && !condition(); i++) await subject.tick(Date.now() + i * 60_000);
       expect(condition()).toBeTruthy();
@@ -254,7 +255,7 @@ describe('team engine', () => {
       if (legacyGit) {
         const shell = transport.shell.bind(transport);
         transport.shell = async (serverId, sessionId, command) => command.includes('git_here merge-tree --write-tree')
-          ? { stdout: '', stderr: "error: unknown option 'write-tree'", exitCode: 129, timedOut: false, truncated: false }
+          ? oldMergeTreeError
           : shell(serverId, sessionId, command);
       }
       const subject = engine(transport);
@@ -325,10 +326,17 @@ describe('team engine', () => {
 
     it.each(['committed', 'uncommitted'] as const)('keeps %s progress when the lead amends a running assignment', async (state) => {
       const details = 'Include the CSV header';
+      const doubt = 'Does the export require UTF-8?';
+      const notice = 'The fixture uses a tab separator.';
       const transport = new GitTransport((turn) => {
         if (isAccept(turn)) return approve;
         if (turn.handle === 'lead') {
           if (isReport(turn)) return report;
+          const open = /- (\d+): @dev: Does the export require UTF-8\?/.exec(turn.prompt)?.[1];
+          if (open) {
+            expect(turn.prompt).toContain(notice);
+            return { actions: [{ type: 'resolve', doubt: Number(open), text: 'UTF-8 confirmed.' }] };
+          }
           return plan({ ...assignment('a', 'dev'), detail: turn.prompt.includes(details) ? details : 'Build export' });
         }
         return undefined;
@@ -342,9 +350,18 @@ describe('team engine', () => {
       subject.say(team, details, { taskId });
       await until(subject, () => store.item(original.itemId)?.detail === details);
       expect(store.deliveries('running').some(({ itemId }) => itemId === original.itemId)).toBe(true);
-      transport.finish('dev', { say: 'The first part is ready.', actions: [{ type: 'done' }] });
+      transport.finish('dev', { say: 'The first part is ready.', actions: [
+        { type: 'done', summary: 'Export skeleton' }, { type: 'doubt', text: doubt },
+        { type: 'notify', to: 'lead', text: notice }, { type: 'ask_user', text: 'Use the old format?' },
+      ] });
       await until(subject, () => transport.turns.filter(({ handle }) => handle === 'dev').length === 2);
-      expect(store.taskMessages(taskId).some(({ text }) => text === 'The first part is ready.')).toBe(true);
+      const messages = store.taskMessages(taskId);
+      expect(messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'message', text: 'The first part is ready.', payload: { summary: 'Export skeleton' } }),
+        expect.objectContaining({ kind: 'doubt', text: doubt, payload: { open: true }, itemId: original.itemId }),
+        expect.objectContaining({ kind: 'notify', text: notice, to: store.members(team.id)[0].id, itemId: original.itemId }),
+      ]));
+      expect(messages.some(({ kind }) => kind === 'done')).toBe(false);
       expect(transport.turns.filter(({ handle }) => handle === 'dev')[1].prompt).toContain(details);
       expect(work('a')).toMatchObject({ id: original.id, directory: original.directory, branch: original.branch, base: original.base });
       expect(readFileSync(join(original.directory, 'partial'), 'utf8')).toBe('keep this');
@@ -352,6 +369,7 @@ describe('team engine', () => {
       file(original.directory, 'partial', 'keep this and add headers');
       transport.finish('dev', done);
       await settle(subject);
+      expect(task().phase).toBe('done');
       expect(readFileSync(join(summary().directory, 'partial'), 'utf8')).toBe('keep this and add headers');
     });
 
@@ -411,7 +429,7 @@ describe('team engine', () => {
       expect(store.item(original.itemId)?.rounds).toBe(0);
     });
 
-    it.each([129, 1])('integrates with an older merge-tree (exit %s) and cleans up the detached worktree', async (exitCode) => {
+    it('integrates with an older merge-tree and cleans up the detached worktree', async () => {
       const transport = new GitTransport((turn) => {
         if (isAccept(turn)) return approve;
         if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('a', 'dev'));
@@ -420,7 +438,7 @@ describe('team engine', () => {
       const shell = transport.shell.bind(transport);
       transport.shell = async (serverId, sessionId, command) => {
         if (command.includes('git_here merge-tree --write-tree')) {
-          return { stdout: '', stderr: "error: unknown option 'write-tree'", exitCode, timedOut: false, truncated: false };
+          return oldMergeTreeError;
         }
         return shell(serverId, sessionId, command);
       };
