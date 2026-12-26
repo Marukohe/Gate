@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import type { Item, ServerEvent, Session, SessionDetail } from '../types.js';
+import type { Item, ServerEvent, Session, SessionDetail, SideQuestionTurn } from '../types.js';
 import { fastEtag, fastHash, filePath, sendCachedJson, text, type RouteContext } from './helpers.js';
 
 const DETAIL_CACHE_MAX = 12;
@@ -191,6 +191,30 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
   router.post('/servers/:id/sessions/:thread/shell', async (req, res) => {
     const command = text(req.body.command, 'shell command', 32_000);
     res.json(await agents.shell(req.params.id, req.params.thread, command));
+  });
+  router.post('/servers/:id/sessions/:thread/side-question', async (req, res) => {
+    const question = text(req.body.question, 'side question', 32_000);
+    let history: SideQuestionTurn[] | undefined;
+    if (req.body.history !== undefined) {
+      if (!Array.isArray(req.body.history) || req.body.history.length > 20) throw new Error('Invalid side chat history');
+      history = req.body.history.map((entry: unknown) => {
+        if (!entry || typeof entry !== 'object') throw new Error('Invalid side chat history');
+        const pair = entry as Record<string, unknown>;
+        return {
+          question: text(pair.question, 'side question', 32_000),
+          response: text(pair.response, 'side response', 64_000),
+        };
+      });
+    }
+    const controller = new AbortController();
+    const cancel = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', cancel);
+    try {
+      const result = await agents.sideQuestion(req.params.id, req.params.thread, question, history, controller.signal);
+      if (!res.writableEnded) res.json(result);
+    } finally {
+      res.off('close', cancel);
+    }
   });
   router.post('/servers/:id/sessions/:thread/rename', async (req, res) => {
     const { id, thread } = req.params;

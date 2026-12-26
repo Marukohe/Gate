@@ -252,3 +252,212 @@ it('ignores synthetic and meta skill prompt injections while keeping real user t
   expect(transcript.items.filter((item) => item.kind === 'user').map((item) => item.text)).toEqual(['Build a site']);
   expect(transcript.items.find((item) => item.id === 'tool-toolu_skill')).toMatchObject({ status: 'completed', text: 'Launching skill: frontend-design' });
 });
+
+it('filters harness task-notification user injections while keeping normal user messages that mention them', () => {
+  const transcript = new Transcript();
+  expect(transcript.apply({
+    type: 'user',
+    uuid: 'tn1',
+    origin: { kind: 'task-notification' },
+    promptSource: 'system',
+    rowSource: 'harness',
+    message: { content: '<task-notification>\n<task-id>b81bj4mi5</task-id>\n</task-notification>' },
+  })).toBe(false);
+  expect(transcript.apply({
+    type: 'user',
+    uuid: 'tn2',
+    message: { content: '<task-notification>\n<task-id>legacy</task-id>\n</task-notification>' },
+  })).toBe(false);
+  expect(transcript.apply({
+    type: 'user',
+    uuid: 'u-mention',
+    message: { content: 'Why did <task-notification> show up?' },
+  })).toBe(true);
+  expect(transcript.items.filter((item) => item.kind === 'user').map((item) => item.text)).toEqual(['Why did <task-notification> show up?']);
+});
+
+it('keeps the user turn running across an early task-notification result on resume', async () => {
+  let releaseRealTurn!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseRealTurn = resolve; });
+  const { sdk } = fakeSdk(async function* () {
+    yield {
+      type: 'user',
+      uuid: 'tn-resume',
+      origin: { kind: 'task-notification' },
+      promptSource: 'system',
+      rowSource: 'harness',
+      message: { content: '<task-notification>\n<task-id>b1</task-id>\n</task-notification>' },
+    };
+    yield { type: 'result', subtype: 'success', num_turns: 0, origin: { kind: 'task-notification' }, modelUsage: { claude: { contextWindow: 1_000_000 } } };
+    yield { type: 'assistant', uuid: 'a-think', message: { content: [{ type: 'thinking', thinking: 'checking' }] } };
+    yield { type: 'assistant', uuid: 'a-tool', message: { usage: { input_tokens: 100, output_tokens: 10 }, content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'git status' } }] } };
+    await gate;
+    yield { type: 'user', uuid: 'u-tr', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'clean' }] } };
+    yield { type: 'assistant', uuid: 'a-done', message: { content: [{ type: 'text', text: 'All clean.' }] } };
+    yield { type: 'result', subtype: 'success', num_turns: 1 };
+  });
+  const backend = createClaudeBackend(undefined, async () => sdk);
+  backend.sync([{ ...server, tool: 'claude' }]);
+  try {
+    await backend.refresh('c');
+    const { turnId } = await backend.input('c', 's1', 'check git');
+    await vi.waitFor(async () => expect((await backend.detail('c', 's1')).items.some((item) => item.id === 'tool-toolu_1')).toBe(true));
+    const mid = await backend.detail('c', 's1');
+    expect(mid.session.state).toBe('running');
+    expect(mid.turnId).toBe(turnId);
+    expect(mid.usage?.contextWindow).toBe(1_000_000);
+    expect(mid.items.some((item) => item.text?.includes('<task-notification>'))).toBe(false);
+    expect(backend.hasActiveWork('c')).toBe(true);
+    expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'running' });
+
+    releaseRealTurn();
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'done' }));
+    const done = await backend.detail('c', 's1');
+    expect(done.session.state).toBe('idle');
+    expect(done.turnId).toBeNull();
+    expect(done.items.at(-1)).toMatchObject({ kind: 'assistant', text: 'All clean.' });
+  } finally { backend.close(); }
+});
+
+it('restores running state when live work continues after an early result or starts spontaneously', async () => {
+  let endStream!: () => void;
+  const stream = new Promise<void>((resolve) => { endStream = resolve; });
+  const queue: any[] = [];
+  let wake: (() => void) | undefined;
+  const emitFollowUp = (msg: any) => { queue.push(msg); wake?.(); };
+
+  const sdk: SdkModule = {
+    listSessions: vi.fn(async () => [{ sessionId: 's1', cwd: '/work', summary: 'Old', lastModified: 1 }]),
+    getSessionMessages: vi.fn(async () => []),
+    forkSession: vi.fn(async () => ({ sessionId: 'fork' })),
+    query: vi.fn(({ prompt }) => {
+      const iter = (prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
+      return {
+        interrupt: vi.fn(async () => {}),
+        setModel: vi.fn(async () => {}),
+        close: vi.fn(() => { endStream(); wake?.(); }),
+        async *[Symbol.asyncIterator]() {
+          await iter.next();
+          // Emit an untagged early result (no origin, no num_turns: 0) so finishTurn runs first.
+          yield { type: 'result', subtype: 'success' };
+          let done = false;
+          void stream.then(() => { done = true; wake?.(); });
+          while (!done || queue.length) {
+            while (queue.length) yield queue.shift();
+            if (done) break;
+            await new Promise<void>((resolve) => { wake = resolve; });
+            wake = undefined;
+          }
+        },
+      };
+    }),
+  };
+  const backend = createClaudeBackend(undefined, async () => sdk);
+  backend.sync([{ ...server, tool: 'claude' }]);
+  try {
+    await backend.refresh('c');
+    const { turnId } = await backend.input('c', 's1', 'start');
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'done' }));
+    expect(backend.monitor().servers[0].sessions[0].state).toBe('idle');
+
+    // Subsequent thinking/tool work on the live stream must bring state back to running.
+    emitFollowUp({ type: 'assistant', uuid: 'a-bg-think', message: { content: [{ type: 'thinking', thinking: 'still working' }] } });
+    await vi.waitFor(() => expect(backend.monitor().servers[0].sessions[0].state).toBe('running'));
+    expect(backend.hasActiveWork('c')).toBe(true);
+    expect((await backend.detail('c', 's1')).turnId).toBeTruthy();
+
+    // A task-notification result for this spontaneous (non-userTurn) run finishes it back to idle.
+    emitFollowUp({ type: 'assistant', uuid: 'a-bg-done', message: { content: [{ type: 'text', text: 'Finished background work.' }] } });
+    emitFollowUp({ type: 'result', subtype: 'success', origin: { kind: 'task-notification' } });
+    await vi.waitFor(() => expect(backend.monitor().servers[0].sessions[0].state).toBe('idle'));
+    expect((await backend.detail('c', 's1')).turnId).toBeNull();
+    expect(backend.hasActiveWork('c')).toBe(false);
+  } finally { backend.close(); }
+});
+
+it('answers side questions concurrently during a running turn without mutating main history', async () => {
+  let finishMain!: () => void;
+  const mainGate = new Promise<void>((resolve) => { finishMain = resolve; });
+  const askSideQuestion = vi.fn(async (question: string, options?: { history?: readonly { question: string; response: string }[]; signal?: AbortSignal }) => {
+    expect(options?.signal).toBeInstanceOf(AbortSignal);
+    return {
+      response: options?.history?.length ? `follow-up:${question}` : `answer:${question}`,
+      synthetic: false,
+      ...(options?.history?.length ? { refusalFallback: { originalModel: 'opus', fallbackModel: 'sonnet', content: 'ok' } } : {}),
+    };
+  });
+  const queries: any[] = [];
+  const sdk: SdkModule = {
+    listSessions: vi.fn(async () => [{ sessionId: 's1', cwd: '/work', summary: 'Old', lastModified: 1 }]),
+    getSessionMessages: vi.fn(async () => [
+      { type: 'user', uuid: 'h1', message: { content: 'earlier' } },
+      { type: 'assistant', uuid: 'h2', message: { content: [{ type: 'text', text: 'reply' }] } },
+    ]),
+    forkSession: vi.fn(async () => ({ sessionId: 'fork' })),
+    query: vi.fn(({ prompt, options }) => {
+      const query = {
+        options,
+        interrupt: vi.fn(async () => {}),
+        setModel: vi.fn(async () => {}),
+        askSideQuestion,
+        close: vi.fn(),
+        async *[Symbol.asyncIterator]() {
+          for await (const _msg of prompt as AsyncIterable<any>) {
+            yield { type: 'assistant', uuid: 'a-main', message: { content: [{ type: 'tool_use', id: 'toolu_main', name: 'Bash', input: { command: 'sleep 10' } }] } };
+            await mainGate;
+            yield { type: 'assistant', uuid: 'a-main-end', message: { content: [{ type: 'text', text: 'Main done.' }] } };
+            yield { type: 'result', subtype: 'success' };
+          }
+        },
+      };
+      queries.push(query);
+      return query;
+    }),
+  };
+  const backend = createClaudeBackend(undefined, async () => sdk);
+  backend.sync([{ ...server, tool: 'claude' }]);
+  try {
+    await backend.refresh('c');
+    expect((await backend.detail('c', 's1')).capabilities?.sideQuestion).toBe(true);
+    const { turnId } = await backend.input('c', 's1', 'run tests');
+    await vi.waitFor(async () => expect((await backend.detail('c', 's1')).items.some((item) => item.id === 'tool-toolu_main')).toBe(true));
+
+    // Ask two side questions while the main turn is still running on the exact same live process.
+    const controller = new AbortController();
+    const first = await backend.sideQuestion('c', 's1', 'what branch is this?', undefined, controller.signal);
+    expect(first).toEqual({ response: 'answer:what branch is this?' });
+    const second = await backend.sideQuestion('c', 's1', 'and which file?', [{ question: 'what branch is this?', response: first.response }], controller.signal);
+    expect(second).toEqual({ response: 'follow-up:and which file?', fallbackNotice: 'Answered by fallback model sonnet.' });
+    expect(queries).toHaveLength(1);
+    expect(askSideQuestion).toHaveBeenCalledTimes(2);
+
+    // Main turn is untouched and transcript contains none of the side questions.
+    const mid = await backend.detail('c', 's1');
+    expect(mid.session.state).toBe('running');
+    expect(mid.turnId).toBe(turnId);
+    expect(mid.items.some((item) => item.text?.includes('what branch'))).toBe(false);
+
+    finishMain();
+    await vi.waitFor(async () => expect(await backend.turnProgress('c', 's1', turnId)).toEqual({ status: 'done' }));
+  } finally { backend.close(); }
+});
+
+it('disables sideQuestion capability cleanly when an older CLI rejects side_question', async () => {
+  const { sdk } = fakeSdk(answer);
+  const baseQuery = sdk.query;
+  sdk.query = vi.fn((params) => Object.assign(baseQuery(params), {
+    askSideQuestion: vi.fn(async () => {
+      const error = new Error('CLI does not support capability side_question_v1');
+      error.name = 'UnsupportedCliCapabilityError';
+      throw error;
+    }),
+  }));
+  const backend = createQoderBackend(async () => ({ ...sdk, ProcessTransport: class {}, qodercliAuth: () => ({}) }));
+  backend.sync([{ ...server, tool: 'qoder' }]);
+  try {
+    await backend.refresh('c');
+    expect((await backend.detail('c', 's1')).capabilities?.sideQuestion).toBe(true);
+    await expect(backend.sideQuestion('c', 's1', 'quick check')).rejects.toThrow('does not support side questions');
+    expect((await backend.detail('c', 's1')).capabilities?.sideQuestion).toBe(false);
+  } finally { backend.close(); }
+});

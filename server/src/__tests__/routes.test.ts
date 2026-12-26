@@ -15,7 +15,7 @@ const codex = { defaultToolId: 'codex', tools: () => [
   { id: 'agy', name: 'Antigravity', executable: 'agy', description: '' },
 ], sync: vi.fn(), monitor: vi.fn(), detail: vi.fn(), workingDirectory: vi.fn(), create: vi.fn(), input: vi.fn(),
   supportsNativeRename: vi.fn(), supportsTodos: vi.fn(), rename: vi.fn(), emit: vi.fn(), models: vi.fn(), file: vi.fn(),
-  directory: vi.fn(), folders: vi.fn(), shell: vi.fn(), fork: vi.fn() };
+  directory: vi.fn(), folders: vi.fn(), shell: vi.fn(), sideQuestion: vi.fn(), fork: vi.fn() };
 const hosts = { list: vi.fn(), resolve: vi.fn() };
 const discover = vi.fn();
 beforeEach(async () => {
@@ -588,4 +588,19 @@ it('lists and previews session files without mutating native sessions, preservin
   codex.file.mockRejectedValueOnce(new Error('Permission denied'));
   expect(await (await fetch(origin + path + '/file?' + query)).json()).toEqual({ error: 'Cannot open file. Permission denied' });
   expect(codex.input).not.toHaveBeenCalled(); expect(codex.create).not.toHaveBeenCalled(); expect(codex.shell).not.toHaveBeenCalled();
+});
+
+it('validates and forwards ephemeral side questions without mutating main session turns', async () => {
+  const path = '/servers/server/sessions/native/side-question';
+  for (const body of [{ question: '' }, { question: '   ' }, { question: 42 }, { question: 'ok', history: 'bad' }, { question: 'ok', history: [{ question: '', response: 'a' }] }]) {
+    expect((await send(path, body)).status).toBe(400);
+  }
+  expect(codex.sideQuestion).not.toHaveBeenCalled();
+  codex.sideQuestion.mockResolvedValue({ response: 'Short answer', fallbackNotice: 'Answered by fallback model sonnet.' });
+  const history = [{ question: 'First?', response: 'First answer.' }];
+  const res = await send(path, { question: 'Second?', history });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ response: 'Short answer', fallbackNotice: 'Answered by fallback model sonnet.' });
+  expect(codex.sideQuestion).toHaveBeenCalledWith('server', 'native', 'Second?', history, expect.any(AbortSignal));
+  expect(codex.input).not.toHaveBeenCalled();
 });

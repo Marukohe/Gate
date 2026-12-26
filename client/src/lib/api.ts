@@ -37,7 +37,8 @@ export async function readSnapshot<T>(path: string, previous?: Snapshot<T>): Pro
   if (response.status === 304 && previous) return previous;
   return { etag: response.headers.get('ETag'), data: await response.json() };
 }
-export const post = <T>(path: string, body: object) => api<T>(path, { method: 'POST', body: JSON.stringify(body) });
+export const post = <T>(path: string, body: object, options?: RequestInit) =>
+  api<T>(path, { ...options, method: 'POST', body: JSON.stringify(body) });
 
 export async function signIn(token: FormDataEntryValue | null) {
   await post('/auth', { token });

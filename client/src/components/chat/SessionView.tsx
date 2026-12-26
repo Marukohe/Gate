@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, FileText, LoaderCircle, Paperclip, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, FileText, LoaderCircle, MessageCircleQuestion, Paperclip, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
@@ -14,6 +14,7 @@ import { FolderPicker } from './FolderPicker';
 import { SessionMessageInput } from './MessageInput';
 import { RenameSessionDialog } from './RenameSessionDialog';
 import { SessionHeader } from './SessionHeader';
+import { SideChatPanel } from './SideChatPanel';
 import { applyDeltas, mergeItems } from './session-items';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
@@ -22,12 +23,18 @@ import { needsAttention } from '@/lib/attention';
 import { pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
-import type { SessionDetail, Item, ModelOption, ShellResult } from '@shared/types';
+import type { SessionDetail, Item, ModelOption, ShellResult, SideQuestionResult } from '@shared/types';
 
 const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.TodoDialog })));
 
 const simpleHistoryTarget = 12;
 const simpleHistoryPageLimit = 4;
+
+function parseSideCommand(raw: string): { isSide: boolean; question: string } {
+  const trimmed = raw.trimStart();
+  if (!/^\/btw(?:\s|$)/i.test(trimmed)) return { isSide: false, question: '' };
+  return { isSide: true, question: trimmed.slice(4).trim() };
+}
 export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
@@ -38,12 +45,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const { model, effort, serviceTier, busy, shellRuns, pending, images, attachedFiles, isShell, hasInput } = useSessionViewStore(useShallow(state => {
+  const { model, effort, serviceTier, busy, shellRuns, sideChatOpen, sideChatDraft, sideChat, pending, images, attachedFiles, isShell, isBtwCommand, hasInput } = useSessionViewStore(useShallow(state => {
     const view = state.views[key] ?? emptyView;
     const text = view.text.trim();
     const isShell = text.startsWith('!');
-    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, pending: view.pending, images: view.images, attachedFiles: view.attachedFiles,
-      isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
+    const isBtwCommand = parseSideCommand(view.text).isSide;
+    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns,
+      sideChatOpen: view.sideChatOpen, sideChatDraft: view.sideChatDraft, sideChat: view.sideChat,
+      pending: view.pending, images: view.images, attachedFiles: view.attachedFiles,
+      isShell, isBtwCommand, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const hasAttachments = images.length > 0 || attachedFiles.length > 0;
   const simpleMode = useMonitorStore(state => state.simpleMode);
@@ -54,6 +64,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const setBusy = (busy: boolean) => update(key, { busy });
   const [detail, setDetail] = useState<SessionDetail | null>(() => saved.detail ? { ...saved.detail, requests: [] } : null);
   const capabilities = detail?.capabilities;
+  const supportsSideQuestion = !!capabilities?.sideQuestion;
+  const isSide = supportsSideQuestion && isBtwCommand;
+  const [sideAsking, setSideAsking] = useState(false);
+  const sideAbort = useRef<AbortController | null>(null);
+  const sideInput = useRef<HTMLTextAreaElement>(null);
   const displayRename = detail?.renameScope === 'display';
   const canRename = capabilities?.rename !== false || displayRename;
   const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
@@ -244,6 +259,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive.current = false;
+      sideAbort.current?.abort();
+      sideAbort.current = null;
       refreshing.current = false;
       initialRead.current = undefined;
       if (deltaFrame.current) { cancelAnimationFrame(deltaFrame.current); deltaFrame.current = 0; }
@@ -334,11 +351,52 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
   }, [attach, canAttach, key, visible]);
+  const cancelSideQuestion = useCallback(() => {
+    sideAbort.current?.abort();
+    sideAbort.current = null;
+  }, []);
+  const askSideQuestion = useCallback(async (question: string) => {
+    const trimmed = question.trim();
+    if (!trimmed || sideAbort.current || offline || !detail?.session.canInput) return;
+    const history = (useSessionViewStore.getState().views[key]?.sideChat ?? [])
+      .filter((entry): entry is typeof entry & { response: string } => entry.response !== undefined)
+      .slice(-20)
+      .map(({ question: q, response }) => ({ question: q, response }));
+    const entry = { id: `side-${Date.now()}-${Math.random().toString(36).slice(2)}`, question: trimmed };
+    const record = useSessionViewStore.getState().sideChatEntry;
+    const controller = new AbortController();
+    sideAbort.current = controller;
+    setSideAsking(true);
+    update(key, { sideChatOpen: true });
+    record(key, entry);
+    try {
+      const result = await post<SideQuestionResult>(
+        `${base}/side-question`,
+        { question: trimmed, ...(history.length ? { history } : {}) },
+        { signal: controller.signal },
+      );
+      record(key, { ...entry, response: result.response, fallbackNotice: result.fallbackNotice });
+    } catch (e) {
+      if (controller.signal.aborted) record(key, { ...entry, cancelled: true });
+      else record(key, { ...entry, error: (e as Error).message });
+    } finally {
+      if (sideAbort.current === controller) sideAbort.current = null;
+      if (alive.current) setSideAsking(false);
+    }
+  }, [base, detail?.session.canInput, key, offline, update]);
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draftText();
     const isShell = text.trimStart().startsWith('!');
     const command = isShell ? text.trimStart().slice(1).trim() : '';
+    const side = supportsSideQuestion ? parseSideCommand(text) : { isSide: false, question: '' };
+    if (side.isSide) {
+      if (hasAttachments || offline || !detail?.session.canInput || sideAsking) return;
+      update(key, { text: '', sideChatOpen: true });
+      if (side.question) void askSideQuestion(side.question);
+      else requestAnimationFrame(() => sideInput.current?.focus());
+      return;
+    }
     if ((!text.trim() && !hasAttachments) || (isShell && (!command || hasAttachments)) ||
       (!isShell && runningInputBlocked) || useSessionViewStore.getState().views[key]?.busy || offline || !detail?.session.canInput) return;
     setBusy(true); setError('');
@@ -528,6 +586,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       {detail && !detail.session.canInput && <p className="text-sm text-muted-foreground">Continue this child session through its parent conversation.</p>}
       {directoryError ? null : isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
+        : isSide ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><MessageCircleQuestion className="size-3.5 shrink-0" />
+          <span className="truncate">Side question (/btw) · Uses session context without interrupting or changing history</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <div className="flex min-w-0 max-w-full items-center gap-2">
           {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
@@ -558,11 +618,39 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
             </Popover.Portal>
           </Popover.Root> : effortPicker}
           {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
+          {supportsSideQuestion && <Button type="button" variant={sideChatOpen ? 'secondary' : 'outline'} size="xs"
+            aria-label="Side chat" aria-expanded={sideChatOpen} title="Ask an ephemeral side question (/btw) without interrupting this session"
+            disabled={offline || !detail?.session.canInput}
+            className="h-7 shrink-0 gap-1.5 font-normal"
+            onClick={() => {
+              const next = !sideChatOpen;
+              update(key, { sideChatOpen: next });
+              if (next) requestAnimationFrame(() => sideInput.current?.focus());
+            }}>
+            {sideAsking ? <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" /> : <MessageCircleQuestion aria-hidden="true" className="size-3.5" />}
+            <span className="hidden sm:inline">Side chat</span>
+            {sideChat.length > 0 && <span className="tabular-nums text-[11px] text-muted-foreground">{sideChat.length}</span>}
+          </Button>}
         </div>
         {modelsReady && modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
-          : runningInputBlocked ? <span>Wait for this turn to finish, or stop it to send another message.</span>
+          : runningInputBlocked ? <span>{supportsSideQuestion ? 'Wait for this turn to finish, stop it, or type /btw for a side question.' : 'Wait for this turn to finish, or stop it to send another message.'}</span>
             : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort || speedOverride ? <span>Applies to your next message</span> : null}
       </div>}
+      {supportsSideQuestion && sideChatOpen && !directoryError && (
+        <SideChatPanel
+          entries={sideChat}
+          draft={sideChatDraft}
+          asking={sideAsking}
+          disabled={offline || !detail?.session.canInput}
+          fileEndpoint={`/api${base}/file`}
+          inputRef={sideInput}
+          onDraftChange={(value) => update(key, { sideChatDraft: value })}
+          onAsk={(question) => void askSideQuestion(question)}
+          onCancel={cancelSideQuestion}
+          onClear={() => useSessionViewStore.getState().clearSideChat(key)}
+          onClose={() => update(key, { sideChatOpen: false })}
+        />
+      )}
       <form onSubmit={send} className="space-y-2"
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
         onDrop={(event) => { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
@@ -585,19 +673,20 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           </div>)}
         </div>}
         {isShell && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before running a shell command.</p>}
+        {isSide && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before asking a side question.</p>}
         <div className="flex items-end gap-2 max-[359px]:gap-1.5">
         <input ref={fileInput} type="file" aria-label="Attachment files" multiple hidden
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"
-          disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
+          disabled={busy || offline || !detail?.session.canInput || isShell || isSide} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         <SessionMessageInput viewKey={key} ref={messageInput} disabled={busy || !detail?.session.canInput || offline} />
         {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
-          disabled={busy || offline || !detail?.session.canInput || isShell || hasAttachments} onClick={() => {
+          disabled={busy || offline || !detail?.session.canInput || isShell || isSide || hasAttachments} onClick={() => {
             if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });
           }}><CalendarClock /></Button>}
-        {!isShell && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
-        <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : detail?.turnId ? 'Send update' : 'Send message'}
-          disabled={busy || offline || !detail?.session.canInput || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>
+        {!isShell && !isSide && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
+        <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : isSide ? 'Ask side question' : detail?.turnId ? 'Send update' : 'Send message'}
+          disabled={offline || !detail?.session.canInput || (isSide ? hasAttachments || sideAsking : busy || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments))}>{isShell ? <Terminal /> : isSide ? <MessageCircleQuestion /> : <ArrowUp />}</Button>
         </div>
       </form>
     </div></div>
