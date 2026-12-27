@@ -8,6 +8,22 @@ import { endpointOf, type TeamTransport } from './transport.js';
 
 const GRACE = 60 * 60_000;
 const INTERVAL = 10 * 60_000;
+const QUERY_TIMEOUT = 15_000;
+
+function withDeadline<T>(start: () => Promise<T>, deadline: number): Promise<T> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return Promise.reject(new Error('Cleanup check timed out.'));
+  let work: Promise<T>;
+  try { work = Promise.resolve(start()); } catch (error) { return Promise.reject(error); }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      work.catch(() => {});
+      reject(new Error('Cleanup check timed out.'));
+    }, remaining);
+  });
+  return Promise.race([work, timeout]).finally(() => { clearTimeout(timer); });
+}
 
 interface Checkout {
   workspace: TeamWorkspace;
@@ -131,7 +147,8 @@ export class TeamCleanup {
   removing?: string;
 
   constructor(private readonly store: TeamStore, private readonly transport: TeamTransport,
-    private readonly publish: (teamId: string) => void, private readonly inFlight: (taskId: string) => boolean) {}
+    private readonly publish: (teamId: string) => void, private readonly inFlight: (taskId: string) => boolean,
+    private readonly queryTimeout = QUERY_TIMEOUT) {}
 
   async tick(now: number) {
     if (this.running || now < this.next) return;
@@ -178,29 +195,34 @@ export class TeamCleanup {
 
   private async remove(task: TeamTask, checkout: Checkout) {
     const { serverId, workspace, directory } = checkout;
-    const session = sessionFor(this.store, task, serverId) ?? checkout.sessionId;
-    if (!session || !posix.isAbsolute(directory) || posix.normalize(directory) !== directory || directory === workspace.root) return;
-    const servers = await this.transport.servers();
-    // Peers include SSH account headers alongside the tools. Only tools own sessions.
-    const same = servers.filter(s => s.tool !== 'ssh' && endpointOf(s) === workspace.endpoint);
-    if (!same.some(s => s.id === serverId) || same.some(s => s.state !== 'connected')) return;
-    // Filtered monitors cannot prove a hidden session is idle. Protect all paths in the raw
-    // directory inventory, even aliases. If an older peer cannot provide it, defer removal.
-    const protectedPaths = new Set(busyDirectories(same));
-    for (const server of same) {
-      if (server.hasFilters === false) continue;
-      const paths = await this.transport.unfilteredDirectories?.(server.id);
-      if (!Array.isArray(paths) || !paths.length) return;
-      for (const path of paths) protectedPaths.add(path);
-    }
-    // A former task directory may since have become another team's configured checkout.
-    for (const member of this.store.memberDirectories()) {
-      if (same.some(s => s.id === member.serverId)) protectedPaths.add(member.cwd);
-    }
-    for (const path of protectedPaths) {
-      if (!posix.isAbsolute(path) || posix.normalize(path + '/').startsWith(directory + '/')) return;
-    }
+    if (!posix.isAbsolute(directory) || posix.normalize(directory) !== directory || directory === workspace.root) return;
+    if (!(sessionFor(this.store, task, serverId) ?? checkout.sessionId) || !this.idle(task)) return;
     return withWorktreeContainerLock(workspace.endpoint, worktreeContainerOf(directory), async () => {
+      if (!this.idle(task)) return;
+      const deadline = Date.now() + this.queryTimeout;
+      const servers = await withDeadline(() => this.transport.servers(), deadline);
+      // Peers include SSH account headers alongside the tools. Only tools own sessions.
+      const same = servers.filter(s => s.tool !== 'ssh' && endpointOf(s) === workspace.endpoint);
+      if (!same.some(s => s.id === serverId) || same.some(s => s.state !== 'connected')) return;
+      // Filtered monitors cannot prove a hidden session is idle. Protect all paths in the raw
+      // directory inventory, even aliases. If an older peer cannot provide it, defer removal.
+      const protectedPaths = new Set(busyDirectories(same));
+      for (const server of same) {
+        if (server.hasFilters === false) continue;
+        if (!this.transport.unfilteredDirectories) return;
+        const paths = await withDeadline(() => this.transport.unfilteredDirectories!(server.id), deadline);
+        if (!Array.isArray(paths) || !paths.length) return;
+        for (const path of paths) protectedPaths.add(path);
+      }
+      const session = sessionFor(this.store, task, serverId) ?? checkout.sessionId;
+      if (!session) return;
+      // A former task directory may since have become another team's configured checkout.
+      for (const member of this.store.memberDirectories()) {
+        if (same.some(s => s.id === member.serverId)) protectedPaths.add(member.cwd);
+      }
+      for (const path of protectedPaths) {
+        if (!posix.isAbsolute(path) || posix.normalize(path + '/').startsWith(directory + '/')) return;
+      }
       // No await between the final database check and reserving the task. New deliveries wait for this command.
       if (!this.idle(task)) return;
       this.removing = task.id;

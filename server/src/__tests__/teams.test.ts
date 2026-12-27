@@ -26,6 +26,7 @@ import { createTeamTransport, endpointOf, type TeamTransport } from '../teams/tr
 import { SessionGit } from '../session-git.js';
 import { projectPathsCommand, quote, runShell, shellCommand } from '../ssh.js';
 import { IntegrationGit } from '../teams/integration.js';
+import { withWorktreeContainerLock } from '../worktree-container.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
 
 const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
@@ -1483,6 +1484,233 @@ exec ${quote(nativeGit)} "$@"
       expect(existsSync(newDir)).toBe(false);
       expect(existsSync(join(oldDir, '.git'))).toBe(true);
       expect(statSync(container).mode & 0o777).toBe(0o700);
+    });
+
+    it('rechecks live sessions, member directories, and task state inside the container lock and bounds in-lock queries', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD');
+      const container = join(scratch, '.gate-worktrees');
+      mkdirSync(container, { mode: 0o700 });
+      const now = Date.now();
+      const endpoint = endpointOf(server('remote', 'claude'));
+
+      const setupExpired = (label: string) => {
+        const t = store.createTeam(`Team ${label}`, 'Goal', [
+          { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'remote', cwd: repo },
+          { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'remote', cwd: repo },
+        ]);
+        const [lead] = store.members(t.id);
+        store.saveSession(lead.id, { serverId: 'remote', cwd: repo, sessionId: `sess-${label}`, told: { team: '', turns: 0, images: [] } });
+        const taskRow = store.createTask(t.id, `Task ${label}`, 10);
+        const suffix = `${taskRow.number}-${taskRow.id.slice(0, 4)}`;
+        const branch = `team/${suffix}`;
+        const dir = join(container, `repo-team-${suffix}`);
+        git(repo, 'worktree', 'add', '-b', branch, '--', dir, 'HEAD');
+        const workspace = { serverId: 'remote', endpoint, root: repo, directory: dir, branch, base: head };
+        store.updateTask(taskRow.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [workspace] });
+        store.addMessage({ teamId: t.id, taskId: taskRow.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [workspace] } });
+        return { team: t, lead, task: store.task(taskRow.id)!, workspace, dir };
+      };
+
+      const runShellCmd = (command: string) => {
+        const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${command}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+        return { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false };
+      };
+
+      // Helper: hold the container lock while cleanup.tick() starts, mutate state during the wait, then release.
+      const runWhileLocked = async (cleanup: TeamCleanup, mutate: () => void) => {
+        let release!: () => void;
+        let entered!: () => void;
+        const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+        const hold = withWorktreeContainerLock(endpoint, container, async () => {
+          entered();
+          await new Promise<void>((resolve) => { release = resolve; });
+        });
+        await enteredPromise;
+        const cleaning = cleanup.tick(now);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        mutate();
+        release();
+        await Promise.all([hold, cleaning]);
+      };
+
+      // 1. Another session starts running in the old directory (visible or hidden under filters) while cleanup waits for the container lock.
+      {
+        const { dir, task: expired } = setupExpired('busy-session');
+        let sessions: Session[] = [{ id: 'sess-busy-session', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }];
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions })],
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        await runWhileLocked(cleanup, () => {
+          sessions = [...sessions, { id: 'user-opened', name: 'u', cwd: dir, preview: '', updatedAt: 2, state: 'running', canInput: true }];
+        });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+      {
+        const { dir, task: expired } = setupExpired('hidden-session');
+        let unfiltered = [repo];
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions: [], hasFilters: true })],
+          unfilteredDirectories: async () => unfiltered,
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        await runWhileLocked(cleanup, () => { unfiltered = [repo, dir]; });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 2. A new member using the old directory as its cwd is added while cleanup waits for the container lock.
+      {
+        const { dir, task: expired, team: expiredTeam } = setupExpired('new-member');
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions: [] })],
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        let addedId = '';
+        await runWhileLocked(cleanup, () => {
+          addedId = store.addMember(expiredTeam.id, { handle: 'helper', role: 'developer', duty: 'Reuse dir', serverId: 'remote', cwd: dir }).id;
+        });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        store.updateMember(addedId, { removed: true });
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 3. Follow-up work is queued for the task while cleanup waits for the container lock.
+      {
+        const { dir, task: expired, lead } = setupExpired('followup');
+        let shellCalls = 0;
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions: [] })],
+          shell: async (_id: string, _sid: string, command: string) => { shellCalls++; return runShellCmd(command); },
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        let queuedId = '';
+        await runWhileLocked(cleanup, () => {
+          store.updateTask(expired.id, { phase: 'working', finishedAt: undefined });
+          queuedId = store.addDelivery({ teamId: expired.teamId, taskId: expired.id, memberId: lead.id, purpose: 'lead', event: 'Follow-up work' }).id;
+        });
+        expect(shellCalls).toBe(0);
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        store.updateDelivery(queuedId, { status: 'dropped' });
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.updateTask(expired.id, { phase: 'cancelled' });
+      }
+
+      // 4. In-lock session/directory read fails (rejects or loses connection): must not delete and must defer.
+      {
+        const { dir, task: expired } = setupExpired('read-fail');
+        let failReads = false;
+        const transport = {
+          servers: async () => {
+            if (failReads) throw new Error('Connection lost');
+            return [server('remote', 'claude', { sessions: [], hasFilters: true })];
+          },
+          unfilteredDirectories: async () => [repo],
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        await runWhileLocked(cleanup, () => { failReads = true; });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 5. In-lock query timeout aborts cleanup and releases the container lock so a new task can proceed.
+      {
+        const { dir, task: expired } = setupExpired('query-timeout');
+        let enteredServers!: () => void;
+        const enteredServersPromise = new Promise<void>((resolve) => { enteredServers = resolve; });
+        const transport = {
+          servers: async () => {
+            enteredServers();
+            return await new Promise<MonitorServer[]>(() => {});
+          },
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false, 40);
+        const cleaning = cleanup.tick(now);
+        await enteredServersPromise;
+        const newTaskResult = await Promise.race([
+          withWorktreeContainerLock(endpoint, container, async () => 'proceeded'),
+          new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 500)),
+        ]);
+        await cleaning;
+        expect(newTaskResult).toBe('proceeded');
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 6. Rule 5: while cleanup holds removing inside the lock, TeamEngine defers follow-up work until removal completes and then restores cleanly.
+      {
+        const native = new GitTransport((turn) => {
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('followup', 'dev'));
+          if (isAccept(turn) || turn.handle === 'reviewer') return approve;
+          file(store.taskWork(expiredId).at(-1)!.directory, 'followup.txt', 'after-cleanup');
+          return done;
+        });
+        const [lead] = store.members(team.id);
+        native.sessions.set('lead-sess', { cwd: repo, serverId: lead.serverId, items: [], busy: false, handle: 'lead' });
+        store.saveSession(lead.id, { serverId: lead.serverId, cwd: repo, sessionId: 'lead-sess', told: { team: '', turns: 0, images: [] } });
+        const expired = store.createTask(team.id, 'Initial work', 10);
+        const expiredId = expired.id;
+        const suffix = `${expired.number}-${expired.id.slice(0, 4)}`;
+        const branch = `team/${suffix}`;
+        const dir = join(container, `repo-team-${suffix}`);
+        git(repo, 'worktree', 'add', '-b', branch, '--', dir, 'HEAD');
+        const ws = { serverId: lead.serverId, endpoint: endpointOf(native.list[0]), root: repo, directory: dir, branch, base: head };
+        store.updateTask(expired.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [ws] });
+        store.addMessage({ teamId: team.id, taskId: expired.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [ws] } });
+
+        let enteredRemove!: () => void;
+        let releaseRemove!: () => void;
+        const enteredRemovePromise = new Promise<void>((resolve) => { enteredRemove = resolve; });
+        const origShell = native.shell.bind(native);
+        let held = false;
+        native.shell = async (serverId, sessionId, command) => {
+          if (!held && command.includes('worktree remove')) {
+            held = true;
+            enteredRemove();
+            await new Promise<void>((resolve) => { releaseRemove = resolve; });
+          }
+          return origShell(serverId, sessionId, command);
+        };
+
+        const subject = engine(native);
+        const cleanupTick = subject.tick(now);
+        await enteredRemovePromise;
+
+        // Enqueue follow-up work while cleanup holds `removing` inside the lock.
+        subject.say(team, 'Add follow-up change', { taskId: expired.id });
+        await subject.tick(now + 100);
+        expect(subject.busy).toBe(true);
+        expect(native.turns).toHaveLength(0);
+        expect(subject.activity(team.id)).toContainEqual(expect.objectContaining({
+          taskId: expired.id, state: 'queued', note: 'is waiting for workspace cleanup to finish',
+        }));
+
+        releaseRemove();
+        await cleanupTick;
+        expect(existsSync(dir)).toBe(false);
+
+        await settle(subject);
+        expect(store.task(expired.id)?.phase).toBe('done');
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(readFileSync(join(dir, 'followup.txt'), 'utf8')).toBe('after-cleanup');
+        expect(statSync(container).mode & 0o777).toBe(0o700);
+      }
     });
 
     it('uses a suffix when an unchecked-out branch already owns the short name', async () => {
