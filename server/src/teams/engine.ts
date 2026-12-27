@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DecodedImage } from '../images.js';
 import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
-import { DOING_HOLD_MS, inferActivityDoing, stabilizeDoing } from '../agents/activity.js';
+import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from '../agents/activity.js';
 import { imageCountLabel, planTurnImages } from './images.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
 import type { Delivery, MemberWork, TeamStore } from './store.js';
@@ -42,7 +42,7 @@ export class Unavailable extends Error {}
 
 interface Inspection { head: string | null; dirty: boolean; base?: string }
 interface Watch {
-  next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; quiet?: boolean; asked?: boolean;
+  next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; lastStamp?: string; quiet?: boolean; asked?: boolean;
   doing?: TeamActivityDoing; pendingDoing?: TeamActivityDoing; pendingDoingSince?: number;
 }
 
@@ -766,9 +766,15 @@ export class TeamEngine {
   private observe(delivery: Delivery, watch: Watch, state: TurnState, items: Item[], now: number) {
     const last = items.findLast(({ kind }) => kind === 'tool' || kind === 'assistant');
     const note = last ? short((last.kind === 'tool' ? last.title || last.text : last.text).replace(/```gate-team[\s\S]*/, '').replace(/\s+/g, ' ').trim(), 140) : undefined;
-    const stamp = `${items.length}:${last?.id}:${last?.status ?? ''}:${last?.text.length}`;
+    const lastStamp = `${items.length}:${last?.id}:${last?.status ?? ''}:${last?.text.length}`;
+    const toolStamp = items
+      .filter(({ kind, status }) => kind === 'tool' && isToolRunning(status))
+      .map(({ id, status, text }) => `${id}:${status ?? ''}:${text.length}`)
+      .join(',');
+    const stamp = toolStamp ? `${lastStamp}|${toolStamp}` : lastStamp;
     const progressed = stamp !== watch.stamp;
-    const rawDoing = inferActivityDoing(items, progressed);
+    const lastProgressed = lastStamp !== watch.lastStamp;
+    const rawDoing = inferActivityDoing(items, lastProgressed);
     const stabilized = stabilizeDoing(
       { doing: watch.doing, pending: watch.pendingDoing, pendingSince: watch.pendingDoingSince },
       rawDoing,
@@ -781,7 +787,7 @@ export class TeamEngine {
     watch.pendingDoingSince = stabilized.pendingSince;
     if (progressed) {
       const changed = note !== watch.note || doingChanged;
-      Object.assign(watch, { stamp, note, changedAt: now, quiet: false });
+      Object.assign(watch, { stamp, lastStamp, note, changedAt: now, quiet: false });
       if (changed) this.publish(delivery.teamId);
     } else {
       if (doingChanged) this.publish(delivery.teamId);

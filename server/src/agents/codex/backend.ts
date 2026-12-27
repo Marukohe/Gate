@@ -52,9 +52,6 @@ export function itemFromCodex(item: any): Item | null {
   if (item.type === 'fileChange') return { id: item.id, kind: 'tool', title: 'File changes', status: item.status,
     activity: 'editing',
     text: (item.changes ?? []).map((c: any) => `${c.path}\n${c.diff ?? ''}`).join('\n').slice(0, 32_000) };
-  if (item.type === 'webSearch') return { id: item.id, kind: 'tool', title: compact(item.query ? `webSearch ${item.query}` : item.type), status: item.status,
-    activity: 'browsing',
-    text: JSON.stringify(item, null, 2).slice(0, 32_000) };
   if (item.type === 'mcpToolCall') return { id: item.id, kind: 'tool', title: `${item.server} · ${item.tool}`, status: item.status,
     activity: classifyToolName(String(item.tool ?? ''), item.arguments && typeof item.arguments === 'object' ? item.arguments : undefined),
     text: JSON.stringify(item.result ?? item.error ?? item.arguments ?? {}, null, 2).slice(0, 32_000) };

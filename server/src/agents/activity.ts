@@ -86,6 +86,10 @@ const COMPLETED_STATUSES = new Set([
   'completed', 'failed', 'error', 'cancelled', 'canceled', 'declined', 'aborted', 'unconfirmed', 'timed out',
 ]);
 
+const RUNNING_STATUSES = new Set([
+  'in_progress', 'inprogress', 'running', 'running…', 'running...', 'pending', 'started', 'queued',
+]);
+
 function basename(token: string): string {
   const slash = token.lastIndexOf('/');
   return (slash >= 0 ? token.slice(slash + 1) : token).toLowerCase();
@@ -555,9 +559,16 @@ export function isToolCompleted(status?: string): boolean {
   return COMPLETED_STATUSES.has(lower) || lower.startsWith('exit ') || lower.startsWith('signal ');
 }
 
+export function isToolRunning(status?: string): boolean {
+  if (!status) return false;
+  return RUNNING_STATUSES.has(status.trim().toLowerCase());
+}
+
 export function inferActivityDoing(items: Item[], progressed: boolean): TeamActivityDoing {
   const last = items.findLast(({ kind }) => kind === 'tool' || kind === 'assistant');
   if (!last || last.kind === 'assistant') return 'thinking';
+  const active = items.findLast((item) => item.kind === 'tool' && isToolRunning(item.status));
+  if (active) return classifyItem(active);
   if (isToolCompleted(last.status) && !progressed) return 'thinking';
   return classifyItem(last);
 }

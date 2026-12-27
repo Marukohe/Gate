@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentService } from '../agents/service.js';
+import { itemFromCodex } from '../agents/codex/backend.js';
+import { Transcript } from '../agents/sdk/transcript.js';
 import { createDb, type Database } from '../db.js';
 import type { RouteContext } from '../routes/helpers.js';
 import { registerMonitorRoutes } from '../routes/monitor.js';
@@ -1487,7 +1489,7 @@ exec ${quote(nativeGit)} "$@"
 
       // Transient 1-poll searching blip does not flicker doing away from reading.
       session.items = [
-        ...session.items,
+        { id: 't1', kind: 'tool', title: 'Read server/src/types.ts', activity: 'reading', status: 'completed', text: 'ok' },
         { id: 't2', kind: 'tool', title: 'Grep TeamActivity', activity: 'searching', status: 'in_progress', text: '' },
       ];
       now.mockReturnValue(startedAt + 6_000);
@@ -1496,7 +1498,8 @@ exec ${quote(nativeGit)} "$@"
 
       // Switching straight to testing starts a fresh pending window, then promotes after 3s without extra reads.
       session.items = [
-        ...session.items,
+        { id: 't1', kind: 'tool', title: 'Read server/src/types.ts', activity: 'reading', status: 'completed', text: 'ok' },
+        { id: 't2', kind: 'tool', title: 'Grep TeamActivity', activity: 'searching', status: 'completed', text: 'ok' },
         { id: 't3', kind: 'tool', title: 'Bash cd /repo && npm test', activity: 'testing', status: 'in_progress', text: '' },
       ];
       now.mockReturnValue(startedAt + 9_000);
@@ -1536,6 +1539,82 @@ exec ${quote(nativeGit)} "$@"
       now.mockReturnValue(startedAt + 18_000 + 46 * 60_000);
       await subject.tick(startedAt + 18_000 + 46 * 60_000);
       expect(store.taskMessages(taskId).filter(({ text }) => text.includes('shown no progress'))).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('tracks parallel tools finishing out of order via real Transcript and preserves Codex webSearch note', async () => {
+    const startedAt = 2_000_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    try {
+      const transport = new FakeTransport(() => ({ say: 'Done.', actions: [{ type: 'finish' }] }));
+      const subject = new TeamEngine(store, transport, () => {}, { pollInterval: 3_000, settleTime: 0, doingHoldMs: 3_000 });
+      subject.say(team, 'Run tests and read docs');
+      await subject.tick(startedAt);
+      const session = transport.sessions.get(transport.turns[0].sessionId)!;
+      session.busy = true;
+
+      const transcript = new Transcript();
+      transcript.apply({
+        type: 'assistant',
+        uuid: 'a1',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'bash-1', name: 'Bash', input: { command: 'npm test' } },
+            { type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: 'README.md' } },
+          ],
+        },
+      });
+      session.items = [...transcript.items];
+      now.mockReturnValue(startedAt + 3_000);
+      await subject.tick(startedAt + 3_000);
+      expect(subject.activity(team.id)[0]?.doing).toBe('reading');
+
+      // Read finishes while Bash npm test remains in_progress.
+      transcript.apply({
+        type: 'user',
+        uuid: 'u1',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'read-1', content: '# README', is_error: false }],
+        },
+      });
+      session.items = [...transcript.items];
+      now.mockReturnValue(startedAt + 6_000);
+      await subject.tick(startedAt + 6_000);
+      // Debounce holds reading for one poll cycle before switching to testing.
+      expect(subject.activity(team.id)[0]?.doing).toBe('reading');
+
+      for (const offset of [9_000, 12_000, 15_000]) {
+        now.mockReturnValue(startedAt + offset);
+        await subject.tick(startedAt + offset);
+        expect(subject.activity(team.id)[0]?.doing).toBe('testing');
+      }
+
+      // Once Bash finishes too, doing settles to thinking without flickering back to reading.
+      transcript.apply({
+        type: 'user',
+        uuid: 'u2',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'bash-1', content: 'all passed', is_error: false }],
+        },
+      });
+      session.items = [...transcript.items];
+      now.mockReturnValue(startedAt + 18_000);
+      await subject.tick(startedAt + 18_000);
+      expect(subject.activity(team.id)[0]?.doing).toBe('testing');
+      now.mockReturnValue(startedAt + 21_000);
+      await subject.tick(startedAt + 21_000);
+      expect(subject.activity(team.id)[0]?.doing).toBe('thinking');
+
+      // Codex webSearch preserves its original title/note (`webSearch`) while reporting doing: 'browsing'.
+      const webSearch = itemFromCodex({ id: 'ws-1', type: 'webSearch', query: 'Codex docs', status: 'inProgress' })!;
+      session.items = [...session.items, webSearch];
+      now.mockReturnValue(startedAt + 24_000);
+      await subject.tick(startedAt + 24_000);
+      now.mockReturnValue(startedAt + 27_000);
+      await subject.tick(startedAt + 27_000);
+      expect(subject.activity(team.id)[0]).toMatchObject({ doing: 'browsing', note: 'webSearch' });
     } finally {
       now.mockRestore();
     }

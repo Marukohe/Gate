@@ -7,6 +7,7 @@ import {
   DOING_HOLD_MS,
   inferActivityDoing,
   isToolCompleted,
+  isToolRunning,
   stabilizeDoing,
 } from '../agents/activity.js';
 import { acpToolActivity } from '../agents/acp/backend.js';
@@ -88,7 +89,9 @@ describe('native adapter activity classification across all six tools', () => {
     expect(itemFromCodex({ id: 'c1', type: 'commandExecution', command: "/bin/zsh -lc 'tail -5 /tmp/build.log'", status: 'inProgress' })?.activity).toBe('reading');
     expect(itemFromCodex({ id: 'c2', type: 'commandExecution', command: '/bin/zsh -lc "cd /repo && npm test"', status: 'inProgress' })?.activity).toBe('testing');
     expect(itemFromCodex({ id: 'c3', type: 'fileChange', changes: [{ path: 'a.ts', diff: '+x' }], status: 'completed' })?.activity).toBe('editing');
-    expect(itemFromCodex({ id: 'c4', type: 'webSearch', query: 'acp tool call kind', status: 'inProgress' })?.activity).toBe('browsing');
+    const webSearch = itemFromCodex({ id: 'c4', type: 'webSearch', query: 'Codex docs', status: 'inProgress' });
+    expect(webSearch?.title).toBe('webSearch');
+    expect(webSearch?.activity).toBe('browsing');
     expect(itemFromCodex({ id: 'c5', type: 'mcpToolCall', server: 'cua_repl', tool: 'js', status: 'completed' })?.activity).toBe('running');
     expect(itemFromCodex({ id: 'c6', type: 'mcpToolCall', server: 'docs', tool: 'search_docs', status: 'inProgress' })?.activity).toBe('searching');
     expect(itemFromCodex({ id: 'c7', type: 'imageView', status: 'completed' })?.activity).toBe('reading');
@@ -141,6 +144,12 @@ describe('native adapter activity classification across all six tools', () => {
     expect(acpToolActivity({ kind: 'fetch', title: 'https://example.com' })).toBe('browsing');
     expect(acpToolActivity({ kind: 'think', title: 'Plan steps' })).toBe('thinking');
     expect(acpToolActivity({ kind: 'execute', title: 'Run tests', rawInput: { CommandLine: 'cd /repo && npm run test:core' } })).toBe('testing');
+    // Subsequent execute tool_call_update without rawInput keeps the previously classified testing activity.
+    expect(acpToolActivity({ kind: 'execute', status: 'in_progress' }, { title: 'Run tests', activity: 'testing' })).toBe('testing');
+    expect(acpToolActivity({ kind: 'execute', title: 'Run command', status: 'in_progress' }, { title: 'Run command', activity: 'testing' })).toBe('testing');
+    // Command arriving later in rawInput upgrades a previously generic running execute call.
+    expect(acpToolActivity({ rawInput: { command: 'npm test' }, status: 'in_progress' }, { title: 'Run command', activity: 'running' })).toBe('testing');
+    expect(acpToolActivity({ kind: 'execute', rawInput: { command: 'npm test' }, status: 'in_progress' }, { title: 'Run command', activity: 'running' })).toBe('testing');
     expect(acpToolActivity({ content: [{ type: 'diff', path: 'a.ts', newText: 'x' }] })).toBe('editing');
     // OpenCode real titles without kind.
     expect(acpToolActivity({ title: 'read' })).toBe('reading');
@@ -188,6 +197,12 @@ describe('inferActivityDoing and stabilizeDoing', () => {
     expect(isToolCompleted('Exit 0')).toBe(true);
     expect(isToolCompleted('in_progress')).toBe(false);
     expect(isToolCompleted('running')).toBe(false);
+    expect(isToolRunning('in_progress')).toBe(true);
+    expect(isToolRunning('inProgress')).toBe(true);
+    expect(isToolRunning('running')).toBe(true);
+    expect(isToolRunning('pending')).toBe(true);
+    expect(isToolRunning('completed')).toBe(false);
+    expect(isToolRunning(undefined)).toBe(false);
 
     expect(inferActivityDoing([], false)).toBe('thinking');
     expect(inferActivityDoing([{ id: 'a1', kind: 'assistant', text: 'Drafting response' }], true)).toBe('thinking');
@@ -195,6 +210,20 @@ describe('inferActivityDoing and stabilizeDoing', () => {
     // Fast tool that just finished on this poll still reports its category once, then settles to thinking on unchanged polls.
     expect(inferActivityDoing([{ id: 't1', kind: 'tool', title: 'Read a.ts', activity: 'reading', status: 'completed', text: 'ok' }], true)).toBe('reading');
     expect(inferActivityDoing([{ id: 't1', kind: 'tool', title: 'Read a.ts', activity: 'reading', status: 'completed', text: 'ok' }], false)).toBe('thinking');
+    // Parallel tools finishing out of order still report the tool that remains running.
+    expect(inferActivityDoing([
+      { id: 't1', kind: 'tool', title: 'Bash npm test', activity: 'testing', status: 'in_progress', text: '' },
+      { id: 't2', kind: 'tool', title: 'Read README.md', activity: 'reading', status: 'completed', text: 'docs' },
+    ], false)).toBe('testing');
+    expect(inferActivityDoing([
+      { id: 't1', kind: 'tool', title: 'Bash npm test', activity: 'testing', status: 'in_progress', text: '' },
+      { id: 't2', kind: 'tool', title: 'Read README.md', activity: 'reading', status: 'completed', text: 'docs' },
+    ], true)).toBe('testing');
+    // Assistant text output still reports thinking even if an earlier tool entry was never closed.
+    expect(inferActivityDoing([
+      { id: 't1', kind: 'tool', title: 'Bash npm test', activity: 'testing', status: 'in_progress', text: '' },
+      { id: 'a1', kind: 'assistant', text: 'Writing answer' },
+    ], false)).toBe('thinking');
   });
 
   it('prevents rapid flicker by requiring a new category to persist for DOING_HOLD_MS', () => {

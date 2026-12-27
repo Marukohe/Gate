@@ -9,14 +9,14 @@ import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
 import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, TeamActivityDoing, ToolDefinition } from '../../types.js';
 
-function acpCommand(update: any): string | undefined {
+function acpRawInputCommand(update: any): string | undefined {
   const input = update?.rawInput;
   if (input && typeof input === 'object') {
     for (const key of ['command', 'CommandLine', 'cmd', 'script']) {
       if (typeof input[key] === 'string' && input[key].trim()) return input[key];
     }
   }
-  return typeof update?.title === 'string' && update.title.trim() ? update.title : undefined;
+  return undefined;
 }
 
 export function acpToolActivity(update: any, previous?: Pick<Item, 'title' | 'activity'>): TeamActivityDoing {
@@ -26,15 +26,40 @@ export function acpToolActivity(update: any, previous?: Pick<Item, 'title' | 'ac
   if (kind === 'search') return 'searching';
   if (kind === 'fetch') return 'browsing';
   if (kind === 'think') return 'thinking';
-  if (kind === 'execute') {
-    const cmd = acpCommand(update);
-    return cmd ? classifyCommand(cmd) : 'running';
-  }
-  if (Array.isArray(update?.content) && update.content.some((part: any) => part?.type === 'diff')) return 'editing';
+
+  const rawCommand = acpRawInputCommand(update);
   const title = typeof update?.title === 'string' ? compact(update.title) : '';
-  if (previous?.activity && (!title || title === previous.title)) return previous.activity;
+
+  if (kind === 'execute') {
+    if (rawCommand) {
+      const fromInput = classifyCommand(rawCommand);
+      if (fromInput !== 'running' || !previous?.activity) return fromInput;
+      return previous.activity;
+    }
+    if (title) {
+      const fromTitle = classifyCommand(title);
+      if (fromTitle !== 'running') return fromTitle;
+    }
+    return previous?.activity ?? 'running';
+  }
+
+  if (Array.isArray(update?.content) && update.content.some((part: any) => part?.type === 'diff')) return 'editing';
+
+  if (rawCommand) {
+    const fromInput = classifyCommand(rawCommand);
+    if (fromInput !== 'running') return fromInput;
+    return previous?.activity ?? 'running';
+  }
+
+  if (title && title !== previous?.title) {
+    const fromTitle = classifyItemTitle(title);
+    if (fromTitle !== 'running' || !previous?.activity) return fromTitle;
+    return previous.activity;
+  }
+
+  if (previous?.activity) return previous.activity;
   if (title) return classifyItemTitle(title);
-  return previous?.activity ?? 'running';
+  return 'running';
 }
 
 const statusNote = 'Live status covers work started through this Gate connection. ACP does not report activity in other terminal clients.';
