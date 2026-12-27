@@ -148,12 +148,23 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const focusAfterPaste = useRef(false);
   const lastScrollTop = useRef(0);
   const lastScrollAnchor = useRef<ScrollAnchor | undefined>(saved.scrollAnchor);
-  const [restoringAnchor, setRestoringAnchor] = useState<PendingAnchorRestore | null>(() =>
-    !saved.detail && !saved.follow && (saved.scrollAnchor || saved.scrollTop > 0)
-      ? { anchor: saved.scrollAnchor, scrollTop: saved.scrollTop }
-      : null,
-  );
+  const [restoringAnchor, setRestoringAnchor] = useState<PendingAnchorRestore | null>(() => {
+    if (saved.follow) return null;
+    if (!saved.detail) return saved.scrollAnchor || saved.scrollTop > 0 ? { anchor: saved.scrollAnchor, scrollTop: saved.scrollTop } : null;
+    // Resume an interrupted older-page restore when the cached detail still lacks the saved anchor item.
+    if (saved.scrollAnchor && !saved.detail.items.some((item) => item.id === saved.scrollAnchor!.itemId)) {
+      return { anchor: saved.scrollAnchor, scrollTop: saved.scrollTop };
+    }
+    return null;
+  });
   const pendingRestore = useRef<PendingAnchorRestore | null>(restoringAnchor);
+  const cancelAnchorRestore = useCallback(() => {
+    if (pendingRestore.current) {
+      pendingRestore.current = null;
+      setRestoringAnchor(null);
+    }
+    lastScrollAnchor.current = undefined;
+  }, []);
   const anchorRestoreInFlight = useRef(false);
   const olderPending = useRef(false);
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
@@ -164,7 +175,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   useLayoutEffect(() => {
     const node = viewport.current;
     const cached = useSessionViewStore.getState().views[key];
-    if (node && cached) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
+    if (node && cached && !pendingRestore.current) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
     return () => update(key, {
       detail: latestDetail.current,
       scrollTop: pendingRestore.current?.scrollTop ?? lastScrollTop.current,
@@ -403,7 +414,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         }
         const versionMatches = !target.anchor.historyVersion || !detail.historyVersion || target.anchor.historyVersion === detail.historyVersion;
         const alreadyLoaded = detail.items.some((item) => item.id === target.anchor!.itemId);
-        if (!alreadyLoaded && versionMatches && detail.nextCursor && !offline) {
+        if (!alreadyLoaded && versionMatches && detail.nextCursor && !refreshError) {
           // Wait for earlier history pages containing the saved anchor item before restoring scroll.
           return;
         }
@@ -417,7 +428,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, pending, shellRuns, visible, simpleMode, offline, restoringAnchor]);
+  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor]);
   useEffect(() => {
     const target = restoringAnchor?.anchor;
     if (!target || !detail || !visible || offline || anchorRestoreInFlight.current) return;
@@ -523,7 +534,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (isShell) {
       const run = { id: `shell-${Date.now()}-${Math.random().toString(36).slice(2)}`, command, afterItemId: detail?.items.at(-1)?.id };
       const record = useSessionViewStore.getState().shellRun;
-      follow.current = true; record(key, run); update(key, { text: '' });
+      cancelAnchorRestore(); follow.current = true; record(key, run); update(key, { text: '' });
       try { record(key, { ...run, result: await post<ShellResult>(`${base}/shell`, { command }) }); }
       catch (e) { record(key, { ...run, error: `${(e as Error).message}. Check the command before running it again.` }); }
       finally { setBusy(false); }
@@ -548,6 +559,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     }
     const urls = images.length ? images.map(image => image.url) : undefined;
     const message = pendingMessage(promptText, urls, detail.items.at(-1)?.id);
+    cancelAnchorRestore();
     follow.current = true;
     update(key, { text: '', images: [], attachedFiles: [], pending: [...pending, message] });
     try {

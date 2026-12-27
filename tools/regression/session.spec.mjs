@@ -328,3 +328,139 @@ test('restore reading message and offset on an earlier history page after detail
     };
   })).toEqual({ firstId: 'msg-6', offset: beforePos.offset });
 });
+
+test('resume interrupted anchor restore after switching away and cancel restore on send while older page is slow', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const extraThreads = Array.from({ length: 9 }, (_, i) => ({
+    id: `extra-${i + 1}`,
+    name: `Extra session ${i + 1}`,
+    cwd: '/repo',
+    updatedAt: 1700000000 - (i + 1) * 10,
+    status: { type: 'idle' },
+    canAcceptDirectInput: true,
+  }));
+  const newerPageDesc = Array.from({ length: 50 }, (_, i) => {
+    const n = 100 - i;
+    const text = n === 100
+      ? 'Existing history'
+      : `Message #${n}\n\nParagraph content for message ${n} to ensure clear vertical height.`;
+    return { item: { id: `msg-${n}`, type: 'agentMessage', text } };
+  });
+  const olderPageDesc = Array.from({ length: 50 }, (_, i) => {
+    const n = 50 - i;
+    return { item: { id: `msg-${n}`, type: 'agentMessage', text: `Message #${n}\n\nParagraph content for message ${n} to ensure clear vertical height.` } };
+  });
+
+  let holdOlderPage = false;
+  let releaseOlderPage;
+  const origRequest = gate.native.request.bind(gate.native);
+  gate.native.request = async (method, params) => {
+    if (method === 'thread/list') {
+      const { model, reasoningEffort, ...summary } = gate.native.thread;
+      return { data: [summary, ...extraThreads], nextCursor: null };
+    }
+    if (method === 'thread/read' || method === 'thread/resume') {
+      const found = extraThreads.find((t) => t.id === params?.threadId);
+      return { thread: found ?? gate.native.thread };
+    }
+    if (method === 'thread/items/list') {
+      if (params?.threadId === 'native') {
+        if (params?.cursor === 'older-page') {
+          if (holdOlderPage) {
+            await new Promise((resolve) => { releaseOlderPage = resolve; });
+          }
+          return { data: olderPageDesc, nextCursor: null };
+        }
+        return { data: newerPageDesc, nextCursor: 'older-page' };
+      }
+      return { data: [{ item: { id: `${params?.threadId}-m1`, type: 'agentMessage', text: `Content for ${params?.threadId}` } }], nextCursor: null };
+    }
+    return origRequest(method, params);
+  };
+
+  async function searchOpen(query, optionPattern, waitSelector) {
+    await page.getByRole('button', { name: 'Search Gate' }).click();
+    const input = page.getByRole('combobox', { name: 'Search Gate' });
+    await input.fill(query);
+    await page.getByRole('option', { name: optionPattern }).first().click();
+    if (waitSelector) await expect(page.locator(waitSelector)).toBeVisible();
+  }
+
+  await gate.open(page);
+  await page.evaluate(() => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    vp.scrollTop = 0;
+  });
+  await expect(page.locator('[data-message-id]')).toHaveCount(100);
+
+  // Scroll to msg-6 and record its viewport offset.
+  const beforePos = await page.evaluate(async () => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    const target = vp.querySelector('[data-message-id="msg-6"]');
+    const edge = vp.getBoundingClientRect().top;
+    vp.scrollTop += target.getBoundingClientRect().top - edge + 18;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return { offset: Math.round(target.getBoundingClientRect().top - vp.getBoundingClientRect().top) };
+  });
+
+  // Switch through 9 other sessions to evict `native`'s detail.
+  for (let i = 1; i <= 9; i++) {
+    await searchOpen(`Extra session ${i}`, new RegExp(`Extra session ${i}`), `[data-message-id="extra-${i}-m1"]`);
+  }
+
+  // Case A: Return while older-page is held -> switch away after latest 50 load -> release -> return.
+  holdOlderPage = true;
+  releaseOlderPage = undefined;
+  await searchOpen('Review', /Review/);
+  await expect(page.locator('[data-message-id]')).toHaveCount(50);
+  await expect.poll(() => typeof releaseOlderPage).toBe('function');
+
+  await searchOpen('Extra session 1', /Extra session 1/, '[data-message-id="extra-1-m1"]');
+  holdOlderPage = false;
+  releaseOlderPage();
+  releaseOlderPage = undefined;
+
+  await searchOpen('Review', /Review/);
+  await expect(page.locator('[data-message-id]')).toHaveCount(100);
+  await expect.poll(async () => page.evaluate(() => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    const target = vp?.querySelector('[data-message-id="msg-6"]');
+    if (!vp || !target) return null;
+    const edge = vp.getBoundingClientRect().top;
+    const firstVisible = [...vp.querySelectorAll('[data-message-id]')].find((el) => el.getBoundingClientRect().bottom > edge);
+    return {
+      firstId: firstVisible?.getAttribute('data-message-id'),
+      offset: Math.round(target.getBoundingClientRect().top - edge),
+    };
+  })).toEqual({ firstId: 'msg-6', offset: beforePos.offset });
+
+  // Case B: Evict again, hold older-page on return, and send a message before older-page finishes.
+  for (let i = 1; i <= 9; i++) {
+    await searchOpen(`Extra session ${i}`, new RegExp(`Extra session ${i}`), `[data-message-id="extra-${i}-m1"]`);
+  }
+  holdOlderPage = true;
+  releaseOlderPage = undefined;
+  await searchOpen('Review', /Review/);
+  await expect(page.locator('[data-message-id]')).toHaveCount(50);
+  await expect.poll(() => typeof releaseOlderPage).toBe('function');
+
+  await send(page, 'Follow bottom immediately');
+  gate.native.peer.emit('event', { method: 'item/started', params: {
+    threadId: 'native', item: { id: 'live-reply', type: 'agentMessage', text: 'Live answer at bottom' },
+  } });
+  await expect(page.locator('[data-message-id="live-reply"]')).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    return Math.round(vp.scrollHeight - vp.scrollTop - vp.clientHeight);
+  })).toBeLessThanOrEqual(4);
+
+  // Releasing the stale older-page response must not pull the user back up away from the bottom.
+  holdOlderPage = false;
+  releaseOlderPage();
+  await page.waitForTimeout(250);
+  const distFromBottom = await page.evaluate(() => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    return Math.round(vp.scrollHeight - vp.scrollTop - vp.clientHeight);
+  });
+  expect(distFromBottom).toBeLessThanOrEqual(4);
+});
