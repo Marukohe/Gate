@@ -112,7 +112,12 @@ export class TeamCleanup {
     this.running = true;
     try {
       for (const task of this.store.cleanupCandidates(now - GRACE)) {
-        if (this.idle(task)) await this.clean(task);
+        if (!this.idle(task)) continue;
+        // Older versions marked a stopped task done on a follow-up question, retaining the stop time.
+        // The stop notice and final report both carry workspaces. Only a later report supersedes a stop.
+        const outcome = this.store.taskMessages(task.id).findLast(m =>
+          m.kind === 'report' || (m.from === 'gate' && m.kind === 'system' && m.payload.workspaces));
+        if (outcome?.kind !== 'system') await this.clean(task);
       }
     } finally { this.running = false; }
   }
@@ -149,10 +154,20 @@ export class TeamCleanup {
     if (!session || !posix.isAbsolute(directory) || posix.normalize(directory) !== directory || directory === workspace.root) return;
     const servers = await this.transport.servers();
     const same = servers.filter(s => endpointOf(s) === workspace.endpoint);
-    if (!same.some(s => s.id === serverId && s.state === 'connected')) return;
+    if (!same.some(s => s.id === serverId) || same.some(s => s.state !== 'connected')) return;
+    // Filtered monitors cannot prove a hidden session is idle. Protect all paths in the raw
+    // directory inventory, even aliases. If an older peer cannot provide it, defer removal.
+    const protectedPaths = new Set(busyDirectories(same));
+    for (const server of same) {
+      if (server.hasFilters === false) continue;
+      const paths = await this.transport.unfilteredDirectories?.(server.id);
+      if (!Array.isArray(paths) || !paths.length) return;
+      for (const path of paths) protectedPaths.add(path);
+    }
     // A former task directory may since have become another team's configured checkout.
-    const configured = this.store.memberDirectories().filter(m => same.some(s => s.id === m.serverId));
-    const protectedPaths = new Set([...configured.map(m => m.cwd), ...busyDirectories(same)]);
+    for (const member of this.store.memberDirectories()) {
+      if (same.some(s => s.id === member.serverId)) protectedPaths.add(member.cwd);
+    }
     for (const path of protectedPaths) {
       if (!posix.isAbsolute(path) || posix.normalize(path + '/').startsWith(directory + '/')) return;
     }

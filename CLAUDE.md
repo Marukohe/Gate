@@ -130,6 +130,8 @@ keep other project workflows out.
   Check for retired worktrees every ten minutes. After one hour in done, require no pending turns, merges or open
   questions. Check each recorded member worktree before the task worktree on its owning account. Verify its path,
   branch, clean state, absence of active sessions and inclusion of HEAD in a local branch outside team/ and team-work/.
+  A filtered monitor cannot prove a directory is idle. Protect unfiltered session paths from the account's visibility
+  endpoint and skip cleanup if the inventory is unavailable. Questions alone never reopen stopped tasks.
   Use git worktree remove without force. Ignored files go with the directory. Keep branches and restore the task
   checkout from its retained branch on follow-up work, including tasks cleaned manually before this feature.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the

@@ -139,7 +139,11 @@ export class TeamEngine {
       const member = this.store.member(delivery.memberId);
       if (!team || !member || team.paused || member.paused) continue;
       const task = this.store.task(delivery.taskId);
-      if (!task || task.phase === 'cancelled') { this.store.updateDelivery(delivery.id, { status: 'dropped' }); continue; }
+      // Stopping drops all existing deliveries. Later questions may be answered without reopening the task.
+      if (!task || (task.phase === 'cancelled' && delivery.purpose !== 'lead' && delivery.purpose !== 'chat')) {
+        this.store.updateDelivery(delivery.id, { status: 'dropped' });
+        continue;
+      }
       if (this.reportHeld(delivery)) continue;
       const busy = [...active, ...chosen].filter(({ teamId }) => teamId === delivery.teamId);
       if (busy.length >= CONCURRENT_TURNS) continue;
@@ -236,8 +240,6 @@ export class TeamEngine {
     const { message, taskId } = this.store.transaction(() => {
       const current = task ?? this.store.createTask(team.id, text, TURN_LIMIT, images.length ? imageCountLabel(images.length) : '');
       const message = this.post(current, 'user', 'message', text, several ? { payload: { asked: targets.map(({ id }) => ({ id })) } } : { to: targets[0].id }, images);
-      // A finished task stays finished while the lead only answers. New assignments reopen it.
-      if (current.phase === 'cancelled') this.store.updateTask(current.id, { phase: this.store.items(current.id).length ? 'done' : 'planning' });
       for (const target of targets) if (target.id !== lead.id) {
         this.deliver(current, target, 'chat', `The user wrote to ${several ? `${several}. Answer for yourself` : 'you directly'}:\n"""\n${display}\n"""`, { replyTo: message.id });
       }
@@ -367,7 +369,7 @@ export class TeamEngine {
 
   async cancel(taskId: string) {
     const task = this.store.task(taskId);
-    if (!task || task.phase === 'cancelled' || (task.phase === 'done' && !this.pending(task).length)) return;
+    if (!task || ((task.phase === 'cancelled' || task.phase === 'done') && !this.pending(task).length)) return;
     const running = this.store.deliveries('running').filter((delivery) => delivery.taskId === taskId);
     this.store.transaction(() => { this.cancelTask(task); });
     this.publish(task.teamId);
@@ -669,7 +671,7 @@ export class TeamEngine {
       return;
     }
     this.store.updateDelivery(delivery.id, { status: 'failed' });
-    if (!task || task.phase === 'cancelled') return;
+    if (!task || (task.phase === 'cancelled' && delivery.purpose !== 'lead' && delivery.purpose !== 'chat')) return;
     const options = retryAllowed && !this.store.member(delivery.memberId)?.removed ? ['Try again', 'Let the lead decide'] : ['Let the lead decide'];
     this.post(task, 'gate', 'question', `@${this.handle(delivery.memberId)} could not finish this turn: ${reason}`, {
       to: 'user', itemId: delivery.itemId, delivery, payload: { open: true, deliveryId: delivery.id, options } });
@@ -750,7 +752,6 @@ export class TeamEngine {
 
     const starts = reply.actions.filter(({ type }) => type === 'start');
     if (starts.length) {
-      if (task.phase === 'cancelled') return [];
       const source = this.directRequest(delivery, member);
       const { title, detail, files } = starts[0];
       if (member.removed) {
@@ -937,9 +938,9 @@ export class TeamEngine {
     }
     if (assigned.items.length) {
       say('plan', reply.say || plan?.understanding || 'Plan updated.', { payload: { items: assigned.items, ...(reply.say && { understanding: plan?.understanding }) } });
-      if (['done', 'accepting', 'reporting', 'planning'].includes(task.phase)) {
-        this.store.updateTask(task.id, { phase: 'working' });
-        task = { ...task, phase: 'working' };
+      if (task.phase !== 'working') {
+        this.store.updateTask(task.id, { phase: 'working', finishedAt: undefined });
+        task = { ...task, phase: 'working', finishedAt: undefined };
       }
     }
     const hasItems = this.store.items(task.id).some(({ status }) => status !== 'dropped');

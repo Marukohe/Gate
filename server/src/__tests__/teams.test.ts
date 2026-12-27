@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentService } from '../agents/service.js';
-import type { Database } from '../db.js';
+import { createDb, type Database } from '../db.js';
+import type { RouteContext } from '../routes/helpers.js';
+import { registerMonitorRoutes } from '../routes/monitor.js';
 import type { Gateways } from '../gateways.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
@@ -24,7 +26,7 @@ import { IntegrationGit } from '../teams/integration.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
 
 const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
-  ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasMore: false, tool, toolName: tool, ...extra });
+  ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasFilters: false, hasMore: false, tool, toolName: tool, ...extra });
 
 const png = (label = 'a') => `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`png-${label}`)]).toString('base64')}`;
 const jpeg = (label = 'b') => `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`jpeg-${label}`)]).toString('base64')}`;
@@ -339,6 +341,102 @@ describe('team engine', () => {
       });
 
       if (shell === 'sh') {
+        it.each(['archived', 'excluded'])('protects a running session %s by an account Gate', async mode => {
+          const { transport, directory, due } = completed();
+          const account = createDb(':memory:');
+          const tool = account.createServer({ name: 'Other tool', host: 'h', port: 22, username: 'u', authType: 'password' });
+          const session: Session = { id: 'other', cwd: join(directory, 'nested'), projectPath: repo,
+            state: 'running', name: 'Other', updatedAt: 0, canInput: true, preview: '' };
+          const snapshot = { servers: [transport.list[0], server(tool.id, 'codex', { sessions: [session] })] };
+          const app = express();
+          registerMonitorRoutes(app, { db: account, agents: { monitor: () => snapshot }, manager: {} } as unknown as RouteContext);
+          const http = app.listen(0, '127.0.0.1');
+          await new Promise<void>(resolve => http.once('listening', resolve));
+          try {
+            const address = http.address();
+            const get = async (path: string) => {
+              const response = await fetch(`http://127.0.0.1:${typeof address === 'object' && address?.port}${path}`);
+              expect(response.ok).toBe(true);
+              return response.json();
+            };
+            const remote = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, {
+              monitor: () => get('/monitor?local=1'),
+              call: async (id: string, path: string) => ({ value: await get('/servers/' + id + path) }),
+            } as unknown as Gateways);
+            remote.shell = transport.shell.bind(transport);
+            const subject = engine(remote);
+            await subject.tick(due);
+            expect(existsSync(directory)).toBe(true);
+            // Both the saved archive path and the excluded project root can differ from the active cwd.
+            if (mode === 'archived') account.archiveSession(tool.id, { id: session.id, name: session.name, cwd: repo });
+            else account.setExcludedDirectories(tool.id, [repo]);
+            expect((await remote.servers()).find(s => s.id === tool.id)).toMatchObject({ hasFilters: true, sessions: [] });
+            await subject.tick(due + hour);
+            expect(existsSync(directory)).toBe(true);
+            expect(removed()).toHaveLength(0);
+            session.cwd = join(repo, 'unrelated');
+            await subject.tick(due + 2 * hour);
+            expect(existsSync(directory)).toBe(false);
+            expect(removed()).toHaveLength(1);
+          } finally {
+            await new Promise<void>(resolve => http.close(() => resolve()));
+            account.close();
+          }
+        });
+
+        it('keeps the worktree when a filtered connection cannot confirm its session directories', async () => {
+          const { transport, due, directory } = completed();
+          transport.list[1].hasFilters = true;
+          await engine(transport).tick(due);
+          expect(existsSync(directory)).toBe(true);
+          expect(removed()).toHaveLength(0);
+        });
+
+        it.each(['answer', 'direct', 'lead', 'legacy'])('preserves stopped work until a new completion: %s', async mode => {
+          const { transport, directory, id, dev, branch } = completed();
+          const item = store.addItem(id, { key: 'old', title: 'Old', detail: '', assigneeId: dev.id, files: true, review: false, after: [] });
+          store.updateTask(id, { phase: 'working', finishedAt: undefined });
+          const native = new GitTransport(turn => {
+            if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('again', 'dev'));
+            if (isAccept(turn) || turn.handle === 'reviewer') return approve;
+            if (turn.prompt.includes('Your assignment')) {
+              file(store.taskWork(id).at(-1)!.directory, 'again', 'resumed');
+              return done;
+            }
+            return mode === 'direct' ? { actions: [startWork] } : { say: 'Only answering.' };
+          });
+          native.sessions = transport.sessions;
+          const subject = engine(native);
+          await subject.cancel(id);
+          expect(store.item(item.id)?.status).toBe('dropped');
+          const stopped = Date.now() - 2 * hour;
+          store.updateTask(id, { finishedAt: stopped });
+          if (mode === 'legacy') {
+            // Older engines recorded an answer as done with the time the user stopped the task.
+            store.updateTask(id, { phase: 'done' });
+          } else {
+            subject.say(team, mode === 'answer' ? 'What happened?' : 'Resume', { taskId: id, memberIds: mode === 'lead' ? [] : [dev.id] });
+            await settle(subject);
+          }
+          if (mode === 'answer' || mode === 'legacy') {
+            if (mode === 'answer') expect(store.taskMessages(id).some(m => m.text === 'Only answering.')).toBe(true);
+            await engine(native).tick(Date.now());
+            expect(existsSync(directory)).toBe(true);
+            expect(removed()).toHaveLength(0);
+            if (mode === 'answer') expect(task().phase).toBe('cancelled');
+          } else {
+            expect(task().phase).toBe('done');
+            expect(task().finishedAt!).toBeGreaterThan(stopped + hour);
+            git(repo, 'merge', '--ff-only', branch);
+            expect(git(repo, 'show', 'HEAD:again')).toBe('resumed');
+            await engine(native).tick(task().finishedAt! + hour - 1);
+            expect(existsSync(directory)).toBe(true);
+            await engine(native).tick(task().finishedAt! + hour);
+            expect(existsSync(directory)).toBe(false);
+            expect(removed()).toHaveLength(1);
+          }
+        });
+
         it('restores the task branch for read-only follow-up work without creating a member branch', async () => {
           const { transport, directory, id, due } = completed();
           await engine(transport).tick(due);

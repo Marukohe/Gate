@@ -207,6 +207,8 @@ A conflict goes back to the author for resolution and another review. Work outsi
 It skips stopped tasks and waits for pending turns, merges and questions to settle. Gate removes a recorded worktree
 only when its path and branch still match, it has no uncommitted or untracked files, no merge or rebase is in progress,
 no known session is active there, and its commit is on a local branch outside `team/` and `team-work/`.
+If archives or directory filters hide session activity, Gate keeps worktrees that might still be in use.
+Asking about a stopped task leaves it stopped. New work must finish before the one-hour wait begins again.
 **Git-ignored files, including dependencies and build output, are removed with the directory.** Keep anything you
 need elsewhere. Gate reports the count in chat and keeps the branches and commits. When you add work to the task,
 Gate restores the task directory from its branch and recreates member directories as needed.
