@@ -3545,6 +3545,162 @@ exec ${quote(nativeGit)} "$@"
       rmSync(scratch, { recursive: true, force: true });
     }
   });
+
+  it('restores priority for dropped review/acceptance Try again retries and keeps legacy direct-start work at priority 0', async () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'gate-legacy-retries-'));
+    const path = join(scratch, 'gate.db');
+    let legacy = openSqlite(path);
+    try {
+      legacy.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
+          paused INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_members (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          handle TEXT NOT NULL, role TEXT NOT NULL, duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
+          model TEXT, effort TEXT, paused INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, taskId TEXT);
+        CREATE TABLE team_tasks (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          number INTEGER NOT NULL, title TEXT NOT NULL, request TEXT NOT NULL, understanding TEXT NOT NULL DEFAULT '',
+          phase TEXT NOT NULL DEFAULT 'planning', turns INTEGER NOT NULL DEFAULT 0, turnLimit INTEGER NOT NULL,
+          acceptRounds INTEGER NOT NULL DEFAULT 0, workspaces TEXT NOT NULL DEFAULT '[]', createdAt INTEGER NOT NULL, finishedAt INTEGER);
+        CREATE TABLE team_items (id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE,
+          key TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, assigneeId TEXT NOT NULL,
+          dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1, files INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
+          evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT, itemId TEXT, sender TEXT NOT NULL, recipient TEXT, kind TEXT NOT NULL, text TEXT NOT NULL,
+          payload TEXT NOT NULL DEFAULT '{}', serverId TEXT, sessionId TEXT, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_deliveries (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT NOT NULL, itemId TEXT, memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
+          nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER);
+        CREATE TABLE team_sessions (memberId TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE,
+          serverId TEXT NOT NULL, cwd TEXT NOT NULL, sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}');
+      `);
+      // Reproduce exact legacy rows created by 2c10948:
+      // 1) 3-round review rejection -> held delivery saved as 'dropped', user answered 'Try again' -> queued retry for dev1.
+      // 2) 3-round acceptance failure -> held delivery saved as 'dropped', user answered 'Try again' -> queued retry for lead.
+      // 3) Direct-start work -> automatic work delivery with replyTo pointing to user's original message for devDirect.
+      legacy.exec(`
+        INSERT INTO teams (id, name, goal, createdAt) VALUES ('t1', 'Gate', 'Goal', 1);
+        INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd, paused) VALUES
+          ('m-lead', 't1', 'lead', 'lead', 'Lead', 'claude', '/repo', 1),
+          ('m-dev1', 't1', 'dev1', 'developer', 'Dev1', 'codex', '/repo1', 1),
+          ('m-direct', 't1', 'direct', 'developer', 'Direct', 'codex', '/repo2', 1),
+          ('m-w1', 't1', 'w1', 'developer', 'W1', 'codex', '/repo3', 0),
+          ('m-w2', 't1', 'w2', 'developer', 'W2', 'codex', '/repo4', 0),
+          ('m-w3', 't1', 'w3', 'developer', 'W3', 'codex', '/repo5', 0);
+        INSERT INTO team_tasks (id, teamId, number, title, request, phase, acceptRounds, turnLimit, createdAt) VALUES
+          ('task1', 't1', 1, 'Review retry', 'Fix bug', 'working', 0, 40, 2),
+          ('task2', 't1', 2, 'Accept retry', 'Ship it', 'working', 3, 40, 3),
+          ('task3', 't1', 3, 'Direct start', 'Build direct', 'working', 0, 40, 4);
+        INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, files, review, status, rounds) VALUES
+          ('item-rev', 'task1', 'fix', 'Fix bug', '', 'm-dev1', 0, 1, 'working', 3),
+          ('item-dir', 'task3', 'direct-1', 'Build direct', '', 'm-direct', 0, 0, 'working', 0),
+          ('item-w1', 'task3', 'w1', 'W1', '', 'm-w1', 0, 0, 'working', 0),
+          ('item-w2', 'task3', 'w2', 'W2', '', 'm-w2', 0, 0, 'working', 0),
+          ('item-w3', 'task3', 'w3', 'W3', '', 'm-w3', 0, 0, 'working', 0);
+
+        -- 1) 3-round review rejection held as dropped + Try again retry
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status)
+          VALUES ('d-rev-held', 't1', 'task1', 'item-rev', 'm-dev1', 'work', '@reviewer returned [fix] Fix bug:\n- fix it', 'dropped');
+        INSERT INTO team_messages (id, teamId, taskId, itemId, sender, recipient, kind, text, payload, createdAt)
+          VALUES (1, 't1', 'task1', 'item-rev', 'gate', 'user', 'question', '3 rounds disagreed',
+            '{"open":false,"answer":"Try again","deliveryId":"d-rev-held"}', 5);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status)
+          VALUES ('d-rev-retry', 't1', 'task1', 'item-rev', 'm-dev1', 'work', '@reviewer returned [fix] Fix bug:\n- fix it', 'queued');
+
+        -- 2) 3-round acceptance failure held as dropped + Try again retry
+        INSERT INTO team_deliveries (id, teamId, taskId, memberId, purpose, event, status)
+          VALUES ('d-acc-held', 't1', 'task2', 'm-lead', 'lead', 'The acceptance check by @tester failed:\n- broken', 'dropped');
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, payload, createdAt)
+          VALUES (2, 't1', 'task2', 'gate', 'user', 'question', 'Failed acceptance 3 times',
+            '{"open":false,"answer":"Try again","deliveryId":"d-acc-held"}', 6);
+        INSERT INTO team_deliveries (id, teamId, taskId, memberId, purpose, event, status)
+          VALUES ('d-acc-retry', 't1', 'task2', 'm-lead', 'lead', 'The acceptance check by @tester failed:\n- broken', 'queued');
+
+        -- 3) Direct-start automatic work carrying replyTo = user message 3
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, createdAt)
+          VALUES (3, 't1', 'task3', 'user', 'm-direct', 'message', '@direct build it', 7);
+        INSERT INTO team_messages (id, teamId, taskId, itemId, sender, kind, text, payload, createdAt)
+          VALUES (4, 't1', 'task3', 'item-dir', 'm-direct', 'plan', 'Build direct', '{"items":["item-dir"],"replyTo":3}', 8);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, status)
+          VALUES ('d-direct-work', 't1', 'task3', 'item-dir', 'm-direct', 'work', 'Your assignment [direct-1] Build direct', 3, 'queued');
+
+        -- Fill 3 work slots with w1, w2, w3
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status) VALUES
+          ('d-w1', 't1', 'task3', 'item-w1', 'm-w1', 'work', 'Run w1', 'queued'),
+          ('d-w2', 't1', 'task3', 'item-w2', 'm-w2', 'work', 'Run w2', 'queued'),
+          ('d-w3', 't1', 'task3', 'item-w3', 'm-w3', 'work', 'Run w3', 'queued');
+      `);
+      legacy.close();
+      legacy = openSqlite(path);
+
+      const upgraded = createTeamStore(legacy);
+      // Both dropped-held Try again retries must have priority 1; direct-start automatic work must stay priority 0.
+      expect(upgraded.delivery('d-rev-retry')?.priority).toBe(1);
+      expect(upgraded.delivery('d-acc-retry')?.priority).toBe(1);
+      expect(upgraded.delivery('d-direct-work')?.priority).toBe(0);
+
+      const leadOrder: string[] = [];
+      const dev1Order: string[] = [];
+      const directStarted: string[] = [];
+      const transport = new FakeTransport((turn) => {
+        if (turn.handle === 'lead') { leadOrder.push(turn.prompt); return { say: 'Ok.', actions: [{ type: 'finish' }] }; }
+        if (turn.handle === 'dev1') { dev1Order.push(turn.prompt); return { say: 'Ok.', actions: [{ type: 'done', evidence: ['ok'] }] }; }
+        if (turn.handle === 'direct') { directStarted.push(turn.prompt); return undefined; }
+        return undefined; // keep w1, w2, w3 occupying all 3 work slots
+      });
+      const subject = new TeamEngine(upgraded, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+      const upgradedTeam = upgraded.team('t1')!;
+
+      // Start w1, w2, w3 to fill all 3 work slots.
+      await subject.tick();
+      expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['w1', 'w2', 'w3']);
+
+      // Send chat message B to paused devDirect, then unpause devDirect: B must start IMMEDIATELY even with 3 work slots full!
+      const { taskId: chatTask } = subject.say(upgradedTeam, 'DIRECT_CHAT_B', { memberIds: ['m-direct'] });
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-direct' && taskId === chatTask)?.note)
+        .toBe('is paused and will read your message once resumed');
+      upgraded.updateMember('m-direct', { paused: false });
+      await subject.tick();
+      expect(directStarted).toHaveLength(1);
+      expect(directStarted[0]).toContain('DIRECT_CHAT_B');
+
+      // Send message B to paused lead: upgraded acceptance retry stays ahead of B with paused note, then runs before B!
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-lead' && taskId === 'task2')?.note)
+        .toBe('is paused and will read your message once resumed');
+      const { taskId: leadB } = subject.say(upgradedTeam, 'LEAD_MSG_B');
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-lead' && taskId === leadB)?.note)
+        .toBe('is paused (1 message ahead)');
+      upgraded.updateMember('m-lead', { paused: false });
+      for (let i = 0; i < 10; i++) {
+        await subject.tick(Date.now() + 60_000 * i);
+        if (!upgraded.deliveries('queued', 'sending', 'running').some(({ memberId }) => memberId === 'm-lead')) break;
+      }
+      expect(leadOrder.map((p) => p.includes('The acceptance check by @tester failed') ? 'ACC_RETRY' : 'LEAD_B'))
+        .toEqual(['ACC_RETRY', 'LEAD_B']);
+
+      // Free one work slot and send chat B to paused dev1: review retry stays ahead of B with paused note, then runs before B!
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-dev1' && taskId === 'task1')?.note)
+        .toBe('is paused and will read your message once resumed');
+      const { taskId: dev1B } = subject.say(upgradedTeam, 'DEV1_MSG_B', { memberIds: ['m-dev1'] });
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-dev1' && taskId === dev1B)?.note)
+        .toBe('is paused (1 message ahead)');
+      const w1Session = [...transport.sessions.values()].find(({ handle }) => handle === 'w1')!;
+      w1Session.busy = false;
+      w1Session.items.push({ id: 'w1-done', kind: 'assistant', text: '```gate-team\n{"say":"Done","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
+      upgraded.updateMember('m-dev1', { paused: false });
+      for (let i = 0; i < 10; i++) {
+        await subject.tick(Date.now() + 60_000 * i);
+        if (dev1Order.length >= 2) break;
+      }
+      expect(dev1Order.map((p) => p.includes('@reviewer returned [fix]') ? 'REV_RETRY' : 'DEV1_B'))
+        .toEqual(['REV_RETRY', 'DEV1_B']);
+    } finally {
+      legacy.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('team images routes, storage, and DB upgrade', () => {

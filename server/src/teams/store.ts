@@ -143,8 +143,13 @@ export function createTeamStore(db: GateSqlite) {
       // Restore priority for queued/active turns that were triggered by a user message or answer before this column existed.
       db.exec(`UPDATE team_deliveries SET priority = 1
         WHERE status IN ('queued', 'sending', 'running') AND (
-          EXISTS (SELECT 1 FROM team_messages m WHERE m.id = team_deliveries.replyTo
-            AND (m.sender = 'user' OR (m.kind = 'question' AND m.recipient = 'user')))
+          (purpose IN ('lead', 'chat') AND EXISTS (
+            SELECT 1 FROM team_messages m WHERE m.id = team_deliveries.replyTo AND m.sender = 'user'
+          ))
+          OR EXISTS (
+            SELECT 1 FROM team_messages m WHERE m.id = team_deliveries.replyTo
+              AND m.kind = 'question' AND m.recipient = 'user'
+          )
           OR event LIKE 'The user wrote to %'
           OR event LIKE 'This is a new request.%'
           OR event LIKE 'The user added to this task:%'
@@ -155,7 +160,8 @@ export function createTeamStore(db: GateSqlite) {
           OR EXISTS (
             SELECT 1 FROM team_deliveries old
             JOIN team_messages q ON q.taskId = old.taskId AND q.kind = 'question' AND q.recipient = 'user'
-            WHERE old.status = 'failed' AND old.taskId = team_deliveries.taskId AND old.memberId = team_deliveries.memberId
+            WHERE old.status IN ('failed', 'dropped') AND old.taskId = team_deliveries.taskId
+              AND old.itemId IS team_deliveries.itemId AND old.memberId = team_deliveries.memberId
               AND old.purpose = team_deliveries.purpose AND old.event = team_deliveries.event
               AND old.rowid < team_deliveries.rowid
               AND json_extract(q.payload, '$.deliveryId') = old.id
