@@ -571,7 +571,9 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 @media (hover: hover) { .team-tool:hover { color: var(--foreground); } }
 /* The last sentence of a team, below its name. */
 /* Two lines beside the team's picture. Every team has the same height, whatever its size or state. */
-.team-row.team-row { gap: 0.625rem; padding-block: 0.375rem; border-radius: 0.5rem; }
+.team-row.team-row { gap: 0.625rem; padding-block: 0.5rem; border-radius: 0.5rem; }
+/* The picture is taller than the two lines. Rows without one, from older servers, keep the same height. */
+.team-row.team-row:has(> .team-picture) { padding-block: 0.375rem; }
 .team-row .team-name { font-size: 0.875rem; font-weight: 500; line-height: 1.25rem; }
 .team-picture { position: relative; flex: none; width: 2.5rem; height: 2.5rem; }
 /* Translucent, so the disc also stands out on a hovered or selected row. */
