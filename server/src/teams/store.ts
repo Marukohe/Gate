@@ -10,13 +10,15 @@ export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
   tasks: string[]; directory: string; message: number; settings: string;
+  // Leads can hear about direct starts during review without reading the group discussion.
+  lastDirectStart?: number;
   // Image IDs already sent to (or noted as unviewable for) this session. Cleared on re-introduction or session renewal.
   images?: string[];
   notedImages?: string[];
   // The user's own session that joined the team. It keeps its name.
   adopted?: boolean;
 }
-export interface DirectStart { number: number; handle: string; key: string; title: string }
+export interface DirectStart { id: number; number: number; handle: string; key: string; title: string }
 export interface StoredTeamImage { id: string; teamId: string; messageId: number; type: string; data: Buffer; size: number }
 export interface MemberSession { serverId: string; cwd: string; sessionId: string; told: Partial<Told> }
 export interface Delivery {
@@ -150,6 +152,10 @@ export function createTeamStore(db: GateSqlite) {
         : typeof value === 'object' ? JSON.stringify(value) : value as string | number), id);
   };
 
+  // A lead revising a blocked item also posts a plan with an itemId. Only a direct
+  // start by a non-lead links the plan to the user's request.
+  const directPlanWhere = "p.kind = 'plan' AND m.role <> 'lead' AND json_type(p.payload, '$.replyTo') = 'integer'";
+
   const store = {
     transaction: <T>(work: () => T): T => {
       if (txDepth > 0) return work();
@@ -260,11 +266,12 @@ export function createTeamStore(db: GateSqlite) {
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id > ? ORDER BY id DESC LIMIT ?', teamId, id, limit).reverse(),
     // Direct plans must reach the lead even when the normal group history window has rolled past them.
     directStarts: (teamId: string, after: number) => all((row) => row as unknown as DirectStart,
-      `SELECT t.number, m.handle, i.key, i.title FROM team_messages p
+      `SELECT p.id, t.number, m.handle, i.key, i.title FROM team_messages p
        JOIN team_tasks t ON t.id = p.taskId JOIN team_items i ON i.id = p.itemId JOIN team_members m ON m.id = p.sender
-       WHERE p.teamId = ? AND p.id > ? AND p.kind = 'plan' ORDER BY p.id`, teamId, after),
+       WHERE p.teamId = ? AND p.id > ? AND ${directPlanWhere} ORDER BY p.id`, teamId, after),
     directPlan: (task: TeamTask, item: TeamItem) => one(message,
-      "SELECT * FROM team_messages WHERE teamId = ? AND taskId = ? AND itemId = ? AND sender = ? AND kind = 'plan' LIMIT 1",
+      `SELECT p.* FROM team_messages p JOIN team_members m ON m.id = p.sender
+       WHERE p.teamId = ? AND p.taskId = ? AND p.itemId = ? AND p.sender = ? AND ${directPlanWhere} LIMIT 1`,
       task.teamId, task.id, item.id, item.assigneeId),
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>

@@ -263,6 +263,7 @@ If a decision is essential, use {"type":"ask_user","text":"..."} before starting
     tasks: [...new Set([...told.tasks ?? [], task.id])].slice(-50), directory, settings: context.settings,
     ...(nextImages.length ? { images: nextImages } : {}),
     ...(nextNoted.length ? { notedImages: nextNoted } : {}),
+    lastDirectStart: context.directStarts?.at(-1)?.id ?? told.lastDirectStart,
     // Reviews leave the discussion out, so the next other turn still brings it.
     message: purpose === 'review' ? told.message ?? 0 : Math.max(told.message ?? 0, ...messages.map(({ id }) => id)),
   } };
