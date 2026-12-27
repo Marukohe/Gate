@@ -220,7 +220,8 @@ keep other project workflows out.
   is what stays; its fold line stays in view. A line the user opened never moves into "N more". Full mode keeps every message as its own row.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
-  Its picture is one circle of a fixed size with the initials of up to four members, the lead first. Work never reorders them.
+  Its picture follows iMessage groups: a neutral disc of a fixed size with up to four members as separate circles, the lead's
+  first and largest. Work never reorders them. Initials stay at 9px or more; show fewer members rather than smaller letters.
   Colours follow each member's `order` in `GET /teams`, which counts removed members, so they match the chat. The corner dot
   shows waiting or running and the row repeats it in words. Without `members` from an older server the row keeps its state dot.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses

@@ -21,7 +21,20 @@ function answer(gate, change) {
   };
 }
 const row = (page, name) => page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: new RegExp('^' + name) });
-const letters = (page, name) => row(page, name).locator('.team-tiles > *');
+const letters = (page, name) => row(page, name).locator('.team-disc > *');
+// The disc and its circles. `reach` is the distance from a circle's centre to the farthest corner of its letter.
+const shapes = (entry) => entry.locator('.team-disc').evaluate((disc) => {
+  const circle = (element) => {
+    const box = element.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2, r: box.width / 2 };
+  };
+  return { disc: circle(disc), faces: [...disc.children].map((element) => {
+    const range = document.createRange(), shape = circle(element), font = parseFloat(getComputedStyle(element).fontSize);
+    range.selectNodeContents(element);
+    const text = range.getBoundingClientRect();
+    return { ...shape, font, reach: Math.hypot(Math.max(shape.x - text.left, text.right - shape.x), Math.abs((text.top + text.bottom) / 2 - shape.y) + font * 0.36) };
+  }) };
+});
 const hue = (locator) => locator.evaluate((element) => element.style.getPropertyValue('--team-hue'));
 
 test('team pictures keep one size and line up the names for any number of members', async ({ page, gate }) => {
@@ -38,20 +51,22 @@ test('team pictures keep one size and line up the names for any number of member
       await expect(entry).toBeVisible();
       const [picture, title, whole] = await Promise.all([entry.locator('.team-picture'), entry.locator('.team-name'), entry].map((part) => part.boundingBox()));
       boxes.push([picture.width, picture.height, picture.x, title.x, whole.height]);
-      // Every letter lies inside the circle.
-      const outside = await entry.locator('.team-tiles').evaluate((tiles) => {
-        const box = tiles.getBoundingClientRect(), radius = box.width / 2;
-        return [...tiles.children].filter((tile) => {
-          const range = document.createRange();
-          range.selectNodeContents(tile);
-          const text = range.getBoundingClientRect(), size = parseFloat(getComputedStyle(tile).fontSize) * 0.36, middle = (text.top + text.bottom) / 2;
-          return [text.left, text.right].some((x) => [middle - size, middle + size].some((y) => Math.hypot(x - box.left - radius, y - box.top - radius) > radius));
-        }).length;
+      const { disc, faces } = await shapes(entry);
+      expect(faces.length, name).toBe(Math.min(name === 'Fresh' ? 2 : Number(name.at(-1)), 4));
+      faces.forEach((face, index) => {
+        // Whole circles inside the disc that do not touch. The lead's is the largest.
+        expect(Math.hypot(face.x - disc.x, face.y - disc.y) + face.r, name).toBeLessThan(disc.r - 1);
+        for (const other of faces.slice(0, index)) {
+          expect(Math.hypot(face.x - other.x, face.y - other.y) - face.r - other.r, name).toBeGreaterThan(0.75);
+          expect(face.r, name).toBeLessThan(other.r);
+        }
+        expect(face.font, name).toBeGreaterThanOrEqual(9);
+        expect(face.reach, name).toBeLessThan(face.r);
       });
-      expect(outside, name).toBe(0);
     }
     for (const box of boxes) box.forEach((value, index) => expect(value).toBeCloseTo(boxes[0][index], 1));
     expect(boxes[0][0]).toBe(boxes[0][1]);
+    expect(boxes[0][4]).toBeCloseTo(52, 1);
   }
   await expect(letters(page, 'Team 1')).toHaveText(['M']);
   await expect(letters(page, 'Team 3')).toHaveText(['M', 'K', 'R']);
@@ -78,14 +93,8 @@ test('team pictures mark the state in the corner and the row says it in words', 
     const [picture, spot] = await Promise.all([entry.locator('.team-picture'), mark].map((part) => part.boundingBox()));
     expect(spot.x + spot.width / 2).toBeGreaterThan(picture.x + picture.width * 0.75);
     expect(spot.y + spot.height / 2).toBeGreaterThan(picture.y + picture.height * 0.75);
-    // The notch around the dot leaves the fourth letter whole.
-    const gap = await entry.locator('.team-tiles > :last-child').evaluate((tile, center) => {
-      const range = document.createRange();
-      range.selectNodeContents(tile);
-      const text = range.getBoundingClientRect(), bottom = (text.top + text.bottom) / 2 + parseFloat(getComputedStyle(tile).fontSize) * 0.36;
-      return Math.hypot(center.x - text.right, center.y - bottom);
-    }, { x: spot.x + spot.width / 2, y: spot.y + spot.height / 2 });
-    expect(gap).toBeGreaterThan(6);
+    // The notch around the dot leaves every member's circle whole.
+    for (const face of (await shapes(entry)).faces) expect(Math.hypot(spot.x + spot.width / 2 - face.x, spot.y + spot.height / 2 - face.y) - face.r).toBeGreaterThan(5.5);
     expect(await entry.evaluate((element) => element.getAnimations({ subtree: true }).filter(({ playState }) => playState === 'running').length)).toBe(0);
   }
 });
@@ -122,4 +131,11 @@ test('teams from an older server keep the state dot', async ({ page, gate }) => 
   await expect(entry).toContainText('Ready.');
   await expect(entry.locator('.team-picture')).toHaveCount(0);
   await expect(entry.locator('.monitor-dot.monitor-waiting')).toBeVisible();
+  // The same row height as with a picture, on both layouts.
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 390) await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
+    await expect(entry).toBeVisible();
+    expect((await entry.boundingBox()).height, `${width}`).toBeCloseTo(52, 1);
+  }
 });
