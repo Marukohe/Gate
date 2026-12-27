@@ -1919,7 +1919,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   await expect(firstQuestionRow.getByRole('button', { name: 'Answer', exact: true })).toBeVisible();
   await expect(firstQuestionRow.getByLabel('Your answer', { exact: true })).toHaveCount(0);
 
-  // Check <= ~40% height cap, internal scrolling, visible options, and zero overflow across 320, 390, 768, 1440 in light and dark themes.
+  // Check max(40%, 20rem) height cap, internal scrolling, visible options, and zero overflow across 320, 390, 768, 1440 in light and dark themes.
   for (const [width, height, dark] of [[320, 640, false], [390, 844, true], [768, 700, false], [1440, 900, true]]) {
     await page.evaluate((isDark) => {
       document.documentElement.classList.toggle('dark', isDark);
@@ -1933,15 +1933,17 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
       const answerInput = section.querySelector('input[aria-label="Your answer"]');
       const mainH = main.getBoundingClientRect().height;
       const dockH = section.getBoundingClientRect().height;
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       return {
-        ratio: dockH / mainH,
+        dockH,
+        maxH: Math.max(mainH * 0.4, 20 * rem),
         bodyScrolls: body.scrollHeight > body.clientHeight,
         optionInView: option.getBoundingClientRect().bottom <= window.innerHeight + 1,
         inputInView: answerInput.getBoundingClientRect().bottom <= window.innerHeight + 1,
         overflow: document.documentElement.scrollWidth > window.innerWidth,
       };
     });
-    expect(check.ratio, `${width}x${height} dock height ratio`).toBeLessThanOrEqual(0.42);
+    expect(check.dockH, `${width}x${height} dock height <= max(40%, 20rem)`).toBeLessThanOrEqual(check.maxH + 2);
     expect(check.bodyScrolls, `${width}x${height} long question scrolls internally`).toBe(true);
     expect(check.optionInView, `${width}x${height} option stays visible`).toBe(true);
     expect(check.inputInView, `${width}x${height} input stays visible`).toBe(true);
@@ -1988,16 +1990,18 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
         bodyScrolls: body.scrollHeight > body.clientHeight,
         inputInsideDock: inputRect.bottom <= dockRect.bottom + 1,
         btnInsideDock: btnRect.bottom <= dockRect.bottom + 1,
-        inputAboveComposer: inputRect.bottom <= composerRect.top + 1,
-        btnAboveComposer: btnRect.bottom <= composerRect.top + 1,
+        composerHidden: composerRect.height === 0,
+        inputAboveComposer: composerRect.height === 0 || inputRect.bottom <= composerRect.top + 1,
+        btnAboveComposer: composerRect.height === 0 || btnRect.bottom <= composerRect.top + 1,
         btnHit: hitBtn === answerBtn || answerBtn.contains(hitBtn),
         optHit: hitOpt === optionBtn || optionBtn.contains(hitOpt),
       };
     });
-    expect(tight.bodyH, `${label}: readable question body height`).toBeGreaterThanOrEqual(40);
+    expect(tight.bodyH, `${label}: readable question body height`).toBeGreaterThanOrEqual(71);
     expect(tight.bodyScrolls, `${label}: question body scrolls`).toBe(true);
     expect(tight.inputInsideDock, `${label}: answer input inside dock`).toBe(true);
     expect(tight.btnInsideDock, `${label}: Answer button inside dock`).toBe(true);
+    expect(tight.composerHidden, `${label}: composer hidden when height <= 500`).toBe(height <= 500);
     expect(tight.inputAboveComposer, `${label}: answer input above composer`).toBe(true);
     expect(tight.btnAboveComposer, `${label}: Answer button above composer`).toBe(true);
     expect(tight.btnHit, `${label}: Answer button center clickable`).toBe(true);
@@ -2240,4 +2244,229 @@ test('question dock handles Gate questions, failed/settled answers, unloaded-pag
   expect((await page.request.post(`${url}/messages/${legacyQ.id}/answer`, { headers, data: { text: 'Proceed' } })).status()).toBe(204);
   await expect(page.getByRole('status').filter({ hasText: 'That question was already answered elsewhere.' })).toBeVisible();
   await expect(dock).toHaveCount(0);
+});
+
+test('question dock meets height, visibility, scroll-reset, and keyboard focus rules across all 7 viewports', async ({ page, gate }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: confirm staging rollout, rollback plan, metrics, and permissions before proceeding.`).join('\n\n');
+  let round = 0;
+  script(gate.native, (member, prompt) => {
+    const firstMatch = /The user asked, in their own words:\n"""\nViewport (\d+) first\n"""/.exec(prompt);
+    if (member === 'lead' && firstMatch) {
+      round = Number(firstMatch[1]);
+      return { say: `Q1 r${round}`, actions: [{ type: 'ask_user', text: longText(`First-r${round}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    const secondMatch = /The user asked, in their own words:\n"""\nViewport (\d+) second\n"""/.exec(prompt);
+    if (member === 'lead' && secondMatch) {
+      round = Number(secondMatch[1]);
+      return { say: `Q2 r${round}`, actions: [{ type: 'ask_user', text: longText(`Second-r${round}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Matrix dock', goal: 'Verify 7 viewports',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Matrix dock/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+
+  // Seed composer draft text + image so we can verify hiding the composer at height <= 500 preserves both.
+  await composer.fill('Saved composer draft');
+  await composer.evaluate((target, bytes) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(bytes)], 'composer.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+    target.dispatchEvent(event);
+  }, [...pngBytes]);
+  await expect(page.getByLabel('Attached images', { exact: true }).getByRole('img', { name: 'composer.png' })).toBeVisible();
+  await composer.blur();
+
+  const viewports = [
+    [320, 640],
+    [390, 844],
+    [768, 390],
+    [768, 700],
+    [844, 390],
+    [1024, 540],
+    [1440, 900],
+  ];
+
+  const pasteIntoAnswer = async (input) => {
+    await input.evaluate((target, bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(bytes)], 'proof.png', { type: 'image/png' }));
+      const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+      target.dispatchEvent(event);
+    }, [...pngBytes]);
+  };
+
+  const assertFirstParagraphVisible = async (expectedPrefix, label) => {
+    const check = await dock.evaluate((section, prefix) => {
+      const dockRect = section.getBoundingClientRect();
+      const body = section.querySelector('[aria-label="Question text"]');
+      const bodyRect = body.getBoundingClientRect();
+      const firstP = body.querySelector('p');
+      const pRect = firstP?.getBoundingClientRect();
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const visibleTop = Math.max(bodyRect.top, dockRect.top, 0);
+      const visibleBottom = Math.min(bodyRect.bottom, dockRect.bottom, window.innerHeight);
+      return {
+        dockScrollTop: section.scrollTop,
+        bodyScrollTop: body.scrollTop,
+        visibleBodyH: visibleBottom - visibleTop,
+        minBodyH: 4.5 * rem - 1,
+        firstText: firstP?.textContent ?? '',
+        firstVisible: !!pRect && pRect.top >= visibleTop - 1 && pRect.top < visibleBottom - 8 && pRect.bottom > visibleTop + 8,
+        matchesPrefix: (firstP?.textContent ?? '').includes(prefix),
+      };
+    }, expectedPrefix);
+    expect(check.dockScrollTop, `${label}: dock scrollTop reset`).toBe(0);
+    expect(check.bodyScrollTop, `${label}: body scrollTop reset`).toBe(0);
+    expect(check.visibleBodyH, `${label}: visible question body >= 4.5rem`).toBeGreaterThanOrEqual(check.minBodyH);
+    expect(check.matchesPrefix, `${label}: first paragraph text`).toBe(true);
+    expect(check.firstVisible, `${label}: first paragraph actually visible in clip rect`).toBe(true);
+  };
+
+  for (let idx = 0; idx < viewports.length; idx++) {
+    const [width, height] = viewports[idx];
+    const r = idx + 1;
+    const label = `${width}x${height}`;
+
+    if (width >= 768) {
+      await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    }
+    await page.setViewportSize({ width, height });
+
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Viewport ${r} first` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Viewport ${r} second` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(2);
+
+    await expect(dock).toBeVisible();
+    await expect(dock).toContainText('1 of 2');
+    await expect(dock).toContainText(`First-r${r} 1:`);
+
+    // Attach 1 image to the answer and fill text so the Answer button is enabled and clickable.
+    const answerInput = dock.getByLabel('Your answer', { exact: true });
+    await answerInput.fill(`Answer r${r}`);
+    await pasteIntoAnswer(answerInput);
+    await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+
+    // Check first paragraph visibility & >= 4.5rem visible body height.
+    await assertFirstParagraphVisible(`First-r${r} 1:`, `${label} Q1 initial`);
+
+    // Check all 3 options (horizontally scrolling if needed), image, input, and Answer button are inside dock, unclipped, clickable, and page has no overflow.
+    const controls = await dock.evaluate((section) => {
+      const dockRect = section.getBoundingClientRect();
+      const insideDock = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top >= dockRect.top - 1 && r.bottom <= dockRect.bottom + 1
+          && r.left >= dockRect.left - 1 && r.right <= dockRect.right + 1 && r.bottom <= window.innerHeight + 1;
+      };
+      const clickable = (el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit === el || el.contains(hit);
+      };
+      // If the dock itself scrolls on very tight viewports, verify controls after scrolling dock to bottom, then restore scrollTop = 0.
+      const prevScroll = section.scrollTop;
+      const optBox = section.querySelector('.question-dock-options');
+      const optionBtns = [...optBox.querySelectorAll('button')];
+      const optionsOk = optionBtns.length === 3 && optionBtns.every((btn) => {
+        btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return insideDock(btn) && clickable(btn);
+      });
+      optBox.scrollLeft = 0;
+
+      const img = section.querySelector('[aria-label="Answer images"] img');
+      const inputEl = section.querySelector('input[aria-label="Your answer"]');
+      const submitBtn = section.querySelector('form button[type="submit"], form button:not([type])');
+      img?.scrollIntoView({ block: 'nearest' });
+      const imgOk = !!img && insideDock(img);
+      inputEl.scrollIntoView({ block: 'nearest' });
+      const inputOk = insideDock(inputEl) && clickable(inputEl);
+      submitBtn.scrollIntoView({ block: 'nearest' });
+      const submitOk = insideDock(submitBtn) && clickable(submitBtn);
+      section.scrollTop = prevScroll;
+
+      const mainComposer = document.querySelector('textarea[aria-label="Message the team"]');
+      const composerVisible = !!mainComposer && mainComposer.getBoundingClientRect().height > 0;
+      return {
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+        optionsOk, imgOk, inputOk, submitOk, composerVisible,
+      };
+    });
+    expect(controls.overflow, `${label}: no page overflow`).toBe(false);
+    expect(controls.optionsOk, `${label}: all 3 options visible and clickable inside dock`).toBe(true);
+    expect(controls.imgOk, `${label}: attached image inside dock`).toBe(true);
+    expect(controls.inputOk, `${label}: answer input inside dock and clickable`).toBe(true);
+    expect(controls.submitOk, `${label}: Answer button inside dock and clickable`).toBe(true);
+
+    // At height <= 500, composer is hidden while dock is expanded, and restored with draft + image on collapse.
+    if (height <= 500) {
+      expect(controls.composerVisible, `${label}: lower composer hidden while dock expanded`).toBe(false);
+      await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
+      await expect(composer).toBeVisible();
+      await expect(composer).toHaveValue('Saved composer draft');
+      await expect(page.getByLabel('Attached images', { exact: true }).getByRole('img', { name: 'composer.png' })).toBeVisible();
+      await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+      await expect(dock.getByLabel('Your answer', { exact: true })).toBeVisible();
+    }
+
+    // Scroll Q1 to the bottom, then manually switch to Q2 via keyboard -> Q2 starts at top and pager keeps keyboard focus.
+    await dock.evaluate((section) => {
+      const body = section.querySelector('[aria-label="Question text"]');
+      body.scrollTop = body.scrollHeight;
+      section.scrollTop = section.scrollHeight;
+    });
+    const nextBtn = dock.getByRole('button', { name: 'Next question', exact: true });
+    await nextBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(dock).toContainText('2 of 2');
+    await assertFirstParagraphVisible(`Second-r${r} 1:`, `${label} Q2 after manual switch`);
+    const pagerFocused = await dock.evaluate((section) => {
+      const prev = section.querySelector('button[aria-label="Previous question"]');
+      const next = section.querySelector('button[aria-label="Next question"]');
+      return document.activeElement === prev || document.activeElement === next;
+    });
+    expect(pagerFocused, `${label}: pager button keeps keyboard focus after switching`).toBe(true);
+
+    // Switch back to Q1 via keyboard, scroll Q1 to the bottom, submit Q1 -> auto-advance to Q2 starts at top.
+    await page.keyboard.press('Enter');
+    await expect(dock).toContainText('1 of 2');
+    await assertFirstParagraphVisible(`First-r${r} 1:`, `${label} Q1 after switching back`);
+    await dock.evaluate((section) => {
+      const body = section.querySelector('[aria-label="Question text"]');
+      body.scrollTop = body.scrollHeight;
+      section.scrollTop = section.scrollHeight;
+    });
+    await dock.getByRole('button', { name: 'Answer', exact: true }).click();
+    await expect(dock).toContainText(`Second-r${r} 1:`);
+    await assertFirstParagraphVisible(`Second-r${r} 1:`, `${label} Q2 after submit auto-advance`);
+
+    // Answer Q2 to clear the dock before the next viewport round.
+    await dock.getByRole('button', { name: 'Web preview only', exact: true }).click();
+    await expect(dock).toHaveCount(0);
+  }
 });

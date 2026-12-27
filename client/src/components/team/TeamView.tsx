@@ -93,8 +93,14 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const [settledNotice, setSettledNotice] = useState('');
   const [pendingJumpId, setPendingJumpId] = useState<number | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
+  const [longQuestionBody, setLongQuestionBody] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
   const scroller = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  const dockBodyContent = useRef<HTMLDivElement>(null);
+  const prevQuestionButton = useRef<HTMLButtonElement>(null);
+  const nextQuestionButton = useRef<HTMLButtonElement>(null);
+  const pagerFocus = useRef<'prev' | 'next' | null>(null);
   const lastClientHeight = useRef(0);
   const atBottom = useRef(true);
   const savedScroll = useRef<number | null>(null);
@@ -253,12 +259,45 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     }
   }, [hasDetail, detail?.tasks, openQuestions, activeQuestion, activeQuestionId, activeQuestionIndex]);
 
+  const activeQuestionIdVal = activeQuestion?.id ?? null;
+  const activeQuestionText = activeQuestion?.text ?? '';
+
   useLayoutEffect(() => {
-    if (focusDockAfterSelect.current && !dockCollapsed && activeQuestion) {
+    if (dockRef.current) dockRef.current.scrollTop = 0;
+  }, [activeQuestionIdVal, dockCollapsed]);
+
+  useLayoutEffect(() => {
+    if (focusDockAfterSelect.current && !dockCollapsed && activeQuestionIdVal !== null) {
       focusDockAfterSelect.current = false;
       dockInput.current?.focus({ preventScroll: true });
     }
-  }, [activeQuestion, dockCollapsed]);
+    if (pagerFocus.current && !dockCollapsed && openQuestions.length > 1) {
+      const dir = pagerFocus.current;
+      pagerFocus.current = null;
+      const primary = dir === 'prev' ? prevQuestionButton.current : nextQuestionButton.current;
+      const fallback = dir === 'prev' ? nextQuestionButton.current : prevQuestionButton.current;
+      (primary && !primary.disabled ? primary : fallback)?.focus({ preventScroll: true });
+    }
+  }, [activeQuestionIdVal, dockCollapsed, openQuestions.length]);
+
+  useLayoutEffect(() => {
+    const content = dockBodyContent.current;
+    if (!content || dockCollapsed || activeQuestionIdVal === null) {
+      setLongQuestionBody(false);
+      return;
+    }
+    const measure = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const body = content.parentElement;
+      const pad = body ? (parseFloat(getComputedStyle(body).paddingTop) || 0) + (parseFloat(getComputedStyle(body).paddingBottom) || 0) : 0;
+      setLongQuestionBody(content.scrollHeight + pad > 4.5 * rem);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [activeQuestionIdVal, activeQuestionText, dockCollapsed]);
 
   useLayoutEffect(() => {
     if (focusToggleAfterChange.current && openQuestions.length > 0) {
@@ -445,7 +484,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   return <>
     {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
       onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
-    <main aria-label={`Team ${team.name}`} hidden={settings} className={settings ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
+    <main aria-label={`Team ${team.name}`} hidden={settings} data-dock-open={activeQuestion && !dockCollapsed ? '' : undefined}
+      className={settings ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
     <div className="@container team-toolbar flex h-11 shrink-0 items-center gap-2 border-b px-4 @[640px]:gap-3 @[640px]:px-6">
       {detail.tasks.length > 0 && <Menu>
         <MenuTrigger asChild><button type="button" className="task-trigger" aria-label="Filter by task" title={task?.request}>
@@ -537,8 +577,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           </div>
         </section>;
       }
-      return <section aria-label="Questions needing your answer"
-        className="question-dock @container flex shrink-0 flex-col overflow-hidden border-t bg-muted/25 px-4 py-1.5 sm:px-6 @[560px]:py-2.5">
+      return <section ref={dockRef} aria-label="Questions needing your answer"
+        className="question-dock @container flex flex-col border-t bg-muted/25 px-4 py-1.5 sm:px-6 @[560px]:py-2.5">
         <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
             <CircleHelp aria-hidden="true" className="size-3.5 shrink-0 monitor-waiting" />
@@ -554,13 +594,13 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           <div className="flex shrink-0 items-center gap-0.5">
             {openQuestions.length > 1 && <>
               <span className="px-1 text-xs text-muted-foreground tabular-nums">{activeQuestionIndex + 1} of {openQuestions.length}</span>
-              <Button type="button" variant="ghost" size="icon-xs" aria-label="Previous question" title="Previous question"
+              <Button ref={prevQuestionButton} type="button" variant="ghost" size="icon-xs" aria-label="Previous question" title="Previous question"
                 disabled={activeQuestionIndex <= 0}
-                onClick={() => { setJumpError(''); setActiveQuestionId(openQuestions[activeQuestionIndex - 1].id); }}>
+                onClick={(event) => { if (event.detail === 0) pagerFocus.current = 'prev'; setJumpError(''); setActiveQuestionId(openQuestions[activeQuestionIndex - 1].id); }}>
                 <ChevronLeft /></Button>
-              <Button type="button" variant="ghost" size="icon-xs" aria-label="Next question" title="Next question"
+              <Button ref={nextQuestionButton} type="button" variant="ghost" size="icon-xs" aria-label="Next question" title="Next question"
                 disabled={activeQuestionIndex >= openQuestions.length - 1}
-                onClick={() => { setJumpError(''); setActiveQuestionId(openQuestions[activeQuestionIndex + 1].id); }}>
+                onClick={(event) => { if (event.detail === 0) pagerFocus.current = 'next'; setJumpError(''); setActiveQuestionId(openQuestions[activeQuestionIndex + 1].id); }}>
                 <ChevronRight /></Button>
             </>}
             <Button type="button" variant="ghost" size="xs" className="h-7 px-1.5 text-muted-foreground hover:text-foreground"
@@ -575,20 +615,18 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
               <ChevronDown className="size-4" /></Button>
           </div>
         </div>
-        <div className="question-dock-main mx-auto w-full max-w-3xl">
-          <div key={activeQuestion.id} tabIndex={0} role="region" aria-label="Question text"
-            className="question-dock-body mb-1 rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring @[560px]:mb-1.5 @[560px]:pt-1.5">
-            <Markdown text={activeQuestion.text} fileEndpoint={questionFileEndpoint} words={context.names} />
-          </div>
-          <div className="question-dock-controls">
-            {jumpError && <p role="alert" className="mb-1 text-xs text-destructive">{jumpError}</p>}
-            <QuestionCard key={activeQuestion.id} message={activeQuestion} supportsImages={supportsImages}
-              onAnswer={answer} inputRef={dockInput} className="space-y-1.5 @[560px]:space-y-2" compact />
-          </div>
+        <div key={activeQuestion.id} tabIndex={0} role="region" aria-label="Question text" data-long={longQuestionBody ? '' : undefined}
+          className="question-dock-body mx-auto mb-1 w-full max-w-3xl rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring @[560px]:mb-1.5 @[560px]:pt-1.5">
+          <div ref={dockBodyContent}><Markdown text={activeQuestion.text} fileEndpoint={questionFileEndpoint} words={context.names} /></div>
+        </div>
+        <div className="mx-auto w-full max-w-3xl shrink-0">
+          {jumpError && <p role="alert" className="mb-1 text-xs text-destructive">{jumpError}</p>}
+          <QuestionCard key={activeQuestion.id} message={activeQuestion} supportsImages={supportsImages}
+            onAnswer={answer} inputRef={dockInput} className="space-y-1.5 @[560px]:space-y-2" compact />
         </div>
       </section>;
     })()}
-    <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+    <div className="team-composer border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
       <div className="mx-auto max-w-3xl space-y-2">
         {task && <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">Writing in #{task.number} {task.title}{detail.items.some((item) => item.taskId === task.id) &&
