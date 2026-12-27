@@ -148,8 +148,11 @@ keep other project workflows out.
   serialized. Persisted delivery `priority` puts turns triggered by user messages or answers ahead of automatic turns for the
   same member (preserving FIFO among user turns across restarts without interrupting a running turn). `GET /teams/:id`
   immediately attaches a grammatical `note` to waiting user-triggered `activity` entries (finishing `#N`, messages ahead,
-  paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; team routes wake
-  `TeamEngine.tick()` immediately on user input or unpause. Read older native history pages to correlate replies with their delivery tags.
+  paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; running
+  `activity` entries also include an optional `doing` category (`reading`, `editing`, `searching`, `testing`, `running`,
+  `browsing`, `thinking`) derived from native tool metadata (`Item.activity`) and shell command parsing, held for 3 seconds
+  before switching to avoid flicker and omitted on queued entries while keeping `note` and existing stalled/error notices
+  unchanged; team routes wake `TeamEngine.tick()` immediately on user input or unpause. Read older native history pages to correlate replies with their delivery tags.
   Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.
   Members working on Git reuse a private worktree per task and repository and start each assignment on its own branch.

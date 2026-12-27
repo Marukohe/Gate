@@ -3,10 +3,64 @@ import { randomUUID } from 'node:crypto';
 import type { AcpConnector, AcpMessage, AcpRpc } from './connection.js';
 import { SessionDirectoryRequired, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
 import { MAX_LISTED_SESSIONS, recordBounded, sameSessionList } from '../shared.js';
+import { classifyCommand, classifyItemTitle } from '../activity.js';
 import { imageInputs } from '../../images.js';
 import { sessionFilePath } from '../../session-files.js';
 import { connectionKey } from '../../ssh.js';
-import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, ToolDefinition } from '../../types.js';
+import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, TeamActivityDoing, ToolDefinition } from '../../types.js';
+
+function acpRawInputCommand(update: any): string | undefined {
+  const input = update?.rawInput;
+  if (input && typeof input === 'object') {
+    for (const key of ['command', 'CommandLine', 'cmd', 'script']) {
+      if (typeof input[key] === 'string' && input[key].trim()) return input[key];
+    }
+  }
+  return undefined;
+}
+
+export function acpToolActivity(update: any, previous?: Pick<Item, 'title' | 'activity'>): TeamActivityDoing {
+  const kind = typeof update?.kind === 'string' ? update.kind.toLowerCase() : '';
+  if (kind === 'read') return 'reading';
+  if (kind === 'edit' || kind === 'delete' || kind === 'move') return 'editing';
+  if (kind === 'search') return 'searching';
+  if (kind === 'fetch') return 'browsing';
+  if (kind === 'think') return 'thinking';
+
+  const rawCommand = acpRawInputCommand(update);
+  const title = typeof update?.title === 'string' ? compact(update.title) : '';
+
+  if (kind === 'execute') {
+    if (rawCommand) {
+      const fromInput = classifyCommand(rawCommand);
+      if (fromInput !== 'running' || !previous?.activity) return fromInput;
+      return previous.activity;
+    }
+    if (title) {
+      const fromTitle = classifyCommand(title);
+      if (fromTitle !== 'running') return fromTitle;
+    }
+    return previous?.activity ?? 'running';
+  }
+
+  if (Array.isArray(update?.content) && update.content.some((part: any) => part?.type === 'diff')) return 'editing';
+
+  if (rawCommand) {
+    const fromInput = classifyCommand(rawCommand);
+    if (fromInput !== 'running') return fromInput;
+    return previous?.activity ?? 'running';
+  }
+
+  if (title && title !== previous?.title) {
+    const fromTitle = classifyItemTitle(title);
+    if (fromTitle !== 'running' || !previous?.activity) return fromTitle;
+    return previous.activity;
+  }
+
+  if (previous?.activity) return previous.activity;
+  if (title) return classifyItemTitle(title);
+  return 'running';
+}
 
 const statusNote = 'Live status covers work started through this Gate connection. ACP does not report activity in other terminal clients.';
 const ACP_CACHE_MAX_IDLE = 6;
@@ -185,9 +239,11 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         : part.content?.text ?? '').filter(Boolean).join('\n');
       const output = content || (update.rawOutput !== undefined ? JSON.stringify(update.rawOutput, null, 2) : undefined);
       this.setItem(entry, id, { id: itemId, kind: 'tool', title: compact(update.title ?? previous?.title ?? 'Tool'),
-        status: update.status ?? previous?.status, text: String(output ?? previous?.text ?? '').slice(-32_000) });
+        status: update.status ?? previous?.status, activity: acpToolActivity(update, previous),
+        text: String(output ?? previous?.text ?? '').slice(-32_000) });
     } else if (kind === 'plan') {
       this.setItem(entry, id, { id: `plan-${cache.turnId ?? cache.sequence}`, kind: 'tool', title: 'Plan',
+        activity: 'thinking',
         text: (update.entries ?? []).map((step: any) => `[${step.status}] ${step.content}`).join('\n').slice(0, 32_000) });
     }
   }
