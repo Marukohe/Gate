@@ -189,8 +189,12 @@ export interface TeamMessagePayload {
   images?: TeamMessageImage[];
   // Doubts and questions stay open until somebody else settles them.
   open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
-  // Final checks of the same result, one for each machine with changes.
-  check?: number;
+  // Final checks of the same result, one for each machine with changes. `checks` is how many there are.
+  check?: number; checks?: number;
+  // A member reported that it cannot continue. `open` turns false once the work goes on.
+  blocked?: boolean;
+  // Housekeeping that needs no attention, such as a created branch.
+  routine?: boolean;
   // On a failed final check question, a missing outcome also means uncertain.
   checkOutcome?: 'ended' | 'uncertain';
   deliveryId?: string; itemId?: string; mergeId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
@@ -217,6 +221,8 @@ export interface TeamSummary extends Team {
   running: number; needsUser: number; activeTasks: number;
   // The newest message that is meant for the user.
   latest?: { id: number; kind: 'question' | 'report'; text: string };
+  // The last thing said in the group.
+  last?: { id: number; from: string; kind: TeamMessageKind; text: string; createdAt: number };
 }
 export interface TeamDetail {
   team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];

@@ -1,17 +1,19 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Paperclip, Undo2, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Paperclip, Undo2, X } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { ChatImage } from '@/components/chat/ChatImage';
 import { Markdown, type TextPlugin } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { FoldLongCode } from '@/lib/fold-long-code';
 import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
-import type { TeamItem, TeamItemStatus, TeamMember, TeamMessage, TeamTask } from '@shared/types';
+import type { TeamItem, TeamItemStatus, TeamMember, TeamMessage, TeamTask, TeamWorkspace } from '@shared/types';
 import { itemStatusNames } from './labels';
 import { MemberAvatar } from './MemberAvatar';
-import { hueOf, splitMentions } from './mentions';
+import { hueOf, initialOf, splitMentions } from './mentions';
+import { alertHeading } from './simple';
 
 const emptyImages: ImageAttachment[] = [];
 
@@ -22,12 +24,14 @@ export interface RowContext {
   onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void;
   onAnswer: (id: number, text: string, images?: string[]) => Promise<void>;
   onSelectQuestion?: (id: number) => void;
+  // The dock shows the open questions in full.
+  docked: boolean;
 }
 
 // A click anywhere on data-mention starts a message to that member. The group view handles it.
-function MentionTag({ member, index, children }: { member: TeamMember; index?: number; children?: ReactNode }) {
+function MentionTag({ member, index, text }: { member: TeamMember; index?: number; text: string }) {
   return <button type="button" className="team-mention" data-mention={member.handle} title={`Write to ${member.handle}`}
-    style={{ '--team-hue': hueOf(index) } as CSSProperties}>{children ?? `@${member.handle}`}</button>;
+    style={{ '--team-hue': hueOf(index) } as CSSProperties}><span className="team-at" data-initial={initialOf(member)}>{text.slice(0, 1)}</span>{text.slice(1)}</button>;
 }
 
 const statusTone: Record<TeamItemStatus, string> = {
@@ -55,7 +59,7 @@ function Notes({ title, entries, tone }: { title: string; entries?: string[]; to
 }
 // Details stay one click away so that the group reads like a conversation.
 // While closed they hold only plain text, which find in page can still reach and open.
-function Folded({ label, text, children }: { label: string; text: string; children: ReactNode }) {
+export function Folded({ label, text, children }: { label: string; text: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return <details className="team-details mt-1.5" onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}><summary className="inline-flex cursor-pointer items-center gap-1 rounded text-xs text-muted-foreground hover:text-foreground">
     <ChevronRight className="size-3" aria-hidden="true" />{label}</summary><div className="mt-1 border-l pl-3">{open ? children : text}</div></details>;
@@ -170,23 +174,55 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, atta
   </div>;
 }
 
-interface RowProps { message: TeamMessage; previous?: TeamMessage; context: RowContext; showTask: boolean; highlighted: boolean }
+interface RowProps {
+  message: TeamMessage; previous?: TeamMessage; context: RowContext; showTask: boolean; highlighted: boolean;
+  // Simple mode: one "Details" for everything that is not the message itself, and a heading on what must not be missed.
+  simple?: boolean; alert?: boolean; routine?: TeamMessage[];
+}
 
 // Everything a row reads from the team. A refresh brings new objects, so rows compare these by content.
-function rowFacts({ message, previous, context, showTask, highlighted }: RowProps) {
+function rowFacts({ message, previous, context, showTask, highlighted, simple, alert, routine }: RowProps) {
   const { payload } = message;
   const members = [message.from, message.to, ...payload.asked?.map(({ id }) => id) ?? []];
   const items = [message.itemId, ...payload.items ?? []].map((id) => id ? context.items.get(id) : undefined);
   for (const item of items) if (item) members.push(item.assigneeId, item.reviewerId);
   const task = message.taskId ? context.tasks.get(message.taskId) : undefined;
-  return JSON.stringify([message, previous && [previous.from, previous.taskId, previous.createdAt], showTask, highlighted, context.supportsImages, context.names.id,
+  return JSON.stringify([message, previous && [previous.from, previous.taskId, previous.createdAt, previous.kind], simple, alert, routine?.map(({ id }) => id), context.docked, showTask, highlighted, context.supportsImages, context.names.id,
     task && [task.number, task.title], members.map((id) => id && [context.members.get(id)?.handle, context.members.get(id)?.role, context.order.get(id)]),
     items.map((item) => item && [item.title, item.status, item.rounds, item.after, context.working.has(item.id)])]);
 }
 const sameRow = (before: RowProps, after: RowProps) => (before.message === after.message && before.context === after.context
-  && before.previous === after.previous && before.showTask === after.showTask && before.highlighted === after.highlighted) || rowFacts(before) === rowFacts(after);
+  && before.previous === after.previous && before.showTask === after.showTask && before.simple === after.simple && before.alert === after.alert && before.routine === after.routine && before.highlighted === after.highlighted) || rowFacts(before) === rowFacts(after);
 
-export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, context, showTask, highlighted }: RowProps) {
+// Everything about a message that Simple mode keeps out of the chat, in one place.
+function Details({ message, context, routine = [], fileEndpoint }: { message: TeamMessage; context: RowContext; routine?: TeamMessage[]; fileEndpoint: string }) {
+  const { kind, payload } = message, open = payload.unverified?.length ?? 0;
+  const steps = kind === 'plan' ? (payload.items ?? []).map((id) => context.items.get(id)).filter((item): item is TeamItem => !!item && item.status !== 'dropped') : [];
+  const workspaces = kind === 'report' ? payload.workspaces ?? [] : [];
+  const texts = [...payload.reasons ?? [], payload.summary, payload.understanding, ...payload.unverified ?? [], ...payload.evidence ?? [], ...payload.earlier ?? [],
+    payload.commit, ...workspaces.map(({ branch, directory }) => `${branch ?? ''} ${directory}`), ...routine.map(({ text }) => text)].filter((entry): entry is string => !!entry);
+  if (!texts.length && !steps.length) return null;
+  const task = message.taskId ? context.tasks.get(message.taskId) : undefined;
+  const label = steps.length ? `${steps.length} step${steps.length === 1 ? '' : 's'}, ${steps.filter(({ status }) => status === 'done').length} done` : 'Details';
+  return <Folded label={`${label}${open ? ` · ${open} not checked` : ''}`} text={[...steps.map(({ title }) => title), ...texts].join('\n')}>
+    {task && <p className="text-xs text-muted-foreground">#{task.number} {task.title}</p>}
+    {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
+    <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
+    {payload.summary && <div className="mt-2 text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div>}
+    {payload.understanding && <p className="mt-2 text-sm break-words whitespace-pre-wrap">{payload.understanding}</p>}
+    <Notes title="Not checked" entries={payload.unverified} tone="open" />
+    <Notes title="Checked" entries={payload.evidence} tone="good" />
+    <Notes title="Open points from earlier steps" entries={payload.earlier} tone="open" />
+    {payload.commit && <Commit id={payload.commit} />}
+    {workspaces.map((workspace) => <Branch key={workspace.directory} workspace={workspace} />)}
+    {routine.map(({ id, text }) => <p key={id} className="mt-2 text-xs break-words text-muted-foreground">{text}</p>)}
+  </Folded>;
+}
+const Commit = ({ id }: { id: string }) => <p className="mt-2 flex items-center gap-1.5 font-mono text-xs text-muted-foreground"><GitCommitHorizontal className="size-3.5" />{id.slice(0, 10)}</p>;
+const Branch = ({ workspace: { branch, directory } }: { workspace: TeamWorkspace }) => <p className="flex min-w-0 items-start gap-1.5 py-0.5 text-xs text-muted-foreground">
+  <GitBranch className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-all">{branch ? <><strong className="font-medium text-foreground">{branch}</strong> in </> : ''}{directory}</span></p>;
+
+export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, context, showTask, highlighted, simple, alert, routine }: RowProps) {
   const { kind, payload, from } = message;
   const sender = context.members.get(from);
   const recipient = message.to ? context.members.get(message.to) : undefined;
@@ -194,29 +230,52 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   const item = message.itemId ? context.items.get(message.itemId) : undefined;
   const sameTask = previous?.taskId === message.taskId;
   const showTime = !previous || previous.from !== from || message.createdAt - previous.createdAt > 5 * 60_000;
-  const taskTag = showTask && task && !sameTask && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
+  const taskTag = showTask && !simple && task && !sameTask && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
     className="shrink-0 text-xs text-muted-foreground tabular-nums hover:text-foreground">#{task.number}</button>;
   const link = message.serverId && message.sessionId && <button type="button" aria-label="Open session" title="Open session"
     className="message-action mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
     onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}><ExternalLink className="size-3.5" /></button>;
 
-  if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-11 text-sm text-muted-foreground" data-kind={kind} data-message-id={message.id}>
+  // File links resolve on the machine and in the directory of the session that wrote the message.
+  const fileEndpoint = message.serverId && message.sessionId
+    ? `/api/servers/${encodeURIComponent(message.serverId)}/sessions/${encodeURIComponent(message.sessionId)}/file` : '';
+
+  if (alert) {
+    const { title, bad } = alertHeading(message, (id) => context.members.get(id ?? '')?.handle ?? 'Gate');
+    return <article className="flex min-w-0 gap-3 pt-[1.125rem]" data-kind={kind} data-alert={bad ? 'bad' : 'calm'} data-message-id={message.id}>
+      <CircleAlert aria-hidden="true" strokeWidth={1.5} className={`size-7 shrink-0 ${bad ? 'monitor-error' : 'text-muted-foreground'}`} />
+      <div className="min-w-0 flex-1 pt-0.5">
+        <header className="flex min-w-0 items-start gap-2"><h3 className={`min-w-0 flex-1 text-sm font-semibold break-words ${bad ? 'monitor-error' : 'text-muted-foreground'}`}>{title}
+          <time className="ml-2 text-xs font-normal text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></h3>{link}</header>
+        <div className="text-sm leading-[1.375rem] break-words"><FoldLongCode value={!!simple}><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></FoldLongCode></div>
+        <Details message={message} context={context} routine={routine} fileEndpoint={fileEndpoint} />
+      </div>
+    </article>;
+  }
+  // The dock has the full question and its choices, so the chat only says that it is there.
+  if (simple && kind === 'question' && payload.open && context.docked) return <article className="pt-[0.875rem]" data-kind={kind} data-message-id={message.id}>
+    <button type="button" className={`team-line w-full ${highlighted ? 'bg-muted/70' : ''}`} onClick={() => context.onSelectQuestion?.(message.id)}>
+      <span className="team-line-faces">{sender ? <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" /> : <GateMark variant="avatar" />}</span>
+      <span className="min-w-0 flex-1 truncate"><strong className="font-medium text-foreground">{sender?.handle ?? 'Gate'}</strong> <span className="font-medium monitor-waiting">asked you a question, answer below</span> {message.text.replace(/\s+/g, ' ')}</span>
+      <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" /></button></article>;
+
+  if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-10 text-sm text-muted-foreground" data-kind={kind} data-message-id={message.id}>
     {taskTag}<ArrowRight className="size-4 shrink-0" aria-hidden="true" />
     <p className="min-w-0 break-words">{sender ? `@${sender.handle} ` : ''}hands over to <strong className="font-medium text-foreground">@{recipient?.handle ?? 'former member'}</strong>. {message.text}</p>
   </article>;
-  if (kind === 'system') return <article className="flex min-w-0 items-start gap-2 py-1.5 pl-11 text-xs leading-relaxed text-muted-foreground" data-kind={kind} data-message-id={message.id}>
+  if (kind === 'system') return <article className="flex min-w-0 items-start gap-2 py-1.5 pl-10 text-xs leading-relaxed text-muted-foreground" data-kind={kind} data-message-id={message.id}>
     {taskTag}<p className="min-w-0 break-words">{sender ? `@${sender.handle}: ` : ''}{message.text}</p>{link}</article>;
 
   if (from === 'user') {
     const images = payload.images ?? [];
     const showRecipient = !!(recipient && recipient.role !== 'lead');
     const showHeader = !!(taskTag || showRecipient || showTime);
-    return <article className="flex justify-end py-2" data-kind={kind} data-message-id={message.id}>
+    return <article className={`flex justify-end ${previous?.from === from && sameTask ? 'pt-2' : 'pt-[1.375rem]'}`} data-kind={kind} data-message-id={message.id}>
       <div className="max-w-[85%] min-w-0">
         {showHeader && <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{showRecipient && <span>to @{recipient.handle}</span>}
           {showTime && <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}</div>}
-        {message.text && <p className="rounded-2xl bg-muted px-3.5 py-2 text-sm break-words whitespace-pre-wrap">{splitMentions(message.text, context.active).map((part, index) =>
-          typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)}>{part.text}</MentionTag>
+        {message.text && <p className="rounded-[1.125rem] bg-muted px-[0.9375rem] py-[0.5625rem] text-[0.9375rem] leading-6 break-words whitespace-pre-wrap">{splitMentions(message.text, context.active).map((part, index) =>
+          typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)} text={part.text} />
             : <span key={index} className="team-mention">{part.text}</span>)}</p>}
         {images.length > 0 && <div className={`flex flex-wrap justify-end gap-2 ${message.text ? 'mt-2' : ''}`}>
           {images.map((image, index) => <ChatImage key={image.id}
@@ -226,9 +285,6 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
     </article>;
   }
 
-  // File links resolve on the machine and in the directory of the session that wrote the message.
-  const fileEndpoint = message.serverId && message.sessionId
-    ? `/api/servers/${encodeURIComponent(message.serverId)}/sessions/${encodeURIComponent(message.sessionId)}/file` : '';
   let badge: ReactNode = null, frame = '';
   if (kind === 'reject') {
     badge = <span className="flex items-center gap-1 text-xs font-medium text-destructive"><Undo2 className="size-3.5" />{payload.acceptance ? 'Final check failed' : `Returned${payload.round ? `, round ${payload.round}` : ''}`}</span>;
@@ -237,34 +293,38 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   } else if (kind === 'doubt') {
     badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'monitor-waiting' : 'text-muted-foreground'}`}><CircleAlert className="size-3.5" />{payload.open ? 'Open doubt' : 'Doubt settled'}</span>;
   } else if (kind === 'question') {
-    badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'monitor-waiting' : 'text-muted-foreground'}`}><CircleHelp className="size-3.5" />{payload.open ? 'Needs you' : 'Answered'}</span>;
+    badge = simple && !payload.open ? null : <span className={`flex items-center gap-1 text-xs font-medium ${payload.open ? 'monitor-waiting' : 'text-muted-foreground'}`}><CircleHelp className="size-3.5" />{payload.open ? 'Needs you' : 'Answered'}</span>;
     if (payload.open) frame = 'mt-1.5 rounded-lg border border-[color-mix(in_srgb,var(--status-waiting)_45%,transparent)] p-3';
   } else if (kind === 'done') badge = <span className="text-xs text-muted-foreground">finished{item ? ` ${item.title}` : ''}</span>;
-  else if (kind === 'report') badge = <span className="text-xs font-medium">Result</span>;
+  else if (kind === 'report') badge = simple ? <span className="flex items-center gap-1 text-xs font-medium monitor-passed"><Check className="size-3.5" />Result</span> : <span className="text-xs font-medium">Result</span>;
+  else if (payload.blocked) badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open === false ? 'text-muted-foreground' : 'text-destructive'}`}><CircleAlert className="size-3.5" />{payload.open === false ? 'Was stuck' : 'Stuck'}</span>;
   const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? []
     : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).filter((member): member is TeamMember => !!member);
 
-  return <article className={`flex min-w-0 gap-3 py-2 transition-colors ${highlighted ? '-mx-2 rounded-lg bg-muted/70 px-2' : ''}`} data-kind={kind} data-message-id={message.id}>
-    {sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
-      <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <GateMark variant="avatar" />}
+  // Several remarks in a row read as one.
+  const joined = simple && kind === 'message' && previous?.kind === 'message' && previous.from === from && sameTask && !showTime;
+  return <article className={joined ? 'pt-2' : 'pt-[1.375rem]'} data-kind={kind} data-message-id={message.id}><div className={`flex min-w-0 gap-3 rounded-sm transition-colors ${highlighted ? 'bg-muted/70 shadow-[0_0_0_0.5rem] shadow-muted/70' : ''}`}>
+    {joined ? <span className="w-7 shrink-0" /> : sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
+      <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" /></button> : <GateMark variant="avatar" />}
     <div className="min-w-0 flex-1">
-      <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
+      {!joined && <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 sm:gap-x-2">
-          <span className="text-sm font-semibold">{sender?.handle ?? 'Gate'}</span>
+          <span className="team-name text-[0.8125rem] font-semibold" style={sender && { '--team-hue': hueOf(context.order.get(from)) } as CSSProperties}>{sender?.handle ?? 'Gate'}</span>
           {directed.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="max-w-full break-all text-left hover:text-foreground">{member.handle}</button>)}</span>}
           {badge}{taskTag}
           {showTime && <time className="text-xs whitespace-nowrap text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}
         </div>
         {link}
-      </header>
+      </header>}
       <div className={frame}>
-        <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></div>
-        {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
+        <div className="text-[0.9375rem] leading-6 break-words"><FoldLongCode value={!!simple}><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></FoldLongCode></div>
+        {!simple && kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
         {kind === 'question' && (payload.open
           ? <div className="mt-2.5 flex items-center gap-2">
               <Button type="button" size="sm" variant="outline" onClick={() => context.onSelectQuestion?.(message.id)}>Answer</Button>
             </div>
           : <QuestionCard key={String(payload.open)} message={message} supportsImages={context.supportsImages} onAnswer={context.onAnswer} />)}
+        {simple ? <Details message={message} context={context} routine={routine} fileEndpoint={fileEndpoint} /> : <>
         <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
         {payload.summary && <Folded label="Full result" text={payload.summary}><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
         {payload.understanding && <Folded label="Understanding of the request" text={payload.understanding}><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
@@ -279,11 +339,11 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
           </Folded>}
         {kind === 'report' && !payload.unverified?.length && !payload.earlier?.length && <p className="mt-2.5 text-xs text-muted-foreground">No open points were reported.</p>}
         {kind === 'doubt' && !payload.open && <p className="mt-1 text-sm text-muted-foreground">Settled: {payload.answer}</p>}
-        {payload.commit && <p className="mt-2 flex items-center gap-1.5 font-mono text-xs text-muted-foreground"><GitCommitHorizontal className="size-3.5" />{payload.commit.slice(0, 10)}</p>}
+        {payload.commit && <Commit id={payload.commit} />}
         {kind === 'report' && !!payload.workspaces?.length && <Folded label={`${payload.workspaces.length} branch${payload.workspaces.length === 1 ? '' : 'es'}`} text={payload.workspaces.map(({ branch, directory }) => `${branch ?? ''} ${directory}`).join('\n')}>
-          {payload.workspaces.map((workspace) => <p key={workspace.directory} className="flex min-w-0 items-start gap-1.5 py-0.5 text-xs text-muted-foreground">
-            <GitBranch className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-all">{workspace.branch ? <><strong className="font-medium text-foreground">{workspace.branch}</strong> in </> : ''}{workspace.directory}</span></p>)}</Folded>}
+          {payload.workspaces.map((workspace) => <Branch key={workspace.directory} workspace={workspace} />)}</Folded>}
+        </>}
       </div>
     </div>
-  </article>;
+  </div></article>;
 }, sameRow);

@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { TeamMessage } from '@shared/types';
+import { TeamLineRow } from './TeamLineRow';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
+import { lineKeys, place, rowIndex, senderName, type Line, type Row } from './simple';
 
 // Rows this far outside the view are complete. New ones are added once the distance falls below MARGIN.
 const OVERSCAN = 700;
@@ -14,47 +16,47 @@ const PROBE_REACH = 80;
 
 interface Height { width: number; value: number; measured: boolean }
 interface Range { first: number; last: number | null; keep: number[] }
-// Heights survive leaving the team, so that it opens again with the right scroll size.
-const heights = new Map<number, Height>();
+// Heights survive leaving the team, so that it opens again with the right scroll size. Each mode has its own.
+const known = { full: new Map<number, Height>(), simple: new Map<number, Height>() };
+const heightsOf = (simple: boolean) => simple ? known.simple : known.full;
 
-function estimate(message: TeamMessage, width: number) {
-  const { kind, payload, from, text } = message;
-  // Half-width characters per line of 14px text, beside the avatar.
-  const perLine = Math.max(20, (width - 44) * (from === 'user' ? 0.85 : 1) / 7);
+function estimate(row: Row, width: number, simple: boolean) {
+  if (row.line) return window.matchMedia('(max-width: 767px)').matches ? 46 : 34;
+  const { kind, payload, from, text } = row.message;
+  // Half-width characters per line of 15px text, beside the avatar.
+  const perLine = Math.max(20, (width - 40) * (from === 'user' ? 0.85 : 1) / 7.5);
   let lines = 0;
   for (const line of text.split('\n')) {
     let units = 0;
     for (let index = 0; index < line.length; index++) units += line.charCodeAt(index) > 0x2e80 ? 2 : 1;
     lines += line ? Math.ceil(units / perLine) : 0.5;
   }
+  if (simple) return (row.alert ? 42 : 44) + lines * (row.alert ? 22 : 24) + (payload.items?.length || payload.evidence?.length || payload.unverified?.length || payload.reasons?.length ? 24 : 0)
+    + (payload.images?.length ? 170 : 0) + (kind === 'question' && payload.answer ? 28 : 0);
   if (kind === 'system' || kind === 'handoff') return 12 + lines * 20;
   const folded = [payload.summary, payload.understanding, payload.evidence?.length || payload.unverified?.length, payload.workspaces?.length].filter(Boolean).length;
-  return 40 + lines * 21 + folded * 22 + (kind === 'plan' ? (payload.items?.length ?? 0) * 58 : 0)
+  return 44 + lines * 24 + folded * 22 + (kind === 'plan' ? (payload.items?.length ?? 0) * 58 : 0)
     + (payload.reasons?.length ?? 0) * 44 + (payload.images?.length ? 170 : 0) + (payload.commit ? 24 : 0);
 }
-function heightOf(message: TeamMessage, width: number) {
-  const known = heights.get(message.id);
-  if (known?.width === width) return known;
-  const entry = { width, value: Math.round(estimate(message, width)), measured: false };
-  heights.set(message.id, entry);
-  return entry;
+function heightOf(row: Row, width: number, simple: boolean) {
+  const heights = heightsOf(simple), entry = heights.get(row.id);
+  if (entry?.width === width) return entry;
+  const next = { width, value: Math.round(estimate(row, width, simple)), measured: false };
+  heights.set(row.id, next);
+  return next;
 }
 const completeHeights = (rows: HTMLCollection) => {
   const result = new Map<number, number>();
   for (const row of rows) if (row instanceof HTMLElement && !('light' in row.dataset)) result.set(Number(row.dataset.messageId), row.getBoundingClientRect().height);
   return result;
 };
-const indexFrom = (messages: TeamMessage[], id: number) => {
-  const index = messages.findIndex((message) => message.id >= id);
-  return index < 0 ? messages.length : index;
-};
 // Enough rows for one screen that ends with the newest message, or for a screen on either side of one message.
-function rowsAround(messages: TeamMessage[], width: number, id?: number): Range {
+function rowsAround(list: Row[], width: number, simple: boolean, id?: number): Range {
   const reach = window.innerHeight * 1.1;
-  let first = id === undefined ? messages.length : indexFrom(messages, id), last = first;
-  for (let sum = 0; first > 0 && sum < reach;) sum += heightOf(messages[--first], width).value;
-  for (let sum = 0; last < messages.length - 1 && sum < reach;) sum += heightOf(messages[++last], width).value;
-  return { first: messages[first]?.id ?? 0, last: last >= messages.length - 1 ? null : messages[last].id, keep: [] };
+  let first = id === undefined ? list.length : rowIndex(list, id), last = first;
+  for (let sum = 0; first > 0 && sum < reach;) sum += heightOf(list[--first], width, simple).value;
+  for (let sum = 0; last < list.length - 1 && sum < reach;) sum += heightOf(list[++last], width, simple).value;
+  return { first: list[first]?.id ?? 0, last: last >= list.length - 1 ? null : list[last].id, keep: [] };
 }
 
 // One element with the plain text: find in page, screen readers and jumps still reach the message.
@@ -62,65 +64,81 @@ const LightRow = memo(function LightRow({ id, kind, name, text, height }: { id: 
   return <article className="team-row-light" data-message-id={id} data-kind={kind} data-light="" style={{ height }}>{`${name}\n${text}`}</article>;
 });
 
-export const TeamMessageList = memo(function TeamMessageList({ messages, context, showTask, filter, atBottom, onLeaveEnd, focusId, highlightedId }: {
-  messages: TeamMessage[]; filter?: string; context: RowContext; showTask: boolean; atBottom: RefObject<boolean>; onLeaveEnd: () => void;
+export const TeamMessageList = memo(function TeamMessageList({ rows: list, simple, context, showTask, filter, atBottom, onLeaveEnd, focusId, highlightedId }: {
+  rows: Row[]; simple: boolean; filter?: string; context: RowContext; showTask: boolean; atBottom: RefObject<boolean>; onLeaveEnd: () => void;
   // The message a jump is about to show, and the one it has just shown.
   focusId: number | null; highlightedId: number | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(() => Math.min(720, window.innerWidth - (window.innerWidth < 768 ? 32 : 360)));
-  const [range, setRange] = useState<Range>(() => rowsAround(messages, width));
+  const [range, setRange] = useState<Range>(() => rowsAround(list, width, simple));
   const [shownFocus, setShownFocus] = useState<number | null>(null);
   // Rows the user clicked in stay complete: opened details or a chosen table view live in the row.
   const [touched, setTouched] = useState<ReadonlySet<number>>(() => new Set());
+  // Lines the user opened, by the messages in them: a line may gain messages and get another first one.
+  const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
+  const toggle = useCallback((line: Line, open: boolean) => setOpened((current) => {
+    const keys = lineKeys(line);
+    if (keys.some((key) => current.has(key)) === open) return current;
+    const next = new Set(current);
+    for (const key of keys) if (open) next.add(key); else next.delete(key);
+    return next;
+  }), []);
   const [shownFilter, setShownFilter] = useState(filter);
   if (filter !== shownFilter) {
     setShownFilter(filter);
-    setRange(rowsAround(messages, width));
+    setRange(rowsAround(list, width, simple));
   }
-  const focus = focusId !== null && messages.some(({ id }) => id === focusId) ? focusId : null;
+  const focus = focusId !== null && list.length && list[0].id <= focusId ? focusId : null;
   // The target of a jump is complete before the view measures and centres it.
   if (focus !== shownFocus) {
     setShownFocus(focus);
-    if (focus !== null) setRange({ ...rowsAround(messages, width, focus), keep: range.keep });
+    if (focus !== null) setRange({ ...rowsAround(list, width, simple, focus), keep: range.keep });
   }
-  const small = messages.length <= SMALL;
-  const from = small ? 0 : indexFrom(messages, range.first);
-  const to = small || range.last === null ? messages.length - 1 : indexFrom(messages, range.last);
+  const small = list.length <= SMALL;
+  const from = small ? 0 : rowIndex(list, range.first);
+  const to = small || range.last === null ? list.length - 1 : Math.min(list.length - 1, rowIndex(list, range.last));
   // Rows shown complete for a moment to learn their real height.
   const [probe, setProbe] = useState<number[]>([]);
   const scrolledAt = useRef(0);
-  const latest = useRef({ messages, from, to, width });
+  const latest = useRef({ list, simple, from, to, width });
   // Where the first visible row was, so that rows which change above it do not move it.
   // WebKit scrolls by whole pixels; `rest` carries what a correction left over, so that many small ones do not add up.
-  const anchor = useRef<{ id: number; position: number; scroll: number; rest: number; gap: number; oldest: number; width: number; rows: Map<number, number> } | null>(null);
+  const anchor = useRef<{ id: number; position: number; scroll: number; rest: number; gap: number; oldest: number; width: number; rows: Map<number, number>;
+    // Every row in view, for the switch between the modes: the first one that both modes show stays in place.
+    simple: boolean; view: { id: number; at: number }[] } | null>(null);
 
   const remember = useCallback((scroller: HTMLElement, rows: HTMLCollection) => {
-    const { messages, width } = latest.current;
+    const { list, simple, width } = latest.current;
     const top = scroller.getBoundingClientRect().top;
     const find = (offset: number) => {
       let low = 0, high = rows.length - 1;
       while (low < high) { const middle = (low + high) >> 1; if (rows[middle].getBoundingClientRect().bottom > top + offset) high = middle; else low = middle + 1; }
       return low;
     };
-    const index = find(0);
-    anchor.current = { id: messages[index].id, position: rows[index].getBoundingClientRect().top - top + scroller.scrollTop, scroll: scroller.scrollTop, rest: anchor.current?.rest ?? 0,
-      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight, oldest: messages[0].id, width, rows: completeHeights(rows) };
+    const index = find(0), view: { id: number; at: number }[] = [];
+    for (let row = index; row < rows.length; row++) {
+      const at = rows[row].getBoundingClientRect().top - top;
+      if (at > scroller.clientHeight) break;
+      view.push({ id: list[row].id, at });
+    }
+    anchor.current = { id: list[index].id, simple, view, position: rows[index].getBoundingClientRect().top - top + scroller.scrollTop, scroll: scroller.scrollTop, rest: anchor.current?.rest ?? 0,
+      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight, oldest: list[0].id, width, rows: completeHeights(rows) };
     return find;
   }, []);
 
   const measure = useCallback(() => {
-    const { messages, width } = latest.current, rows = box.current?.children;
-    if (!rows || rows.length !== messages.length || !(rows[0] as HTMLElement).offsetHeight) return;
-    messages.forEach(({ id }, index) => {
+    const { list, simple, width } = latest.current, rows = box.current?.children, heights = heightsOf(simple);
+    if (!rows || !rows.length || rows.length !== list.length || !(rows[0] as HTMLElement).offsetHeight) return;
+    list.forEach(({ id }, index) => {
       if (!('light' in (rows[index] as HTMLElement).dataset)) heights.set(id, { width, value: rows[index].getBoundingClientRect().height, measured: true });
     });
   }, []);
 
   const update = useCallback(() => {
     const element = box.current, scroller = element?.closest<HTMLElement>('.team-scroller');
-    const { messages, from, to } = latest.current;
-    if (!element || !scroller?.clientHeight || !messages.length || element.children.length !== messages.length) return;
+    const { list, from, to } = latest.current;
+    if (!element || !scroller?.clientHeight || !list.length || element.children.length !== list.length) return;
     const rows = element.children, view = scroller.clientHeight;
     const find = remember(scroller, rows);
     const extent = from < rows.length ? rows[to].getBoundingClientRect().bottom - rows[from].getBoundingClientRect().top : 0;
@@ -134,17 +152,17 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index] as HTMLElement;
       if ('light' in row.dataset) continue;
-      const { id } = messages[index];
+      const { id } = list[index];
       if (row.contains(document.activeElement)) keep.push(id);
     }
-    setRange({ first: messages[first].id, last: last >= messages.length - 1 ? null : messages[last].id, keep });
+    setRange({ first: list[first].id, last: last >= list.length - 1 ? null : list[last].id, keep });
   }, [measure, remember]);
 
   // Rows above the view that turn out taller or shorter than estimated must not move what the user reads.
   const settle = useCallback(() => {
     const element = box.current, scroller = element?.closest<HTMLElement>('.team-scroller');
-    const before = anchor.current, { messages, width } = latest.current;
-    if (!element || !scroller?.clientHeight || !messages.length) return;
+    const before = anchor.current, { list, simple, width } = latest.current, heights = heightsOf(simple);
+    if (!element || !scroller?.clientHeight || !list.length) return;
     const rows = element.children;
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     // A scroll whose event is still on its way already counts as leaving the end.
@@ -152,19 +170,25 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
       // Details the user opens grow downwards. Only the other changes are followed.
       let opened = 0;
       if (before) for (const [id, height] of completeHeights(rows)) {
-        const row = rows[indexFrom(messages, id)];
+        const row = rows[rowIndex(list, id)];
         if (before.rows.has(id) && (touched.has(id) || row?.querySelector('details[open]'))) opened += height - before.rows.get(id)!;
       }
       const change = gap - (before?.gap ?? 0) - opened;
       if (Math.abs(change) >= 1) scroller.scrollTop += change;
       if (opened && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 60) onLeaveEnd();
+    } else if (before && before.simple !== simple) {
+      const same = before.view.find(({ id }) => list[rowIndex(list, id)]?.id === id);
+      // Otherwise the line that now holds the message starts where the message was, or at the top edge.
+      const { id, at } = same ?? { id: before.id, at: Math.max(8, before.view[0]?.at ?? 0) };
+      const row = rows[Math.min(rows.length - 1, rowIndex(list, id))];
+      if (row) scroller.scrollTop += Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - at);
     } else if (before) {
-      const index = indexFrom(messages, before.id), row = rows[index];
+      const index = rowIndex(list, before.id), row = rows[index];
       if (!row) return;
       let change = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - before.position + before.rest;
       // During a flick, rows above that still have an estimated height take the difference: writing scrollTop can stop it on iOS.
-      if (performance.now() - scrolledAt.current < 250 && messages[0].id === before.oldest && width === before.width) for (let above = index - 1; above >= 0 && Math.abs(change) >= 1; above--) {
-        const light = rows[above] as HTMLElement, height = heights.get(messages[above].id);
+      if (performance.now() - scrolledAt.current < 250 && list[0].id === before.oldest && width === before.width) for (let above = index - 1; above >= 0 && Math.abs(change) >= 1; above--) {
+        const light = rows[above] as HTMLElement, height = heights.get(list[above].id);
         if (!('light' in light.dataset) || !height || height.measured) continue;
         const value = Math.max(LIGHT_MIN, height.value - change);
         change -= height.value - value;
@@ -180,8 +204,11 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
   }, [atBottom, onLeaveEnd, remember, touched]);
 
   useLayoutEffect(() => {
-    latest.current = { messages, from, to, width };
+    const switched = latest.current.simple !== simple;
+    latest.current = { list, simple, from, to, width };
     settle();
+    // The other mode has other rows near the view. Complete them before the browser paints.
+    if (switched) update();
   });
 
   useEffect(() => {
@@ -206,7 +233,9 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
   useEffect(() => {
     const element = box.current;
     const touch = ({ target }: Event) => {
-      const id = Number((target as Element).closest<HTMLElement>('[data-message-id]')?.dataset.messageId);
+      let row = target as HTMLElement | null;
+      while (row && row.parentElement !== element) row = row.parentElement;
+      const id = Number(row?.dataset.messageId);
       if (id) setTouched((current) => current.has(id) ? current : new Set(current).add(id));
     };
     // Find in page opens details without a click.
@@ -218,7 +247,7 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
   useEffect(() => {
     const next: number[] = [];
     if (!small) for (let step = 1; step <= PROBE_REACH && next.length < PROBE; step++) for (const index of [from - step, to + step]) {
-      if (messages[index] && !heightOf(messages[index], width).measured) next.push(messages[index].id);
+      if (list[index] && !heightOf(list[index], width, simple).measured) next.push(list[index].id);
     }
     if (!next.length && !probe.length) return;
     let timer: ReturnType<typeof setTimeout>;
@@ -230,32 +259,42 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
     };
     timer = setTimeout(attempt, probe.length ? 16 : 400);
     return () => clearTimeout(timer);
-  }, [from, measure, messages, probe, small, to, width]);
+  }, [from, list, measure, probe, simple, small, to, width]);
 
-  const complete = new Set([...range.keep, ...probe, ...touched]);
-  return <div ref={box}>{messages.map((message, index) => (index >= from && index <= to) || complete.has(message.id)
-    ? <TeamMessageRow key={message.id} message={message} previous={messages[index - 1]} context={context} showTask={showTask} highlighted={message.id === highlightedId} />
-    : <LightRow key={message.id} id={message.id} kind={message.kind} name={message.from === 'user' ? 'You' : context.members.get(message.from)?.handle ?? 'Gate'}
-        text={message.text} height={heightOf(message, width).value} />)}</div>;
+  const complete = new Set([...range.keep, ...probe]);
+  for (const id of touched) { const row = list[rowIndex(list, id)]; if (row) complete.add(row.id); }
+  const name = senderName(context.members);
+  return <div ref={box} data-simple={simple || undefined}>{list.map((row, index) => {
+    const whole = (index >= from && index <= to) || complete.has(row.id);
+    if (row.line) return <TeamLineRow key={row.id} line={row.line} context={context} opened={opened} onToggle={toggle} height={whole ? undefined : heightOf(row, width, simple).value} />;
+    const { message } = row;
+    return whole
+      ? <TeamMessageRow key={row.id} message={message} previous={list[index - 1]?.message} context={context} showTask={showTask} highlighted={message.id === highlightedId}
+          simple={simple} alert={row.alert} routine={row.routine} />
+      : <LightRow key={row.id} id={message.id} kind={message.kind} name={name(message.from)} text={message.text} height={heightOf(row, width, simple).value} />;
+  })}</div>;
 });
 
 // Rows are exchanged while scrolling, so the log itself must stay quiet. This reads out every message that arrives, once.
-export function NewMessageNotice({ messages, members }: { messages: TeamMessage[]; members: RowContext['members'] }) {
+// Simple mode does not read out what it folds away.
+export function NewMessageNotice({ messages, members, simple }: { messages: TeamMessage[]; members: RowContext['members']; simple: boolean }) {
   const last = useRef(messages.at(-1)?.id ?? 0);
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [notices, setNotices] = useState<{ id: number; text: string }[]>([]);
   useEffect(() => {
-    const fresh = messages.filter(({ id }) => id > last.current).map(({ id, from, text }) => ({ id,
+    const arrived = messages.filter(({ id }) => id > last.current);
+    if (!arrived.length) return;
+    last.current = arrived.at(-1)!.id;
+    const fresh = arrived.filter((message) => !simple || ['show', 'alert'].includes(place(message))).map(({ id, from, text }) => ({ id,
       text: `${from === 'user' ? 'You' : members.get(from)?.handle ?? 'Gate'}: ${text.slice(0, 300)}` }));
     if (!fresh.length) return;
-    last.current = fresh.at(-1)!.id;
     const later = (work: () => void, delay: number) => {
       const timer = setTimeout(() => { timers.current.delete(timer); work(); }, delay);
       timers.current.add(timer);
     };
     later(() => setNotices((current) => [...current, ...fresh]), 50);
     later(() => setNotices((current) => current.filter(({ id }) => !fresh.some((entry) => entry.id === id))), 2000);
-  }, [messages, members]);
+  }, [messages, members, simple]);
   useEffect(() => { const pending = timers.current; return () => pending.forEach(clearTimeout); }, []);
   return <div aria-live="polite" className="sr-only">{notices.map(({ id, text }) => <p key={id}>{text}</p>)}</div>;
 }

@@ -7,6 +7,16 @@ import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import type { TeamSummary } from '@shared/types';
 
+const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const when = (at: number) => new Date(at).toDateString() === new Date().toDateString() ? clock.format(at) : day.format(at);
+// An open question matters more than what was said after it.
+function sentence({ id, latest, last, needsUser }: TeamSummary) {
+  if (needsUser && latest?.kind === 'question') return latest.text;
+  if (!last) return '';
+  const speaker = last.from === 'user' ? 'You' : last.from === 'gate' ? 'Gate' : useTeamStore.getState().details[id]?.members.find((member) => member.id === last.from)?.handle;
+  return `${speaker ? `${speaker}: ` : ''}${last.text}`;
+}
+
 function status(team: TeamSummary) {
   if (team.needsUser) return { label: `${team.needsUser} need${team.needsUser === 1 ? 's' : ''} you`, tone: 'waiting' };
   if (team.paused) return { label: 'Paused', tone: 'saved' };
@@ -55,13 +65,15 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
       <h2>Teams</h2>
       <Button variant="ghost" size="icon-sm" className="sidebar-action" aria-label="New team" title="New team" onClick={() => onOpen('new')}><Plus /></Button>
     </div>
-    <div className="max-h-44 overflow-y-auto">
+    <div className="max-h-56 overflow-y-auto">
       {shown?.map((team) => {
-        const { label, tone } = status(team);
+        const { label, tone } = status(team), said = sentence(team).replace(/\s+/g, ' ').trim();
         return <button key={team.id} type="button" aria-current={current === team.id ? 'page' : undefined} onClick={() => onOpen(team.id)}
-          className="sidebar-row">
+          className={`sidebar-row ${said ? 'team-row' : ''}`}>
           <span className="glyph-slot"><span className={`monitor-dot monitor-${tone}`} aria-hidden="true" /></span>
-          <span className="min-w-0 flex-1 truncate">{team.name}</span>
+          <span className="min-w-0 flex-1"><span className="block truncate">{team.name}</span>
+            {said && <span className="team-said" aria-hidden="true">{said}</span>}</span>
+          {!label && team.last && <span className="shrink-0 text-[11px] text-muted-foreground">{when(team.last.createdAt)}</span>}
           {label && <span className={`shrink-0 text-[11px] ${team.needsUser ? 'font-medium monitor-waiting' : 'text-muted-foreground'}`}>{label}</span>}
         </button>;
       })}
