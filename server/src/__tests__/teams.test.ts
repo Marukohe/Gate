@@ -9,7 +9,7 @@ import type { AgentService } from '../agents/service.js';
 import { createDb, type Database } from '../db.js';
 import type { RouteContext } from '../routes/helpers.js';
 import { registerMonitorRoutes } from '../routes/monitor.js';
-import type { Gateways } from '../gateways.js';
+import { Gateways } from '../gateways.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
 import { connectLocal } from '../local.js';
@@ -380,6 +380,66 @@ describe('team engine', () => {
             expect(removed()).toHaveLength(1);
           } finally {
             await new Promise<void>(resolve => http.close(() => resolve()));
+            account.close();
+          }
+        });
+
+        it('ignores a peer SSH account row but protects hidden sessions on its tools', async () => {
+          const { transport, dev, id, directory, due } = completed();
+          const local = createDb(':memory:');
+          const peer = createDb(':memory:');
+          const account = createDb(':memory:');
+          const links = new Gateways(peer, () => {});
+          const servers: HttpServer[] = [];
+          const agents = (rows: MonitorServer[]) => ({ monitor: () => ({ servers: rows }) }) as unknown as AgentService;
+          const listen = async (db: Database, rows: MonitorServer[], gateways?: Gateways) => {
+            const app = express();
+            const router = express.Router();
+            if (gateways) router.use(gateways.router());
+            registerMonitorRoutes(router, { db, agents: agents(rows), gateways, manager: { catalog: () => [] } } as unknown as RouteContext);
+            app.use('/api', router);
+            const http = app.listen(0, '127.0.0.1');
+            servers.push(http);
+            await new Promise<void>(resolve => http.once('listening', resolve));
+            const address = http.address();
+            return `http://127.0.0.1:${typeof address === 'object' && address?.port}`;
+          };
+          let gateways: Gateways | undefined;
+          try {
+            const ssh = peer.createServer({ name: 'Host', host: 'h', port: 22, username: 'u', authType: 'password', tool: 'ssh' });
+            const tool = account.createServer({ name: 'Other', host: 'localhost', port: 0, username: 'u', authType: 'local', tool: 'codex' });
+            const session: Session = { id: 'hidden', name: 'Other', cwd: directory, state: 'running', updatedAt: 0, canInput: true, preview: '' };
+            account.archiveSession(tool.id, { id: session.id, name: session.name, cwd: repo });
+            const url = await listen(account, [transport.list[0], server(tool.id, 'codex', { sessions: [session] })]);
+            links.attachAccount({ id: ssh.id, name: ssh.name, url, token: 't', instanceId: account.instanceId }, () => ssh);
+            local.saveGateway({ id: 'peer', name: 'Peer', url: await listen(peer, [], links), token: 't', instanceId: peer.instanceId });
+            gateways = new Gateways(local, () => {});
+            const remote = createTeamTransport(agents([]), gateways);
+            remote.shell = transport.shell.bind(transport);
+            const serverId = 'peer~' + dev.serverId;
+            store.updateMember(dev.id, { serverId });
+            store.saveSession(dev.id, { serverId, cwd: repo, sessionId: 'native', told: {} });
+            store.updateTask(id, { workspaces: [{ ...summary(), serverId, endpoint: JSON.stringify(['peer', 'h', 22, 'u']) }] });
+            const snapshot = await remote.servers();
+            const header = snapshot.find(s => s.id === 'peer~' + ssh.id);
+            expect(header?.tool).toBe('ssh');
+            expect(header?.hasFilters).toBeUndefined();
+            expect(snapshot.find(s => s.id === 'peer~' + tool.id)).toMatchObject({ hasFilters: true, sessions: [] });
+            const inventory = vi.spyOn(remote, 'unfilteredDirectories');
+            const subject = engine(remote);
+            await subject.tick(due);
+            expect(inventory).toHaveBeenCalledExactlyOnceWith('peer~' + tool.id);
+            expect(existsSync(directory)).toBe(true);
+            session.cwd = join(repo, 'unrelated');
+            await subject.tick(due + hour);
+            expect(existsSync(directory)).toBe(false);
+            expect(removed()).toHaveLength(1);
+          } finally {
+            gateways?.close();
+            links.close();
+            await Promise.all(servers.map(http => new Promise<void>(resolve => http.close(() => resolve()))));
+            local.close();
+            peer.close();
             account.close();
           }
         });

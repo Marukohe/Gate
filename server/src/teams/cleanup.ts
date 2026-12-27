@@ -153,7 +153,8 @@ export class TeamCleanup {
     const session = sessionFor(this.store, task, serverId) ?? checkout.sessionId;
     if (!session || !posix.isAbsolute(directory) || posix.normalize(directory) !== directory || directory === workspace.root) return;
     const servers = await this.transport.servers();
-    const same = servers.filter(s => endpointOf(s) === workspace.endpoint);
+    // Peers include SSH account headers alongside the tools. Only tools own sessions.
+    const same = servers.filter(s => s.tool !== 'ssh' && endpointOf(s) === workspace.endpoint);
     if (!same.some(s => s.id === serverId) || same.some(s => s.state !== 'connected')) return;
     // Filtered monitors cannot prove a hidden session is idle. Protect all paths in the raw
     // directory inventory, even aliases. If an older peer cannot provide it, defer removal.
