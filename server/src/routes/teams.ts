@@ -67,7 +67,11 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const teams: TeamSummary[] = store.teams().map((entry) => {
       const open = store.openTasks().filter(({ teamId }) => teamId === entry.id);
       const latest = store.latestForUser(entry.id);
-      return { ...entry, ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }), activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
+      const last = store.lastDirectMessage(entry.id);
+      return { ...entry,
+        ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }),
+        ...(last && { last }),
+        activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
         needsUser: store.openQuestions(entry.id).length };
     });
     res.json({ teams, sessions: store.activeSessions(), images: true });
