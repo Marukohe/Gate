@@ -10,12 +10,12 @@ let root: string;
 let session: SessionGit;
 const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' }).toString();
 
-function inDirectory(cwd: string, legacyWorktree = false) {
+function inDirectory(cwd: string, legacyWorktree = false, env?: NodeJS.ProcessEnv) {
   return new SessionGit(async (command) => {
     if (legacyWorktree && command.endsWith('worktree list --porcelain -z')) {
       return { stdout: '', stderr: "error: unknown switch `z'", exitCode: 129, timedOut: false, truncated: false };
     }
-    const output = spawnSync('/bin/sh', ['-c', command], { cwd, encoding: 'utf8' });
+    const output = spawnSync('/bin/sh', ['-c', command], { cwd, encoding: 'utf8', env: env ? { ...process.env, ...env } : process.env });
     return { stdout: output.stdout, stderr: output.stderr, exitCode: output.status, timedOut: false, truncated: false };
   });
 }
@@ -82,10 +82,11 @@ it('lists linked worktrees and creates a new branch from HEAD without changing t
   expect(git('branch', '--show-current').trim()).toBe('main');
 });
 
-it('creates .gate-worktrees with 0700 permissions and rejects symlinks or regular files there', async () => {
+it('creates .gate-worktrees with 0700 permissions (including under POSIXLY_CORRECT=1) and rejects symlinks or regular files there', async () => {
   const container = join(directory, '.gate-worktrees');
   const target = join(container, "repo-team-1-abcd '中文'");
-  await session.addWorktree('team/1-abcd', target);
+  // POSIXLY_CORRECT=1 matches BSD/macOS chmod option parsing (rejecting `chmod 700 -- "$container"`).
+  await inDirectory(join(root, 'src'), false, { POSIXLY_CORRECT: '1' }).addWorktree('team/1-abcd', target);
   expect(statSync(container).mode & 0o777).toBe(0o700);
   expect(existsSync(join(target, '.git'))).toBe(true);
 

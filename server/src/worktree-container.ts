@@ -48,5 +48,5 @@ if [ ! -d "$container" ]; then
   printf '%s\\n' "Worktree folder path is occupied by a file: $container" >&2
   exit 2
 fi
-chmod 700 -- "$container"`;
+chmod 700 "$container"`;
 }

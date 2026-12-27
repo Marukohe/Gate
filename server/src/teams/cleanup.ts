@@ -101,7 +101,7 @@ echo removed`;
 
 // Reuse the existing native shell API even on older account Gates. A later assignment can be
 // from a new member without a session, so also keep the original task's session as a fallback.
-function sessionFor(store: TeamStore, task: TeamTask, serverId: string) {
+export function sessionFor(store: TeamStore, task: TeamTask, serverId: string) {
   return store.members(task.teamId, true).find(m => m.serverId === serverId && m.sessionId)?.sessionId ??
     store.taskSession(task.id, serverId);
 }

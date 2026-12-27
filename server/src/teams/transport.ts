@@ -1,7 +1,11 @@
 import { inputTurnId, type AgentService } from '../agents/service.js';
 import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
+import { quote } from '../ssh.js';
+import { worktreeContainerOf, worktreeContainerScript } from '../worktree-container.js';
 import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult, VisibilityOptions } from '../types.js';
+
+class WorktreeContainerError extends Error {}
 
 export interface TurnState {
   busy: boolean; asking: boolean; turnId: string | null; items: Item[]; nextCursor?: string | null; name?: string; cwd?: string;
@@ -15,7 +19,7 @@ export interface TeamTransport {
   read(serverId: string, sessionId: string, cursor?: string): Promise<TurnState>;
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   worktrees(serverId: string, cwd: string): Promise<GitWorktrees | null>;
-  addWorktree(serverId: string, cwd: string, branch: string, directory: string, base: { head: string; branch: string | null }): Promise<void>;
+  addWorktree(serverId: string, cwd: string, branch: string, directory: string, base: { head: string; branch: string | null }, sessionId?: string): Promise<void>;
   interrupt(serverId: string, sessionId: string, turnId: string): Promise<void>;
   rename(serverId: string, sessionId: string, name: string): Promise<void>;
 }
@@ -74,9 +78,58 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       const remote = await gateways.call<GitWorktrees | null>(id, `/git/worktrees?${new URLSearchParams({ cwd })}`);
       return remote ? remote.value : draftGit(id, cwd).worktrees();
     },
-    async addWorktree(id, cwd, branch, directory, base) {
-      const body = { cwd, mode: 'worktree', branch, directory, head: base.head, fromBranch: base.branch };
-      if (!await gateways.call(id, '/git/branches', body)) await draftGit(id, cwd).addWorktree(branch, directory, base);
+    async addWorktree(id, cwd, branch, directory, base, sessionId) {
+      const container = worktreeContainerOf(directory);
+      if (!container) {
+        const body = { cwd, mode: 'worktree', branch, directory, head: base.head, fromBranch: base.branch };
+        if (!await gateways.call(id, '/git/branches', body)) await draftGit(id, cwd).addWorktree(branch, directory, base);
+        return;
+      }
+      // Prepare and verify `.gate-worktrees` before invoking `/git/branches` so older remote account Gates
+      // cannot bypass the 0700 permission and symlink/file guards.
+      const candidates: string[] = [];
+      if (sessionId) candidates.push(sessionId);
+      const remote = await gateways.monitor().catch(() => ({ servers: [] as MonitorServer[] }));
+      for (const entry of remote.servers.find((server) => server.id === id)?.sessions ?? []) {
+        if (!candidates.includes(entry.id)) candidates.push(entry.id);
+      }
+      const prepareCmd = `exec /bin/sh -c ${quote(`set -eu\n${worktreeContainerScript(container)}`)}`;
+      let verified = false;
+      for (const candidate of candidates.slice(0, 3)) {
+        try {
+          const result = await gateways.call<ShellResult>(id, `${session(candidate)}/shell`, { command: prepareCmd });
+          if (!result) {
+            await draftGit(id, cwd).addWorktree(branch, directory, base);
+            return;
+          }
+          const { exitCode, timedOut, error, stderr } = result.value;
+          if (exitCode === 0 && !timedOut && !error) {
+            verified = true;
+            break;
+          }
+          if (exitCode === 2 || /Worktree folder|Could not create worktree folder/i.test(stderr)) {
+            throw new WorktreeContainerError(stderr.trim() || error || `Could not prepare ${container}.`);
+          }
+        } catch (error) {
+          if (error instanceof WorktreeContainerError) throw error;
+        }
+      }
+      if (verified) {
+        const body = { cwd, mode: 'worktree', branch, directory, head: base.head, fromBranch: base.branch };
+        if (!await gateways.call(id, '/git/branches', body)) await draftGit(id, cwd).addWorktree(branch, directory, base);
+        return;
+      }
+      // Without an existing remote session for shell verification, require the remote Gate to support
+      // `guarded-worktree` (which enforces the container guard inside SessionGit). Older Gates reject it.
+      const guardedBody = { cwd, mode: 'guarded-worktree', branch, directory, head: base.head, fromBranch: base.branch };
+      try {
+        if (!await gateways.call(id, '/git/branches', guardedBody)) await draftGit(id, cwd).addWorktree(branch, directory, base);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Choose a new branch or worktree.') {
+          throw new Error(`Cannot verify ${container} on an older remote Gate without an existing session. Upgrade the remote Gate or open a session on that server first.`);
+        }
+        throw error;
+      }
     },
     async interrupt(id, sessionId, turnId) {
       if (!await gateways.call(id, `${session(sessionId)}/interrupt`, { turnId })) await agents.interrupt(id, sessionId, turnId);

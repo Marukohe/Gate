@@ -319,8 +319,14 @@ describe('team engine', () => {
         expect(order).toHaveLength(4);
         file(repo, 'later', 'unrelated');
         key = 'second';
-        restarted.say(team, 'One more', { taskId: task().id });
-        await settle(restarted);
+        // Restore also works under POSIXLY_CORRECT=1 (BSD/macOS chmod compatibility).
+        vi.stubEnv('POSIXLY_CORRECT', '1');
+        try {
+          restarted.say(team, 'One more', { taskId: task().id });
+          await settle(restarted);
+        } finally {
+          vi.unstubAllEnvs();
+        }
         expect(task().phase).toBe('done');
         expect(task().workspaces).toEqual([workspace]);
         expect(statSync(container).mode & 0o777).toBe(0o700);
@@ -1251,7 +1257,10 @@ exec ${quote(nativeGit)} "$@"
           if (path.pathname === '/git/branches') {
             modes.push(body!.mode);
             if (body!.mode !== 'worktree') throw new Error('Choose a new branch or worktree.');
-            await native.addWorktree(serverId, body!.cwd, body!.branch, body!.directory, { head: body!.head, branch: body!.fromBranch });
+            // Simulate an older Gate 1.10.8 / 0b632ce account Gate whose SessionGit runs git worktree add
+            // under umask 022 without any `.gate-worktrees` guard.
+            const legacyAdd = spawnSync('/bin/sh', ['-c', `umask 022 && git -C ${quote(body!.cwd)} worktree add -b ${quote(body!.branch)} -- ${quote(body!.directory)} HEAD`], { encoding: 'utf8' });
+            if (legacyAdd.status !== 0) throw new Error(legacyAdd.stderr.trim() || 'legacy worktree add failed');
             return { value: null };
           }
           if (path.pathname === '/sessions') {
@@ -1282,6 +1291,79 @@ exec ${quote(nativeGit)} "$@"
       expect(work('b').directory).toBe(work('a').directory);
       expect(work('a').directory).toBe(`${summary().directory}-${work('a').memberId.slice(0, 8)}`);
       expect(work('b').branch).toBe(`team-work/${task().number}-${task().id.slice(0, 4)}-${work('b').itemId.slice(0, 8)}`);
+      expect(statSync(join(scratch, '.gate-worktrees')).mode & 0o777).toBe(0o700);
+    });
+
+    it('enforces .gate-worktrees guards against older remote account Gates and blocks when unverifiable', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD');
+      const container = join(scratch, '.gate-worktrees');
+      const worktreeDir = join(container, 'repo-team-9-abcd');
+      let branchCalls = 0;
+      let sessions: Session[] = [{ id: 'existing-sess', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }];
+
+      const oldGateways = {
+        async monitor() { return { servers: [server('remote', 'claude', { sessions })] }; },
+        async call(_serverId: string, route: string, body?: { cwd?: string; mode?: string; branch?: string; directory?: string; command?: string }) {
+          const path = new URL(route, 'http://127.0.0.1');
+          if (path.pathname === '/git/branches') {
+            if (body!.mode !== 'worktree') throw new Error('Choose a new branch or worktree.');
+            branchCalls++;
+            // Authentic old SessionGit (0b632ce): umask 022, NO container guard.
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && git -C ${quote(body!.cwd!)} worktree add -b ${quote(body!.branch!)} -- ${quote(body!.directory!)} HEAD`], { encoding: 'utf8' });
+            if (res.status !== 0) throw new Error(res.stderr.trim() || 'legacy worktree add failed');
+            return { value: null };
+          }
+          if (path.pathname === '/sessions/existing-sess/shell') {
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${body!.command!}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+            return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+          }
+          throw new Error(`Unexpected route: ${route}`);
+        },
+      };
+      const transport = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, oldGateways as unknown as Gateways);
+
+      // 1. Old remote Gate with a symlink at .gate-worktrees: rejected via session shell, /git/branches never called.
+      const outside = join(scratch, 'outside-old');
+      mkdirSync(outside);
+      symlinkSync(outside, container);
+      await expect(transport.addWorktree('remote', repo, 'team/9-abcd', worktreeDir, { head, branch: 'main' })).rejects.toThrow(/symbolic link/i);
+      expect(branchCalls).toBe(0);
+      expect(existsSync(join(outside, 'repo-team-9-abcd'))).toBe(false);
+
+      // 2. Old remote Gate with NO sessions at all: explicitly blocked rather than falling back to unguarded `worktree`.
+      sessions = [];
+      await expect(transport.addWorktree('remote', repo, 'team/9-abcd', worktreeDir, { head, branch: 'main' })).rejects.toThrow(/older remote Gate|verify/i);
+      expect(branchCalls).toBe(0);
+      expect(existsSync(join(outside, 'repo-team-9-abcd'))).toBe(false);
+
+      // 3. Old remote Gate with an existing session and clean parent under umask 022: container gets 0700 and worktree succeeds.
+      rmSync(container);
+      sessions = [{ id: 'existing-sess', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }];
+      await transport.addWorktree('remote', repo, 'team/9-abcd', worktreeDir, { head, branch: 'main' });
+      expect(branchCalls).toBe(1);
+      expect(statSync(container).mode & 0o777).toBe(0o700);
+      expect(existsSync(join(worktreeDir, '.git'))).toBe(true);
+
+      // 4. Updated remote Gate with 0 sessions accepts `guarded-worktree` and enforces 0700 via its own SessionGit.
+      const newGateways = {
+        async monitor() { return { servers: [server('remote-new', 'claude', { sessions: [] })] }; },
+        async call(_serverId: string, route: string, body?: { cwd?: string; mode?: string; branch?: string; directory?: string; head?: string; fromBranch?: string | null }) {
+          const path = new URL(route, 'http://127.0.0.1');
+          if (path.pathname === '/git/branches' && body!.mode === 'guarded-worktree') {
+            await new SessionGit(async (command) => {
+              const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${command}`], { cwd: body!.cwd!, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+              return { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false };
+            }).addWorktree(body!.branch!, body!.directory!, { head: body!.head!, branch: body!.fromBranch! });
+            return { value: null };
+          }
+          throw new Error(`Unexpected route: ${route} (${body?.mode})`);
+        },
+      };
+      const newTransport = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, newGateways as unknown as Gateways);
+      const secondWorktree = join(container, 'repo-team-10-efgh');
+      await newTransport.addWorktree('remote-new', repo, 'team/10-efgh', secondWorktree, { head, branch: 'main' });
+      expect(statSync(container).mode & 0o777).toBe(0o700);
+      expect(existsSync(join(secondWorktree, '.git'))).toBe(true);
     });
 
     it('uses a suffix when an unchecked-out branch already owns the short name', async () => {
