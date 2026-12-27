@@ -64,14 +64,21 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
   };
   router.use('/teams', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   router.get('/teams', (_req, res) => {
+    const rosters = store.summaryMembers();
+    const open = store.openTasks();
+    const running = store.deliveries('sending', 'running');
     const teams: TeamSummary[] = store.teams().map((entry) => {
-      const open = store.openTasks().filter(({ teamId }) => teamId === entry.id);
+      const roster = rosters.get(entry.id) ?? [];
+      const members = roster.flatMap(({ id, handle, role, removed, taskId }, order) =>
+        removed || taskId ? [] : [{ id, handle, role, order }]);
       const latest = store.latestForUser(entry.id);
       const last = store.lastDirectMessage(entry.id);
-      return { ...entry,
+      if (last && last.from !== 'user' && last.from !== 'gate') last.handle = roster.find(m => m.id === last.from)?.handle;
+      return { ...entry, members,
         ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }),
         ...(last && { last }),
-        activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
+        activeTasks: open.filter(t => t.teamId === entry.id).length,
+        running: running.filter(d => d.teamId === entry.id).length,
         needsUser: store.openQuestions(entry.id).length };
     });
     res.json({ teams, sessions: store.activeSessions(), images: true });

@@ -25,7 +25,7 @@ import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
 import { SessionGit } from '../session-git.js';
 import { quote, runShell, shellCommand } from '../ssh.js';
 import { IntegrationGit } from '../teams/integration.js';
-import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
+import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput, TeamSummary } from '../types.js';
 
 const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
   ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasFilters: false, hasMore: false, tool, toolName: tool, ...extra });
@@ -4571,6 +4571,7 @@ describe('team images routes, storage, and DB upgrade', () => {
   let db: GateSqlite, store: TeamStore, teamA: Team, teamB: Team;
   let http: HttpServer, origin: string;
   let transport: FakeTransport, eng: TeamEngine;
+  const changed = vi.fn();
 
   beforeEach(async () => {
     db = openSqlite(':memory:');
@@ -4582,7 +4583,7 @@ describe('team images routes, storage, and DB upgrade', () => {
     eng = new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
     const app = express();
     app.use(express.json({ limit: INPUT_BODY_LIMIT }));
-    app.use(teamRoutes({ teams: store, recentDirectories: () => [] } as unknown as Database, eng, transport, () => {}));
+    app.use(teamRoutes({ teams: store, recentDirectories: () => [] } as unknown as Database, eng, transport, changed.mockClear()));
     app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
       res.status(error instanceof HttpError ? error.status : 400).json({ error: error.message });
     });
@@ -4651,17 +4652,70 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect((await (await readTeam(progress.version)).json()).activity).toEqual([]);
   });
 
+  const listTeams = async () => (await (await fetch(`${origin}/teams`)).json()).teams as TeamSummary[];
+
+  it('scopes GET /teams members and running counts to each team', async () => {
+    const teamId = teamA.id;
+    const { id: taskId } = store.createTask(teamId, 'Check counts', 40);
+    const roster = store.members(teamId);
+    for (const [index, status] of (['queued', 'sending', 'running', 'recheck'] as const).entries()) {
+      const job = store.addDelivery({ teamId, taskId, memberId: roster[index].id, purpose: 'accept', event: 'Check' });
+      store.updateDelivery(job.id, { status });
+    }
+    const teams = await listTeams();
+    expect(teams.find(t => t.id === teamId)).toMatchObject({ activeTasks: 1, running: 2 });
+    const other = teams.find(t => t.id === teamB.id)!;
+    expect(other).toMatchObject({ activeTasks: 0, running: 0 });
+    expect(other.members?.map(m => m.id)).toEqual(store.members(teamB.id).map(m => m.id));
+  });
+
+  it('keeps GET /teams avatar positions and the last speaker across membership changes', async () => {
+    const teamId = teamA.id;
+    const summary = async () => (await listTeams()).find(entry => entry.id === teamId)!;
+    const save = async (list: TeamMemberInput[]) => {
+      const result = await fetch(`${origin}/teams/${teamId}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ members: list }),
+      });
+      expect(result.status).toBe(200);
+      expect(changed).toHaveBeenLastCalledWith(teamId);
+    };
+    const permanent = store.members(teamId);
+    const [lead, dev, reviewer, tester] = permanent;
+    const task = store.createTask(teamId, 'Help', 40);
+    const helper = store.addMember(teamId, { ...members[2], handle: 'helper' }, task.id);
+    store.addMessage({ teamId, taskId: task.id, from: helper.id, kind: 'message', text: 'Ready' });
+    expect((await summary()).last?.handle).toBe('helper');
+    await save([...permanent, { ...members[1], handle: 'extra' }]);
+    const extra = store.members(teamId).at(-1)!;
+    expect((await summary()).members?.map(m => m.order)).toEqual([0, 1, 2, 3, 5]);
+
+    store.addMessage({ teamId, from: dev.id, kind: 'message', text: 'Update' });
+    await save([lead, { ...dev, handle: 'renamed' }, reviewer, tester, extra]);
+    expect((await summary()).members?.[1]?.handle).toBe('renamed');
+    expect((await summary()).last?.handle).toBe('renamed');
+    await save([lead, reviewer, tester, extra]);
+    expect(changed).toHaveBeenCalledTimes(3);
+    const result = await summary();
+    expect(result.members).toEqual([
+      { id: lead.id, handle: 'lead', role: 'lead', order: 0 },
+      { id: reviewer.id, handle: 'reviewer', role: 'reviewer', order: 2 },
+      { id: tester.id, handle: 'tester', role: 'tester', order: 3 },
+      { id: extra.id, handle: 'extra', role: 'developer', order: 5 },
+    ]);
+    expect(result.last).toMatchObject({ from: dev.id, handle: 'renamed' });
+    for (const from of ['user', 'gate']) {
+      store.addMessage({ teamId, from, kind: 'message', text: 'Reply' });
+      const { last } = await summary();
+      expect(last?.from).toBe(from);
+      expect(last).not.toHaveProperty('handle');
+    }
+  });
+
   it('returns GET /teams last from the shared direct-visibility rules and streams blocked open changes in deltas', async () => {
     const teamId = teamA.id;
     const [lead, dev] = store.members(teamId);
     const { id: taskId } = store.createTask(teamId, 'Check last', 40);
     const item = store.addItem(taskId, { assigneeId: dev.id, key: 'api', title: 'API', after: [], detail: '', files: false, review: false });
-
-    const listTeams = async () => (await (await fetch(`${origin}/teams`)).json()).teams as Array<{
-      id: string;
-      latest?: { id: number; kind: string; text: string };
-      last?: { id: number; from: string; kind: string; text: string; createdAt: number };
-    }>;
 
     // Empty team omits both latest and last.
     expect((await listTeams()).find(({ id }) => id === teamId)?.last).toBeUndefined();
@@ -4704,7 +4758,7 @@ describe('team images routes, storage, and DB upgrade', () => {
     const report = store.addMessage({ teamId, taskId, from: lead.id, to: 'user', kind: 'report', text: 'R'.repeat(250) });
     summary = (await listTeams()).find(({ id }) => id === teamId)!;
     expect(summary.latest).toEqual({ id: report.id, kind: 'report', text: 'R'.repeat(250) });
-    expect(summary.last).toEqual({ id: report.id, from: lead.id, kind: 'report', text: 'R'.repeat(200), createdAt: report.createdAt });
+    expect(summary.last).toEqual({ id: report.id, from: lead.id, handle: lead.handle, kind: 'report', text: 'R'.repeat(200), createdAt: report.createdAt });
 
     // Flipping blocked open -> false pushes the updated message via delta.
     store.updateMessage(blocked.id, { payload: { blocked: true, open: false } });
