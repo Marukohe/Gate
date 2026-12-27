@@ -137,7 +137,33 @@ export function createTeamStore(db: GateSqlite) {
   );
   CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId)`);
   const deliveryColumns = (db.prepare('PRAGMA table_info(team_deliveries)').all() as { name: string }[]).map((column) => column.name);
-  if (!deliveryColumns.includes('priority')) db.exec('ALTER TABLE team_deliveries ADD COLUMN priority INTEGER NOT NULL DEFAULT 0');
+  if (!deliveryColumns.includes('priority')) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE team_deliveries ADD COLUMN priority INTEGER NOT NULL DEFAULT 0');
+      // Restore priority for queued/active turns that were triggered by a user message or answer before this column existed.
+      db.exec(`UPDATE team_deliveries SET priority = 1
+        WHERE status IN ('queued', 'sending', 'running') AND (
+          EXISTS (SELECT 1 FROM team_messages m WHERE m.id = team_deliveries.replyTo
+            AND (m.sender = 'user' OR (m.kind = 'question' AND m.recipient = 'user')))
+          OR event LIKE 'The user wrote to %'
+          OR event LIKE 'This is a new request.%'
+          OR event LIKE 'The user added to this task:%'
+          OR event LIKE 'The user answered your hiring proposal for %'
+          OR event LIKE 'The user accepted the result although the final check failed.%'
+          OR event LIKE 'You asked the user:%'
+          OR instr(event, char(10) || 'The user decided: ') > 0
+          OR EXISTS (
+            SELECT 1 FROM team_deliveries old
+            JOIN team_messages q ON q.taskId = old.taskId AND q.kind = 'question' AND q.recipient = 'user'
+            WHERE old.status = 'failed' AND old.taskId = team_deliveries.taskId AND old.memberId = team_deliveries.memberId
+              AND old.purpose = team_deliveries.purpose AND old.event = team_deliveries.event
+              AND old.rowid < team_deliveries.rowid
+              AND json_extract(q.payload, '$.deliveryId') = old.id
+              AND json_extract(q.payload, '$.answer') = 'Try again'
+          )
+        )`);
+    })();
+  }
 
   let txDepth = 0;
 

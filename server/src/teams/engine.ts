@@ -135,37 +135,43 @@ export class TeamEngine {
     const cancelling = [...this.inFlight.values()].filter(({ id, purpose }) =>
       (purpose === 'accept' || purpose === 'work' || purpose === 'review' || purpose === 'report') && this.store.delivery(id)?.status === 'dropped');
     const active = [...this.store.deliveries('sending', 'running'), ...starting, ...cancelling];
-    const queued = allQueued.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now);
+    const blockedUserMembers = new Set<string>();
     const chosen: Delivery[] = [];
-    for (const delivery of queued) {
-      if (this.cleanup.removing === delivery.taskId) continue;
+    const defer = (delivery: Delivery) => { if (delivery.priority) blockedUserMembers.add(delivery.memberId); };
+    for (const delivery of allQueued) {
+      if (this.inFlight.has(delivery.id)) continue;
+      if (this.cleanup.removing === delivery.taskId) { defer(delivery); continue; }
       const team = this.store.team(delivery.teamId);
       const member = this.store.member(delivery.memberId);
-      if (!team || !member || team.paused || member.paused) continue;
+      if (!team || !member || team.paused || member.paused) { defer(delivery); continue; }
       const task = this.store.task(delivery.taskId);
       // Stopping drops all existing deliveries. Later questions may be answered without reopening the task.
       if (!task || (task.phase === 'cancelled' && delivery.purpose !== 'lead' && delivery.purpose !== 'chat')) {
         this.store.updateDelivery(delivery.id, { status: 'dropped' });
         continue;
       }
-      if (this.reportHeld(delivery)) continue;
+      // Keep a member's user-triggered turns strictly in order: never let a later turn overtake a blocked earlier one.
+      if (blockedUserMembers.has(delivery.memberId)) continue;
+      if ((this.watches.get(delivery.id)?.next ?? 0) > now) { defer(delivery); continue; }
+      if (this.reportHeld(delivery)) { defer(delivery); continue; }
       const busy = [...active, ...chosen].filter(({ teamId }) => teamId === delivery.teamId);
-      if (usesSlot(delivery) && busy.filter(usesSlot).length >= CONCURRENT_TURNS) continue;
+      if (usesSlot(delivery) && busy.filter(usesSlot).length >= CONCURRENT_TURNS) { defer(delivery); continue; }
       // A member has one session in the team, so turns wait for each other.
-      if (busy.some((other) => other.memberId === member.id)) continue;
+      if (busy.some((other) => other.memberId === member.id)) { defer(delivery); continue; }
       // Turns that build or change files take turns in a shared workspace.
       if (this.exclusiveUse(delivery) && busy.some((other) => other.taskId === delivery.taskId && this.exclusiveUse(other) &&
-        this.sharesFiles(task, other, member) && !this.separateWork(task, delivery, other, member))) continue;
+        this.sharesFiles(task, other, member) && !this.separateWork(task, delivery, other, member))) { defer(delivery); continue; }
       if (delivery.purpose === 'work' && !this.readOnly(delivery) &&
           this.store.items(task.id).some((item) => item.id !== delivery.itemId && item.assigneeId === member.id && item.files &&
             (['review', 'merging', 'conflict'].includes(item.status) ||
-              (item.status === 'working' && (this.store.itemWork(item.id) || item.base))))) continue;
+              (item.status === 'working' && (this.store.itemWork(item.id) || item.base))))) { defer(delivery); continue; }
       const pendingTurns = [...starting, ...chosen].filter(({ taskId }) => taskId === task.id).length;
       if (task.turns + pendingTurns >= task.turnLimit) {
         if (task.turns >= task.turnLimit && !this.store.openMessages(task.id, 'question').some(({ payload }) => payload.budget)) {
           this.post(task, 'gate', 'question', `This task has used ${task.turns} turns. Should the team continue?`,
             { to: 'user', payload: { open: true, budget: true, options: ['Continue', 'Stop the task'] } });
         }
+        defer(delivery);
         continue;
       }
       chosen.push(delivery);
