@@ -123,6 +123,8 @@ keep other project workflows out.
   with "Accept the result" on the failed-check question. Keep group follow-ups separate and carry the pending
   decision through clarifications so the lead can still request an independent recheck.
   Claim a delivery before sending. Never replay an uncertain send. Ask the user when the outcome is unknown.
+  Keep an incomplete final check in accepting when the user delegates the decision. A lead reply alone cannot
+  retry an uncertain turn or waive the missing approval.
   Route confirmed member failures, unavailable reviewers, paused integrations and rejected checks to the lead first.
   After three rejected reviews the lead can revise, reassign, drop or accept another member's disputed work with a
   reason. Preserve the exception in the report. Ask the user if the lead is stuck, the lead authored the disputed

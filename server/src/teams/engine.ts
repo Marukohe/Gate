@@ -16,6 +16,7 @@ const REVIEW_ROUNDS = 3;
 const LEAD_DECISIONS = 3;
 const FINAL_FAILURE_LIMIT = 6;
 const RECHECK_HINT = 'Assign what is needed under new keys, or use say alone to request a fresh independent check. You cannot waive this final check.';
+const INCOMPLETE_CHECK_HINT = 'The check may have run. Investigate or assign fixes under new keys. Do not report or repeat the check without the user’s approval.';
 const LEAD_ACCEPTED = 'The reviewer did not approve this. The lead accepted it: ';
 const POLL_INTERVAL = 3_000;
 const ENDPOINT_RETRY = 30_000;
@@ -330,6 +331,9 @@ export class TeamEngine {
         const asked = delivery?.purpose === 'chat' && source?.kind === 'ask' ? source : undefined;
         const retry = chosen === 0 && text === 'Try again';
         if (retry && delivery && member && !member.removed) {
+          // A retry of the held lead turn authorizes a fresh round after that turn.
+          // The original failed delivery can still be retried directly as before.
+          if (task.phase === 'accepting' && this.disputed(message)) this.store.updateTask(task.id, { phase: 'working' });
           this.deliver(task, member, delivery.purpose, delivery.event, { itemId: delivery.itemId, replyTo: delivery.replyTo });
         } else if (retry && delivery?.purpose === 'accept' && member?.removed) {
           this.stuck(delivery, `@${member.handle} was removed from the team.`);
@@ -343,8 +347,9 @@ export class TeamEngine {
             : `${message.text}\nThe user decided: ${display}\nAssign fixes under new keys. Only the user can accept a failed check.`);
         } else if (delivery?.purpose === 'accept' && task.phase === 'accepting') {
           toInterrupt = this.dropFinalTurns(task.id, delivery.id);
-          this.store.updateTask(task.id, { phase: 'reporting' });
-          this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish the acceptance check: ${message.text}\nThe user decided: ${display}\nAssign what is still needed under new keys, or report the result and name what was not checked.`);
+          // Old failure questions and uncertain sends both leave the check incomplete.
+          // Stay in accepting: working would retry on idle, reporting would waive the check.
+          this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish the acceptance check: ${message.text}\nThe user decided: ${display}\n${INCOMPLETE_CHECK_HINT}`);
         } else if (asked?.payload.open) {
           this.failedAnswer(task, lead, asked, delivery!.memberId, `${message.text}\nThe user decided: ${display}`);
         } else {
@@ -1299,7 +1304,7 @@ export class TeamEngine {
     const outstanding = previous.at(-1);
     if (outstanding?.payload.open) this.settle(outstanding, 'The lead could not decide.');
     const held = this.store.addDelivery({ teamId: task.teamId, taskId: task.id, memberId: lead.id, purpose: 'lead',
-      event: reason + '\nAssign what is needed under new keys. You cannot waive this final check.' });
+      event: reason + '\nThe user chose Try again. Gate will run a fresh check when work is finished. Assign any fixes under new keys. You cannot waive this final check.' });
     this.store.updateDelivery(held.id, { status: 'dropped' });
     this.post(task, 'gate', 'question', reason + this.decisionHistory(previous),
       { to: 'user', payload: { open: true, deliveryId: held.id, options: ['Try again', 'Let the lead decide', 'Accept the result'] } });
@@ -1349,6 +1354,15 @@ export class TeamEngine {
           'Gate adds the branches, the checks and the list of what was not verified.');
         return;
       }
+      // No check is running and at least one result is missing. A lead's answer
+      // cannot stand in for either the missing approval or permission to retry.
+      const lead = this.lead(this.activeMembers(task.teamId, task.id));
+      if (last?.nudged && last.purpose === 'lead') {
+        this.askAboutFinalCheck(task, lead, 'The final check is incomplete and may have run. Check the session before choosing Try again.');
+      } else {
+        this.deliver(task, lead, 'lead', `Nobody is working on this task now. ${INCOMPLETE_CHECK_HINT}`, { nudged: true });
+      }
+      return;
     }
     // A member answered the user directly and nothing else was requested.
     if (phase === 'planning' && last?.purpose === 'chat' && last.replyTo && this.store.message(last.replyTo)?.from === 'user' &&

@@ -215,7 +215,11 @@ Gate restores the task directory from its branch and recreates member directorie
 
 **When work stalls.** The lead handles confirmed member failures, missing reviewers, paused integrations and disagreements first. After three rejected reviews, the lead can revise, reassign or drop the item, or accept another member's change with a reason. The report flags that exception. The lead cannot accept their own work or waive a failed final check.
 
-Gate asks you if the lead gets stuck, the same item is rejected again after three lead decisions, or the final check fails six times. To accept a failed final check, choose **Accept the result** on the question. A group message leaves that decision open. Gate also asks about uncertain sends, doubts raised by the lead, permanent hires and each additional 40 turns. Members can still ask you directly. The lead asks when authorization or a change to your requirements is needed, or when they cannot decide.
+Gate asks you if the lead gets stuck, the same item is rejected again after three lead decisions, or the final check fails six times. Gate also asks about uncertain sends, doubts raised by the lead, permanent hires and each additional 40 turns. Members can still ask you directly. The lead asks when authorization or a change to your requirements is needed, or when they cannot decide.
+
+If Gate cannot confirm that a final check started, **Let the lead decide** asks the lead to investigate.
+Gate waits for **Try again** before retrying the same check. Only **Accept the result** on the question lets the
+team finish without a passing check. Sending a group message leaves that decision open.
 
 Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 

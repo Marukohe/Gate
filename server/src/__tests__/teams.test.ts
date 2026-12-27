@@ -2977,10 +2977,71 @@ exec ${quote(nativeGit)} "$@"
     expect(store.task(taskId)?.acceptRounds).toBe(1);
   });
 
+  it.each([
+    ['Do not deliver. Find out why the check failed.', 'finish', 'Try again'],
+    ['Let the lead decide', 'report', 'Accept the result'],
+    ['Let the lead decide', 'say', 'Try again'],
+  ])('does not waive or replay an uncertain recheck after "%s" and lead %s', async (answer, action, choice) => {
+    let checks = 0;
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (isAccept(turn)) return ++checks === 1
+        ? { actions: [{ type: 'reject', reasons: ['Check the environment'] }] }
+        : { actions: [{ type: 'approve', evidence: ['Verified after retry'] }] };
+      if (turn.handle !== 'lead') return happy(() => transport)(turn);
+      if (isReport(turn) || turn.prompt.includes('The user accepted')) return report;
+      if (turn.prompt.includes('The user decided') || turn.prompt.includes('Nobody is working')) {
+        return { say: 'Investigating. Delivery is on hold.', actions: action === 'say' ? [] : [{ type: action, text: 'On hold.' }] };
+      }
+      if (checks) return { say: 'Please recheck.' };
+      return plan({ key: 'api', to: 'dev', title: 'API', review: false });
+    });
+    const send = transport.send.bind(transport);
+    let attempts = 0;
+    transport.send = async (serverId, sessionId, prompt, options) => {
+      if (prompt.includes('You did not build this') && ++attempts === 1) throw new Error('Connection lost during recheck');
+      return send(serverId, sessionId, prompt, options);
+    };
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Add export');
+    await settle(subject);
+    const [failed] = store.openMessages(taskId, 'question');
+    expect(failed.text).toContain('Connection lost during recheck');
+    expect(task().acceptRounds).toBe(1);
+    const restarted = engine(transport);
+    restarted.answer(failed.id, answer);
+    expect(task().phase).toBe('accepting');
+    await settle(restarted);
+    expect(store.message(failed.id)?.payload.open).toBe(false);
+    expect(transport.turns.some(t => t.handle === 'lead' && t.prompt.includes('The user decided: ' + answer))).toBe(true);
+    expect(task().phase).toBe('accepting');
+    expect(kinds()).not.toContain('report');
+    expect(attempts).toBe(1);
+    if (action === 'say') {
+      // Returning the reminder to the lead is still not a retry.
+      const [reminder] = store.openMessages(taskId, 'question');
+      restarted.answer(reminder.id, 'Let the lead decide');
+      await settle(restarted);
+      expect(attempts).toBe(1);
+      expect(kinds()).not.toContain('report');
+    }
+    const [decision] = store.openMessages(taskId, 'question');
+    expect(decision.payload.options).toContain(choice);
+    const resumed = engine(transport);
+    resumed.answer(decision.id, choice);
+    await settle(resumed);
+    expect(task().phase).toBe('done');
+    expect(attempts).toBe(choice === 'Try again' ? 2 : 1);
+    const result = store.taskMessages(taskId).at(-1)!;
+    expect(result.kind).toBe('report');
+    if (choice === 'Try again') expect(result.payload.evidence).toContain('Verified after retry');
+    else expect(result.payload.unverified).toContain('The final check did not pass.');
+  });
+
   it('still answers a legacy acceptance failure question after upgrade', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => {
       if (turn.handle === 'lead') {
-        if (turn.prompt.includes('could not finish')) return { say: '', actions: [{ type: 'report', text: 'Shipped without final check.' }] };
+        if (isReport(turn)) return report;
+        if (turn.prompt.includes('could not finish')) return plan({ key: 'fix', to: 'dev', title: 'Fix export', review: false });
         return plan({ key: 'api', to: 'dev', title: 'API', review: false });
       }
       return happy(() => transport)(turn);
@@ -2988,7 +3049,9 @@ exec ${quote(nativeGit)} "$@"
     const subject = engine(transport);
     const { id: taskId } = store.createTask(team.id, 'Add export', 40);
     store.updateTask(taskId, { phase: 'accepting' });
-    const tester = store.members(team.id)[3];
+    const [, dev, , tester] = store.members(team.id);
+    const original = store.addItem(taskId, { key: 'api', title: 'API', detail: '', assigneeId: dev.id, files: true, review: false, after: [] });
+    store.updateItem(original.id, { status: 'done' });
     const handoff = store.addMessage({ teamId: team.id, taskId, from: 'gate', to: tester.id, kind: 'handoff',
       text: 'Check', payload: { acceptance: true, check: 1 } });
     const failed = store.addDelivery({ teamId: team.id, taskId, memberId: tester.id, purpose: 'accept', event: 'Check', replyTo: handoff.id });
@@ -2996,11 +3059,14 @@ exec ${quote(nativeGit)} "$@"
     const question = store.addMessage({ teamId: team.id, taskId, from: 'gate', to: 'user', kind: 'question', text: 'Missing block',
       payload: { open: true, deliveryId: failed.id, options: ['Try again', 'Let the lead decide'] } });
     subject.answer(question.id, 'Let the lead decide');
+    expect(task().phase).toBe('accepting');
     await settle(subject);
     expect(task().phase).toBe('done');
-    const report = store.messages(team.id, 500).at(-1)!;
-    expect(report).toMatchObject({ kind: 'report', text: 'Shipped without final check.' });
-    expect(report.payload.unverified).toContain('The final check did not pass.');
+    expect(store.message(question.id)?.payload.open).toBe(false);
+    expect(transport.turns[0].prompt).toContain('Missing block');
+    expect(transport.turns[1].prompt).toContain('Your assignment [fix]');
+    expect(transport.turns.filter(isAccept)).toHaveLength(1);
+    expect(store.taskMessages(taskId).at(-1)).toMatchObject({ kind: 'report', payload: { evidence: ['ran export'] } });
   });
 
   it('lets the lead finish or report after dropping every item in a working task', async () => {
