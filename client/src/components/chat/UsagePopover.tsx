@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react';
 import { Gauge } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Button } from '@/components/ui/button';
-import { readQuota, remainingPercent, weeklySummary, windowName } from '@/lib/usage';
+import { peekQuota, readQuota, remainingPercent, weeklySummary, windowName } from '@/lib/usage';
 import type { SessionUsage, UsageBucket } from '@shared/types';
 
 const tokens = new Intl.NumberFormat();
 const resetTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 export function UsagePopover({ serverId, usage }: { serverId: string; usage?: SessionUsage }) {
-  const [buckets, setBuckets] = useState<UsageBucket[] | null>(null);
+  const [buckets, setBuckets] = useState<UsageBucket[] | null>(() => peekQuota(serverId) ?? null);
   const [error, setError] = useState('');
   const weekly = weeklySummary(buckets ?? []);
   useEffect(() => {
@@ -32,7 +32,7 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
 
   return <Popover.Root>
     <Popover.Trigger asChild>
-      <Button variant="outline" size="xs" className="h-7 shrink-0 font-normal" aria-label="Usage"
+      <Button variant="outline" size="xs" className="h-7 shrink-0 font-normal transition-colors" aria-label="Usage"
         title={weekly ? `Weekly quota: ${weekly}` : 'Usage'}>
         {weekly ? `7d ${weekly}` : <><Gauge />Usage</>}
       </Button>

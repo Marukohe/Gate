@@ -10,6 +10,7 @@ import { SelectMenu } from '@/components/ui/select-menu';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { GateUpdate } from '@/components/layout/GateUpdate';
 import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
+import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { SearchGateButton, SessionTools } from '@/components/layout/SessionTools';
 import { SessionMonitor, type MonitorFilter } from '@/components/monitor/SessionMonitor';
 import { SessionView } from '@/components/chat/SessionView';
@@ -18,6 +19,8 @@ import { useUIStore } from '@/stores/ui-store';
 import { useServerStore, type Server } from '@/stores/server-store';
 import { api, post } from '@/lib/api';
 import { TeamList } from '@/components/team/TeamList';
+import { loadTeamPage } from '@/components/team/load-page';
+import { TeamPage } from '@/components/team/TeamPage';
 import { useTeamStore } from '@/stores/team-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { needsAttention, otherSessions, type SessionTarget } from '@/lib/attention';
@@ -38,12 +41,10 @@ import type { Session } from '@shared/types';
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 const FileBrowser = lazy(() => import('@/components/files/FileBrowser').then((m) => ({ default: m.FileBrowser })));
 const GitPanel = lazy(() => import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel })));
-const GlobalSearch = lazy(() => import('@/components/layout/GlobalSearch').then((m) => ({ default: m.GlobalSearch })));
 const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').then((m) => ({ default: m.SchedulesDialog })));
 const UsageDialog = lazy(() => import('@/components/layout/UsageDialog').then((m) => ({ default: m.UsageDialog })));
 const GatewayDialog = lazy(() => import('@/components/server/GatewayDialog').then((m) => ({ default: m.GatewayDialog })));
 const ServerDialog = lazy(() => import('@/components/server/ServerDialog').then((m) => ({ default: m.ServerDialog })));
-const TeamView = lazy(() => import('@/components/team/TeamView').then((m) => ({ default: m.TeamView })));
 const NewTeam = lazy(() => import('@/components/team/TeamEditor').then((m) => ({ default: m.NewTeam })));
 const NewConversation = lazy(() => import('@/components/chat/NewConversation').then((m) => ({ default: m.NewConversation })));
 
@@ -55,6 +56,13 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const draftKey = view && 'draft' in view ? view.draft : null;
   const teamId = view && 'team' in view ? view.team : null;
   const teamName = useTeamStore((state) => teamId ? state.teams?.find(({ id }) => id === teamId)?.name ?? (teamId === 'new' ? 'New team' : 'Team') : undefined);
+  const hasTeams = useTeamStore((state) => !!state.teams?.length);
+  // Fetch the page ahead of the first click. A failure shows when the page opens.
+  useEffect(() => {
+    if (!hasTeams) return;
+    const timer = setTimeout(() => void loadTeamPage().catch(() => {}), 300);
+    return () => clearTimeout(timer);
+  }, [hasTeams]);
   const draft = useSessionViewStore((state) => (draftKey ? state.drafts[draftKey] : undefined) ?? emptyDraft);
   const { width: viewport, mobile, compact } = useViewport();
   const [workspacePane, setWorkspacePane] = useState<'files' | 'git' | null>(null);
@@ -434,10 +442,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           headerTarget={sessionTitleTarget} onSchedule={setSchedules}
           onFork={() => forkConversation(selected.serverId, selected.threadId)}
           onContinue={(directory) => continueConversation(selected.serverId, selected.threadId, directory)} />
-          : teamId ? <Suspense fallback={null}>{teamId === 'new' ? <NewTeam onCreated={openTeam} />
-            : <TeamView key={teamId} id={teamId} visible={!mobile || !sidebarOpen} onOpenSession={openFromSidebar} onClosed={() => {
+          : teamId ? teamId === 'new' ? <Suspense fallback={null}><NewTeam onCreated={openTeam} /></Suspense>
+            : <TeamPage key={teamId} id={teamId} visible={!mobile || !sidebarOpen} onOpenSession={openFromSidebar} onClosed={() => {
               history.replaceState(null, '', location.pathname + location.search); setView(null); setMobileOpen(true);
-            }} />}</Suspense>
+            }} />
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}
             onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
@@ -478,7 +486,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         </Suspense>)}
       </div>
     </div>
-    {showSearch && <Suspense fallback={null}><GlobalSearch servers={snapshot} scope={selected} cwd={cwd} onClose={() => setShowSearch(false)}
+    {showSearch && <GlobalSearch servers={snapshot} scope={selected} cwd={cwd} onClose={() => setShowSearch(false)}
       onRestoreFocus={() => {
         const target = searchReturnFocus.current;
         searchReturnFocus.current = null;
@@ -496,7 +504,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         });
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
-      }} /></Suspense>}
+      }} />}
     {showUsage && <Suspense fallback={null}><UsageDialog groups={groups} onClose={() => setShowUsage(false)} /></Suspense>}
     {showGateways && <Suspense fallback={null}><GatewayDialog gateways={gateways}
       onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} /></Suspense>}

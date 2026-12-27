@@ -388,7 +388,6 @@
 /* One hairline card per repository. Rows run edge to edge, so names keep the shared text line. */
 .project-group {
   border: 1px solid var(--hairline); border-radius: 0.5rem; background: var(--card); overflow: clip;
-  content-visibility: auto; contain-intrinsic-size: auto 32px;
 }
 .project-group + .project-group { margin-top: 0.375rem; }
 .server-group-header + div > .project-group:first-child { margin-top: 0.125rem; }
@@ -508,9 +507,18 @@
 }
 .dark .team-avatar { background: oklch(0.34 0.07 var(--team-hue)); color: oklch(0.88 0.07 var(--team-hue)); }
 .team-avatar[data-active]::after {
-  content: ''; position: absolute; inset: -3px; border-radius: 9999px; border: 2px solid var(--status-running); border-top-color: transparent;
+  content: ''; position: absolute; inset: -3px; border-radius: 9999px; border: 2px solid var(--status-running);
 }
-@media (prefers-reduced-motion: no-preference) { .team-avatar[data-active]::after { animation: spin 1.4s linear infinite; } }
+/* A ring that never stops keeps the browser drawing for as long as anybody works. It pulses once in the member strip when work starts. */
+@media (prefers-reduced-motion: no-preference) { .member-button[data-new-turn] .team-avatar[data-active]::after { animation: team-ring 0.9s ease-in-out 2; } }
+@keyframes team-ring { 50% { opacity: 0.25; } }
+/* TeamMessageList keeps the reading position itself, also in WebKit. */
+.team-scroller { overflow-anchor: none; }
+/* A message far from the view: plain text at the height of the complete row. */
+.team-row-light {
+  content-visibility: auto; contain: strict; padding: 0.5rem 0 0.5rem 2.75rem;
+  color: var(--muted-foreground); font-size: 0.875rem; line-height: 1.25rem; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .team-mention, .team-input-tags mark {
   border-radius: 0.3rem; background: var(--muted); color: inherit;
   background: oklch(0.93 0.045 var(--team-hue)); color: oklch(0.38 0.1 var(--team-hue));

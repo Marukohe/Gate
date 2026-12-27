@@ -110,7 +110,7 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
         </div>
       </> : <>
         {!inventory && !error && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" />Checking tools…</p>}
+          <LoaderCircle className="size-4 motion-safe:animate-spin" />Checking tools…</p>}
         {inventory && <div className="min-w-0 divide-y rounded-xl border px-3">
           {inventory.tools.filter(tool => !toolId || tool.id === toolId).map(tool => {
             const current = connection(tool);
@@ -129,7 +129,7 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
                       : current?.state === 'connecting' ? ' · Connecting…' : ''}</div>
                 </div>
                 {phase ? <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <LoaderCircle className="size-3.5 animate-spin" />{phase}</span>
+                  <LoaderCircle className="size-3.5 motion-safe:animate-spin" />{phase}</span>
                   : <div className="flex flex-wrap items-center gap-2">
                     {tool.state === 'missing' && <Button size="sm" disabled={busy} onClick={() => void run(tool.id, 'install')}>Install</Button>}
                     {showLogin && <Button size="sm" variant={needsLogin ? 'default' : 'ghost'} disabled={busy}

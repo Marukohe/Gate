@@ -20,7 +20,7 @@ import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
 import { needsAttention } from '@/lib/attention';
 import { pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
-import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { emptyView, sessionKey, useSessionViewStore, type ScrollAnchor } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '@shared/types';
 
@@ -28,6 +28,43 @@ const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.T
 
 const simpleHistoryTarget = 12;
 const simpleHistoryPageLimit = 4;
+const streamFlushIntervalMs = 65;
+const anchorRestorePageLimit = 20;
+
+interface PendingAnchorRestore {
+  anchor?: ScrollAnchor;
+  scrollTop: number;
+}
+
+function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string): ScrollAnchor | undefined {
+  if (!node || !node.clientHeight) return undefined;
+  const edge = node.getBoundingClientRect().top;
+  const items = node.querySelectorAll<HTMLElement>('[data-message-id]');
+  if (!items.length) return undefined;
+  let lo = 0;
+  let hi = items.length - 1;
+  let match = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (items[mid].getBoundingClientRect().bottom > edge) {
+      match = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (match < 0) return undefined;
+  const el = items[match];
+  const itemId = el.dataset.messageId;
+  return itemId ? { itemId, offset: el.getBoundingClientRect().top - edge, historyVersion } : undefined;
+}
+
+function findMessageElement(node: HTMLElement, itemId: string): HTMLElement | undefined {
+  for (const el of node.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    if (el.dataset.messageId === itemId) return el;
+  }
+  return undefined;
+}
 export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
@@ -91,12 +128,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [renameError, setRenameError] = useState('');
   const [showDetails, setShowDetails] = useState(false);
   const [handoff, setHandoff] = useState<{ busy?: 'fork' | 'continue'; error?: string }>({});
-  const startHandoff = async (kind: 'fork' | 'continue', run: () => Promise<void>) => {
-    if (handoff.busy) return;
+  const handoffBusy = useRef(false);
+  const startHandoff = useCallback(async (kind: 'fork' | 'continue', run: () => Promise<void>) => {
+    if (handoffBusy.current) return;
+    handoffBusy.current = true;
     setHandoff({ busy: kind });
     try { await run(); setHandoff({}); setShowDetails(false); }
     catch (error) { setHandoff({ error: (error as Error).message }); }
-  };
+    finally { handoffBusy.current = false; }
+  }, []);
   const [showTodos, setShowTodos] = useState(false);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelError, setModelError] = useState('');
@@ -107,6 +147,25 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const focusAfterPaste = useRef(false);
   const lastScrollTop = useRef(0);
+  const lastScrollAnchor = useRef<ScrollAnchor | undefined>(saved.scrollAnchor);
+  const [restoringAnchor, setRestoringAnchor] = useState<PendingAnchorRestore | null>(() => {
+    if (saved.follow) return null;
+    if (!saved.detail) return saved.scrollAnchor || saved.scrollTop > 0 ? { anchor: saved.scrollAnchor, scrollTop: saved.scrollTop } : null;
+    // Resume an interrupted older-page restore when the cached detail still lacks the saved anchor item.
+    if (saved.scrollAnchor && !saved.detail.items.some((item) => item.id === saved.scrollAnchor!.itemId)) {
+      return { anchor: saved.scrollAnchor, scrollTop: saved.scrollTop };
+    }
+    return null;
+  });
+  const pendingRestore = useRef<PendingAnchorRestore | null>(restoringAnchor);
+  const cancelAnchorRestore = useCallback(() => {
+    if (pendingRestore.current) {
+      pendingRestore.current = null;
+      setRestoringAnchor(null);
+    }
+    lastScrollAnchor.current = undefined;
+  }, []);
+  const anchorRestoreInFlight = useRef(false);
   const olderPending = useRef(false);
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
   const follow = useRef(saved.follow);
@@ -116,8 +175,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   useLayoutEffect(() => {
     const node = viewport.current;
     const cached = useSessionViewStore.getState().views[key];
-    if (node && cached) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
-    return () => update(key, { detail: latestDetail.current, scrollTop: lastScrollTop.current, follow: follow.current });
+    if (node && cached && !pendingRestore.current) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
+    return () => update(key, {
+      detail: latestDetail.current,
+      scrollTop: pendingRestore.current?.scrollTop ?? lastScrollTop.current,
+      scrollAnchor: follow.current
+        ? undefined
+        : (pendingRestore.current?.anchor ?? captureScrollAnchor(node, latestDetail.current?.historyVersion) ?? lastScrollAnchor.current),
+      follow: follow.current,
+    });
   }, [key, update]);
   useLayoutEffect(() => {
     // A mobile sidebar hides the pane without unmounting it. Hidden elements report scrollTop = 0.
@@ -126,16 +192,26 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const alive = useRef(true);
   const revision = useRef(0);
   const refreshing = useRef(false);
+  const staleWhileHidden = useRef(false);
+  const liveUpdateSeq = useRef(0);
+  const itemLiveSeq = useRef(new Map<string, number>());
   const initialRead = useRef<Promise<void> | undefined>(undefined);
   const eventTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingDeltas = useRef(new Map<string, string>());
   const deltaFrame = useRef(0);
+  const deltaTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastDeltaFlush = useRef(0);
   const flushDeltas = useCallback(() => {
+    if (deltaTimer.current) {
+      clearTimeout(deltaTimer.current);
+      deltaTimer.current = undefined;
+    }
     if (deltaFrame.current) {
       cancelAnimationFrame(deltaFrame.current);
       deltaFrame.current = 0;
     }
     if (!pendingDeltas.current.size) return;
+    lastDeltaFlush.current = performance.now();
     const batch = pendingDeltas.current;
     pendingDeltas.current = new Map();
     setDetail((previous) => {
@@ -144,6 +220,18 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       return items === previous.items ? previous : { ...previous, items };
     });
   }, []);
+  const scheduleDeltaFlush = useCallback(() => {
+    if (document.hidden || deltaFrame.current || deltaTimer.current) return;
+    const elapsed = performance.now() - lastDeltaFlush.current;
+    if (elapsed >= streamFlushIntervalMs) {
+      deltaFrame.current = requestAnimationFrame(flushDeltas);
+    } else {
+      deltaTimer.current = setTimeout(() => {
+        deltaTimer.current = undefined;
+        if (!document.hidden && !deltaFrame.current) deltaFrame.current = requestAnimationFrame(flushDeltas);
+      }, streamFlushIntervalMs - elapsed);
+    }
+  }, [flushDeltas]);
   const draftModel = detail?.turnId ? '' : model;
   const selectedModel = models.find((option) => option.id === (draftModel || detail?.session.model));
   const tiers = selectedModel?.serviceTiers ?? [];
@@ -188,7 +276,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const refresh = useCallback(async () => {
     const current = ++revision.current;
     refreshing.current = true;
-    const startingItems = latestDetail.current?.items;
+    staleWhileHidden.current = false;
+    const startSeq = liveUpdateSeq.current;
     try {
       const next = await readSnapshot(base, snapshot.current);
       if (!alive.current || current !== revision.current) return;
@@ -202,14 +291,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       flushDeltas();
       setDetail((previous) => {
         const sameHistory = previous?.historyVersion === data.historyVersion;
-        // HTTP can arrive after newer live output. Reconcile only items unchanged since this read began.
+        // HTTP can arrive after newer live output. Reconcile only items updated via live WS events after this read began.
         let items = data.items;
-        if (sameHistory && previous && previous.items !== startingItems) {
-          const before = new Map(startingItems?.map(item => [item.id, item]));
-          const current = new Map(previous.items.map(item => [item.id, item]));
+        if (sameHistory && previous && liveUpdateSeq.current > startSeq) {
+          const currentItems = new Map(previous.items.map(item => [item.id, item]));
           items = items.map(item => {
-            const latest = current.get(item.id);
-            return latest && latest !== before.get(item.id) ? latest : item;
+            if ((itemLiveSeq.current.get(item.id) ?? 0) <= startSeq) return item;
+            return currentItems.get(item.id) ?? item;
           });
         }
         return { ...data, items: mergeItems(sameHistory ? previous?.items ?? [] : [], items),
@@ -222,7 +310,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         setOffline(true);
       }
     }
-    finally { if (current === revision.current) refreshing.current = false; }
+    finally {
+      if (current === revision.current) {
+        refreshing.current = false;
+        if (alive.current && !document.hidden && staleWhileHidden.current) {
+          staleWhileHidden.current = false;
+          void refresh();
+        }
+      }
+    }
   }, [base, flushDeltas]);
   async function recoverSession(cwd: string) {
     setBusy(true);
@@ -240,27 +336,34 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     alive.current = true;
     initialRead.current = refresh();
     const timer = setInterval(() => { if (!refreshing.current && !document.hidden) void refresh(); }, 5000);
-    const onVisibility = () => { if (!document.hidden && !refreshing.current) void refresh(); };
+    const onVisibility = () => {
+      if (document.hidden) return;
+      flushDeltas();
+      if (refreshing.current) staleWhileHidden.current = true;
+      else void refresh();
+    };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive.current = false;
       refreshing.current = false;
       initialRead.current = undefined;
+      if (deltaTimer.current) { clearTimeout(deltaTimer.current); deltaTimer.current = undefined; }
       if (deltaFrame.current) { cancelAnimationFrame(deltaFrame.current); deltaFrame.current = 0; }
       pendingDeltas.current.clear();
       clearInterval(timer); clearTimeout(eventTimer.current);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [refresh]);
+  }, [refresh, flushDeltas]);
   useEvents((event) => {
     if (event.type === 'connected') {
       const first = initialRead.current;
       initialRead.current = undefined;
+      if (document.hidden) { staleWhileHidden.current = true; return; }
       if (!first) { void refresh(); return; }
       // Revalidate the gap before subscription using the first response’s ETag.
       // Waiting for that response avoids downloading two full copies on slow links.
       const revisionAtOpen = revision.current;
-      void first.then(() => { if (alive.current && revision.current === revisionAtOpen) void refresh(); });
+      void first.then(() => { if (alive.current && !document.hidden && revision.current === revisionAtOpen) void refresh(); });
       return;
     }
     if (event.serverId && event.serverId !== serverId) return;
@@ -269,16 +372,21 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (event.type === 'delta' && event.itemId) {
       const chunk = event.delta ?? '';
       if (!chunk) return;
+      itemLiveSeq.current.set(event.itemId, ++liveUpdateSeq.current);
       const map = pendingDeltas.current;
       map.set(event.itemId, (map.get(event.itemId) ?? '') + chunk);
-      if (!deltaFrame.current) deltaFrame.current = requestAnimationFrame(flushDeltas);
+      scheduleDeltaFlush();
       return;
     }
     flushDeltas();
-    if (event.type === 'item' && event.item) setDetail((previous) => previous ? { ...previous, items: mergeItems(previous.items, [event.item!]) } : previous);
-    else {
+    if (event.type === 'item' && event.item) {
+      itemLiveSeq.current.set(event.item.id, ++liveUpdateSeq.current);
+      setDetail((previous) => previous ? { ...previous, items: mergeItems(previous.items, [event.item!]) } : previous);
+    } else if (document.hidden) {
+      staleWhileHidden.current = true;
+    } else {
       clearTimeout(eventTimer.current);
-      eventTimer.current = setTimeout(() => void refresh(), 150);
+      eventTimer.current = setTimeout(() => { if (!document.hidden) void refresh(); }, 150);
     }
   });
   useLayoutEffect(() => {
@@ -290,10 +398,91 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (anchor?.isConnected) node.scrollTop += anchor.getBoundingClientRect().top - offset;
       else node.scrollTop = top + node.scrollHeight - height;
       prepend.current = null; olderPending.current = false;
+      if (!follow.current) lastScrollAnchor.current = captureScrollAnchor(node, detail?.historyVersion) ?? lastScrollAnchor.current;
+    } else if (pendingRestore.current && detail) {
+      const target = pendingRestore.current;
+      if (target.anchor) {
+        const anchorEl = findMessageElement(node, target.anchor.itemId);
+        if (anchorEl) {
+          const edge = node.getBoundingClientRect().top;
+          node.scrollTop += anchorEl.getBoundingClientRect().top - (edge + target.anchor.offset);
+          lastScrollTop.current = node.scrollTop;
+          lastScrollAnchor.current = captureScrollAnchor(node, detail.historyVersion) ?? target.anchor;
+          pendingRestore.current = null;
+          setRestoringAnchor(null);
+          return;
+        }
+        const versionMatches = !target.anchor.historyVersion || !detail.historyVersion || target.anchor.historyVersion === detail.historyVersion;
+        const alreadyLoaded = detail.items.some((item) => item.id === target.anchor!.itemId);
+        if (!alreadyLoaded && versionMatches && detail.nextCursor && !refreshError) {
+          // Wait for earlier history pages containing the saved anchor item before restoring scroll.
+          return;
+        }
+      }
+      node.scrollTop = target.scrollTop;
+      lastScrollTop.current = node.scrollTop;
+      lastScrollAnchor.current = captureScrollAnchor(node, detail.historyVersion) ?? lastScrollAnchor.current;
+      pendingRestore.current = null;
+      setRestoringAnchor(null);
+      return;
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, pending, shellRuns, visible, simpleMode]);
+  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor]);
+  useEffect(() => {
+    const target = restoringAnchor?.anchor;
+    if (!target || !detail || !visible || offline || anchorRestoreInFlight.current) return;
+    if (detail.items.some((item) => item.id === target.itemId)) return;
+    if (target.historyVersion && detail.historyVersion && target.historyVersion !== detail.historyVersion) return;
+    if (!detail.nextCursor) return;
+    anchorRestoreInFlight.current = true;
+    const historyVersion = detail.historyVersion;
+    const targetId = target.itemId;
+    const seen = new Set<string>();
+    void (async () => {
+      let cursor: string | null = detail.nextCursor;
+      let items: Item[] = [];
+      let found = false;
+      try {
+        for (let count = 0; cursor && !found && count < anchorRestorePageLimit; count++) {
+          if (!alive.current || pendingRestore.current?.anchor?.itemId !== targetId) return;
+          if (seen.has(cursor)) break;
+          seen.add(cursor);
+          const page = await api<SessionDetail>(`${base}?cursor=${encodeURIComponent(cursor)}`);
+          if (!alive.current || pendingRestore.current?.anchor?.itemId !== targetId) return;
+          if (latestDetail.current?.historyVersion !== historyVersion) return;
+          if (page.historyVersion !== historyVersion) {
+            pendingRestore.current = null;
+            setRestoringAnchor(null);
+            await refresh();
+            return;
+          }
+          items = mergeItems(page.items, items);
+          cursor = page.nextCursor ?? null;
+          if (page.items.some((item) => item.id === targetId)) found = true;
+        }
+        if (!alive.current || pendingRestore.current?.anchor?.itemId !== targetId) return;
+        if (items.length || cursor !== detail.nextCursor) {
+          setDetail((previous) => previous && previous.historyVersion === historyVersion
+            ? { ...previous, items: mergeItems(items, previous.items), nextCursor: cursor }
+            : previous);
+        }
+        if (!found) {
+          const fallback: PendingAnchorRestore = { scrollTop: pendingRestore.current.scrollTop };
+          pendingRestore.current = fallback;
+          setRestoringAnchor(fallback);
+        }
+      } catch {
+        if (alive.current && pendingRestore.current?.anchor?.itemId === targetId) {
+          const fallback: PendingAnchorRestore = { scrollTop: pendingRestore.current.scrollTop };
+          pendingRestore.current = fallback;
+          setRestoringAnchor(fallback);
+        }
+      } finally {
+        anchorRestoreInFlight.current = false;
+      }
+    })();
+  }, [restoringAnchor, detail, visible, offline, base, refresh]);
   const supportsImages = capabilities?.images !== false;
   const canAttach = !!detail?.session.canInput && !offline;
   const attach = useCallback(async (files: File[]) => {
@@ -345,7 +534,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (isShell) {
       const run = { id: `shell-${Date.now()}-${Math.random().toString(36).slice(2)}`, command, afterItemId: detail?.items.at(-1)?.id };
       const record = useSessionViewStore.getState().shellRun;
-      follow.current = true; record(key, run); update(key, { text: '' });
+      cancelAnchorRestore(); follow.current = true; record(key, run); update(key, { text: '' });
       try { record(key, { ...run, result: await post<ShellResult>(`${base}/shell`, { command }) }); }
       catch (e) { record(key, { ...run, error: `${(e as Error).message}. Check the command before running it again.` }); }
       finally { setBusy(false); }
@@ -370,6 +559,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     }
     const urls = images.length ? images.map(image => image.url) : undefined;
     const message = pendingMessage(promptText, urls, detail.items.at(-1)?.id);
+    cancelAnchorRestore();
     follow.current = true;
     update(key, { text: '', images: [], attachedFiles: [], pending: [...pending, message] });
     try {
@@ -408,7 +598,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }
   const older = useCallback(async (prefill = false) => {
     const history = latestDetail.current;
-    if (!history?.nextCursor || olderPending.current || offline) return;
+    if (!history?.nextCursor || olderPending.current || anchorRestoreInFlight.current || offline) return;
     olderPending.current = true;
     if (prefill) setPrefilledHistory({ version: history.historyVersion });
     else follow.current = false;
@@ -457,10 +647,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     }
   }, [base, offline, refresh, simpleMode]);
   useEffect(() => {
-    if (!shouldPrefill || !visible || offline || loadingOlder || historyError) return;
+    if (!shouldPrefill || !visible || offline || loadingOlder || historyError || restoringAnchor) return;
     const frame = requestAnimationFrame(() => void older(true));
     return () => cancelAnimationFrame(frame);
-  }, [shouldPrefill, visible, offline, loadingOlder, historyError, older]);
+  }, [shouldPrefill, visible, offline, loadingOlder, historyError, restoringAnchor, older]);
   const effortPicker = capabilities?.effort !== false && <SelectMenu aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} side="top"
     className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setEffort}
     disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
@@ -468,15 +658,24 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },
       ...efforts.map(({ id, description }) => ({ value: id, title: description,
         label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />;
+  const handleFork = useCallback(() => void startHandoff('fork', onFork), [startHandoff, onFork]);
+  const handleContinue = useCallback(() => void startHandoff('continue', () => onContinue(latestDetail.current!.session.cwd)), [startHandoff, onContinue]);
+  const handleOpenTodos = useCallback(() => { setShowDetails(false); setShowTodos(true); }, []);
+  const handleOpenRename = useCallback(() => {
+    setName(latestDetail.current!.session.name);
+    setRenameError('');
+    setShowDetails(false);
+    setRenaming(true);
+  }, []);
   return <main className="flex h-full min-h-0 flex-col">
     <SessionHeader
       target={headerTarget} open={showDetails} onOpenChange={setShowDetails}
       detail={detail} offline={offline} serverName={serverName} sessionKeyValue={key}
       canRename={canRename} savingName={savingName} handoff={handoff}
-      onFork={() => void startHandoff('fork', onFork)}
-      onContinue={() => void startHandoff('continue', () => onContinue(detail!.session.cwd))}
-      onOpenTodos={() => { setShowDetails(false); setShowTodos(true); }}
-      onOpenRename={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}
+      onFork={handleFork}
+      onContinue={handleContinue}
+      onOpenTodos={handleOpenTodos}
+      onOpenRename={handleOpenRename}
     />
     <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto [contain:layout_style]" ref={viewport} onLoadCapture={event => {
       // Diagrams and images can finish sizing after the message was committed.
@@ -490,10 +689,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (!node || !visible || !node.clientHeight) return;
       // Ignore scroll events from our own positioning; they must not turn follow back on.
       if (Math.abs(node.scrollTop - lastScrollTop.current) < 1) return;
+      if (pendingRestore.current) {
+        pendingRestore.current = null;
+        setRestoringAnchor(null);
+      }
       const scrollingUp = node.scrollTop < lastScrollTop.current;
       const enteredTop = lastScrollTop.current > 48 && node.scrollTop <= 48;
       lastScrollTop.current = node.scrollTop;
       follow.current = !scrollingUp && node.scrollHeight - node.scrollTop - node.clientHeight < 100;
+      lastScrollAnchor.current = follow.current ? undefined : captureScrollAnchor(node, latestDetail.current?.historyVersion) ?? lastScrollAnchor.current;
       // One request per entry, not per scroll tick. Failed pages require explicit retry.
       if (scrollingUp && enteredTop && !historyError && !shouldPrefill) void older();
     }}><div data-simple-mode={simpleMode} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
@@ -508,7 +712,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         streaming={!offline && (detail?.session.state === 'running' || !!detail?.turnId)} fileEndpoint={`/api${base}/file`} />
       {showWorking &&
         <div role="status" aria-label="AI is working" className="my-3 flex items-center gap-2 px-4 text-xs text-muted-foreground">
-          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin motion-safe:[animation-timing-function:steps(8)]" />
           <span>Working…</span>
         </div>}
       {!detail && !pending.length && !bannerError && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
@@ -585,7 +789,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           </div>)}
         </div>}
         {isShell && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before running a shell command.</p>}
-        <div className="flex items-end gap-2 max-[359px]:gap-1.5">
+        {/* Revalidating a cached session briefly disables input. Don't animate that change on every switch. */}
+        <div className="flex items-end gap-2 max-[359px]:gap-1.5 [&>button]:transition-colors">
         <input ref={fileInput} type="file" aria-label="Attachment files" multiple hidden
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"

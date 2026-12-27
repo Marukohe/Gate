@@ -19,7 +19,6 @@ export interface RowContext {
   members: Map<string, TeamMember>; order: Map<string, number>; items: Map<string, TeamItem>; tasks: Map<string, TeamTask>; working: Set<string>;
   // Members who can be addressed now, and the plugin that shows their names as tags.
   active: TeamMember[]; names: TextPlugin; supportsImages: boolean;
-  highlightedMessageId?: number | null;
   onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void;
   onAnswer: (id: number, text: string, images?: string[]) => Promise<void>;
   onSelectQuestion?: (id: number) => void;
@@ -55,9 +54,11 @@ function Notes({ title, entries, tone }: { title: string; entries?: string[]; to
   return <div className="mt-2.5"><h4 className="text-xs font-medium text-muted-foreground">{title}</h4><Entries entries={entries} tone={tone} /></div>;
 }
 // Details stay one click away so that the group reads like a conversation.
-function Folded({ label, children }: { label: string; children: ReactNode }) {
-  return <details className="team-details mt-1.5"><summary className="inline-flex cursor-pointer items-center gap-1 rounded text-xs text-muted-foreground hover:text-foreground">
-    <ChevronRight className="size-3" aria-hidden="true" />{label}</summary><div className="mt-1 border-l pl-3">{children}</div></details>;
+// While closed they hold only plain text, which find in page can still reach and open.
+function Folded({ label, text, children }: { label: string; text: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="team-details mt-1.5" onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}><summary className="inline-flex cursor-pointer items-center gap-1 rounded text-xs text-muted-foreground hover:text-foreground">
+    <ChevronRight className="size-3" aria-hidden="true" />{label}</summary><div className="mt-1 border-l pl-3">{open ? children : text}</div></details>;
 }
 
 // The card keeps showing the current state, so the plan and the real progress stay in one place.
@@ -169,7 +170,23 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, atta
   </div>;
 }
 
-export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, context, showTask }: { message: TeamMessage; previous?: TeamMessage; context: RowContext; showTask: boolean }) {
+interface RowProps { message: TeamMessage; previous?: TeamMessage; context: RowContext; showTask: boolean; highlighted: boolean }
+
+// Everything a row reads from the team. A refresh brings new objects, so rows compare these by content.
+function rowFacts({ message, previous, context, showTask, highlighted }: RowProps) {
+  const { payload } = message;
+  const members = [message.from, message.to, ...payload.asked?.map(({ id }) => id) ?? []];
+  const items = [message.itemId, ...payload.items ?? []].map((id) => id ? context.items.get(id) : undefined);
+  for (const item of items) if (item) members.push(item.assigneeId, item.reviewerId);
+  const task = message.taskId ? context.tasks.get(message.taskId) : undefined;
+  return JSON.stringify([message, previous && [previous.from, previous.taskId, previous.createdAt], showTask, highlighted, context.supportsImages, context.names.id,
+    task && [task.number, task.title], members.map((id) => id && [context.members.get(id)?.handle, context.members.get(id)?.role, context.order.get(id)]),
+    items.map((item) => item && [item.title, item.status, item.rounds, item.after, context.working.has(item.id)])]);
+}
+const sameRow = (before: RowProps, after: RowProps) => (before.message === after.message && before.context === after.context
+  && before.previous === after.previous && before.showTask === after.showTask && before.highlighted === after.highlighted) || rowFacts(before) === rowFacts(after);
+
+export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, context, showTask, highlighted }: RowProps) {
   const { kind, payload, from } = message;
   const sender = context.members.get(from);
   const recipient = message.to ? context.members.get(message.to) : undefined;
@@ -227,8 +244,6 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? []
     : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).filter((member): member is TeamMember => !!member);
 
-  const highlighted = context.highlightedMessageId === message.id;
-
   return <article className={`flex min-w-0 gap-3 py-2 transition-colors ${highlighted ? '-mx-2 rounded-lg bg-muted/70 px-2' : ''}`} data-kind={kind} data-message-id={message.id}>
     {sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
       <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <GateMark variant="avatar" />}
@@ -251,23 +266,24 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
             </div>
           : <QuestionCard key={String(payload.open)} message={message} supportsImages={context.supportsImages} onAnswer={context.onAnswer} />)}
         <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
-        {payload.summary && <Folded label="Full result"><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
-        {payload.understanding && <Folded label="Understanding of the request"><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
+        {payload.summary && <Folded label="Full result" text={payload.summary}><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
+        {payload.understanding && <Folded label="Understanding of the request" text={payload.understanding}><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
         {kind === 'report' ? <>
           <Notes title="Not verified" entries={payload.unverified} tone="open" />
-          {!!payload.evidence?.length && <Folded label={`Final check: ${payload.evidence.length} result${payload.evidence.length === 1 ? '' : 's'}`}><Entries entries={payload.evidence} tone="good" /></Folded>}
-          {!!payload.earlier?.length && <Folded label={`Open points from earlier steps: ${payload.earlier.length}`}><Entries entries={payload.earlier} tone="open" /></Folded>}
+          {!!payload.evidence?.length && <Folded label={`Final check: ${payload.evidence.length} result${payload.evidence.length === 1 ? '' : 's'}`} text={payload.evidence.join('\n')}><Entries entries={payload.evidence} tone="good" /></Folded>}
+          {!!payload.earlier?.length && <Folded label={`Open points from earlier steps: ${payload.earlier.length}`} text={payload.earlier.join('\n')}><Entries entries={payload.earlier} tone="open" /></Folded>}
         </> : (!!payload.evidence?.length || !!payload.unverified?.length) &&
-          <Folded label={[payload.evidence?.length && `${payload.evidence.length} checked`, payload.unverified?.length && `${payload.unverified.length} not verified`].filter(Boolean).join(', ')}>
+          <Folded label={[payload.evidence?.length && `${payload.evidence.length} checked`, payload.unverified?.length && `${payload.unverified.length} not verified`].filter(Boolean).join(', ')}
+            text={[...payload.evidence ?? [], ...payload.unverified ?? []].join('\n')}>
             {!!payload.evidence?.length && <Entries entries={payload.evidence} tone="good" />}{!!payload.unverified?.length && <Entries entries={payload.unverified} tone="open" />}
           </Folded>}
         {kind === 'report' && !payload.unverified?.length && !payload.earlier?.length && <p className="mt-2.5 text-xs text-muted-foreground">No open points were reported.</p>}
         {kind === 'doubt' && !payload.open && <p className="mt-1 text-sm text-muted-foreground">Settled: {payload.answer}</p>}
         {payload.commit && <p className="mt-2 flex items-center gap-1.5 font-mono text-xs text-muted-foreground"><GitCommitHorizontal className="size-3.5" />{payload.commit.slice(0, 10)}</p>}
-        {kind === 'report' && !!payload.workspaces?.length && <Folded label={`${payload.workspaces.length} branch${payload.workspaces.length === 1 ? '' : 'es'}`}>
+        {kind === 'report' && !!payload.workspaces?.length && <Folded label={`${payload.workspaces.length} branch${payload.workspaces.length === 1 ? '' : 'es'}`} text={payload.workspaces.map(({ branch, directory }) => `${branch ?? ''} ${directory}`).join('\n')}>
           {payload.workspaces.map((workspace) => <p key={workspace.directory} className="flex min-w-0 items-start gap-1.5 py-0.5 text-xs text-muted-foreground">
             <GitBranch className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-all">{workspace.branch ? <><strong className="font-medium text-foreground">{workspace.branch}</strong> in </> : ''}{workspace.directory}</span></p>)}</Folded>}
       </div>
     </div>
   </article>;
-});
+}, sameRow);

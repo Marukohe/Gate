@@ -85,6 +85,8 @@ keep other project workflows out.
   line that the drawing leaves open above the body. Use `GateMark` in the page, with only the head below about 40px, and keep
   the whole head, chin included, inside its rounded or circular edge.
   Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
+  Nothing may animate without end while work runs, which can take hours: a working member has a still blue ring that pulses twice
+  in the member strip. Spinners are for short waits only.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
@@ -173,6 +175,15 @@ keep other project workflows out.
   Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
   Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
   question answers settle `payload.answer` to `""` so clients localize the label cleanly.
+  Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.
+  Send `X-Gate-Team-Version: 0` for a full snapshot with an opaque `version`, then echo it on each refresh.
+  With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment
+  `detail`, `summary`, `evidence` and `unverified`. Fetch a full assignment from `GET /teams/:id/items/:item` on demand.
+  A `delta: true` response includes the next version and `messages` (possibly empty). Upsert complete changed
+  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team` and `activity`
+  only when present. Update the full question list from changed question rows and `payload.open`, even outside
+  loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
+  yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
   `GET /teams/:id` includes `questions` with every open `kind=question` message in chronological order regardless of message
   pagination (older servers without `questions` fall back to open questions in loaded messages). The web team view pins open
   questions in a single-layout collapsible dock above the composer independent of the active task filter (capped at
@@ -181,6 +192,10 @@ keep other project workflows out.
   preserves pager focus when switching questions, preserves reading position and input focus, and links each docked question
   to its in-chat message (loading older pages on demand).
   Mute completion notices for single team turns and announce questions and reports of the team instead.
+  The group chat draws complete rows only near the view (`TeamMessageList.tsx`); every other loaded message is one plain-text
+  element with its measured or estimated height, so jumps, find in page and screen readers still reach it. The list keeps the first
+  visible row in place in both browsers. Keep opened, focused or selected rows complete, and compare rows by content in `rowFacts`:
+  a row that reads something new from the team must add it there. The log is not a live region; `NewMessageNotice` reads out arrivals.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
   auto-approve permission, execution, plan, and confirmation requests without prompting the user, while keeping
@@ -205,6 +220,8 @@ keep other project workflows out.
 - Image attachments use native Codex `image` data URLs, ACP image content blocks or SDK base64 image blocks; text is optional. Validate formats,
   count and decoded byte limits before any RPC. Draft images stay in per-session browser memory; tools own sent history.
   Preserve native `image` URLs and `localImage` paths when rendering user messages. Shell commands reject attachments.
+  Decode large inline PNG screenshots one at a time near the viewport. Release thumbnail URLs on unmount and
+  keep the original for full-size viewing. Animated PNGs keep native playback.
   Conversation-level paste accepts image clipboard items/files without duplicate attachments; preserve normal text paste
   and leave other editors/dialogs alone. Paste adds a draft and focuses the composer, never submits it.
 - Inputs prefixed with `!` run a non-interactive shell command over the existing SSH connection in native thread cwd.
@@ -287,7 +304,7 @@ keep other project workflows out.
 - `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
 - `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
 - `server/src/teams/`: team storage, reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
-- `client/src/components/team/`: team list, group chat, message cards and member editing.
+- `client/src/components/team/`: team list, group chat with its windowed message list, message cards and member editing.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.

@@ -2122,6 +2122,12 @@ test('question dock handles Gate questions, failed/settled answers, unloaded-pag
       if (window.__dockMock.failOlder && method === 'GET' && /\/api\/teams\/[^/]+\?before=/.test(url)) {
         return new Response(JSON.stringify({ error: 'History page unavailable' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
       }
+      // A legacy server always sends full pages and has no version protocol.
+      if (window.__dockMock.stripQuestions && init?.headers) {
+        const headers = new Headers(init.headers);
+        headers.delete('X-Gate-Team-Version');
+        init = { ...init, headers };
+      }
       const res = await nativeFetch(input, init);
       if (method === 'GET' && /\/api\/teams\/[^/?]+(\?before=\d+)?$/.test(url) && res.ok) {
         const clone = res.clone();
@@ -2130,7 +2136,8 @@ test('question dock handles Gate questions, failed/settled answers, unloaded-pag
         if (window.__dockMock.stripQuestions) {
           delete body.questions;
         }
-        if (window.__dockMock.fakeUnloadedId !== null) {
+        // Only pages have a cutoff. A delta may edit an older, already loaded row.
+        if (!body.delta && window.__dockMock.fakeUnloadedId !== null) {
           const targetId = window.__dockMock.fakeUnloadedId;
           if (!isOlder) {
             body.messages = body.messages.filter((m) => m.id > targetId);

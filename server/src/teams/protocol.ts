@@ -1,4 +1,4 @@
-import type { Team, TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
+import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
 import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {

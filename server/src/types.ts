@@ -168,11 +168,15 @@ export interface TeamTask {
 }
 export type TeamItemStatus = 'waiting' | 'working' | 'review' | 'merging' | 'conflict' | 'done' | 'dropped';
 export interface TeamItem {
-  id: string; taskId: string; key: string; title: string; detail: string; assigneeId: string; after: string[]; review: boolean;
+  id: string; taskId: string; key: string; title: string; assigneeId: string; after: string[]; review: boolean;
   // Set while the item may change files. Only changed or reviewed work gets a final check.
   files: boolean;
   status: TeamItemStatus; rounds: number; reviewerId?: string; summary?: string; base?: string; commit?: string;
-  evidence: string[]; unverified: string[];
+  // The plan view skips long fields that only the full assignment needs.
+  detail?: string; evidence?: string[]; unverified?: string[];
+}
+export interface FullTeamItem extends TeamItem {
+  detail: string; evidence: string[]; unverified: string[];
 }
 export type TeamMessageKind = 'message' | 'plan' | 'handoff' | 'ask' | 'answer' | 'notify' | 'done' | 'approve' | 'reject' |
   'doubt' | 'resolved' | 'question' | 'report' | 'system';
@@ -216,6 +220,13 @@ export interface TeamDetail {
   questions?: TeamMessage[];
   hasMore: boolean;
 }
+// Only clients opting in with X-Gate-Team-Version receive a version. Changed rows
+// replace by ID, including old questions. Activity is a complete replacement.
+export interface TeamDelta {
+  delta: true; version: string; messages: TeamMessage[];
+  team?: Team; members?: TeamMember[]; tasks?: TeamTask[]; items?: TeamItem[]; activity?: TeamActivity[];
+}
+export type TeamRead = (TeamDetail & { version?: string }) | TeamDelta;
 export interface TeamProject {
   key: string; serverName: string; path: string; name: string; suggested: boolean;
   tools: { serverId: string; tool: string; toolName: string }[];

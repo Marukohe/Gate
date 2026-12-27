@@ -5,7 +5,30 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 
 export default defineConfig({
+  // Keep dev and production on the same module so the disposal fix runs in both.
+  optimizeDeps: { exclude: ['ghostty-web'] },
   plugins: [
+    {
+      name: 'ghostty-web-dispose',
+      enforce: 'pre',
+      transform(code, id) {
+        if (!id.split('?', 1)[0].endsWith('/ghostty-web/dist/ghostty-web.js')) return
+        // In pinned 0.4.0, one document listener is anonymous and the other is
+        // removed only if isOpen, which dispose() has already cleared. Both
+        // keep ended terminals alive. Recheck these hooks on a package upgrade.
+        const fixes = [
+          ['document.addEventListener("mousedown", (', 'document.addEventListener("mousedown", this.boundDocumentMouseDown = ('],
+          ['this.selectionChangedEmitter.dispose()', 'document.removeEventListener("mousedown", this.boundDocumentMouseDown), this.selectionChangedEmitter.dispose()'],
+          ['this.isOpen && typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp)',
+            'typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp)'],
+        ]
+        for (const [before, after] of fixes) {
+          if (code.split(before).length !== 2) this.error('Recheck ghostty-web document listener cleanup')
+          code = code.replace(before, after)
+        }
+        return { code, map: null }
+      },
+    },
     react(),
     tailwindcss(),
     VitePWA({
