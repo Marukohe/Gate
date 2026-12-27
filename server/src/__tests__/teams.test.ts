@@ -165,6 +165,308 @@ describe('team engine', () => {
   const kinds = () => store.messages(team.id, 500).map(({ kind }) => kind);
   const task = () => store.tasks(team.id)[0];
 
+  // Match all three missing columns in 0b632ce. No handoff pointers survive this upgrade.
+  const upgradeLegacy = () => {
+    db.exec(`ALTER TABLE team_items DROP COLUMN autoReview;
+      ALTER TABLE team_deliveries DROP COLUMN checkMessage;
+      ALTER TABLE team_deliveries DROP COLUMN checkEndpoint`);
+    store = createTeamStore(db);
+  };
+
+  describe('checker selection', () => {
+
+    const setup = (files = false) => {
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (isAccept(turn)) return undefined;
+        if (turn.prompt.includes('Review [a]')) return { actions: [{ type: 'approve' }] };
+        if (turn.handle === 'lead') return plan({ key: 'a', title: 'A', to: 'dev', files, review: true });
+        if (turn.handle === 'dev') {
+          if (files) transport.head = 'b'.repeat(40);
+          return { actions: [{ type: 'done', summary: 'Ready' }] };
+        }
+        return undefined;
+      });
+      const subject = engine(transport);
+      const busy = (id: string) => subject.say(team, 'Keep busy', { memberIds: [id] });
+      const build = async () => {
+        const { taskId } = subject.say(team, 'Build');
+        for (let i = 0; i < 10; i++) await subject.tick();
+        return taskId;
+      };
+      return { transport, subject, busy, build };
+    };
+
+    it('prefers an idle outsider over a busy tester for the final check', async () => {
+      const tester = store.members(team.id)[3];
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const { transport, busy, build } = setup();
+      busy(tester.id);
+      const id = await build();
+      expect(store.taskMessages(id).find(m => m.payload.acceptance)?.to).toBe(spare.id);
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['spare']);
+    });
+
+    it('queues behind the shortest backlog when all outsiders are busy', async () => {
+      const tester = store.members(team.id)[3];
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const { busy, build } = setup();
+      busy(tester.id);
+      busy(tester.id);
+      busy(spare.id);
+      const id = await build();
+      expect(store.deliveries('queued').find(d => d.taskId === id)).toMatchObject({ memberId: spare.id, purpose: 'accept' });
+    });
+
+    it('waits for the only uninvolved member even when the reviewer is idle', async () => {
+      const tester = store.members(team.id)[3];
+      const { busy, build } = setup();
+      busy(tester.id);
+      const id = await build();
+      expect(store.deliveries('queued').find(d => d.taskId === id)).toMatchObject({ memberId: tester.id, purpose: 'accept' });
+    });
+
+    it('skips paused, removed, offline and externally busy testers', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, build } = setup();
+      store.updateMember(tester.id, { paused: true });
+      const gone = store.addMember(team.id, { ...members[3], handle: 'gone' });
+      store.updateMember(gone.id, { removed: true });
+      store.addMember(team.id, { ...members[3], handle: 'offline', serverId: 'offline' });
+      transport.list.push(server('offline', 'pi', { state: 'error' }));
+      const external = store.addMember(team.id, { ...members[3], handle: 'external' });
+      store.saveSession(external.id, { serverId: external.serverId, cwd: external.cwd, sessionId: 'external', told: {} });
+      transport.list[0].sessions.push({ id: 'external', name: 'Busy', cwd: '/repo', preview: '', updatedAt: 0, state: 'running', canInput: false });
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const id = await build();
+      expect(store.taskMessages(id).find(m => m.payload.acceptance)?.to).toBe(spare.id);
+    });
+
+    it('moves a queued check once, retargets its original handoff and survives restart', async () => {
+      const tester = store.members(team.id)[3];
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const { transport, busy, build } = setup();
+      busy(tester.id);
+      busy(spare.id);
+      const id = await build();
+      const [queued] = store.deliveries('queued');
+      expect(queued.memberId).toBe(tester.id);
+      const release = (memberId: string) => {
+        const job = store.deliveries('running').find(d => d.memberId === memberId)!;
+        store.updateDelivery(job.id, { status: 'done' });
+        transport.sessions.get(job.sessionId!)!.busy = false;
+      };
+      release(spare.id);
+      // Leave the transferred delivery queued for a second restart.
+      store.updateTask(id, { turnLimit: store.task(id)!.turns });
+      await engine(transport).tick();
+      expect(store.delivery(queued.id)).toMatchObject({ memberId: spare.id, status: 'queued' });
+      release(tester.id);
+      busy(spare.id);
+      const restarted = engine(transport);
+      await restarted.tick();
+      expect(store.delivery(queued.id)?.memberId).toBe(spare.id);
+      release(spare.id);
+      store.updateTask(id, { turnLimit: 40 });
+      await restarted.tick();
+      expect(store.taskMessages(id).filter(m => m.payload.acceptance)).toMatchObject([{ id: queued.replyTo, to: spare.id }]);
+      expect(store.taskMessages(id).filter(m => m.text.includes('take over'))).toHaveLength(1);
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['spare']);
+    });
+
+    it('does not move a queued check while its start is awaiting the session read', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, busy, build, subject } = setup();
+      busy(tester.id);
+      await build();
+      const [chat] = store.deliveries('running');
+      store.updateDelivery(chat.id, { status: 'done' });
+      const session = transport.sessions.get(chat.sessionId!)!;
+      session.busy = false;
+      let entered!: () => void, release!: () => void;
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      const read = transport.read.bind(transport);
+      transport.read = async (...args) => { entered(); await wait; return read(...args); };
+      const first = subject.tick();
+      await reading;
+      store.addMember(team.id, { ...members[1], handle: 'spare' });
+      busy(tester.id);
+      await subject.tick();
+      release();
+      await first;
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester']);
+      expect(store.deliveries('running')).toMatchObject([{ memberId: tester.id, purpose: 'accept' }]);
+    });
+
+    it('keeps an uncertain final send with its original checker even when an outsider becomes free', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, build } = setup();
+      const start = transport.start.bind(transport);
+      transport.start = async (...args) => {
+        if (args[2].includes('You did not build this')) throw new Error('Lost acknowledgement');
+        return start(...args);
+      };
+      const id = await build();
+      const [question] = store.openQuestions(team.id);
+      expect(question.payload.checkOutcome).toBe('uncertain');
+      store.addMember(team.id, { ...members[1], handle: 'spare' });
+      await engine(transport).tick();
+      expect(store.openQuestions(team.id)).toEqual([question]);
+      expect(store.deliveries('failed')).toMatchObject([{ memberId: tester.id, purpose: 'accept' }]);
+      expect(store.taskMessages(id).filter(m => m.payload.acceptance)).toMatchObject([{ to: tester.id }]);
+      expect(store.task(id)?.phase).toBe('accepting');
+      expect(transport.turns.filter(isAccept)).toHaveLength(0);
+    });
+
+    it('moves a pre-upgrade queued handoff without creating a second check', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, busy, build } = setup();
+      busy(tester.id);
+      const id = await build();
+      const [job] = store.deliveries('queued');
+      upgradeLegacy();
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      await engine(transport).tick();
+      expect(store.taskMessages(id).filter(m => m.payload.acceptance)).toMatchObject([{ id: job.replyTo, to: spare.id }]);
+      expect(store.delivery(job.id)).toMatchObject({ memberId: spare.id, status: 'running' });
+    });
+
+    it.each(['move', 'no spare', 'unrecognizable scope'])('keeps a legacy final check on the original machine: %s', async mode => {
+      const tester = store.members(team.id)[3];
+      const { transport, busy, build } = setup(true);
+      busy(tester.id);
+      const id = await build();
+      const [job] = store.deliveries('queued');
+      expect(job).toMatchObject({ purpose: 'accept', memberId: tester.id });
+      const [workspace] = store.task(id)!.workspaces;
+      if (mode === 'unrecognizable scope') store.updateDelivery(job.id, { event: 'Old unknown check' });
+      upgradeLegacy();
+      transport.list.push(server('mac', 'claude', { host: 'mac' }));
+      store.updateMember(tester.id, { serverId: 'mac' });
+      store.addMember(team.id, { ...members[1], handle: 'macSpare', serverId: 'mac' });
+      if (mode !== 'no spare') store.addMember(team.id, { ...members[1], handle: 'linuxSpare' });
+      // Let the old checker become available on the wrong machine.
+      const [active] = store.deliveries('running');
+      store.updateDelivery(active.id, { status: 'done' });
+      const restarted = engine(transport);
+      await restarted.tick();
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(mode === 'move' ? ['linuxSpare'] : []);
+      expect(store.delivery(job.id)?.checkEndpoint).toBe(mode === 'unrecognizable scope' ? undefined : workspace.endpoint);
+      expect(store.task(id)?.phase).not.toBe('done');
+    });
+
+    it.each([false, true])('updates the original done recipient and reviewer when an automatic review moves (upgrade: %s)', async upgrade => {
+      const [lead, , reviewer, tester] = store.members(team.id);
+      const { transport, busy, subject } = setup();
+      busy(reviewer.id);
+      busy(tester.id);
+      const { taskId } = subject.say(team, 'Build');
+      for (let i = 0; i < 5 && !store.items(taskId).length; i++) await subject.tick();
+      store.updateMember(lead.id, { paused: true });
+      for (let i = 0; i < 5; i++) await subject.tick();
+      const [job] = store.deliveries('queued');
+      expect(job).toMatchObject({ memberId: reviewer.id, purpose: 'review' });
+      if (upgrade) upgradeLegacy();
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      await engine(transport).tick();
+      expect(store.items(taskId)[0].reviewerId).toBe(spare.id);
+      expect(store.autoReview(job.itemId!)).toBe(true);
+      expect(store.delivery(job.id)).toMatchObject({ memberId: spare.id, status: 'running' });
+      expect(store.taskMessages(taskId).filter(m => m.kind === 'done')).toMatchObject([{ to: spare.id }]);
+    });
+
+    it.each(['paused', 'offline', 'busy', 'named', 'hired', 'intermediate'])('reconsiders an automatic reviewer after rejection: %s', async mode => {
+      const [, , reviewer, tester] = store.members(team.id);
+      const reviews: string[] = [];
+      const transport = new FakeTransport(turn => {
+        if (isAccept(turn)) return undefined;
+        if (turn.prompt.includes('Review [a]')) {
+          reviews.push(turn.handle);
+          return reviews.length === 1 ? { actions: [{ type: 'reject', reasons: ['Fix tests'] }] } : undefined;
+        }
+        if (turn.handle === 'lead') return plan({ key: 'a', title: 'A', to: 'dev', files: false, review: true });
+        if (turn.handle === 'dev') return { actions: [{ type: 'done', summary: 'Ready' }] };
+        return undefined;
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build');
+      const item = () => store.items(taskId)[0];
+      for (let i = 0; i < 6 && !item(); i++) await subject.tick();
+      if (mode === 'named') store.updateItem(item().id, { reviewerId: reviewer.id });
+      for (let i = 0; i < 10 && !item().rounds; i++) await subject.tick();
+      expect(reviews).toEqual(['reviewer']);
+      const pinned = mode === 'named' || mode === 'hired';
+      if (mode === 'named' || mode === 'intermediate') {
+        db.exec('ALTER TABLE team_items DROP COLUMN autoReview');
+        store = createTeamStore(db);
+      } else {
+        // Hiring a reviewer after completion left the original done message unaddressed.
+        if (mode === 'hired') db.exec("UPDATE team_messages SET recipient = NULL WHERE kind = 'done'");
+        upgradeLegacy();
+      }
+      expect(store.autoReview(item().id)).toBe(!pinned);
+      expect(item()).not.toHaveProperty('autoReview');
+      if (mode === 'offline') transport.list[1].state = 'error';
+      else if (mode === 'busy') subject.say(team, 'Stay busy', { memberIds: [reviewer.id] });
+      else store.updateMember(reviewer.id, { paused: true });
+      const restarted = engine(transport);
+      for (let i = 0; i < 12; i++) await restarted.tick();
+      if (pinned) {
+        expect(reviews).toEqual(['reviewer']);
+        expect(store.deliveries('queued')).toMatchObject([{ memberId: reviewer.id, purpose: 'review' }]);
+      } else {
+        expect(reviews).toEqual(['reviewer', 'tester']);
+        expect(item().reviewerId).toBe(tester.id);
+        expect(store.deliveries('running').find(d => d.itemId === item().id)?.checkMessage).toBeDefined();
+      }
+    });
+
+    it('reports the reason when the user waives a final check with no local checker', async () => {
+      const dev = store.members(team.id)[1];
+      store.updateMember(dev.id, { serverId: 'solo' });
+      let planned = false;
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (turn.handle === 'lead') {
+          if (planned) return { actions: [{ type: 'report', text: 'Ready' }] };
+          planned = true;
+          return plan({ key: 'a', title: 'A', to: 'dev', review: false });
+        }
+        transport.head = 'b'.repeat(40);
+        return { actions: [{ type: 'done', summary: 'Built' }] };
+      });
+      transport.list.push(server('solo', 'claude', { host: 'solo' }));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build');
+      await settle(subject);
+      const [question] = store.openQuestions(team.id);
+      expect(question.text).toContain('Nobody else is available to check');
+      expect(question.text).toContain(store.task(taskId)!.workspaces[0].directory);
+      expect(transport.turns.some(isAccept)).toBe(false);
+      subject.answer(question.id, 'Accept the result');
+      await settle(engine(transport));
+      expect(store.task(taskId)?.phase).toBe('done');
+      expect(store.taskMessages(taskId).at(-1)).toMatchObject({ kind: 'report', payload: {
+        evidence: [], unverified: expect.arrayContaining([expect.stringContaining(question.text)]),
+      } });
+    });
+
+    it('picks an idle reviewer for an automatic review and keeps a named reviewer', async () => {
+      const reviewer = store.members(team.id)[2];
+      const spare = store.addMember(team.id, { ...members[2], handle: 'other' });
+      const { busy, build, subject, transport } = setup();
+      busy(reviewer.id);
+      const id = await build();
+      expect(store.items(id)[0].reviewerId).toBe(spare.id);
+      const { taskId } = subject.say(team, 'Pinned');
+      for (let i = 0; i < 6 && !store.items(taskId).length; i++) await subject.tick();
+      const item = store.items(taskId)[0];
+      store.updateItem(item.id, { reviewerId: reviewer.id });
+      for (let i = 0; i < 5; i++) await subject.tick();
+      expect(store.deliveries('queued').find(d => d.itemId === item.id)).toMatchObject({ memberId: reviewer.id, purpose: 'review' });
+      expect(transport.turns.filter(t => t.prompt.includes('Review [a]'))).toHaveLength(1);
+    });
+  });
+
   it('rolls back tasks, question answers, messages and image data if queuing a delivery fails', () => {
     const publish = vi.fn();
     const subject = new TeamEngine(store, new FakeTransport(() => undefined), publish);
@@ -2843,6 +3145,36 @@ exec ${quote(nativeGit)} "$@"
     expect(transport.turns.filter(({ handle }) => handle.startsWith('dev')).map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2']);
   });
 
+  it.each([false, true])('checker selection keeps a waiting check on its machine and leaves the other running check alone (upgrade: %s)', async upgrade => {
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (isAccept(turn) || turn.handle === 'mac-tester') return undefined;
+      if (turn.handle === 'lead') return plan({ key: 'a', to: 'dev', title: 'A' }, { key: 'b', to: 'mac', title: 'B', review: false });
+      return happy(() => transport)(turn.handle === 'mac' ? { ...turn, handle: 'dev' } : turn);
+    });
+    transport.list.push(server('mac', 'claude', { host: 'mac' }));
+    store.addMember(team.id, { ...members[1], serverId: 'mac', handle: 'mac' });
+    const tester = store.addMember(team.id, { ...members[3], serverId: 'mac', handle: 'mac-tester' });
+    store.addMember(team.id, { ...members[1], handle: 'idle-linux' });
+    const subject = engine(transport);
+    subject.say(team, 'Stay busy', { memberIds: [tester.id] });
+    const { taskId } = subject.say(team, 'Do both');
+    for (let i = 0; i < 15; i++) await subject.tick();
+    expect(store.deliveries('queued')).toMatchObject([{ memberId: tester.id, purpose: 'accept' }]);
+    expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester']);
+    if (upgrade) {
+      // Both machines have the same directory and branch. Only the handoff order disambiguates them.
+      const places = store.task(taskId)!.workspaces;
+      expect(places[0].directory).toBe(places[1].directory);
+      upgradeLegacy();
+      expect(store.deliveries('queued')[0].checkEndpoint).toBe(places.find(w => w.serverId === 'mac')?.endpoint);
+      store.updateMember(tester.id, { serverId: 'claude' });
+    }
+    store.addMember(team.id, { ...members[1], serverId: 'mac', handle: 'idle-mac' });
+    await (upgrade ? engine(transport) : subject).tick();
+    expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester', 'idle-mac']);
+    expect(store.taskMessages(taskId).filter(m => m.payload.acceptance)).toHaveLength(2);
+  });
+
   it('checks the result on every machine that has changes', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => turn.handle === 'lead' && !isReport(turn)
       ? plan({ key: 'a', to: 'dev', title: 'A' }, { key: 'b', to: 'mac', title: 'B', review: false })
@@ -4926,16 +5258,19 @@ describe('team images routes, storage, and DB upgrade', () => {
             VALUES ('check', 't1', 'task1', 'm1', 'accept', 'Old check', 'recheck', 1);
         `);
       }
-      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions']
+      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_messages', 'team_sessions']
         .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = readExisting();
+      const beforeItems = legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all() as Record<string, unknown>[];
       const beforeDeliveries = legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all() as Record<string, unknown>[];
       legacy.close();
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
       expect(readExisting()).toEqual(before);
+      expect(legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all()).toEqual(
+        beforeItems.map(row => ({ ...row, autoReview: 0 })));
       expect(legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all()).toEqual(
-        beforeDeliveries.map((row) => ({ superseded: 0, ...row, priority: 0 })));
+        beforeDeliveries.map((row) => ({ superseded: 0, ...row, priority: 0, checkMessage: null, checkEndpoint: null })));
       expect(upgraded.delivery('d1')?.superseded).toBe(false);
       if (withSuperseded) expect(upgraded.delivery('check')).toMatchObject({ status: 'recheck', superseded: true, priority: 0 });
       expect(upgraded.cleanupCandidates(Date.now())).toEqual([]);
