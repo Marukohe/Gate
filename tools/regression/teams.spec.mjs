@@ -130,7 +130,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await input.fill('Add an export');
   await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
   const log = page.getByRole('log', { name: 'Group messages' });
-  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 needs you')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 question')).toBeVisible();
   await page.getByRole('region', { name: 'Questions needing your answer' }).getByRole('button', { name: 'CSV', exact: true }).click();
 
   // Interleave another task while reviewer is running so the approve message displays its #1 task tag.
@@ -1639,7 +1639,7 @@ test('a direct mention starts work before the lead joins for the final report', 
         return { say: 'Adding the greeting.', actions: [{ type: 'start', title: 'Add greeting', detail: 'Write greeting.txt', files: true }] };
       }
       const directory = /^Directory for this task: (.+) \(Git worktree/m.exec(prompt)?.[1];
-      if (!directory?.startsWith(repo + '-team-')) throw new Error('Missing assignment worktree');
+      if (!directory?.startsWith(join(repo, '..', '.gate-worktrees', 'repo-team-'))) throw new Error('Missing assignment worktree');
       writeFileSync(join(directory, 'greeting.txt'), 'Hello');
       git(directory, 'add', 'greeting.txt');
       git(directory, 'commit', '-m', 'Add greeting');

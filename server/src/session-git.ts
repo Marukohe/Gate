@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { quote } from './ssh.js';
+import { worktreeContainerOf, worktreeContainerScript } from './worktree-container.js';
 import type { GitChange, GitCommit, GitDiff, GitHistory, GitRef, GitStatus, GitSyncResult, GitWorktree, GitWorktrees, ShellResult } from './types.js';
 
 const repository = `export LC_ALL=C
@@ -212,8 +213,10 @@ git_root log --topo-order "$@" --no-patch --no-notes --no-show-signature --decor
           exit 2
         }`;
     }
+    const container = directory ? worktreeContainerOf(directory) : undefined;
+    const prepare = container ? `/bin/sh -c ${quote(`set -eu\n${worktreeContainerScript(container)}`)} || exit $?\n` : '';
     const command = directory
-      ? `git_root worktree add -b ${quote(branch)} -- ${quote(directory)} HEAD`
+      ? `${prepare}git_root worktree add -b ${quote(branch)} -- ${quote(directory)} HEAD`
       : `git_root checkout -b ${quote(branch)} HEAD`;
     const result = await this.run(`git_root check-ref-format ${quote(`refs/heads/${branch}`)} || {
       printf '%s\\n' 'Invalid branch name.' >&2

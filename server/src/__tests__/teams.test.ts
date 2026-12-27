@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,15 +17,17 @@ import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
 import { connectLocal } from '../local.js';
 import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
+import { restoreWorkspace, TeamCleanup } from '../teams/cleanup.js';
 import { TeamEngine, Unavailable } from '../teams/engine.js';
 import { deliveryTag, parseReply } from '../teams/protocol.js';
 import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
-import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
+import { createTeamTransport, endpointOf, type TeamTransport } from '../teams/transport.js';
 import { SessionGit } from '../session-git.js';
-import { quote, runShell, shellCommand } from '../ssh.js';
+import { projectPathsCommand, quote, runShell, shellCommand } from '../ssh.js';
 import { IntegrationGit } from '../teams/integration.js';
-import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
+import { withWorktreeContainerLock } from '../worktree-container.js';
+import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput, TeamSummary } from '../types.js';
 
 const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
   ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasFilters: false, hasMore: false, tool, toolName: tool, ...extra });
@@ -165,6 +167,308 @@ describe('team engine', () => {
   const kinds = () => store.messages(team.id, 500).map(({ kind }) => kind);
   const task = () => store.tasks(team.id)[0];
 
+  // Match all three missing columns in 0b632ce. No handoff pointers survive this upgrade.
+  const upgradeLegacy = () => {
+    db.exec(`ALTER TABLE team_items DROP COLUMN autoReview;
+      ALTER TABLE team_deliveries DROP COLUMN checkMessage;
+      ALTER TABLE team_deliveries DROP COLUMN checkEndpoint`);
+    store = createTeamStore(db);
+  };
+
+  describe('checker selection', () => {
+
+    const setup = (files = false) => {
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (isAccept(turn)) return undefined;
+        if (turn.prompt.includes('Review [a]')) return { actions: [{ type: 'approve' }] };
+        if (turn.handle === 'lead') return plan({ key: 'a', title: 'A', to: 'dev', files, review: true });
+        if (turn.handle === 'dev') {
+          if (files) transport.head = 'b'.repeat(40);
+          return { actions: [{ type: 'done', summary: 'Ready' }] };
+        }
+        return undefined;
+      });
+      const subject = engine(transport);
+      const busy = (id: string) => subject.say(team, 'Keep busy', { memberIds: [id] });
+      const build = async () => {
+        const { taskId } = subject.say(team, 'Build');
+        for (let i = 0; i < 10; i++) await subject.tick();
+        return taskId;
+      };
+      return { transport, subject, busy, build };
+    };
+
+    it('prefers an idle outsider over a busy tester for the final check', async () => {
+      const tester = store.members(team.id)[3];
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const { transport, busy, build } = setup();
+      busy(tester.id);
+      const id = await build();
+      expect(store.taskMessages(id).find(m => m.payload.acceptance)?.to).toBe(spare.id);
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['spare']);
+    });
+
+    it('queues behind the shortest backlog when all outsiders are busy', async () => {
+      const tester = store.members(team.id)[3];
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const { busy, build } = setup();
+      busy(tester.id);
+      busy(tester.id);
+      busy(spare.id);
+      const id = await build();
+      expect(store.deliveries('queued').find(d => d.taskId === id)).toMatchObject({ memberId: spare.id, purpose: 'accept' });
+    });
+
+    it('waits for the only uninvolved member even when the reviewer is idle', async () => {
+      const tester = store.members(team.id)[3];
+      const { busy, build } = setup();
+      busy(tester.id);
+      const id = await build();
+      expect(store.deliveries('queued').find(d => d.taskId === id)).toMatchObject({ memberId: tester.id, purpose: 'accept' });
+    });
+
+    it('skips paused, removed, offline and externally busy testers', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, build } = setup();
+      store.updateMember(tester.id, { paused: true });
+      const gone = store.addMember(team.id, { ...members[3], handle: 'gone' });
+      store.updateMember(gone.id, { removed: true });
+      store.addMember(team.id, { ...members[3], handle: 'offline', serverId: 'offline' });
+      transport.list.push(server('offline', 'pi', { state: 'error' }));
+      const external = store.addMember(team.id, { ...members[3], handle: 'external' });
+      store.saveSession(external.id, { serverId: external.serverId, cwd: external.cwd, sessionId: 'external', told: {} });
+      transport.list[0].sessions.push({ id: 'external', name: 'Busy', cwd: '/repo', preview: '', updatedAt: 0, state: 'running', canInput: false });
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const id = await build();
+      expect(store.taskMessages(id).find(m => m.payload.acceptance)?.to).toBe(spare.id);
+    });
+
+    it('moves a queued check once, retargets its original handoff and survives restart', async () => {
+      const tester = store.members(team.id)[3];
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      const { transport, busy, build } = setup();
+      busy(tester.id);
+      busy(spare.id);
+      const id = await build();
+      const [queued] = store.deliveries('queued');
+      expect(queued.memberId).toBe(tester.id);
+      const release = (memberId: string) => {
+        const job = store.deliveries('running').find(d => d.memberId === memberId)!;
+        store.updateDelivery(job.id, { status: 'done' });
+        transport.sessions.get(job.sessionId!)!.busy = false;
+      };
+      release(spare.id);
+      // Leave the transferred delivery queued for a second restart.
+      store.updateTask(id, { turnLimit: store.task(id)!.turns });
+      await engine(transport).tick();
+      expect(store.delivery(queued.id)).toMatchObject({ memberId: spare.id, status: 'queued' });
+      release(tester.id);
+      busy(spare.id);
+      const restarted = engine(transport);
+      await restarted.tick();
+      expect(store.delivery(queued.id)?.memberId).toBe(spare.id);
+      release(spare.id);
+      store.updateTask(id, { turnLimit: 40 });
+      await restarted.tick();
+      expect(store.taskMessages(id).filter(m => m.payload.acceptance)).toMatchObject([{ id: queued.replyTo, to: spare.id }]);
+      expect(store.taskMessages(id).filter(m => m.text.includes('take over'))).toHaveLength(1);
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['spare']);
+    });
+
+    it('does not move a queued check while its start is awaiting the session read', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, busy, build, subject } = setup();
+      busy(tester.id);
+      await build();
+      const [chat] = store.deliveries('running');
+      store.updateDelivery(chat.id, { status: 'done' });
+      const session = transport.sessions.get(chat.sessionId!)!;
+      session.busy = false;
+      let entered!: () => void, release!: () => void;
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      const read = transport.read.bind(transport);
+      transport.read = async (...args) => { entered(); await wait; return read(...args); };
+      const first = subject.tick();
+      await reading;
+      store.addMember(team.id, { ...members[1], handle: 'spare' });
+      busy(tester.id);
+      await subject.tick();
+      release();
+      await first;
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester']);
+      expect(store.deliveries('running')).toMatchObject([{ memberId: tester.id, purpose: 'accept' }]);
+    });
+
+    it('keeps an uncertain final send with its original checker even when an outsider becomes free', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, build } = setup();
+      const start = transport.start.bind(transport);
+      transport.start = async (...args) => {
+        if (args[2].includes('You did not build this')) throw new Error('Lost acknowledgement');
+        return start(...args);
+      };
+      const id = await build();
+      const [question] = store.openQuestions(team.id);
+      expect(question.payload.checkOutcome).toBe('uncertain');
+      store.addMember(team.id, { ...members[1], handle: 'spare' });
+      await engine(transport).tick();
+      expect(store.openQuestions(team.id)).toEqual([question]);
+      expect(store.deliveries('failed')).toMatchObject([{ memberId: tester.id, purpose: 'accept' }]);
+      expect(store.taskMessages(id).filter(m => m.payload.acceptance)).toMatchObject([{ to: tester.id }]);
+      expect(store.task(id)?.phase).toBe('accepting');
+      expect(transport.turns.filter(isAccept)).toHaveLength(0);
+    });
+
+    it('moves a pre-upgrade queued handoff without creating a second check', async () => {
+      const tester = store.members(team.id)[3];
+      const { transport, busy, build } = setup();
+      busy(tester.id);
+      const id = await build();
+      const [job] = store.deliveries('queued');
+      upgradeLegacy();
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      await engine(transport).tick();
+      expect(store.taskMessages(id).filter(m => m.payload.acceptance)).toMatchObject([{ id: job.replyTo, to: spare.id }]);
+      expect(store.delivery(job.id)).toMatchObject({ memberId: spare.id, status: 'running' });
+    });
+
+    it.each(['move', 'no spare', 'unrecognizable scope'])('keeps a legacy final check on the original machine: %s', async mode => {
+      const tester = store.members(team.id)[3];
+      const { transport, busy, build } = setup(true);
+      busy(tester.id);
+      const id = await build();
+      const [job] = store.deliveries('queued');
+      expect(job).toMatchObject({ purpose: 'accept', memberId: tester.id });
+      const [workspace] = store.task(id)!.workspaces;
+      if (mode === 'unrecognizable scope') store.updateDelivery(job.id, { event: 'Old unknown check' });
+      upgradeLegacy();
+      transport.list.push(server('mac', 'claude', { host: 'mac' }));
+      store.updateMember(tester.id, { serverId: 'mac' });
+      store.addMember(team.id, { ...members[1], handle: 'macSpare', serverId: 'mac' });
+      if (mode !== 'no spare') store.addMember(team.id, { ...members[1], handle: 'linuxSpare' });
+      // Let the old checker become available on the wrong machine.
+      const [active] = store.deliveries('running');
+      store.updateDelivery(active.id, { status: 'done' });
+      const restarted = engine(transport);
+      await restarted.tick();
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(mode === 'move' ? ['linuxSpare'] : []);
+      expect(store.delivery(job.id)?.checkEndpoint).toBe(mode === 'unrecognizable scope' ? undefined : workspace.endpoint);
+      expect(store.task(id)?.phase).not.toBe('done');
+    });
+
+    it.each([false, true])('updates the original done recipient and reviewer when an automatic review moves (upgrade: %s)', async upgrade => {
+      const [lead, , reviewer, tester] = store.members(team.id);
+      const { transport, busy, subject } = setup();
+      busy(reviewer.id);
+      busy(tester.id);
+      const { taskId } = subject.say(team, 'Build');
+      for (let i = 0; i < 5 && !store.items(taskId).length; i++) await subject.tick();
+      store.updateMember(lead.id, { paused: true });
+      for (let i = 0; i < 5; i++) await subject.tick();
+      const [job] = store.deliveries('queued');
+      expect(job).toMatchObject({ memberId: reviewer.id, purpose: 'review' });
+      if (upgrade) upgradeLegacy();
+      const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
+      await engine(transport).tick();
+      expect(store.items(taskId)[0].reviewerId).toBe(spare.id);
+      expect(store.autoReview(job.itemId!)).toBe(true);
+      expect(store.delivery(job.id)).toMatchObject({ memberId: spare.id, status: 'running' });
+      expect(store.taskMessages(taskId).filter(m => m.kind === 'done')).toMatchObject([{ to: spare.id }]);
+    });
+
+    it.each(['paused', 'offline', 'busy', 'named', 'hired', 'intermediate'])('reconsiders an automatic reviewer after rejection: %s', async mode => {
+      const [, , reviewer, tester] = store.members(team.id);
+      const reviews: string[] = [];
+      const transport = new FakeTransport(turn => {
+        if (isAccept(turn)) return undefined;
+        if (turn.prompt.includes('Review [a]')) {
+          reviews.push(turn.handle);
+          return reviews.length === 1 ? { actions: [{ type: 'reject', reasons: ['Fix tests'] }] } : undefined;
+        }
+        if (turn.handle === 'lead') return plan({ key: 'a', title: 'A', to: 'dev', files: false, review: true });
+        if (turn.handle === 'dev') return { actions: [{ type: 'done', summary: 'Ready' }] };
+        return undefined;
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build');
+      const item = () => store.items(taskId)[0];
+      for (let i = 0; i < 6 && !item(); i++) await subject.tick();
+      if (mode === 'named') store.updateItem(item().id, { reviewerId: reviewer.id });
+      for (let i = 0; i < 10 && !item().rounds; i++) await subject.tick();
+      expect(reviews).toEqual(['reviewer']);
+      const pinned = mode === 'named' || mode === 'hired';
+      if (mode === 'named' || mode === 'intermediate') {
+        db.exec('ALTER TABLE team_items DROP COLUMN autoReview');
+        store = createTeamStore(db);
+      } else {
+        // Hiring a reviewer after completion left the original done message unaddressed.
+        if (mode === 'hired') db.exec("UPDATE team_messages SET recipient = NULL WHERE kind = 'done'");
+        upgradeLegacy();
+      }
+      expect(store.autoReview(item().id)).toBe(!pinned);
+      expect(item()).not.toHaveProperty('autoReview');
+      if (mode === 'offline') transport.list[1].state = 'error';
+      else if (mode === 'busy') subject.say(team, 'Stay busy', { memberIds: [reviewer.id] });
+      else store.updateMember(reviewer.id, { paused: true });
+      const restarted = engine(transport);
+      for (let i = 0; i < 12; i++) await restarted.tick();
+      if (pinned) {
+        expect(reviews).toEqual(['reviewer']);
+        expect(store.deliveries('queued')).toMatchObject([{ memberId: reviewer.id, purpose: 'review' }]);
+      } else {
+        expect(reviews).toEqual(['reviewer', 'tester']);
+        expect(item().reviewerId).toBe(tester.id);
+        expect(store.deliveries('running').find(d => d.itemId === item().id)?.checkMessage).toBeDefined();
+      }
+    });
+
+    it('reports the reason when the user waives a final check with no local checker', async () => {
+      const dev = store.members(team.id)[1];
+      store.updateMember(dev.id, { serverId: 'solo' });
+      let planned = false;
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (turn.handle === 'lead') {
+          if (planned) return { actions: [{ type: 'report', text: 'Ready' }] };
+          planned = true;
+          return plan({ key: 'a', title: 'A', to: 'dev', review: false });
+        }
+        transport.head = 'b'.repeat(40);
+        return { actions: [{ type: 'done', summary: 'Built' }] };
+      });
+      transport.list.push(server('solo', 'claude', { host: 'solo' }));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build');
+      await settle(subject);
+      const [question] = store.openQuestions(team.id);
+      expect(question.text).toContain('Nobody else is available to check');
+      expect(question.text).toContain(store.task(taskId)!.workspaces[0].directory);
+      expect(transport.turns.some(isAccept)).toBe(false);
+      subject.answer(question.id, 'Accept the result');
+      await settle(engine(transport));
+      expect(store.task(taskId)?.phase).toBe('done');
+      expect(store.taskMessages(taskId).at(-1)).toMatchObject({ kind: 'report', payload: {
+        evidence: [], unverified: expect.arrayContaining([expect.stringContaining(question.text)]),
+      } });
+    });
+
+    it('picks an idle reviewer for an automatic review and keeps a named reviewer', async () => {
+      const reviewer = store.members(team.id)[2];
+      const spare = store.addMember(team.id, { ...members[2], handle: 'other' });
+      const { busy, build, subject, transport } = setup();
+      busy(reviewer.id);
+      const id = await build();
+      expect(store.items(id)[0].reviewerId).toBe(spare.id);
+      const { taskId } = subject.say(team, 'Pinned');
+      for (let i = 0; i < 6 && !store.items(taskId).length; i++) await subject.tick();
+      const item = store.items(taskId)[0];
+      store.updateItem(item.id, { reviewerId: reviewer.id });
+      for (let i = 0; i < 5; i++) await subject.tick();
+      expect(store.deliveries('queued').find(d => d.itemId === item.id)).toMatchObject({ memberId: reviewer.id, purpose: 'review' });
+      expect(transport.turns.filter(t => t.prompt.includes('Review [a]'))).toHaveLength(1);
+    });
+  });
+
   it('rolls back tasks, question answers, messages and image data if queuing a delivery fails', () => {
     const publish = vi.fn();
     const subject = new TeamEngine(store, new FakeTransport(() => undefined), publish);
@@ -278,6 +582,13 @@ describe('team engine', () => {
         await settle(subject);
         expect(task().phase).toBe('done');
         const first = work(key), workspace = summary();
+        const container = join(scratch, '.gate-worktrees');
+        expect(workspace.directory).toBe(join(container, `repo-team-1-${task().id.slice(0, 4)}`));
+        expect(first.directory.startsWith(`${workspace.directory}-`)).toBe(true);
+        expect(statSync(container).mode & 0o777).toBe(0o700);
+        const createdNotice = store.taskMessages(task().id).find(m => m.kind === 'system' && m.text.startsWith('Created branch '));
+        expect(createdNotice?.text).toContain(workspace.directory);
+        expect(createdNotice?.payload.routine).toBe(true);
         const oldHead = git(repo, 'rev-parse', workspace.branch!);
         const due = task().finishedAt! + hour;
         git(repo, 'update-ref', 'refs/remotes/origin/main', oldHead);
@@ -302,6 +613,8 @@ describe('team engine', () => {
         expect(removed().map(m => m.text)).toEqual(['Task #1: removed 2 worktrees. Branches and commits are preserved.']);
         expect(existsSync(first.directory)).toBe(false);
         expect(existsSync(workspace.directory)).toBe(false);
+        // Empty .gate-worktrees folder is removed via rmdir once its last worktree is cleaned up.
+        expect(existsSync(container)).toBe(false);
         expect(git(repo, 'rev-parse', workspace.branch!)).toBe(oldHead);
         expect(git(repo, 'show', first.branch + ':first')).toBe('first');
         store = createTeamStore(db);
@@ -310,10 +623,17 @@ describe('team engine', () => {
         expect(order).toHaveLength(4);
         file(repo, 'later', 'unrelated');
         key = 'second';
-        restarted.say(team, 'One more', { taskId: task().id });
-        await settle(restarted);
+        // Restore also works under POSIXLY_CORRECT=1 (BSD/macOS chmod compatibility).
+        vi.stubEnv('POSIXLY_CORRECT', '1');
+        try {
+          restarted.say(team, 'One more', { taskId: task().id });
+          await settle(restarted);
+        } finally {
+          vi.unstubAllEnvs();
+        }
         expect(task().phase).toBe('done');
         expect(task().workspaces).toEqual([workspace]);
+        expect(statSync(container).mode & 0o777).toBe(0o700);
         expect(work(key)).toMatchObject({ directory: first.directory, base: oldHead });
         expect(work(key).branch).not.toBe(first.branch);
         expect(git(workspace.directory, 'ls-files')).toBe('common\nfirst\nsecond');
@@ -321,6 +641,144 @@ describe('team engine', () => {
         git(repo, 'merge', '--no-edit', workspace.branch!);
         await restarted.tick(due + 3 * hour);
         expect(removed()).toHaveLength(2);
+        expect(existsSync(container)).toBe(false);
+      });
+
+      it('keeps legacy task directories and places newly added members alongside the legacy task', async () => {
+        const { transport, directory, branch, id, due } = completed();
+        const newcomer = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Code', serverId: 'claude', cwd: repo });
+        const native = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('legacy-extra', 'dev2'));
+          file(work('legacy-extra').directory, 'legacy-extra', 'ok');
+          return done;
+        });
+        native.sessions = transport.sessions;
+        const subject = engine(native);
+        subject.say(team, 'Add follow-up on legacy task', { taskId: id });
+        await settle(subject);
+        expect(task().phase).toBe('done');
+        const extra = work('legacy-extra');
+        // New member on an old task follows the legacy task directory, NOT .gate-worktrees.
+        expect(extra.directory).toBe(`${directory}-${newcomer.id.slice(0, 8)}`);
+        expect(existsSync(join(scratch, '.gate-worktrees'))).toBe(false);
+        expect(git(directory, 'branch', '--show-current')).toBe(branch);
+        // Cleanup removes both legacy member & task directories while leaving the parent folder intact.
+        git(repo, 'merge', '--ff-only', branch);
+        await subject.tick(task().finishedAt! + hour);
+        expect(existsSync(extra.directory)).toBe(false);
+        expect(existsSync(directory)).toBe(false);
+        expect(existsSync(scratch)).toBe(true);
+        expect(due).toBeGreaterThan(0);
+      });
+
+      it('keeps non-empty .gate-worktrees during cleanup and rejects symlinked .gate-worktrees on create, restore, and cleanup', async () => {
+        const container = join(scratch, '.gate-worktrees');
+        // 1. Stray file inside .gate-worktrees prevents rmdir (non-recursive) while still removing the task worktrees.
+        let key = 'a';
+        const transport = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment(key, 'dev'));
+          file(work(key).directory, key, key);
+          return done;
+        });
+        const subject = engine(transport);
+        subject.say(team, 'Keep stray file');
+        await settle(subject);
+        const workspace = summary();
+        const stray = join(container, 'keep.txt');
+        writeFileSync(stray, 'do not delete');
+        git(repo, 'merge', '--ff-only', workspace.branch!);
+        await subject.tick(task().finishedAt! + hour);
+        expect(existsSync(workspace.directory)).toBe(false);
+        expect(existsSync(container)).toBe(true);
+        expect(readFileSync(stray, 'utf8')).toBe('do not delete');
+
+        // 2. Replacing .gate-worktrees with a symlink blocks restore cleanly without writing outside.
+        rmSync(stray);
+        rmSync(container, { recursive: true });
+        const outside = join(scratch, 'outside-target');
+        mkdirSync(outside);
+        symlinkSync(outside, container);
+        key = 'b';
+        subject.say(team, 'Try restore into symlink', { taskId: task().id });
+        for (let i = 0; i < 15 && !store.openMessages(task().id, 'question').length && !store.taskMessages(task().id).some(m => m.text.includes('symbolic link')); i++) {
+          await subject.tick(Date.now() + i * 60_000);
+        }
+        expect(existsSync(join(outside, `repo-team-1-${task().id.slice(0, 4)}`))).toBe(false);
+        expect(lstatSync(container).isSymbolicLink()).toBe(true);
+
+        // 3. Regular file at .gate-worktrees blocks a brand-new task cleanly without modifying the file.
+        rmSync(container);
+        writeFileSync(container, 'occupied');
+        const { taskId: fileTaskId } = subject.say(team, 'Blocked by regular file');
+        for (let i = 0; i < 15 && !store.taskMessages(fileTaskId).some(m => /occupied by a file/i.test(m.text)); i++) {
+          await subject.tick(Date.now() + i * 60_000);
+        }
+        expect(store.taskMessages(fileTaskId).some(m => /occupied by a file/i.test(m.text))).toBe(true);
+        expect(readFileSync(container, 'utf8')).toBe('occupied');
+      });
+
+      it('isolates two same-named repos, supports spaces and Chinese paths, and runs two parallel members in .gate-worktrees', async () => {
+        const dirA = join(scratch, '空间 A', 'app');
+        const dirB = join(scratch, '空间 B', 'app');
+        for (const r of [dirA, dirB]) {
+          mkdirSync(r, { recursive: true });
+          git(r, 'init', '-b', 'main');
+          git(r, 'config', 'user.email', 'gate@example.invalid');
+          git(r, 'config', 'user.name', 'Gate Test');
+          file(r, 'base.txt', 'base\n');
+        }
+        const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Code 2', serverId: 'claude', cwd: dirA });
+        const devB = store.addMember(team.id, { handle: 'devb', role: 'developer', duty: 'Code B', serverId: 'claude', cwd: dirB });
+        store.updateMember(store.members(team.id)[0].id, { cwd: dirA });
+        store.updateMember(store.members(team.id)[1].id, { cwd: dirA });
+        store.updateMember(store.members(team.id)[2].id, { cwd: dirA });
+        store.updateMember(store.members(team.id)[3].id, { cwd: dirA });
+
+        const transport = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') {
+            return isReport(turn) ? report : plan(
+              assignment('one', 'dev'),
+              assignment('two', 'dev2'),
+              assignment('other', 'devb'),
+            );
+          }
+          const k = turn.handle === 'dev' ? 'one' : turn.handle === 'dev2' ? 'two' : 'other';
+          file(work(k).directory, `${k}.txt`, `${k}\n`);
+          return done;
+        });
+        const subject = engine(transport);
+        subject.say(team, 'Parallel work across two same-named repos');
+        await settle(subject);
+        expect(task().phase).toBe('done');
+
+        const wA = task().workspaces.find(w => w.root === dirA)!;
+        const wB = task().workspaces.find(w => w.root === dirB)!;
+        const containerA = join(scratch, '空间 A', '.gate-worktrees');
+        const containerB = join(scratch, '空间 B', '.gate-worktrees');
+        expect(wA.directory).toBe(join(containerA, `app-team-1-${task().id.slice(0, 4)}`));
+        expect(wB.directory).toBe(join(containerB, `app-team-1-${task().id.slice(0, 4)}`));
+        expect(work('one').directory.startsWith(`${wA.directory}-`)).toBe(true);
+        expect(work('two').directory).toBe(`${wA.directory}-${dev2.id.slice(0, 8)}`);
+        expect(work('other').directory).toBe(`${wB.directory}-${devB.id.slice(0, 8)}`);
+        expect(statSync(containerA).mode & 0o777).toBe(0o700);
+        expect(statSync(containerB).mode & 0o777).toBe(0o700);
+        expect(git(wA.directory, 'ls-files')).toBe('base.txt\none.txt\ntwo.txt');
+        expect(git(wB.directory, 'ls-files')).toBe('base.txt\nother.txt');
+
+        // Sidebar repository grouping resolves hidden worktrees back to their own distinct main checkouts.
+        const probe = spawnSync('/bin/sh', ['-c', projectPathsCommand([work('one').directory, work('other').directory])], { encoding: 'utf8' });
+        expect(probe.status).toBe(0);
+        expect(probe.stdout.split('\0').slice(0, 2)).toEqual([dirA, dirB]);
+
+        // Cleanup removes all worktrees and both empty .gate-worktrees folders.
+        git(dirA, 'merge', '--ff-only', wA.branch!);
+        git(dirB, 'merge', '--ff-only', wB.branch!);
+        await subject.tick(task().finishedAt! + hour);
+        expect(existsSync(containerA)).toBe(false);
+        expect(existsSync(containerB)).toBe(false);
       });
 
       it('restores a manually removed legacy task checkout without creating a duplicate branch', async () => {
@@ -1103,7 +1561,10 @@ exec ${quote(nativeGit)} "$@"
           if (path.pathname === '/git/branches') {
             modes.push(body!.mode);
             if (body!.mode !== 'worktree') throw new Error('Choose a new branch or worktree.');
-            await native.addWorktree(serverId, body!.cwd, body!.branch, body!.directory, { head: body!.head, branch: body!.fromBranch });
+            // Simulate an older Gate 1.10.8 / 0b632ce account Gate whose SessionGit runs git worktree add
+            // under umask 022 without any `.gate-worktrees` guard.
+            const legacyAdd = spawnSync('/bin/sh', ['-c', `umask 022 && git -C ${quote(body!.cwd)} worktree add -b ${quote(body!.branch)} -- ${quote(body!.directory)} HEAD`], { encoding: 'utf8' });
+            if (legacyAdd.status !== 0) throw new Error(legacyAdd.stderr.trim() || 'legacy worktree add failed');
             return { value: null };
           }
           if (path.pathname === '/sessions') {
@@ -1134,6 +1595,424 @@ exec ${quote(nativeGit)} "$@"
       expect(work('b').directory).toBe(work('a').directory);
       expect(work('a').directory).toBe(`${summary().directory}-${work('a').memberId.slice(0, 8)}`);
       expect(work('b').branch).toBe(`team-work/${task().number}-${task().id.slice(0, 4)}-${work('b').itemId.slice(0, 8)}`);
+      expect(statSync(join(scratch, '.gate-worktrees')).mode & 0o777).toBe(0o700);
+    });
+
+    it('enforces .gate-worktrees guards against older remote account Gates and blocks when unverifiable', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD');
+      const container = join(scratch, '.gate-worktrees');
+      const worktreeDir = join(container, 'repo-team-9-abcd');
+      let branchCalls = 0;
+      let sessions: Session[] = [{ id: 'existing-sess', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }];
+
+      const oldGateways = {
+        async monitor() { return { servers: [server('remote', 'claude', { sessions })] }; },
+        async call(_serverId: string, route: string, body?: { cwd?: string; mode?: string; branch?: string; directory?: string; command?: string }) {
+          const path = new URL(route, 'http://127.0.0.1');
+          if (path.pathname === '/git/branches') {
+            if (body!.mode !== 'worktree') throw new Error('Choose a new branch or worktree.');
+            branchCalls++;
+            // Authentic old SessionGit (0b632ce): umask 022, NO container guard.
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && git -C ${quote(body!.cwd!)} worktree add -b ${quote(body!.branch!)} -- ${quote(body!.directory!)} HEAD`], { encoding: 'utf8' });
+            if (res.status !== 0) throw new Error(res.stderr.trim() || 'legacy worktree add failed');
+            return { value: null };
+          }
+          if (path.pathname === '/sessions/existing-sess/shell') {
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${body!.command!}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+            return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+          }
+          throw new Error(`Unexpected route: ${route}`);
+        },
+      };
+      const transport = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, oldGateways as unknown as Gateways);
+
+      // 1. Old remote Gate with a symlink at .gate-worktrees: rejected via session shell, /git/branches never called.
+      const outside = join(scratch, 'outside-old');
+      mkdirSync(outside);
+      symlinkSync(outside, container);
+      await expect(transport.addWorktree('remote', repo, 'team/9-abcd', worktreeDir, { head, branch: 'main' })).rejects.toThrow(/symbolic link/i);
+      expect(branchCalls).toBe(0);
+      expect(existsSync(join(outside, 'repo-team-9-abcd'))).toBe(false);
+
+      // 2. Old remote Gate with NO sessions at all: explicitly blocked rather than falling back to unguarded `worktree`.
+      sessions = [];
+      await expect(transport.addWorktree('remote', repo, 'team/9-abcd', worktreeDir, { head, branch: 'main' })).rejects.toThrow(/older remote Gate|verify/i);
+      expect(branchCalls).toBe(0);
+      expect(existsSync(join(outside, 'repo-team-9-abcd'))).toBe(false);
+
+      // 3. Old remote Gate with an existing session and clean parent under umask 022: container gets 0700 and worktree succeeds.
+      rmSync(container);
+      sessions = [{ id: 'existing-sess', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }];
+      await transport.addWorktree('remote', repo, 'team/9-abcd', worktreeDir, { head, branch: 'main' });
+      expect(branchCalls).toBe(1);
+      expect(statSync(container).mode & 0o777).toBe(0o700);
+      expect(existsSync(join(worktreeDir, '.git'))).toBe(true);
+
+      // 4. Updated remote Gate with 0 sessions accepts `guarded-worktree` and enforces 0700 via its own SessionGit.
+      const newGateways = {
+        async monitor() { return { servers: [server('remote-new', 'claude', { sessions: [] })] }; },
+        async call(_serverId: string, route: string, body?: { cwd?: string; mode?: string; branch?: string; directory?: string; head?: string; fromBranch?: string | null }) {
+          const path = new URL(route, 'http://127.0.0.1');
+          if (path.pathname === '/git/branches' && body!.mode === 'guarded-worktree') {
+            await new SessionGit(async (command) => {
+              const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${command}`], { cwd: body!.cwd!, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+              return { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false };
+            }).addWorktree(body!.branch!, body!.directory!, { head: body!.head!, branch: body!.fromBranch! });
+            return { value: null };
+          }
+          throw new Error(`Unexpected route: ${route} (${body?.mode})`);
+        },
+      };
+      const newTransport = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, newGateways as unknown as Gateways);
+      const secondWorktree = join(container, 'repo-team-10-efgh');
+      await newTransport.addWorktree('remote-new', repo, 'team/10-efgh', secondWorktree, { head, branch: 'main' });
+      expect(statSync(container).mode & 0o777).toBe(0o700);
+      expect(existsSync(join(secondWorktree, '.git'))).toBe(true);
+    });
+
+    it('serializes container cleanup against older remote Gate creation and workspace restoration', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD');
+      const container = join(scratch, '.gate-worktrees');
+      mkdirSync(container, { mode: 0o700 });
+      const remoteServer = server('remote', 'claude', {
+        sessions: [{ id: 'existing-sess', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }],
+      });
+      const endpoint = endpointOf(remoteServer);
+      const remoteTeam = store.createTeam('Remote', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'remote', cwd: repo },
+        { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'remote', cwd: repo },
+      ]);
+      const [lead] = store.members(remoteTeam.id);
+      store.saveSession(lead.id, { serverId: 'remote', cwd: repo, sessionId: 'existing-sess', told: { team: '', turns: 0, images: [] } });
+
+      const oldTask = store.createTask(remoteTeam.id, 'Expired hidden task', 10);
+      const oldSuffix = `${oldTask.number}-${oldTask.id.slice(0, 4)}`;
+      const oldBranch = `team/${oldSuffix}`;
+      const oldDir = join(container, `repo-team-${oldSuffix}`);
+      git(repo, 'worktree', 'add', '-b', oldBranch, '--', oldDir, 'HEAD');
+      const oldWorkspace = { serverId: 'remote', endpoint, root: repo, directory: oldDir, branch: oldBranch, base: head };
+      const now = Date.now();
+      store.updateTask(oldTask.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [oldWorkspace] });
+      store.addMessage({ teamId: remoteTeam.id, taskId: oldTask.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [oldWorkspace] } });
+
+      const newTask = store.createTask(remoteTeam.id, 'New hidden task', 10);
+      const newSuffix = `${newTask.number}-${newTask.id.slice(0, 4)}`;
+      const newBranch = `team/${newSuffix}`;
+      const newDir = join(container, `repo-team-${newSuffix}`);
+
+      const events: string[] = [];
+      let cleanupPromise: Promise<void> | undefined;
+      let releaseCleanup: (() => void) | undefined;
+      let holdCleanup = false;
+      let cleanupEntered: (() => void) | undefined;
+      const cleanupEnteredPromise = new Promise<void>((resolve) => { cleanupEntered = resolve; });
+
+      const oldGateways = {
+        async monitor() { return { servers: [remoteServer] }; },
+        async call(_serverId: string, route: string, body?: { cwd?: string; mode?: string; branch?: string; directory?: string; command?: string }) {
+          const path = new URL(route, 'http://127.0.0.1');
+          if (path.pathname === '/git/branches') {
+            if (body!.mode !== 'worktree') throw new Error('Choose a new branch or worktree.');
+            events.push('branches');
+            // Authentic old SessionGit (0b632ce): umask 022, NO container guard.
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && git -C ${quote(body!.cwd!)} worktree add -b ${quote(body!.branch!)} -- ${quote(body!.directory!)} HEAD`], { encoding: 'utf8' });
+            if (res.status !== 0) throw new Error(res.stderr.trim() || 'legacy worktree add failed');
+            return { value: null };
+          }
+          if (path.pathname === '/sessions/existing-sess/shell') {
+            const cmd = body!.command!;
+            if (cmd.includes('repo worktree remove')) {
+              if (holdCleanup) {
+                events.push('cleanup-start');
+                cleanupEntered!();
+                await new Promise<void>((resolve) => { releaseCleanup = resolve; });
+                const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+                events.push('cleanup-end');
+                return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+              }
+              events.push('cleanup-remove');
+              const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+              return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+            }
+            if (cmd.includes('repo worktree add')) {
+              events.push('restore');
+              const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+              return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+            }
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+            events.push('prepare');
+            // Trigger cleanup for the expired task in the exact window between container verification and /git/branches.
+            cleanupPromise = cleanup.tick(now);
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            // Cleanup must wait for the container lock instead of deleting oldDir and the container mid-create.
+            expect(events).toEqual(['prepare']);
+            expect(existsSync(oldDir)).toBe(true);
+            return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+          }
+          throw new Error(`Unexpected route: ${route}`);
+        },
+      };
+
+      const transport = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, oldGateways as unknown as Gateways);
+      const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+
+      await transport.addWorktree('remote', repo, newBranch, newDir, { head, branch: 'main' });
+      await cleanupPromise;
+
+      expect(events).toEqual(['prepare', 'branches', 'cleanup-remove']);
+      expect(existsSync(join(newDir, '.git'))).toBe(true);
+      expect(existsSync(oldDir)).toBe(false);
+      expect(statSync(container).mode & 0o777).toBe(0o700);
+
+      // Reverse interleaving: cleanup removes the last worktree and empty container while restore starts concurrently.
+      const newWorkspace = { serverId: 'remote', endpoint, root: repo, directory: newDir, branch: newBranch, base: head };
+      store.updateTask(newTask.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [newWorkspace] });
+      store.addMessage({ teamId: remoteTeam.id, taskId: newTask.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [newWorkspace] } });
+
+      events.length = 0;
+      holdCleanup = true;
+      const secondCleanup = new TeamCleanup(store, transport, () => {}, () => false);
+      const secondCleanupPromise = secondCleanup.tick(now);
+      await cleanupEnteredPromise;
+
+      const restorePromise = restoreWorkspace(store, transport, store.task(oldTask.id)!, oldWorkspace, 'remote');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events).toEqual(['cleanup-start']);
+
+      releaseCleanup!();
+      await Promise.all([secondCleanupPromise, restorePromise]);
+
+      expect(events).toEqual(['cleanup-start', 'cleanup-end', 'restore']);
+      expect(existsSync(newDir)).toBe(false);
+      expect(existsSync(join(oldDir, '.git'))).toBe(true);
+      expect(statSync(container).mode & 0o777).toBe(0o700);
+    });
+
+    it('rechecks live sessions, member directories, and task state inside the container lock and bounds in-lock queries', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD');
+      const container = join(scratch, '.gate-worktrees');
+      mkdirSync(container, { mode: 0o700 });
+      const now = Date.now();
+      const endpoint = endpointOf(server('remote', 'claude'));
+
+      const setupExpired = (label: string) => {
+        const t = store.createTeam(`Team ${label}`, 'Goal', [
+          { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'remote', cwd: repo },
+          { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'remote', cwd: repo },
+        ]);
+        const [lead] = store.members(t.id);
+        store.saveSession(lead.id, { serverId: 'remote', cwd: repo, sessionId: `sess-${label}`, told: { team: '', turns: 0, images: [] } });
+        const taskRow = store.createTask(t.id, `Task ${label}`, 10);
+        const suffix = `${taskRow.number}-${taskRow.id.slice(0, 4)}`;
+        const branch = `team/${suffix}`;
+        const dir = join(container, `repo-team-${suffix}`);
+        git(repo, 'worktree', 'add', '-b', branch, '--', dir, 'HEAD');
+        const workspace = { serverId: 'remote', endpoint, root: repo, directory: dir, branch, base: head };
+        store.updateTask(taskRow.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [workspace] });
+        store.addMessage({ teamId: t.id, taskId: taskRow.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [workspace] } });
+        return { team: t, lead, task: store.task(taskRow.id)!, workspace, dir };
+      };
+
+      const runShellCmd = (command: string) => {
+        const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${command}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+        return { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false };
+      };
+
+      // Helper: hold the container lock while cleanup.tick() starts, mutate state during the wait, then release.
+      const runWhileLocked = async (cleanup: TeamCleanup, mutate: () => void) => {
+        let release!: () => void;
+        let entered!: () => void;
+        const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+        const hold = withWorktreeContainerLock(endpoint, container, async () => {
+          entered();
+          await new Promise<void>((resolve) => { release = resolve; });
+        });
+        await enteredPromise;
+        const cleaning = cleanup.tick(now);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        mutate();
+        release();
+        await Promise.all([hold, cleaning]);
+      };
+
+      // 1. Another session starts running in the old directory (visible or hidden under filters) while cleanup waits for the container lock.
+      {
+        const { dir, task: expired } = setupExpired('busy-session');
+        let sessions: Session[] = [{ id: 'sess-busy-session', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }];
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions })],
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        await runWhileLocked(cleanup, () => {
+          sessions = [...sessions, { id: 'user-opened', name: 'u', cwd: dir, preview: '', updatedAt: 2, state: 'running', canInput: true }];
+        });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+      {
+        const { dir, task: expired } = setupExpired('hidden-session');
+        let unfiltered = [repo];
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions: [], hasFilters: true })],
+          unfilteredDirectories: async () => unfiltered,
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        await runWhileLocked(cleanup, () => { unfiltered = [repo, dir]; });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 2. A new member using the old directory as its cwd is added while cleanup waits for the container lock.
+      {
+        const { dir, task: expired, team: expiredTeam } = setupExpired('new-member');
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions: [] })],
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        let addedId = '';
+        await runWhileLocked(cleanup, () => {
+          addedId = store.addMember(expiredTeam.id, { handle: 'helper', role: 'developer', duty: 'Reuse dir', serverId: 'remote', cwd: dir }).id;
+        });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        store.updateMember(addedId, { removed: true });
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 3. Follow-up work is queued for the task while cleanup waits for the container lock.
+      {
+        const { dir, task: expired, lead } = setupExpired('followup');
+        let shellCalls = 0;
+        const transport = {
+          servers: async () => [server('remote', 'claude', { sessions: [] })],
+          shell: async (_id: string, _sid: string, command: string) => { shellCalls++; return runShellCmd(command); },
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        let queuedId = '';
+        await runWhileLocked(cleanup, () => {
+          store.updateTask(expired.id, { phase: 'working', finishedAt: undefined });
+          queuedId = store.addDelivery({ teamId: expired.teamId, taskId: expired.id, memberId: lead.id, purpose: 'lead', event: 'Follow-up work' }).id;
+        });
+        expect(shellCalls).toBe(0);
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        store.updateDelivery(queuedId, { status: 'dropped' });
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.updateTask(expired.id, { phase: 'cancelled' });
+      }
+
+      // 4. In-lock session/directory read fails (rejects or loses connection): must not delete and must defer.
+      {
+        const { dir, task: expired } = setupExpired('read-fail');
+        let failReads = false;
+        const transport = {
+          servers: async () => {
+            if (failReads) throw new Error('Connection lost');
+            return [server('remote', 'claude', { sessions: [], hasFilters: true })];
+          },
+          unfilteredDirectories: async () => [repo],
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+        await runWhileLocked(cleanup, () => { failReads = true; });
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 5. In-lock query timeout aborts cleanup and releases the container lock so a new task can proceed.
+      {
+        const { dir, task: expired } = setupExpired('query-timeout');
+        let enteredServers!: () => void;
+        const enteredServersPromise = new Promise<void>((resolve) => { enteredServers = resolve; });
+        const transport = {
+          servers: async () => {
+            enteredServers();
+            return await new Promise<MonitorServer[]>(() => {});
+          },
+          shell: async (_id: string, _sid: string, command: string) => runShellCmd(command),
+        } as unknown as TeamTransport;
+        const cleanup = new TeamCleanup(store, transport, () => {}, () => false, 40);
+        const cleaning = cleanup.tick(now);
+        await enteredServersPromise;
+        const newTaskResult = await Promise.race([
+          withWorktreeContainerLock(endpoint, container, async () => 'proceeded'),
+          new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 500)),
+        ]);
+        await cleaning;
+        expect(newTaskResult).toBe('proceeded');
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(store.cleanupCandidates(now - 60 * 60_000).some((entry) => entry.id === expired.id)).toBe(true);
+        git(repo, 'worktree', 'remove', '--', dir);
+        store.cleanupComplete(expired.id, expired.finishedAt!);
+      }
+
+      // 6. Rule 5: while cleanup holds removing inside the lock, TeamEngine defers follow-up work until removal completes and then restores cleanly.
+      {
+        const native = new GitTransport((turn) => {
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('followup', 'dev'));
+          if (isAccept(turn) || turn.handle === 'reviewer') return approve;
+          file(store.taskWork(expiredId).at(-1)!.directory, 'followup.txt', 'after-cleanup');
+          return done;
+        });
+        const [lead] = store.members(team.id);
+        native.sessions.set('lead-sess', { cwd: repo, serverId: lead.serverId, items: [], busy: false, handle: 'lead' });
+        store.saveSession(lead.id, { serverId: lead.serverId, cwd: repo, sessionId: 'lead-sess', told: { team: '', turns: 0, images: [] } });
+        const expired = store.createTask(team.id, 'Initial work', 10);
+        const expiredId = expired.id;
+        const suffix = `${expired.number}-${expired.id.slice(0, 4)}`;
+        const branch = `team/${suffix}`;
+        const dir = join(container, `repo-team-${suffix}`);
+        git(repo, 'worktree', 'add', '-b', branch, '--', dir, 'HEAD');
+        const ws = { serverId: lead.serverId, endpoint: endpointOf(native.list[0]), root: repo, directory: dir, branch, base: head };
+        store.updateTask(expired.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [ws] });
+        store.addMessage({ teamId: team.id, taskId: expired.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [ws] } });
+
+        let enteredRemove!: () => void;
+        let releaseRemove!: () => void;
+        const enteredRemovePromise = new Promise<void>((resolve) => { enteredRemove = resolve; });
+        const origShell = native.shell.bind(native);
+        let held = false;
+        native.shell = async (serverId, sessionId, command) => {
+          if (!held && command.includes('worktree remove')) {
+            held = true;
+            enteredRemove();
+            await new Promise<void>((resolve) => { releaseRemove = resolve; });
+          }
+          return origShell(serverId, sessionId, command);
+        };
+
+        const subject = engine(native);
+        const cleanupTick = subject.tick(now);
+        await enteredRemovePromise;
+
+        // Enqueue follow-up work while cleanup holds `removing` inside the lock.
+        subject.say(team, 'Add follow-up change', { taskId: expired.id });
+        await subject.tick(now + 100);
+        expect(subject.busy).toBe(true);
+        expect(native.turns).toHaveLength(0);
+        expect(subject.activity(team.id)).toContainEqual(expect.objectContaining({
+          taskId: expired.id, state: 'queued', note: 'is waiting for workspace cleanup to finish',
+        }));
+
+        releaseRemove();
+        await cleanupTick;
+        expect(existsSync(dir)).toBe(false);
+
+        await settle(subject);
+        expect(store.task(expired.id)?.phase).toBe('done');
+        expect(existsSync(join(dir, '.git'))).toBe(true);
+        expect(readFileSync(join(dir, 'followup.txt'), 'utf8')).toBe('after-cleanup');
+        expect(statSync(container).mode & 0o777).toBe(0o700);
+      }
     });
 
     it('uses a suffix when an unchecked-out branch already owns the short name', async () => {
@@ -1870,7 +2749,7 @@ exec ${quote(nativeGit)} "$@"
     // The integration and member worktrees stay separate from the session's configured directory.
     expect(transport.worktreeCalls).toHaveLength(2);
     expect(transport.turns[1].cwd).toBe('/repo/server');
-    expect(transport.turns[1].prompt).toMatch(/Directory for this task: \/repo-team-1-\w+-\w+\/server/);
+    expect(transport.turns[1].prompt).toMatch(/Directory for this task: \/\.gate-worktrees\/repo-team-1-\w+-\w+\/server/);
     expect(transport.turns[3]).toMatchObject({ fresh: false, sessionId: transport.turns[1].sessionId });
     // The acceptance check judges the user's words, not the lead's interpretation.
     expect(transport.turns[4].prompt).toContain('Add an export button');
@@ -2841,6 +3720,36 @@ exec ${quote(nativeGit)} "$@"
     second.say(other, 'Do both');
     for (let i = 0; i < 4; i++) await second.tick();
     expect(transport.turns.filter(({ handle }) => handle.startsWith('dev')).map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2']);
+  });
+
+  it.each([false, true])('checker selection keeps a waiting check on its machine and leaves the other running check alone (upgrade: %s)', async upgrade => {
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (isAccept(turn) || turn.handle === 'mac-tester') return undefined;
+      if (turn.handle === 'lead') return plan({ key: 'a', to: 'dev', title: 'A' }, { key: 'b', to: 'mac', title: 'B', review: false });
+      return happy(() => transport)(turn.handle === 'mac' ? { ...turn, handle: 'dev' } : turn);
+    });
+    transport.list.push(server('mac', 'claude', { host: 'mac' }));
+    store.addMember(team.id, { ...members[1], serverId: 'mac', handle: 'mac' });
+    const tester = store.addMember(team.id, { ...members[3], serverId: 'mac', handle: 'mac-tester' });
+    store.addMember(team.id, { ...members[1], handle: 'idle-linux' });
+    const subject = engine(transport);
+    subject.say(team, 'Stay busy', { memberIds: [tester.id] });
+    const { taskId } = subject.say(team, 'Do both');
+    for (let i = 0; i < 15; i++) await subject.tick();
+    expect(store.deliveries('queued')).toMatchObject([{ memberId: tester.id, purpose: 'accept' }]);
+    expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester']);
+    if (upgrade) {
+      // Both machines have the same directory and branch. Only the handoff order disambiguates them.
+      const places = store.task(taskId)!.workspaces;
+      expect(places[0].directory).toBe(places[1].directory);
+      upgradeLegacy();
+      expect(store.deliveries('queued')[0].checkEndpoint).toBe(places.find(w => w.serverId === 'mac')?.endpoint);
+      store.updateMember(tester.id, { serverId: 'claude' });
+    }
+    store.addMember(team.id, { ...members[1], serverId: 'mac', handle: 'idle-mac' });
+    await (upgrade ? engine(transport) : subject).tick();
+    expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester', 'idle-mac']);
+    expect(store.taskMessages(taskId).filter(m => m.payload.acceptance)).toHaveLength(2);
   });
 
   it('checks the result on every machine that has changes', async () => {
@@ -4571,6 +5480,7 @@ describe('team images routes, storage, and DB upgrade', () => {
   let db: GateSqlite, store: TeamStore, teamA: Team, teamB: Team;
   let http: HttpServer, origin: string;
   let transport: FakeTransport, eng: TeamEngine;
+  const changed = vi.fn();
 
   beforeEach(async () => {
     db = openSqlite(':memory:');
@@ -4582,7 +5492,7 @@ describe('team images routes, storage, and DB upgrade', () => {
     eng = new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
     const app = express();
     app.use(express.json({ limit: INPUT_BODY_LIMIT }));
-    app.use(teamRoutes({ teams: store, recentDirectories: () => [] } as unknown as Database, eng, transport, () => {}));
+    app.use(teamRoutes({ teams: store, recentDirectories: () => [] } as unknown as Database, eng, transport, changed.mockClear()));
     app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
       res.status(error instanceof HttpError ? error.status : 400).json({ error: error.message });
     });
@@ -4651,17 +5561,70 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect((await (await readTeam(progress.version)).json()).activity).toEqual([]);
   });
 
+  const listTeams = async () => (await (await fetch(`${origin}/teams`)).json()).teams as TeamSummary[];
+
+  it('scopes GET /teams members and running counts to each team', async () => {
+    const teamId = teamA.id;
+    const { id: taskId } = store.createTask(teamId, 'Check counts', 40);
+    const roster = store.members(teamId);
+    for (const [index, status] of (['queued', 'sending', 'running', 'recheck'] as const).entries()) {
+      const job = store.addDelivery({ teamId, taskId, memberId: roster[index].id, purpose: 'accept', event: 'Check' });
+      store.updateDelivery(job.id, { status });
+    }
+    const teams = await listTeams();
+    expect(teams.find(t => t.id === teamId)).toMatchObject({ activeTasks: 1, running: 2 });
+    const other = teams.find(t => t.id === teamB.id)!;
+    expect(other).toMatchObject({ activeTasks: 0, running: 0 });
+    expect(other.members?.map(m => m.id)).toEqual(store.members(teamB.id).map(m => m.id));
+  });
+
+  it('keeps GET /teams avatar positions and the last speaker across membership changes', async () => {
+    const teamId = teamA.id;
+    const summary = async () => (await listTeams()).find(entry => entry.id === teamId)!;
+    const save = async (list: TeamMemberInput[]) => {
+      const result = await fetch(`${origin}/teams/${teamId}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ members: list }),
+      });
+      expect(result.status).toBe(200);
+      expect(changed).toHaveBeenLastCalledWith(teamId);
+    };
+    const permanent = store.members(teamId);
+    const [lead, dev, reviewer, tester] = permanent;
+    const task = store.createTask(teamId, 'Help', 40);
+    const helper = store.addMember(teamId, { ...members[2], handle: 'helper' }, task.id);
+    store.addMessage({ teamId, taskId: task.id, from: helper.id, kind: 'message', text: 'Ready' });
+    expect((await summary()).last?.handle).toBe('helper');
+    await save([...permanent, { ...members[1], handle: 'extra' }]);
+    const extra = store.members(teamId).at(-1)!;
+    expect((await summary()).members?.map(m => m.order)).toEqual([0, 1, 2, 3, 5]);
+
+    store.addMessage({ teamId, from: dev.id, kind: 'message', text: 'Update' });
+    await save([lead, { ...dev, handle: 'renamed' }, reviewer, tester, extra]);
+    expect((await summary()).members?.[1]?.handle).toBe('renamed');
+    expect((await summary()).last?.handle).toBe('renamed');
+    await save([lead, reviewer, tester, extra]);
+    expect(changed).toHaveBeenCalledTimes(3);
+    const result = await summary();
+    expect(result.members).toEqual([
+      { id: lead.id, handle: 'lead', role: 'lead', order: 0 },
+      { id: reviewer.id, handle: 'reviewer', role: 'reviewer', order: 2 },
+      { id: tester.id, handle: 'tester', role: 'tester', order: 3 },
+      { id: extra.id, handle: 'extra', role: 'developer', order: 5 },
+    ]);
+    expect(result.last).toMatchObject({ from: dev.id, handle: 'renamed' });
+    for (const from of ['user', 'gate']) {
+      store.addMessage({ teamId, from, kind: 'message', text: 'Reply' });
+      const { last } = await summary();
+      expect(last?.from).toBe(from);
+      expect(last).not.toHaveProperty('handle');
+    }
+  });
+
   it('returns GET /teams last from the shared direct-visibility rules and streams blocked open changes in deltas', async () => {
     const teamId = teamA.id;
     const [lead, dev] = store.members(teamId);
     const { id: taskId } = store.createTask(teamId, 'Check last', 40);
     const item = store.addItem(taskId, { assigneeId: dev.id, key: 'api', title: 'API', after: [], detail: '', files: false, review: false });
-
-    const listTeams = async () => (await (await fetch(`${origin}/teams`)).json()).teams as Array<{
-      id: string;
-      latest?: { id: number; kind: string; text: string };
-      last?: { id: number; from: string; kind: string; text: string; createdAt: number };
-    }>;
 
     // Empty team omits both latest and last.
     expect((await listTeams()).find(({ id }) => id === teamId)?.last).toBeUndefined();
@@ -4704,7 +5667,7 @@ describe('team images routes, storage, and DB upgrade', () => {
     const report = store.addMessage({ teamId, taskId, from: lead.id, to: 'user', kind: 'report', text: 'R'.repeat(250) });
     summary = (await listTeams()).find(({ id }) => id === teamId)!;
     expect(summary.latest).toEqual({ id: report.id, kind: 'report', text: 'R'.repeat(250) });
-    expect(summary.last).toEqual({ id: report.id, from: lead.id, kind: 'report', text: 'R'.repeat(200), createdAt: report.createdAt });
+    expect(summary.last).toEqual({ id: report.id, from: lead.id, handle: lead.handle, kind: 'report', text: 'R'.repeat(200), createdAt: report.createdAt });
 
     // Flipping blocked open -> false pushes the updated message via delta.
     store.updateMessage(blocked.id, { payload: { blocked: true, open: false } });
@@ -4926,16 +5889,19 @@ describe('team images routes, storage, and DB upgrade', () => {
             VALUES ('check', 't1', 'task1', 'm1', 'accept', 'Old check', 'recheck', 1);
         `);
       }
-      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions']
+      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_messages', 'team_sessions']
         .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = readExisting();
+      const beforeItems = legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all() as Record<string, unknown>[];
       const beforeDeliveries = legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all() as Record<string, unknown>[];
       legacy.close();
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
       expect(readExisting()).toEqual(before);
+      expect(legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all()).toEqual(
+        beforeItems.map(row => ({ ...row, autoReview: 0 })));
       expect(legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all()).toEqual(
-        beforeDeliveries.map((row) => ({ superseded: 0, ...row, priority: 0 })));
+        beforeDeliveries.map((row) => ({ superseded: 0, ...row, priority: 0, checkMessage: null, checkEndpoint: null })));
       expect(upgraded.delivery('d1')?.superseded).toBe(false);
       if (withSuperseded) expect(upgraded.delivery('check')).toMatchObject({ status: 'recheck', superseded: true, priority: 0 });
       expect(upgraded.cleanupCandidates(Date.now())).toEqual([]);

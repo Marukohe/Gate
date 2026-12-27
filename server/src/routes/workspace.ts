@@ -68,7 +68,7 @@ export function registerWorkspaceRoutes(router: Router, { db, agents }: RouteCon
     const repo = draftGit(req.params.id, req.body?.cwd);
     const { mode, branch, directory, head, fromBranch } = req.body;
     const base = { head, branch: fromBranch };
-    if (mode === 'worktree') await repo.addWorktree(branch, directory, base);
+    if (mode === 'worktree' || mode === 'guarded-worktree') await repo.addWorktree(branch, directory, base);
     else if (mode === 'branch') await repo.createBranch(branch, base);
     else throw new Error('Choose a new branch or worktree.');
     res.status(204).end();

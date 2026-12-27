@@ -1,5 +1,5 @@
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -10,12 +10,12 @@ let root: string;
 let session: SessionGit;
 const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' }).toString();
 
-function inDirectory(cwd: string, legacyWorktree = false) {
+function inDirectory(cwd: string, legacyWorktree = false, env?: NodeJS.ProcessEnv) {
   return new SessionGit(async (command) => {
     if (legacyWorktree && command.endsWith('worktree list --porcelain -z')) {
       return { stdout: '', stderr: "error: unknown switch `z'", exitCode: 129, timedOut: false, truncated: false };
     }
-    const output = spawnSync('/bin/sh', ['-c', command], { cwd, encoding: 'utf8' });
+    const output = spawnSync('/bin/sh', ['-c', command], { cwd, encoding: 'utf8', env: env ? { ...process.env, ...env } : process.env });
     return { stdout: output.stdout, stderr: output.stderr, exitCode: output.status, timedOut: false, truncated: false };
   });
 }
@@ -80,6 +80,53 @@ it('lists linked worktrees and creates a new branch from HEAD without changing t
   await expect(session.addWorktree('main', worktree)).rejects.toThrow();
   await expect(session.addWorktree('bad..branch', join(directory, 'invalid'))).rejects.toThrow('Invalid branch name');
   expect(git('branch', '--show-current').trim()).toBe('main');
+});
+
+it('creates .gate-worktrees with 0700 permissions (including under POSIXLY_CORRECT=1) and rejects symlinks or regular files there', async () => {
+  const container = join(directory, '.gate-worktrees');
+  const target = join(container, "repo-team-1-abcd '中文'");
+  // POSIXLY_CORRECT=1 matches BSD/macOS chmod option parsing (rejecting `chmod 700 -- "$container"`).
+  await inDirectory(join(root, 'src'), false, { POSIXLY_CORRECT: '1' }).addWorktree('team/1-abcd', target);
+  expect(statSync(container).mode & 0o777).toBe(0o700);
+  expect(existsSync(join(target, '.git'))).toBe(true);
+
+  // Regular file occupying .gate-worktrees must fail without modifying the file.
+  const fileScratch = mkdtempSync(join(tmpdir(), 'gate-git-file-'));
+  try {
+    const r = join(fileScratch, 'repo');
+    mkdirSync(r);
+    execFileSync('git', ['-C', r, 'init', '-b', 'main'], { stdio: 'pipe' });
+    writeFileSync(join(r, 'a.txt'), 'a\n');
+    execFileSync('git', ['-C', r, 'add', '.'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', r, '-c', 'user.name=T', '-c', 'user.email=t@e.invalid', 'commit', '-m', 'init'], { stdio: 'pipe' });
+    const occupied = join(fileScratch, '.gate-worktrees');
+    writeFileSync(occupied, 'keep me');
+    await expect(inDirectory(r).addWorktree('team/1-file', join(occupied, 'repo-team-1-file'))).rejects.toThrow(/file|directory/i);
+    expect(statSync(occupied).isFile()).toBe(true);
+  } finally {
+    rmSync(fileScratch, { recursive: true, force: true });
+  }
+
+  // Symlink (existing target or dangling) at .gate-worktrees must fail without writing outside.
+  for (const dangling of [false, true]) {
+    const linkScratch = mkdtempSync(join(tmpdir(), 'gate-git-link-'));
+    try {
+      const r = join(linkScratch, 'repo');
+      const outside = join(linkScratch, 'outside');
+      mkdirSync(r);
+      if (!dangling) mkdirSync(outside);
+      execFileSync('git', ['-C', r, 'init', '-b', 'main'], { stdio: 'pipe' });
+      writeFileSync(join(r, 'a.txt'), 'a\n');
+      execFileSync('git', ['-C', r, 'add', '.'], { stdio: 'pipe' });
+      execFileSync('git', ['-C', r, '-c', 'user.name=T', '-c', 'user.email=t@e.invalid', 'commit', '-m', 'init'], { stdio: 'pipe' });
+      const linked = join(linkScratch, '.gate-worktrees');
+      symlinkSync(outside, linked);
+      await expect(inDirectory(r).addWorktree('team/1-link', join(linked, 'repo-team-1-link'))).rejects.toThrow(/symbolic link/i);
+      expect(existsSync(join(outside, 'repo-team-1-link'))).toBe(false);
+    } finally {
+      rmSync(linkScratch, { recursive: true, force: true });
+    }
+  }
 });
 
 it('creates a draft branch in place and rejects stale bases for both creation modes', async () => {
