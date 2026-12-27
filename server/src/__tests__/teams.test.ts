@@ -2059,23 +2059,37 @@ exec ${quote(nativeGit)} "$@"
       return { transport, subject, taskId, memberIds, question, old };
     }
 
-    it.each(['ignore', 'retry', 'legacy retry'])('retires the failed turn when a direct assignment is added: %s', async (action) => {
+    it.each(['ignore', 'retry', 'legacy retry'])('never replays a stale turn when a direct assignment is added: %s', async (action) => {
       const { transport, subject, taskId, memberIds, question, old } = await failFinalTurn();
+      if (purpose === 'accept') {
+        expect(question.payload.checkOutcome).toBe('uncertain');
+        if (action === 'legacy retry') store.updateMessage(question.id, { payload: { ...question.payload, checkOutcome: undefined } });
+      }
       subject.say(team, 'Also add JSON', { taskId, memberIds });
       await subject.tick();
       await subject.tick();
       expect(store.items(taskId).at(-1)?.status).toBe('working');
       const restarted = engine(transport);
-      if (action === 'legacy retry') {
+      if (purpose === 'accept') {
+        expect(store.message(question.id)?.payload.open).toBe(true);
+        if (action === 'ignore') {
+          await settle(restarted);
+          expect(store.message(question.id)?.payload.open).toBe(true);
+          expect(transport.turns.filter(isAccept)).toHaveLength(0);
+          expect(kinds()).not.toContain('report');
+        }
+        restarted.answer(question.id, 'Try again');
+        expect(store.deliveries('queued').some(d => d.purpose === 'accept')).toBe(false);
+      } else if (action === 'legacy retry') {
         // A database from before the fix can still link an open question to an obsolete failure.
         store.updateDelivery(old.id, { status: 'failed' });
         store.updateMessage(question.id, { payload: question.payload });
       }
-      if (action !== 'ignore') expect(() => restarted.answer(question.id, 'Try again')).toThrow('already settled');
+      if (purpose === 'report' && action !== 'ignore') expect(() => restarted.answer(question.id, 'Try again')).toThrow('already settled');
       expect(store.message(question.id)?.payload.open).toBe(false);
-      expect(store.delivery(old.id)?.status).toBe('dropped');
-      expect(store.deliveries('queued').map(({ purpose }) => purpose)).toEqual(['work']);
+      if (purpose === 'report' || action !== 'ignore') expect(store.deliveries('queued').map(({ purpose }) => purpose)).toEqual(['work']);
       await settle(restarted);
+      expect(store.delivery(old.id)?.status).toBe('dropped');
       expect(store.items(taskId).map(({ status }) => status)).toEqual(['done', 'done']);
       expect(transport.turns.filter(isAccept)).toHaveLength(purpose === 'accept' ? 1 : 2);
       expect(transport.turns.filter(isReport)).toHaveLength(1);
@@ -2866,6 +2880,128 @@ exec ${quote(nativeGit)} "$@"
     expect(task().phase).toBe('done');
     expect(kinds().filter((kind) => kind === 'report')).toHaveLength(1);
     expect(store.messages(team.id, 500).at(-1)!.payload.evidence).toEqual(['re-ran cleanly']);
+  });
+
+  it.each(['uncertain', 'legacy'])('holds another task’s check for a member with an unanswered %s send', async mode => {
+    const tester = store.members(team.id)[3];
+    const transport = new FakeTransport(() => undefined);
+    const queueCheck = () => {
+      const { id: taskId } = store.createTask(team.id, 'Check', 40);
+      store.updateTask(taskId, { phase: 'accepting' });
+      return store.addDelivery({ teamId: team.id, taskId, memberId: tester.id, purpose: 'accept', event: 'Check' });
+    };
+    const first = queueCheck();
+    transport.failStart = 'Lost acknowledgement';
+    const subject = engine(transport);
+    await subject.tick();
+    transport.failStart = '';
+    const [question] = store.openMessages(first.taskId, 'question');
+    if (mode === 'legacy') store.updateMessage(question.id, { payload: { ...question.payload, checkOutcome: undefined } });
+    const next = queueCheck();
+    const restarted = engine(transport);
+    await restarted.tick();
+    expect(store.delivery(next.id)?.status).toBe('queued');
+    await restarted.cancel(first.taskId);
+    await restarted.tick();
+    expect(store.message(question.id)?.payload.open).toBe(true);
+    expect(store.delivery(next.id)?.status).toBe('queued');
+    restarted.answer(question.id, 'Do not retry');
+    await restarted.tick();
+    expect(store.task(first.taskId)?.phase).toBe('cancelled');
+    expect(store.delivery(next.id)?.status).toBe('running');
+  });
+
+  it('retires a confirmed ended check when a new assignment supersedes it', async () => {
+    const [lead] = store.members(team.id);
+    const { id: taskId } = store.createTask(team.id, 'Check', 40);
+    store.updateTask(taskId, { phase: 'accepting' });
+    store.addDelivery({ teamId: team.id, taskId, memberId: lead.id, purpose: 'accept', event: 'Check' });
+    const transport = new FakeTransport(turn => isAccept(turn) ? 'Invalid block' : plan({ key: 'fix', to: 'dev', title: 'Fix' }));
+    const subject = engine(transport);
+    await settle(subject);
+    const [failed] = store.openMessages(taskId, 'question');
+    expect(failed.payload.checkOutcome).toBe('ended');
+    const restarted = engine(transport);
+    restarted.say(team, 'Also fix this', { taskId });
+    await restarted.tick();
+    await restarted.tick();
+    expect(store.message(failed.id)?.payload.open).toBe(false);
+    expect(store.delivery(failed.payload.deliveryId!)?.status).toBe('dropped');
+    expect(() => restarted.answer(failed.id, 'Try again')).toThrow('already settled');
+  });
+
+  it.each(['recheck', 'restart', 'new work', 'delegate'])('preserves an uncertain parallel check after another machine rejects: %s', async mode => {
+    let linux = 0, mac = 0;
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (isAccept(turn)) {
+        if (turn.handle === 'mac-tester') {
+          if (++mac === 1) return undefined; // The tool is still running when its acknowledgement is lost.
+          return { actions: [{ type: 'approve', evidence: ['mac ok'] }] };
+        }
+        return ++linux === 1
+          ? { actions: [{ type: 'reject', reasons: ['Linux test failed'] }] }
+          : { actions: [{ type: 'approve', evidence: ['linux ok'] }] };
+      }
+      if (turn.handle === 'lead') {
+        if (isReport(turn)) return report;
+        if (turn.prompt.includes('The user decided') || turn.prompt.includes('Nobody is working')) return { say: 'Investigating.' };
+        if (turn.prompt.includes('The acceptance check by')) return mode === 'new work'
+          ? plan({ key: 'fix', to: 'dev', title: 'Fix Linux', review: false })
+          : { say: 'Please check again.' };
+        return plan({ key: 'a', to: 'dev', title: 'Linux', review: false }, { key: 'b', to: 'mac', title: 'Mac', review: false });
+      }
+      transport.head = String((transport.turns.length % 9) + 1).repeat(40);
+      return { actions: [{ type: 'done', summary: 'Built' }] };
+    });
+    transport.list.push(server('mac', 'claude', { host: 'mac' }));
+    store.addMember(team.id, { handle: 'mac', role: 'developer', duty: 'Mac', serverId: 'mac', cwd: '/repo' });
+    store.addMember(team.id, { handle: 'mac-tester', role: 'tester', duty: 'Test', serverId: 'mac', cwd: '/repo' });
+    const start = transport.start.bind(transport);
+    transport.start = async (...args) => {
+      const started = await start(...args);
+      if (args[0] === 'mac' && mac === 1) throw new Error('Missing Mac acknowledgement');
+      return started;
+    };
+    let subject = engine(transport);
+    const { taskId } = subject.say(team, 'Build both');
+    for (let i = 0; i < 20 && !mac; i++) await subject.tick();
+    const [question] = store.openMessages(taskId, 'question');
+    expect(question.text).toContain('Missing Mac acknowledgement');
+    expect(question.payload.checkOutcome).toBe('uncertain');
+    expect(task().phase).toBe('accepting');
+    if (mode === 'restart') subject = engine(transport);
+    await subject.tick();
+    expect(task().acceptRounds).toBe(1);
+    expect(store.message(question.id)?.payload.open).toBe(true);
+    await settle(subject);
+    expect(transport.turns.some(turn => turn.handle === 'lead' && turn.prompt.includes('The acceptance check by'))).toBe(true);
+    if (mode === 'new work') expect(store.items(taskId).find(item => item.key === 'fix')?.status).toBe('done');
+    expect(store.openMessages(taskId, 'question')).toEqual([question]);
+    expect([linux, mac]).toEqual([1, 1]);
+    expect(task().phase).not.toBe('done');
+    expect(kinds()).not.toContain('report');
+    if (mode === 'restart') subject = engine(transport);
+    subject.answer(question.id, mode === 'delegate' ? 'Let the lead decide' : 'Try again');
+    if (mode === 'restart') {
+      subject = engine(transport);
+      vi.spyOn(transport, 'servers').mockResolvedValueOnce(transport.list.filter(s => s.id !== 'mac'));
+      const now = Date.now();
+      await subject.tick(now);
+      expect(store.deliveries('recheck')).toHaveLength(1);
+      expect(store.deliveries('queued', 'running')).toHaveLength(0);
+      await subject.tick(now + 60_000);
+    }
+    await settle(subject);
+    expect(store.message(question.id)?.payload.open).toBe(false);
+    if (mode === 'delegate') {
+      expect([linux, mac]).toEqual([1, 1]);
+      expect(kinds()).not.toContain('report');
+      expect(store.openMessages(taskId, 'question')).toHaveLength(1);
+      return;
+    }
+    expect([linux, mac]).toEqual([2, 2]);
+    expect(task().phase).toBe('done');
+    expect(store.taskMessages(taskId).at(-1)?.payload.evidence?.sort()).toEqual(['linux ok', 'mac ok']);
   });
 
   it('drops and interrupts peer acceptance checks when one machine rejects', async () => {

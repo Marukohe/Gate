@@ -71,9 +71,10 @@ export class TeamEngine {
   async tick(now = Date.now()) {
     const errors: unknown[] = [];
     const track = (promise: Promise<void>) => promise.catch((error: unknown) => { errors.push(error); });
-    const running = this.store.deliveries('running');
-    const work = running.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now)
-      .map((delivery) => track(this.exclusive(delivery, () => this.poll(delivery))));
+    const active = this.store.deliveries('running', 'recheck');
+    const work = active.filter(({ id }) => !this.inFlight.has(id) && (this.watches.get(id)?.next ?? 0) <= now)
+      .map((delivery) => track(this.exclusive(delivery, () =>
+        delivery.status === 'recheck' ? this.recheck(delivery, now) : this.poll(delivery))));
     try {
       await this.learnEndpoints(undefined, now);
       for (const delivery of this.startable(now)) work.push(track(this.exclusive(delivery, () => this.start(delivery))));
@@ -89,6 +90,21 @@ export class TeamEngine {
   private async exclusive(delivery: Delivery, work: () => Promise<void>) {
     this.inFlight.set(delivery.id, delivery);
     try { await work(); } finally { this.inFlight.delete(delivery.id); }
+  }
+
+  // An answer can arrive immediately after restart, before we know which testers
+  // are on each machine. Rebuild the whole round from the current plan after lookup.
+  private async recheck({ id, taskId, teamId }: Delivery, now: number) {
+    await this.learnEndpoints(teamId, now);
+    if (this.store.delivery(id)?.status !== 'recheck') return;
+    const task = this.store.task(taskId);
+    const known = new Set(this.endpoints.values());
+    if (task?.phase === 'working' && task.workspaces.some(({ endpoint }) => !known.has(endpoint))) return;
+    this.store.transaction(() => {
+      this.store.updateDelivery(id, { status: 'dropped' });
+      if (task?.phase === 'working') this.advance(task);
+    });
+    this.publish(teamId);
   }
 
   private async learnEndpoints(teamId?: string, now = Date.now()) {
@@ -150,6 +166,7 @@ export class TeamEngine {
         continue;
       }
       if (this.reportHeld(delivery)) continue;
+      if (delivery.purpose === 'accept' && this.store.pendingCheckDecision(member.id)) continue;
       const busy = [...active, ...chosen].filter(({ teamId }) => teamId === delivery.teamId);
       if (busy.length >= CONCURRENT_TURNS) continue;
       // A member has one session in the team, so turns wait for each other.
@@ -296,7 +313,8 @@ export class TeamEngine {
     const { payload } = message;
     const delivery = payload.deliveryId ? this.store.delivery(payload.deliveryId) : undefined;
     // Older databases may retain a retry question even after the task has moved on.
-    if (delivery && this.obsoleteFinalTurn(task, delivery)) {
+    const obsolete = delivery && this.obsoleteFinalTurn(task, delivery);
+    if (delivery && obsolete && !this.uncertainCheck(message, delivery)) {
       this.store.transaction(() => {
         this.retireFinalFailure(message, delivery);
         this.advance(task);
@@ -330,7 +348,15 @@ export class TeamEngine {
         const source = delivery?.replyTo ? this.store.message(delivery.replyTo) : undefined;
         const asked = delivery?.purpose === 'chat' && source?.kind === 'ask' ? source : undefined;
         const retry = chosen === 0 && text === 'Try again';
-        if (retry && delivery && member && !member.removed) {
+        if (delivery && obsolete) {
+          // A peer rejected or work was added. Never send the old handoff again.
+          // An explicit retry releases the current plan for a fresh check in advance().
+          this.store.updateDelivery(delivery.id, { status: retry && task.phase === 'working' ? 'recheck' : 'dropped' });
+          if (!retry && task.phase === 'working') {
+            if (!this.unfinished(task).length) this.store.updateTask(task.id, { phase: 'accepting' });
+            this.deliver(task, lead, 'lead', `${message.text}\nThe user decided: ${display}\n${INCOMPLETE_CHECK_HINT}`);
+          }
+        } else if (retry && delivery && member && !member.removed) {
           // A retry of the held lead turn authorizes a fresh round after that turn.
           // The original failed delivery can still be retried directly as before.
           if (task.phase === 'accepting' && this.disputed(message)) this.store.updateTask(task.id, { phase: 'working' });
@@ -386,14 +412,19 @@ export class TeamEngine {
     }));
   }
   private cancelTask(task: TeamTask) {
-    for (const delivery of this.store.deliveries('queued', 'sending', 'running')) {
+    for (const delivery of this.store.deliveries('queued', 'sending', 'running', 'recheck')) {
       if (delivery.taskId === task.id) this.store.updateDelivery(delivery.id, { status: 'dropped' });
     }
     for (const item of this.store.items(task.id)) if (item.status !== 'done') this.store.updateItem(item.id, { status: 'dropped' });
     for (const work of this.store.taskWork(task.id)) if (work.active) this.store.updateWork(work.id, { active: false,
       merge: work.merge && { ...work.merge, paused: false } });
     this.store.updateTask(task.id, { phase: 'cancelled', finishedAt: Date.now() });
-    for (const kind of ['question', 'doubt', 'ask'] as const) for (const message of this.store.openMessages(task.id, kind)) this.settle(message, 'Task stopped');
+    for (const kind of ['question', 'doubt', 'ask'] as const) for (const message of this.store.openMessages(task.id, kind)) {
+      // Stopping the task cannot confirm whether the tool is still running.
+      const failed = message.payload.deliveryId && this.store.delivery(message.payload.deliveryId);
+      if (failed && this.uncertainCheck(message, failed)) continue;
+      this.settle(message, 'Task stopped');
+    }
     this.post(task, 'gate', 'system', 'The task was stopped. Finished work stays on its branch.', { payload: { workspaces: task.workspaces } });
   }
 
@@ -681,7 +712,8 @@ export class TeamEngine {
     if (!task || (task.phase === 'cancelled' && delivery.purpose !== 'lead' && delivery.purpose !== 'chat')) return;
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
     const text = `@${this.handle(delivery.memberId)} could not finish this turn: ${reason}`;
-    if (delivery.memberId !== lead.id && delivery.status !== 'sending' && outcome === 'ended') {
+    const ended = delivery.status !== 'sending' && outcome === 'ended';
+    if (delivery.memberId !== lead.id && ended) {
       if (delivery.purpose === 'accept') return this.failedCheck(task, delivery, text);
       const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
       if (source?.kind === 'ask' && source.payload.open) {
@@ -695,7 +727,8 @@ export class TeamEngine {
     }
     const options = outcome !== 'inspect' && !this.store.member(delivery.memberId)?.removed ? ['Try again', 'Let the lead decide'] : ['Let the lead decide'];
     this.post(task, 'gate', 'question', text, {
-      to: 'user', itemId: delivery.itemId, delivery, payload: { open: true, deliveryId: delivery.id, options } });
+      to: 'user', itemId: delivery.itemId, delivery, payload: { open: true, deliveryId: delivery.id, options,
+        ...(delivery.purpose === 'accept' && { checkOutcome: ended ? 'ended' : 'uncertain' }) } });
   }
 
   private async inspect(delivery: Delivery, workspace?: TeamWorkspace): Promise<Inspection | undefined> {
@@ -1244,6 +1277,9 @@ export class TeamEngine {
     return delivery.purpose === 'accept' && (delivery.status === 'dropped' || task.phase !== 'accepting' ||
       this.checkOf(task, delivery) !== this.currentCheck(task));
   }
+  private uncertainCheck(question: TeamMessage, delivery: Delivery) {
+    return delivery.purpose === 'accept' && question.payload.checkOutcome !== 'ended';
+  }
   private retireFinalFailure(question: TeamMessage, delivery: Delivery) {
     this.store.updateDelivery(delivery.id, { status: 'dropped' });
     this.settle(question, 'This turn is no longer needed.');
@@ -1261,6 +1297,7 @@ export class TeamEngine {
       const id = question.payload.deliveryId;
       if (!id || id === excludeId) continue;
       const failed = this.store.delivery(id);
+      if (failed && this.uncertainCheck(question, failed)) continue;
       if (failed?.taskId === taskId && failed.status === 'failed' && (failed.purpose === 'accept' || failed.purpose === 'report')) {
         this.retireFinalFailure(question, failed);
       } else if (this.disputed(question)) {
@@ -1456,7 +1493,7 @@ export class TeamEngine {
       'Answer the user with {"type":"report","text":"..."}.');
   }
   private unfinished(task: TeamTask) { return this.store.items(task.id).filter(({ status }) => status !== 'done' && status !== 'dropped'); }
-  private pending(task: TeamTask) { return this.store.deliveries('queued', 'sending', 'running').filter((delivery) => delivery.taskId === task.id); }
+  private pending(task: TeamTask) { return this.store.deliveries('queued', 'sending', 'running', 'recheck').filter((delivery) => delivery.taskId === task.id); }
 
   private results(items: TeamItem[]) {
     return items.map((entry) => `- [${entry.key}] ${entry.title} by @${this.handle(entry.assigneeId)}` +

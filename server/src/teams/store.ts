@@ -22,7 +22,8 @@ export interface MemberSession { serverId: string; cwd: string; sessionId: strin
 export interface Delivery {
   id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
   event: string; replyTo?: number; nudged: boolean;
-  status: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'dropped';
+  // A superseded check with permission to retry waits for machine lookup, never for resending its old prompt.
+  status: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'dropped' | 'recheck';
   serverId?: string; sessionId?: string; startedAt?: number;
 }
 
@@ -284,6 +285,11 @@ export function createTeamStore(db: GateSqlite) {
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
+    pendingCheckDecision: (memberId: string) => !!db.prepare(`SELECT 1 FROM team_deliveries d
+      JOIN team_messages m ON m.taskId = d.taskId AND m.kind = 'question'
+      WHERE d.memberId = ? AND d.purpose = 'accept' AND d.status IN ('failed', 'dropped')
+        AND json_extract(m.payload, '$.deliveryId') = d.id AND json_extract(m.payload, '$.open')
+        AND json_extract(m.payload, '$.checkOutcome') IS NOT 'ended' LIMIT 1`).get(memberId),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
       run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged)
