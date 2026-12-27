@@ -3,6 +3,27 @@ import { quote } from './ssh.js';
 
 export const WORKTREE_CONTAINER = '.gate-worktrees';
 
+const containerLocks = new Map<string, Promise<void>>();
+
+// Serializes worktree creation, restoration, and cleanup sharing the same `.gate-worktrees`
+// container on an endpoint so cleanup cannot remove a verified container mid-create.
+export async function withWorktreeContainerLock<T>(endpoint: string, container: string | undefined, work: () => Promise<T>): Promise<T> {
+  if (!container) return work();
+  const key = JSON.stringify([endpoint, container]);
+  const previous = containerLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => current);
+  containerLocks.set(key, tail);
+  await previous;
+  try {
+    return await work();
+  } finally {
+    release();
+    if (containerLocks.get(key) === tail) containerLocks.delete(key);
+  }
+}
+
 export function hiddenTaskWorktree(root: string, suffix: string): string {
   return posix.join(posix.dirname(root), WORKTREE_CONTAINER, `${posix.basename(root)}-team-${suffix}`);
 }

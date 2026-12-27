@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { quote } from '../ssh.js';
-import { WORKTREE_CONTAINER, worktreeContainerOf, worktreeContainerScript } from '../worktree-container.js';
+import { withWorktreeContainerLock, WORKTREE_CONTAINER, worktreeContainerOf, worktreeContainerScript } from '../worktree-container.js';
 import type { MonitorServer, TeamTask, TeamWorkspace } from '../types.js';
 import { integrationKey } from './integration.js';
 import type { TeamStore } from './store.js';
@@ -110,17 +110,19 @@ export async function restoreWorkspace(store: TeamStore, transport: TeamTranspor
   const session = sessionFor(store, task, serverId);
   if (!session) throw new Error('No session is available to restore the task worktree.');
   const container = worktreeContainerOf(workspace.directory);
-  const script = `set -eu
+  await withWorktreeContainerLock(workspace.endpoint, container, async () => {
+    const script = `set -eu
 repo() { git -C ${quote(workspace.root)} -c core.hooksPath=/dev/null "$@"; }
 repo show-ref --verify --quiet ${quote('refs/heads/' + workspace.branch)}
 ${container ? worktreeContainerScript(container) : ''}
 dir=${quote(workspace.directory)}
 [ ! -e "$dir" ] && [ ! -L "$dir" ] || { echo 'The original task directory is occupied.' >&2; exit 1; }
 repo worktree add -- "$dir" ${quote(workspace.branch!)}`;
-  const result = await transport.shell(serverId, session, `exec /bin/sh -c ${quote(script)}`);
-  if (result.exitCode !== 0 || result.timedOut || result.error) {
-    throw new Error(result.error || result.stderr.trim() || `Could not restore ${workspace.branch} in ${workspace.directory}.`);
-  }
+    const result = await transport.shell(serverId, session, `exec /bin/sh -c ${quote(script)}`);
+    if (result.exitCode !== 0 || result.timedOut || result.error) {
+      throw new Error(result.error || result.stderr.trim() || `Could not restore ${workspace.branch} in ${workspace.directory}.`);
+    }
+  });
 }
 
 export class TeamCleanup {
@@ -198,13 +200,15 @@ export class TeamCleanup {
     for (const path of protectedPaths) {
       if (!posix.isAbsolute(path) || posix.normalize(path + '/').startsWith(directory + '/')) return;
     }
-    // No await between the final database check and reserving the task. New deliveries wait for this command.
-    if (!this.idle(task)) return;
-    this.removing = task.id;
-    try {
-      const result = await this.transport.shell(serverId, session, removal(task, checkout, [...protectedPaths]));
-      if (!result.error && !result.timedOut && result.exitCode === 0) return result.stdout.trim();
-    } finally { this.removing = undefined; }
+    return withWorktreeContainerLock(workspace.endpoint, worktreeContainerOf(directory), async () => {
+      // No await between the final database check and reserving the task. New deliveries wait for this command.
+      if (!this.idle(task)) return;
+      this.removing = task.id;
+      try {
+        const result = await this.transport.shell(serverId, session, removal(task, checkout, [...protectedPaths]));
+        if (!result.error && !result.timedOut && result.exitCode === 0) return result.stdout.trim();
+      } finally { this.removing = undefined; }
+    });
   }
 }
 

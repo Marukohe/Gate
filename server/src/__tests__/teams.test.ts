@@ -17,11 +17,12 @@ import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
 import { connectLocal } from '../local.js';
 import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
+import { restoreWorkspace, TeamCleanup } from '../teams/cleanup.js';
 import { TeamEngine, Unavailable } from '../teams/engine.js';
 import { deliveryTag, parseReply } from '../teams/protocol.js';
 import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
-import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
+import { createTeamTransport, endpointOf, type TeamTransport } from '../teams/transport.js';
 import { SessionGit } from '../session-git.js';
 import { projectPathsCommand, quote, runShell, shellCommand } from '../ssh.js';
 import { IntegrationGit } from '../teams/integration.js';
@@ -1364,6 +1365,124 @@ exec ${quote(nativeGit)} "$@"
       await newTransport.addWorktree('remote-new', repo, 'team/10-efgh', secondWorktree, { head, branch: 'main' });
       expect(statSync(container).mode & 0o777).toBe(0o700);
       expect(existsSync(join(secondWorktree, '.git'))).toBe(true);
+    });
+
+    it('serializes container cleanup against older remote Gate creation and workspace restoration', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD');
+      const container = join(scratch, '.gate-worktrees');
+      mkdirSync(container, { mode: 0o700 });
+      const remoteServer = server('remote', 'claude', {
+        sessions: [{ id: 'existing-sess', name: 's', cwd: repo, preview: '', updatedAt: 1, state: 'idle', canInput: true }],
+      });
+      const endpoint = endpointOf(remoteServer);
+      const remoteTeam = store.createTeam('Remote', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'remote', cwd: repo },
+        { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'remote', cwd: repo },
+      ]);
+      const [lead] = store.members(remoteTeam.id);
+      store.saveSession(lead.id, { serverId: 'remote', cwd: repo, sessionId: 'existing-sess', told: { team: '', turns: 0, images: [] } });
+
+      const oldTask = store.createTask(remoteTeam.id, 'Expired hidden task', 10);
+      const oldSuffix = `${oldTask.number}-${oldTask.id.slice(0, 4)}`;
+      const oldBranch = `team/${oldSuffix}`;
+      const oldDir = join(container, `repo-team-${oldSuffix}`);
+      git(repo, 'worktree', 'add', '-b', oldBranch, '--', oldDir, 'HEAD');
+      const oldWorkspace = { serverId: 'remote', endpoint, root: repo, directory: oldDir, branch: oldBranch, base: head };
+      const now = Date.now();
+      store.updateTask(oldTask.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [oldWorkspace] });
+      store.addMessage({ teamId: remoteTeam.id, taskId: oldTask.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [oldWorkspace] } });
+
+      const newTask = store.createTask(remoteTeam.id, 'New hidden task', 10);
+      const newSuffix = `${newTask.number}-${newTask.id.slice(0, 4)}`;
+      const newBranch = `team/${newSuffix}`;
+      const newDir = join(container, `repo-team-${newSuffix}`);
+
+      const events: string[] = [];
+      let cleanupPromise: Promise<void> | undefined;
+      let releaseCleanup: (() => void) | undefined;
+      let holdCleanup = false;
+      let cleanupEntered: (() => void) | undefined;
+      const cleanupEnteredPromise = new Promise<void>((resolve) => { cleanupEntered = resolve; });
+
+      const oldGateways = {
+        async monitor() { return { servers: [remoteServer] }; },
+        async call(_serverId: string, route: string, body?: { cwd?: string; mode?: string; branch?: string; directory?: string; command?: string }) {
+          const path = new URL(route, 'http://127.0.0.1');
+          if (path.pathname === '/git/branches') {
+            if (body!.mode !== 'worktree') throw new Error('Choose a new branch or worktree.');
+            events.push('branches');
+            // Authentic old SessionGit (0b632ce): umask 022, NO container guard.
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && git -C ${quote(body!.cwd!)} worktree add -b ${quote(body!.branch!)} -- ${quote(body!.directory!)} HEAD`], { encoding: 'utf8' });
+            if (res.status !== 0) throw new Error(res.stderr.trim() || 'legacy worktree add failed');
+            return { value: null };
+          }
+          if (path.pathname === '/sessions/existing-sess/shell') {
+            const cmd = body!.command!;
+            if (cmd.includes('repo worktree remove')) {
+              if (holdCleanup) {
+                events.push('cleanup-start');
+                cleanupEntered!();
+                await new Promise<void>((resolve) => { releaseCleanup = resolve; });
+                const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+                events.push('cleanup-end');
+                return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+              }
+              events.push('cleanup-remove');
+              const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+              return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+            }
+            if (cmd.includes('repo worktree add')) {
+              events.push('restore');
+              const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+              return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+            }
+            const res = spawnSync('/bin/sh', ['-c', `umask 022 && ${cmd}`], { cwd: repo, encoding: 'utf8', env: { ...process.env, POSIXLY_CORRECT: '1' } });
+            events.push('prepare');
+            // Trigger cleanup for the expired task in the exact window between container verification and /git/branches.
+            cleanupPromise = cleanup.tick(now);
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            // Cleanup must wait for the container lock instead of deleting oldDir and the container mid-create.
+            expect(events).toEqual(['prepare']);
+            expect(existsSync(oldDir)).toBe(true);
+            return { value: { stdout: res.stdout, stderr: res.stderr, exitCode: res.status, timedOut: false, truncated: false } };
+          }
+          throw new Error(`Unexpected route: ${route}`);
+        },
+      };
+
+      const transport = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, oldGateways as unknown as Gateways);
+      const cleanup = new TeamCleanup(store, transport, () => {}, () => false);
+
+      await transport.addWorktree('remote', repo, newBranch, newDir, { head, branch: 'main' });
+      await cleanupPromise;
+
+      expect(events).toEqual(['prepare', 'branches', 'cleanup-remove']);
+      expect(existsSync(join(newDir, '.git'))).toBe(true);
+      expect(existsSync(oldDir)).toBe(false);
+      expect(statSync(container).mode & 0o777).toBe(0o700);
+
+      // Reverse interleaving: cleanup removes the last worktree and empty container while restore starts concurrently.
+      const newWorkspace = { serverId: 'remote', endpoint, root: repo, directory: newDir, branch: newBranch, base: head };
+      store.updateTask(newTask.id, { phase: 'done', finishedAt: now - 2 * 60 * 60_000, workspaces: [newWorkspace] });
+      store.addMessage({ teamId: remoteTeam.id, taskId: newTask.id, from: lead.id, kind: 'report', text: 'Done', payload: { workspaces: [newWorkspace] } });
+
+      events.length = 0;
+      holdCleanup = true;
+      const secondCleanup = new TeamCleanup(store, transport, () => {}, () => false);
+      const secondCleanupPromise = secondCleanup.tick(now);
+      await cleanupEnteredPromise;
+
+      const restorePromise = restoreWorkspace(store, transport, store.task(oldTask.id)!, oldWorkspace, 'remote');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events).toEqual(['cleanup-start']);
+
+      releaseCleanup!();
+      await Promise.all([secondCleanupPromise, restorePromise]);
+
+      expect(events).toEqual(['cleanup-start', 'cleanup-end', 'restore']);
+      expect(existsSync(newDir)).toBe(false);
+      expect(existsSync(join(oldDir, '.git'))).toBe(true);
+      expect(statSync(container).mode & 0o777).toBe(0o700);
     });
 
     it('uses a suffix when an unchecked-out branch already owns the short name', async () => {

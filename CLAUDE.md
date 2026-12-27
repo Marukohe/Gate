@@ -172,6 +172,7 @@ keep other project workflows out.
   Use git worktree remove without force, and remove `.gate-worktrees` with non-recursive `rmdir` once empty. Ignored
   files go with the directory. Keep branches and restore the task checkout (recreating `.gate-worktrees` with `0700`
   when needed) from its retained branch on follow-up work, including tasks cleaned manually before this feature.
+  Serialize worktree creation, restoration, and cleanup sharing a `.gate-worktrees` container on the same endpoint.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the
   user when their own checkout changed during a member's work. Members must not log in to other machines. Every machine with changes gets its own final
   check by somebody who did not build it, and the report lists what was not verified.

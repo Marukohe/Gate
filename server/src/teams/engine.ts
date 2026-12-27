@@ -7,10 +7,10 @@ import { imageCountLabel, planTurnImages } from './images.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
 import type { Delivery, MemberWork, TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
-import { endpointOf, type TeamTransport, type TurnState } from './transport.js';
+import { endpointOf, locksWorktreeContainer, type TeamTransport, type TurnState } from './transport.js';
 import { IntegrationGit, integrationKey } from './integration.js';
 import { restoreWorkspace, sessionFor, TeamCleanup } from './cleanup.js';
-import { hiddenTaskWorktree } from '../worktree-container.js';
+import { hiddenTaskWorktree, withWorktreeContainerLock, worktreeContainerOf } from '../worktree-container.js';
 
 const TURN_LIMIT = 40;
 const CONCURRENT_TURNS = 3;
@@ -1876,6 +1876,14 @@ export class TeamEngine {
     this.publish(task.teamId);
   }
 
+  private addWorktree(endpoint: string, serverId: string, cwd: string, branch: string, directory: string,
+    base: { head: string; branch: string | null }, sessionId?: string) {
+    const run = () => this.transport.addWorktree(serverId, cwd, branch, directory, base, sessionId);
+    return locksWorktreeContainer(this.transport)
+      ? run()
+      : withWorktreeContainerLock(endpoint, worktreeContainerOf(directory), run);
+  }
+
   private async restore(task: TeamTask, workspace: TeamWorkspace, member: TeamMember) {
     const key = integrationKey(workspace);
     if (this.gitBusy.has(key)) throw new Unavailable('is waiting for the integration worktree');
@@ -1946,7 +1954,8 @@ export class TeamEngine {
         const retained = repository.worktrees.find(({ path }) => path === directory);
         if (retained && retained.branch !== branch) throw new Error('The integration directory is on an unexpected branch.');
         if (!retained) {
-          await this.transport.addWorktree(member.serverId, member.cwd, branch, directory, { head: current.head, branch: current.branch }, sessionFor(this.store, task, member.serverId));
+          const base = { head: current.head, branch: current.branch };
+          await this.addWorktree(endpoint, member.serverId, member.cwd, branch, directory, base, sessionFor(this.store, task, member.serverId));
         }
         found = { serverId: member.serverId, endpoint, root: repository.root, directory, branch, base: current.head };
         this.post(task, 'gate', 'system', `Created branch ${branch} in ${directory}, starting from ${current.branch ?? 'commit'} ${current.head.slice(0, 10)}. Your checkout stays as it is; its uncommitted changes are not included.`, { payload: { routine: true } });
@@ -2018,8 +2027,9 @@ export class TeamEngine {
             if (!sessionId) throw new Error('The member session is unavailable for reusing this worktree.');
             await new IntegrationGit(this.transport, { ...work, serverId: member.serverId, sessionId }).checkout(previous.branch);
           } else {
-            await this.transport.addWorktree(member.serverId, workspace.directory, work.branch, work.directory,
-              { head: work.base, branch: workspace.branch }, sessionFor(this.store, this.store.task(item.taskId)!, member.serverId));
+            const target = work;
+            await this.addWorktree(workspace.endpoint, member.serverId, workspace.directory, target.branch, target.directory,
+              { head: target.base, branch: workspace.branch }, sessionFor(this.store, this.store.task(item.taskId)!, member.serverId));
           }
         }
         if (this.store.work(work.id)?.active) {
