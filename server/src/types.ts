@@ -78,8 +78,11 @@ export interface MonitorServer {
   supportsImages?: boolean;
   gatewayId?: string; gatewayName?: string;
 }
+export type TeamActivityDoing = 'reading' | 'editing' | 'searching' | 'testing' | 'running' | 'browsing' | 'thinking';
+
 export interface Item {
   id: string; kind: 'user' | 'assistant' | 'tool' | 'notice'; text: string; title?: string; status?: string;
+  activity?: TeamActivityDoing;
   images?: string[];
 }
 export interface ShellResult {
@@ -184,10 +187,12 @@ export interface TeamMessageImage { id: string; type: string }
 export interface TeamMessagePayload {
   items?: string[]; reasons?: string[]; evidence?: string[]; unverified?: string[]; options?: string[];
   images?: TeamMessageImage[];
-  // Doubts and questions stay open until somebody else settles them.
-  open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
-  // Final checks of the same result, one for each machine with changes.
-  check?: number;
+  // Doubts, questions and blocked notifications stay open until settled or resumed.
+  open?: boolean; blocked?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
+  // Final checks of the same result, one for each machine with changes, and the total for that check round.
+  check?: number; checks?: number;
+  // Routine Gate system records (branch creation, worktree cleanup, handbook notes, member joins).
+  routine?: boolean;
   // On a failed final check question, a missing outcome also means uncertain.
   checkOutcome?: 'ended' | 'uncertain';
   deliveryId?: string; itemId?: string; mergeId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
@@ -207,13 +212,15 @@ export interface TeamMessage {
   payload: TeamMessagePayload; serverId?: string; sessionId?: string; createdAt: number;
 }
 export interface TeamActivity {
-  memberId: string; taskId?: string; itemId?: string; state: 'queued' | 'running'; note?: string; startedAt?: number;
+  memberId: string; taskId?: string; itemId?: string; state: 'queued' | 'running'; note?: string; doing?: TeamActivityDoing; startedAt?: number;
   serverId: string; sessionId?: string;
 }
 export interface TeamSummary extends Team {
   running: number; needsUser: number; activeTasks: number;
   // The newest message that is meant for the user.
   latest?: { id: number; kind: 'question' | 'report'; text: string };
+  // The newest message shown directly in Simple mode.
+  last?: { id: number; from: string; kind: TeamMessageKind; text: string; createdAt: number };
 }
 export interface TeamDetail {
   team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];

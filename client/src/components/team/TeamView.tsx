@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { ArrowUp, AtSign, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleStop, CornerLeftUp, ExternalLink, LoaderCircle, Paperclip, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
-import { Popover } from 'radix-ui';
+import { AlignLeft, ArrowUp, Check, Text as LinesIcon, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleStop, CornerLeftUp, LoaderCircle, Paperclip, Pause, Play, Settings2, X } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { Markdown } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
@@ -9,73 +8,29 @@ import { useEvents } from '@/hooks/use-events';
 import { api, post } from '@/lib/api';
 import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { sessionKey } from '@/stores/session-view-store';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
-import type { TeamActivity, TeamMember, TeamMessage } from '@shared/types';
-import { MemberSessionSummary, TeamSettings, type MemberTurnState } from './TeamEditor';
+import type { TeamMember, TeamMessage } from '@shared/types';
+import { MembersPanel } from './MembersPanel';
+import { useMembersPanel } from './use-members-panel';
+import { TeamSettings, type MemberTurnState } from './TeamEditor';
 import { QuestionCard, type RowContext } from './TeamMessageRow';
 import { NewMessageNotice, TeamMessageList } from './TeamMessageList';
-import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
+import { isOpen, itemStatusNames, phaseNames } from './labels';
 import { MentionInput } from './MentionInput';
 import { addressTo, everyone, mentionPlugin, recipients } from './mentions';
 import { MemberAvatar } from './MemberAvatar';
+import { createArranger, fullRows } from './simple';
+import { WorkingNow } from './WorkingNow';
 
 const quietMembers: TeamMember[] = [];
 const quietQuestions: TeamMessage[] = [];
 const emptyImages: ImageAttachment[] = [];
-const elapsed = (from?: number) => {
-  if (!from) return '';
-  const minutes = Math.floor((Date.now() - from) / 60_000);
-  return minutes < 1 ? 'just started' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-};
 const waitElapsed = (from: number, now: number) => {
   const minutes = Math.floor(Math.max(0, now - from) / 60_000);
   return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 };
 const questionPreview = (text: string) => text.replace(/\s+/g, ' ').trim();
-
-function MemberChip({ member, index, activity, lastMessageId, onPause, onMention, onRenew, onOpenSession }: {
-  member: TeamMember; index: number; activity: TeamActivity[]; lastMessageId?: number; onPause: (paused: boolean) => void; onMention?: () => void; onRenew: () => void; onOpenSession: RowContext['onOpenSession'];
-}) {
-  const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
-  const session = server?.sessions.find(({ id }) => id === member.sessionId);
-  const mentioning = useRef(false);
-  const running = activity.find(({ state }) => state === 'running');
-  // Returning to a team should not replay the pulse for work already underway.
-  const [initialStart] = useState(running?.startedAt);
-  const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : server && server.state !== 'connected' ? 'Offline' : 'Idle';
-  return <Popover.Root>
-    <Popover.Trigger asChild><button type="button" aria-label={`${member.handle}, ${roleNames[member.role]}, ${state}`}
-      className="member-button" data-new-turn={running?.startedAt !== initialStart && running ? '' : undefined} title={`${member.handle} · ${state}`}>
-      <MemberAvatar member={member} index={index} active={!!running} size="size-6" />
-      {(running || member.paused || state === 'Offline') && <span className="hidden max-w-28 truncate @[780px]:block">{member.handle}{!running && <span className="text-muted-foreground"> {state}</span>}</span>}
-    </button></Popover.Trigger>
-    <Popover.Portal><Popover.Content align="start" sideOffset={6} collisionPadding={12} aria-label={member.handle}
-      // The message takes the focus, not the button that opened this.
-      onCloseAutoFocus={(event) => { if (mentioning.current) { mentioning.current = false; event.preventDefault(); onMention?.(); } }}
-      className="z-50 w-80 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-lg">
-      <div><p className="font-semibold">{member.handle} <span className="font-normal text-muted-foreground">{roleNames[member.role]}{member.taskId ? ', for one task' : ''}</span></p>
-        <p className="mt-0.5 break-words text-muted-foreground">{member.duty}</p></div>
-      <p className="text-xs break-all text-muted-foreground">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
-      <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')}
-        serverId={member.serverId} sessionId={member.sessionId} snapshot={session}
-        lastMessageId={lastMessageId} running={!!running} savedModel={member.model} savedEffort={member.effort} />
-      {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
-        <p className="font-medium">{entry.state === 'running' ? `Working, ${elapsed(entry.startedAt)}` : 'Up next'}</p>
-        {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
-      </div>)}
-      <div className="flex flex-wrap gap-2">
-        {onMention && <Popover.Close asChild><Button type="button" variant="outline" size="sm" onClick={() => { mentioning.current = true; }}><AtSign />Mention</Button></Popover.Close>}
-        {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => onOpenSession(member.serverId, member.sessionId!)}><ExternalLink />Open session</Button>}
-        <Button type="button" variant="outline" size="sm" onClick={() => onPause(!member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
-        {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
-          if (window.confirm(`Start a new session for ${member.handle}? It no longer remembers earlier conversations. The old session stays in its tool.`)) onRenew();
-        }}><RotateCcw />New session</Button>}
-      </div>
-    </Popover.Content></Popover.Portal>
-  </Popover.Root>;
-}
 
 export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: string; visible?: boolean; onOpenSession: RowContext['onOpenSession']; onClosed: () => void }) {
   const detail = useTeamStore((state) => state.details[id]);
@@ -85,6 +40,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const load = useTeamStore((state) => state.load);
   const reload = useTeamStore((state) => state.reload);
   const setDraft = useTeamStore((state) => state.setDraft);
+  const simple = useMonitorStore((state) => state.simpleMode);
+  const savingSimpleMode = useMonitorStore((state) => state.savingSimpleMode);
   const [settings, setSettings] = useState(false);
   const [sending, setSending] = useState(false);
   const [attaching, setAttaching] = useState(false);
@@ -101,7 +58,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const [longQuestionBody, setLongQuestionBody] = useState(false);
   const [shortViewport, setShortViewport] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-height: 500px)').matches);
   const [clock, setClock] = useState(() => Date.now());
+  const [pane, setPane] = useState(0);
+  const panel = useMembersPanel(pane);
   const scroller = useRef<HTMLDivElement>(null);
+  const wrapper = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLElement>(null);
   const dockBodyContent = useRef<HTMLDivElement>(null);
   const prevQuestionButton = useRef<HTMLButtonElement>(null);
@@ -176,6 +136,9 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const mentionable = useMemo(() => members.filter((member) => !member.taskId || member.taskId === taskId), [members, taskId]);
   const task = detail?.tasks.find((entry) => entry.id === taskId);
   const messages = useMemo(() => detail?.messages.filter((message) => !taskId || message.taskId === taskId) ?? [], [detail?.messages, taskId]);
+  const hasMore = !!detail?.hasMore;
+  const [arrange] = useState(createArranger);
+  const rows = useMemo(() => simple ? arrange(messages, hasMore) : fullRows(messages), [arrange, hasMore, messages, simple]);
   const openQuestions = useMemo(() => {
     if (!detail) return quietQuestions;
     // Older Gate servers omit detail.questions; fall back to open questions present in loaded messages.
@@ -430,11 +393,11 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     onAnswer: (...args) => handlers.current.onAnswer(...args), onSelectQuestion: (question) => handlers.current.onSelectQuestion(question),
   }));
   const context = useMemo<RowContext>(() => ({
-    active: members, names, order, supportsImages, ...rowHandlers,
+    active: members, names, order, supportsImages, docked: !dockCollapsed, ...rowHandlers,
     members: new Map(detail?.members.map((member) => [member.id, member])), items: new Map(detail?.items.map((item) => [item.id, item])),
     tasks: new Map(detail?.tasks.map((entry) => [entry.id, entry])),
     working: new Set(detail?.activity.flatMap(({ state, itemId }) => state === 'running' && itemId ? [itemId] : [])),
-  }), [detail?.members, detail?.items, detail?.tasks, detail?.activity, members, names, order, supportsImages, rowHandlers]);
+  }), [detail?.members, detail?.items, detail?.tasks, detail?.activity, dockCollapsed, members, names, order, supportsImages, rowHandlers]);
 
   const dockLayoutKey = `${openQuestions.length > 0 ? (dockCollapsed ? 'collapsed' : 'open') : 'none'}:${activeQuestion?.id ?? ''}:${settledNotice ? 1 : 0}`;
 
@@ -466,6 +429,16 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     clearTimeout(highlightTimer.current);
     highlightTimer.current = setTimeout(() => setHighlightedMessageId((current) => current === pendingJumpId ? null : current), 2200);
   }, [pendingJumpId, messages.length, taskId, settings, dockCollapsed, shortViewport, jumpLayoutTick]);
+
+  useLayoutEffect(() => {
+    const element = wrapper.current;
+    if (!element) return;
+    const measure = () => { if (element.clientWidth) setPane(element.clientWidth); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasDetail]);
 
   useEffect(() => {
     const element = scroller.current;
@@ -561,9 +534,13 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     if (name) mentionMember(name);
   };
 
+  const working = new Set(activity.filter(({ state }) => state === 'running').map(({ memberId }) => memberId));
+  const faces = [...members].sort((a, b) => Number(working.has(b.id)) - Number(working.has(a.id))).slice(0, 3);
+
   return <>
     {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
       onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
+    <div ref={wrapper} className={settings ? 'hidden' : 'flex h-full min-h-0'}>
     <main aria-label={`Team ${team.name}`} hidden={settings}
       onDragOver={(event) => { if (composerHidden && supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
       onDrop={(event) => {
@@ -573,7 +550,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         event.preventDefault();
         attachToDock(files);
       }}
-      className={settings ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
+      className={settings ? 'hidden' : 'flex h-full min-h-0 min-w-0 flex-1 flex-col'}>
     <div className="@container team-toolbar flex h-11 shrink-0 items-center gap-2 border-b px-4 @[640px]:gap-3 @[640px]:px-6">
       {detail.tasks.length > 0 && <Menu>
         <MenuTrigger asChild><button type="button" className="task-trigger" aria-label="Filter by task" title={task?.request}>
@@ -588,20 +565,19 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
               <Check className={entry.id === taskId ? '' : 'opacity-0'} /><span className="min-w-0 flex-1 truncate">#{entry.number} {entry.title}</span><small>{phaseNames[entry.phase]}</small></MenuItem>)}
           </div>)}
         </MenuContent></Menu>}
-      <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 @[640px]:gap-1">
-        <div className="flex min-w-0 gap-1 overflow-x-auto px-0.5 [scrollbar-width:none] @[640px]:gap-0.5 @[640px]:px-1">
-          {members.map((member) => <MemberChip key={member.id} member={member} index={context.order.get(member.id) ?? 0} activity={activity.filter(({ memberId }) => memberId === member.id)} lastMessageId={memberTurns.get(member.id)?.lastMessageId} onOpenSession={onOpenSession}
-            onPause={(paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
-            onMention={mentionable.includes(member) ? () => mentionMember(member.handle) : undefined} onRenew={() => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />)}
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5 @[640px]:gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 @[640px]:gap-1">
+          <button type="button" className="team-tool" aria-pressed={simple} aria-label="Simple mode" title={simple ? 'Show work details' : 'Hide work details'} disabled={savingSimpleMode}
+            onClick={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}>
+            {simple ? <AlignLeft aria-hidden="true" className="size-4" /> : <LinesIcon aria-hidden="true" className="size-4" />}<span className="hidden @[560px]:inline">Simple</span></button>
+          <button type="button" className="team-tool" aria-expanded={panel.open} aria-label={`Members${working.size ? `, ${working.size} working` : ''}`} title="Members" onClick={() => panel.setOpen(!panel.open)}>
+            <span className="team-faces">{faces.map((member) => <MemberAvatar key={member.id} member={member} index={context.order.get(member.id)} size="size-5" />)}</span>
+            {working.size > 0 && <span className="hidden tabular-nums @[560px]:inline">{working.size} working</span>}</button>
           <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
             className={team.paused ? '' : 'text-muted-foreground'} onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
           <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="Team settings" title="Team settings" onClick={openSettings}><Settings2 /></Button>
-        </div>
       </div>
     </div>
-    <NewMessageNotice key={taskId ?? ''} messages={messages} members={context.members} />
+    <NewMessageNotice key={taskId ?? ''} messages={messages} members={context.members} simple={simple} />
     <div ref={scroller} className="team-scroller min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
       if (settings || element.clientHeight === 0) return;
       if (lastClientHeight.current && Math.abs(element.clientHeight - lastClientHeight.current) > 1) {
@@ -620,20 +596,9 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         {!messages.length && <div className="py-16 text-center"><h1 className="text-lg font-medium tracking-tight">{team.name}</h1>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
           <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
-        {messages.length > 0 && <TeamMessageList filter={taskId} messages={messages} context={context} showTask={!taskId && detail.tasks.length > 1}
+        {messages.length > 0 && <TeamMessageList filter={taskId} rows={rows} simple={simple} context={context} showTask={!taskId && detail.tasks.length > 1}
           atBottom={atBottom} onLeaveEnd={leaveEnd} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
-        {(live.length > 0 || waiting.length > 0) && <ul aria-label="Working now" className="mt-3 space-y-3">
-          {[...live, ...waiting].map((entry, index) => {
-            const member = context.members.get(entry.memberId);
-            const item = entry.itemId ? context.items.get(entry.itemId) : undefined;
-            return <li key={`${entry.state}:${entry.memberId}:${entry.taskId}:${entry.itemId}:${index}`} className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground">
-              <MemberAvatar member={member} index={context.order.get(entry.memberId)} active={entry.state === 'running'} />
-              <span className="min-w-0 truncate"><strong className="font-medium text-foreground">{member?.handle}</strong>{' '}
-                {entry.state === 'queued' ? entry.note : <>is {item?.status === 'review' ? 'reviewing' : 'working'}{item ? `${item.status === 'review' ? ' ' : ' on '}${item.title}` : ''}{entry.note ? <span className="text-muted-foreground/80">: {entry.note}</span> : '…'}</>}</span>
-              {entry.sessionId && <button type="button" className="shrink-0 text-xs underline underline-offset-2 hover:text-foreground" onClick={() => onOpenSession(entry.serverId, entry.sessionId!)}>Open</button>}
-            </li>;
-          })}
-        </ul>}
+        <WorkingNow live={live} waiting={waiting} context={context} simple={simple} />
         {team.paused && <p role="status" className="mt-3 text-center text-sm text-muted-foreground">The team is paused. Turns that already started will finish.</p>}
       </div>
     </div>
@@ -756,5 +721,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       </div>
     </div>
   </main>
+  {panel.open && !settings && visible && <MembersPanel docked={panel.docked} onClose={() => panel.setOpen(false)} members={members} activity={activity} context={context} turns={memberTurns} simple={simple}
+    canMention={(member) => mentionable.includes(member)} onMention={mentionMember}
+    onPause={(member, paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
+    onRenew={(member) => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />}
+  </div>
   </>;
 }

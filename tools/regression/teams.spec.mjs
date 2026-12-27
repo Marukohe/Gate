@@ -5,6 +5,24 @@ import { join } from 'node:path';
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
+// The members sit beside the chat or in a sheet above it. Opening one reads its current session settings.
+async function openMember(page, handle) {
+  const close = page.getByRole('button', { name: 'Close members', exact: true });
+  if (!await close.count()) await page.getByRole('button', { name: /^Members/ }).click();
+  await page.getByRole('button', { name: new RegExp(`^${handle}, `) }).click();
+  return page.getByRole('group', { name: handle, exact: true });
+}
+const closeMembers = (page) => page.getByRole('button', { name: 'Close members', exact: true }).click();
+
+// Rows that come into view are drawn completely right after a scroll. This measures once that is over.
+async function steadyTop(row) {
+  const top = () => row.evaluate((element) => element.isConnected ? element.getBoundingClientRect().top : NaN);
+  await expect(row).not.toHaveAttribute('data-light');
+  let last = NaN;
+  await expect.poll(async () => { const before = last; last = await top(); return last === before; }, { intervals: [100] }).toBe(true);
+  return last;
+}
+
 // Answers each member's native turn with the block a real tool would write.
 function script(native, reply) {
   const original = native.request.bind(native);
@@ -245,7 +263,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(await secondUser.locator('div.mb-1').count()).toBe(0);
 });
 
-test('team top bar keeps the task menu, member strip and controls clear across narrow and resized widths', async ({ page, gate }) => {
+test('team top bar keeps the task menu, members and controls clear across narrow and resized widths', async ({ page, gate }) => {
   let planned = false;
   const heldWorkers = [];
   let finishAcceptance = null;
@@ -347,7 +365,8 @@ test('team top bar keeps the task menu, member strip and controls clear across n
       const bar = trigger?.parentElement;
       const pause = document.querySelector('button[aria-label="Pause team"], button[aria-label="Resume team"]');
       const settings = document.querySelector('button[aria-label="Team settings"]');
-      const memberStrip = bar?.querySelector('.overflow-x-auto');
+      const tools = document.querySelector('button[aria-label="Simple mode"]');
+      const membersButton = document.querySelector('button[aria-label^="Members"]');
       const spans = trigger ? [...trigger.querySelectorAll(':scope > span')] : [];
       const titleRect = spans[0]?.getBoundingClientRect();
       const statusEl = spans[1];
@@ -356,11 +375,10 @@ test('team top bar keeps the task menu, member strip and controls clear across n
       const chevronRect = trigger?.querySelector(':scope > svg')?.getBoundingClientRect();
       const barRect = bar?.getBoundingClientRect();
       const triggerRect = trigger?.getBoundingClientRect();
-      const stripRect = memberStrip?.getBoundingClientRect();
+      const toolsRect = tools?.getBoundingClientRect();
+      const membersRect = membersButton?.getBoundingClientRect();
       const pauseRect = pause?.getBoundingClientRect();
       const settingsRect = settings?.getBoundingClientRect();
-      const namesVisible = [...(memberStrip?.querySelectorAll('button span.truncate') ?? [])]
-        .some((el) => getComputedStyle(el).display !== 'none');
       return {
         pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
         barWidth: barRect?.width ?? 0,
@@ -372,9 +390,8 @@ test('team top bar keeps the task menu, member strip and controls clear across n
         statusRect: statusRect ? { left: statusRect.left, right: statusRect.right, width: statusRect.width } : null,
         chevronLeft: chevronRect?.left ?? 0,
         chevronRight: chevronRect?.right ?? 0,
-        stripRect: stripRect ? { left: stripRect.left, right: stripRect.right, width: stripRect.width } : null,
-        stripCanScroll: !!memberStrip && memberStrip.scrollWidth > memberStrip.clientWidth + 1,
-        namesVisible,
+        toolsRect: toolsRect ? { left: toolsRect.left, right: toolsRect.right, width: toolsRect.width } : null,
+        membersRect: membersRect ? { left: membersRect.left, right: membersRect.right, width: membersRect.width } : null,
         pauseRect: pauseRect ? { left: pauseRect.left, right: pauseRect.right, width: pauseRect.width, height: pauseRect.height } : null,
         settingsRect: settingsRect ? { left: settingsRect.left, right: settingsRect.right, width: settingsRect.width, height: settingsRect.height } : null,
       };
@@ -382,7 +399,7 @@ test('team top bar keeps the task menu, member strip and controls clear across n
     expect(layout.pageOverflow, `${label}: page overflow`).toBe(false);
     expect(layout.triggerRect, `${label}: trigger present`).not.toBeNull();
     expect(layout.titleWidth, `${label}: legible task title width`).toBeGreaterThanOrEqual(viewportWidth <= 320 ? 55 : 70);
-    expect(layout.triggerRect.right, `${label}: trigger does not overlap member strip`).toBeLessThanOrEqual(layout.stripRect.left + 1);
+    expect(layout.triggerRect.right, `${label}: trigger does not overlap the mode button`).toBeLessThanOrEqual(layout.toolsRect.left + 1);
     expect(layout.chevronRight, `${label}: chevron stays inside trigger`).toBeLessThanOrEqual(layout.triggerRect.right + 1);
     if (layout.barWidth >= 560) {
       expect(layout.statusRect, `${label}: status visible in wide pane`).not.toBeNull();
@@ -391,12 +408,11 @@ test('team top bar keeps the task menu, member strip and controls clear across n
     if (layout.statusRect) {
       expect(layout.statusRect.left, `${label}: status does not overlap title`).toBeGreaterThanOrEqual(layout.titleRight - 1);
       expect(layout.statusRect.right, `${label}: status stays before chevron`).toBeLessThanOrEqual(layout.chevronLeft + 1);
-      expect(layout.statusRect.right, `${label}: status does not overlap member strip`).toBeLessThanOrEqual(layout.stripRect.left + 1);
+      expect(layout.statusRect.right, `${label}: status does not overlap the mode button`).toBeLessThanOrEqual(layout.toolsRect.left + 1);
     }
-    if (layout.barWidth < 780) {
-      expect(layout.namesVisible, `${label}: member names hidden in narrow pane`).toBe(false);
-    }
-    expect(layout.stripRect.right, `${label}: member strip does not overlap pause`).toBeLessThanOrEqual(layout.pauseRect.left + 1);
+    expect(layout.toolsRect.width, `${label}: mode button visible`).toBeGreaterThanOrEqual(24);
+    expect(layout.membersRect.left, `${label}: members after mode button`).toBeGreaterThanOrEqual(layout.toolsRect.right - 1);
+    expect(layout.membersRect.right, `${label}: members do not overlap pause`).toBeLessThanOrEqual(layout.pauseRect.left + 1);
     expect(layout.pauseRect.width, `${label}: pause button visible`).toBeGreaterThanOrEqual(24);
     expect(layout.pauseRect.right, `${label}: pause inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
     expect(layout.settingsRect.width, `${label}: settings button visible`).toBeGreaterThanOrEqual(24);
@@ -555,8 +571,7 @@ test('team drafts survive navigation and a mention addresses one member', async 
   await page.keyboard.type(' there');
   await expect(input).toHaveValue('@developer Hi there');
   await input.fill('@developer Hi');
-  await page.getByRole('button', { name: /^lead, Lead/ }).click();
-  await page.getByRole('button', { name: 'Mention', exact: true }).click();
+  await (await openMember(page, 'lead')).getByRole('button', { name: 'Mention', exact: true }).click();
   await expect(input).toHaveValue('@developer @lead Hi');
   await expect(input).toBeFocused();
   await input.fill('@lead@developer大家好');
@@ -636,11 +651,11 @@ test('team member models use the shared catalog and apply on the next turn', asy
   };
   await send('First check', 1);
   gate.native.modelError = 'Catalog temporarily unavailable.';
-  await page.getByRole('button', { name: /^developer, Developer/ }).click();
-  const popover = page.getByRole('dialog', { name: 'developer' });
+  await openMember(page, 'developer');
+  const popover = page.getByRole('group', { name: 'developer', exact: true });
   await expect(popover.getByText('codex-model', { exact: true })).toBeVisible();
   await expect(popover.getByText('medium', { exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await closeMembers(page);
 
   const form = await openTeamSettings(page, 'Team models');
   await expect(form.getByText(/Catalog temporarily unavailable/)).toHaveCount(1);
@@ -754,13 +769,13 @@ claudeTest('team settings and member popovers refresh current session settings o
   }
 
   await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Current settings', exact: true }).click();
-  const openDeveloper = () => page.getByRole('button', { name: /^developer, Developer/ }).click();
-  const popover = page.getByRole('dialog', { name: 'developer' });
+  const openDeveloper = () => openMember(page, 'developer');
+  const popover = page.getByRole('group', { name: 'developer', exact: true });
   await openDeveloper();
   await expect(popover.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
   await expect(popover.getByText('Reasoning effort: not reported by the tool', { exact: true })).toBeVisible();
   expect(detailReads).toEqual(['developer']);
-  await page.keyboard.press('Escape');
+  await closeMembers(page);
 
   const developerRead = deferRead();
   const reviewerRead = deferRead();
@@ -809,7 +824,7 @@ claudeTest('team settings and member popovers refresh current session settings o
     await expect(popover.getByRole('status')).toHaveText('Loading session settings…');
     await expect.poll(() => detailReads.filter(id => id === 'developer').length).toBe(3);
     const cancelled = page.waitForEvent('requestfailed', request => request.url() === detailUrl);
-    await page.keyboard.press('Escape');
+    await closeMembers(page);
     await cancelled;
   } finally {
     beforeDetail.delete('developer');
@@ -945,7 +960,8 @@ test('closing team settings keeps expanded details open and preserves reading po
   await summaryToggle.click();
   const details = summaryToggle.locator('..');
   await expect(details).toHaveAttribute('open', '');
-  const marker = log.getByText('Expanded section marker 22:', { exact: false });
+  // Opened details show plain text until they are formatted. Only the formatted paragraph has a position of its own.
+  const marker = log.locator('p').filter({ hasText: 'Expanded section marker 22:' });
   await expect(marker).toBeVisible();
 
   // Scroll so the middle of the expanded Full result sits near the top of the viewport.
@@ -1131,12 +1147,12 @@ test('team settings and member popovers show pending next-turn model settings un
   await saveTeamSettings(page, form, url);
 
   // Before developer takes its next turn: both popover and Team Settings show Next turn: Analysis · low.
-  await page.getByRole('button', { name: /^developer, Developer/ }).click();
-  const popover = page.getByRole('dialog', { name: 'developer' });
+  await openMember(page, 'developer');
+  const popover = page.getByRole('group', { name: 'developer', exact: true });
   await expect(popover.getByText('Current model: Studio', { exact: true })).toBeVisible();
   await expect(popover.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
   await expect(popover.getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await closeMembers(page);
 
   const checkPending = await openTeamSettings(page, 'Pending models');
   await expect(member(checkPending, 'developer').getByText('Current model: Studio', { exact: true })).toBeVisible();
@@ -1149,11 +1165,11 @@ test('team settings and member popovers show pending next-turn model settings un
   await expect(page.getByRole('log').getByText('Turn done.', { exact: true })).toHaveCount(1);
 
   // Now current session matches saved settings -> Next turn disappears in both popover and Team Settings.
-  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  await openMember(page, 'developer');
   await expect(popover.getByText('Current model: Analysis', { exact: true })).toBeVisible();
   await expect(popover.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
   await expect(popover.getByText(/Next turn:/)).toHaveCount(0);
-  await page.keyboard.press('Escape');
+  await closeMembers(page);
 
   const afterApply = await openTeamSettings(page, 'Pending models');
   await expect(member(afterApply, 'developer').getByText('Current model: Analysis', { exact: true })).toBeVisible();
@@ -1163,9 +1179,9 @@ test('team settings and member popovers show pending next-turn model settings un
   // Change ONLY reasoning effort to high -> Next turn shows only the pending effort.
   await selectMemberSetting(page, member(afterApply, 'developer'), 'Reasoning effort', 'high');
   await saveTeamSettings(page, afterApply, url);
-  await page.getByRole('button', { name: /^developer, Developer/ }).click();
+  await openMember(page, 'developer');
   await expect(popover.getByText('Next turn: high effort', { exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await closeMembers(page);
 });
 
 test('stale team detail responses do not overwrite newer saved settings', async ({ page, gate }) => {
@@ -1227,8 +1243,8 @@ test('stale team detail responses do not overwrite newer saved settings', async 
     await saveTeamSettings(page, form, url);
     await expect.poll(() => postSaveGets).toBeGreaterThanOrEqual(2);
 
-    await page.getByRole('button', { name: /^developer, Developer/ }).click();
-    const popover = page.getByRole('dialog', { name: 'developer' });
+    await openMember(page, 'developer');
+    const popover = page.getByRole('group', { name: 'developer', exact: true });
     await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
 
     // Release the delayed pre-save GET and confirm it cannot clobber the newer saved snapshot.
@@ -1237,7 +1253,7 @@ test('stale team detail responses do not overwrite newer saved settings', async 
     await staleResponse;
     await page.waitForTimeout(150);
     await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
-    await page.keyboard.press('Escape');
+    await closeMembers(page);
 
     await page.getByRole('button', { name: 'Team settings', exact: true }).click();
     const reopened = page.getByRole('form', { name: 'Team settings' });
@@ -2062,7 +2078,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   // Reading position stays pinned while scrolled up across collapse, expand, and answering.
   const midRow = log.locator('article').filter({ hasText: 'Status update 6' }).first();
   await midRow.scrollIntoViewIfNeeded();
-  const topBefore = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  const topBefore = await steadyTop(midRow);
   await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
   const topAfterCollapse = await midRow.evaluate((el) => el.getBoundingClientRect().top);
   expect(Math.abs(topAfterCollapse - topBefore)).toBeLessThanOrEqual(2);
@@ -2101,7 +2117,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
 
   // Measure midRow right before answering the final (below-fold) question: dock disappearing must not shift reading position.
   await midRow.scrollIntoViewIfNeeded();
-  const topBeforeDisappear = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  const topBeforeDisappear = await steadyTop(midRow);
   await dock.getByRole('button', { name: 'Notify QA', exact: true }).click();
   await expect(dock).toHaveCount(0);
   const topAfterDone = await midRow.evaluate((el) => el.getBoundingClientRect().top);
@@ -2535,7 +2551,7 @@ test('short-viewport View in chat collapses dock, scrolls and highlights origina
     expect(await expandBtn.evaluate((el) => document.activeElement === el), `${width}x${height}: focus moves to Expand button`).toBe(true);
 
     const row = log.locator('article[data-kind="question"]').filter({ hasText: 'JumpQ1 1:' }).first();
-    await expect(row, `${width}x${height}: original question highlighted`).toHaveClass(/bg-muted\/70/);
+    await expect(row.locator(':scope > .bg-muted\\/70'), `${width}x${height}: original question highlighted`).toHaveCount(1);
     const visibleInScroller = await row.evaluate((article) => {
       const scroller = article.closest('[class*="overflow-y-auto"]');
       const s = scroller.getBoundingClientRect();
@@ -2724,8 +2740,7 @@ test('short-viewport paste, drop, and member mention handle hidden team composer
     await expect(answerImages.locator('img'), `${width}x${height}: dropped image attaches to active question`).toHaveCount(2);
 
     // Mentioning a member from the toolbar while composer is hidden collapses the dock, inserts @dev, and focuses composer.
-    await page.getByRole('button', { name: /^dev,/ }).click();
-    await page.getByRole('button', { name: 'Mention', exact: true }).click();
+    await (await openMember(page, 'dev')).getByRole('button', { name: 'Mention', exact: true }).click();
     await expect(dock.getByRole('button', { name: 'Expand questions', exact: true }), `${width}x${height}: Mention collapses dock`).toBeVisible();
     await expect(composer, `${width}x${height}: Mention reveals composer`).toBeVisible();
     await expect(composer).toHaveValue('@dev ');

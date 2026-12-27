@@ -250,3 +250,26 @@ it('hydrates historical image attachments from agy transcript.jsonl after sessio
   expect(users[0].images).toEqual(['/home/u/.gemini/antigravity-cli/brain/native/.user_uploaded/a.jpg']);
   expect(users[1].images).toEqual(['/home/u/.gemini/antigravity-cli/brain/native/.user_uploaded/b.png']);
 });
+
+it('merges incremental ACP tool_call and tool_call_update activity metadata without downgrading', async () => {
+  await service.refresh(server.id);
+  await service.detail(server.id, 'native');
+
+  // Case 1: command arrives in tool_call, follow-up tool_call_update carries only kind=execute and status=in_progress.
+  emit({ sessionUpdate: 'tool_call', toolCallId: 'exec-1', kind: 'execute', title: 'Run command', rawInput: { command: 'npm test' } });
+  let items = (await service.detail(server.id, 'native')).items;
+  expect(items.find((item) => item.id === 'tool-exec-1')).toMatchObject({ activity: 'testing' });
+
+  emit({ sessionUpdate: 'tool_call_update', toolCallId: 'exec-1', kind: 'execute', status: 'in_progress' });
+  items = (await service.detail(server.id, 'native')).items;
+  expect(items.find((item) => item.id === 'tool-exec-1')).toMatchObject({ activity: 'testing', status: 'in_progress' });
+
+  // Case 2: initial tool_call has only kind=execute, command arrives separately in tool_call_update rawInput.
+  emit({ sessionUpdate: 'tool_call', toolCallId: 'exec-2', kind: 'execute', title: 'Run command' });
+  items = (await service.detail(server.id, 'native')).items;
+  expect(items.find((item) => item.id === 'tool-exec-2')).toMatchObject({ activity: 'running' });
+
+  emit({ sessionUpdate: 'tool_call_update', toolCallId: 'exec-2', rawInput: { command: 'npm test' }, status: 'in_progress' });
+  items = (await service.detail(server.id, 'native')).items;
+  expect(items.find((item) => item.id === 'tool-exec-2')).toMatchObject({ activity: 'testing', status: 'in_progress' });
+});

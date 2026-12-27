@@ -86,7 +86,7 @@ keep other project workflows out.
   the whole head, chin included, inside its rounded or circular edge.
   Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
   Nothing may animate without end while work runs, which can take hours: a working member has a still blue ring that pulses twice
-  in the member strip. Spinners are for short waits only.
+  in the members panel. Spinners are for short waits only.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
@@ -148,8 +148,11 @@ keep other project workflows out.
   serialized. Persisted delivery `priority` puts turns triggered by user messages or answers ahead of automatic turns for the
   same member (preserving FIFO among user turns across restarts without interrupting a running turn). `GET /teams/:id`
   immediately attaches a grammatical `note` to waiting user-triggered `activity` entries (finishing `#N`, messages ahead,
-  paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; team routes wake
-  `TeamEngine.tick()` immediately on user input or unpause. Read older native history pages to correlate replies with their delivery tags.
+  paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; running
+  `activity` entries also include an optional `doing` category (`reading`, `editing`, `searching`, `testing`, `running`,
+  `browsing`, `thinking`) derived from native tool metadata (`Item.activity`) and shell command parsing, held for 3 seconds
+  before switching to avoid flicker and omitted on queued entries while keeping `note` and existing stalled/error notices
+  unchanged; team routes wake `TeamEngine.tick()` immediately on user input or unpause. Read older native history pages to correlate replies with their delivery tags.
   Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.
   Members working on Git reuse a private worktree per task and repository and start each assignment on its own branch.
@@ -184,6 +187,14 @@ keep other project workflows out.
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
+  `GET /teams` also returns an optional `last` summary (`{ id, from, kind, text, createdAt }`, `text` capped at 200 chars)
+  for the newest directly visible Simple-mode message while keeping `latest` unchanged. Shared Simple-mode placement rules
+  live in `server/src/team-visibility.ts` (`@shared/team-visibility`). Member `blocked` reports emit `notify` with `itemId`
+  and `payload: { blocked: true, open: true }`, closing `open` to `false` when the item restarts, is reassigned or dropped,
+  or the task finishes or cancels (voluntary `notify` omits `blocked`). Acceptance `handoff` and `approve` messages include
+  `payload.checks` for that round's total check count. Routine `system` notices (branch creation, worktree cleanup, handbook
+  additions, member joins) set `payload.routine: true`, while user-affecting notices omit it. Existing databases backfill
+  reliable `blocked`/`open`, `checks`, and `routine` metadata once on upgrade without altering message text.
   `GET /teams/:id` includes `questions` with every open `kind=question` message in chronological order regardless of message
   pagination (older servers without `questions` fall back to open questions in loaded messages). The web team view pins open
   questions in a single-layout collapsible dock above the composer independent of the active task filter (capped at
@@ -196,6 +207,16 @@ keep other project workflows out.
   element with its measured or estimated height, so jumps, find in page and screen readers still reach it. The list keeps the first
   visible row in place in both browsers. Keep opened, focused or selected rows complete, and compare rows by content in `rowFacts`:
   a row that reads something new from the team must add it there. The log is not a live region; `NewMessageNotice` reads out arrivals.
+  Simple mode covers the group chat too: the Simple button there and the switch in Settings are one setting. `placeTeamMessage` decides
+  what is shown. `simple.ts` groups the other messages into lines such as "Kai and Rae went 2 rounds on Refund API · Approved".
+  Never drop a message: questions, reports, failures, blocked work, open doubts and unknown kinds stay visible, everything else opens
+  from its line or from Details. `createArranger` keeps the rows before the first changed message; do not arrange the whole chat on each update.
+  A line says "Final check passed" only with the server's `checks` total or a complete history. Commands, paths and commits belong to
+  full mode or Details. Code and logs over eight lines fold. Switching the mode keeps the first row that both modes show in place,
+  and switching back without scrolling returns to the same spot. Inside a long message the paragraph or code block at the top edge
+  is what stays; its fold line stays in view. A line the user opened never moves into "N more". Full mode keeps every message as its own row.
+  Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
+  The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
   auto-approve permission, execution, plan, and confirmation requests without prompting the user, while keeping
@@ -262,7 +283,7 @@ keep other project workflows out.
   output while preserving the Ghostty buffer and SSH connection.
 - Scrolling upward near the chat top loads one native history page at a time. Prepending anchors the visible message
   before paint; manual loading/retry remains available. Initial bottom positioning must not drain history pages.
-  The sidebar simple-mode switch is persisted per Gate instance and applies to every conversation shown there.
+  The sidebar simple-mode switch is persisted per Gate instance and applies to every conversation and group chat shown there.
   Simple mode may prefill a bounded number of pages when tools leave little visible dialogue.
   Collapse Claude Code context summaries in full view and exclude them from simple-mode display and history counts.
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.

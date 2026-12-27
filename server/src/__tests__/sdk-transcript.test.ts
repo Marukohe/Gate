@@ -17,7 +17,7 @@ it('turns SDK messages into conversation items with native IDs', () => {
   expect(transcript.items).toEqual([
     { id: 'u1', kind: 'user', text: 'look', images: ['data:image/png;base64,AAA'] },
     { id: 'a1:1', kind: 'assistant', text: 'Running' },
-    { id: 'tool-t1', kind: 'tool', title: 'Bash ls -la', status: 'completed', text: 'file' },
+    { id: 'tool-t1', kind: 'tool', title: 'Bash ls -la', status: 'completed', activity: 'reading', text: 'file' },
   ]);
   expect(published).toEqual(['u1', 'a1:1', 'tool-t1', 'tool-t1']);
 });
@@ -26,7 +26,7 @@ it('keeps a tool result that arrives before its call', () => {
   const transcript = new Transcript();
   transcript.apply({ type: 'user', uuid: 'u', message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: 'denied', is_error: true }] } });
   transcript.apply({ type: 'assistant', uuid: 'a', message: { content: [{ type: 'tool_use', id: 'x', name: 'Write', input: { file_path: '/f' } }] } });
-  expect(transcript.items).toEqual([{ id: 'tool-x', kind: 'tool', title: 'Write /f', status: 'failed', text: 'denied' }]);
+  expect(transcript.items).toEqual([{ id: 'tool-x', kind: 'tool', title: 'Write /f', status: 'failed', activity: 'editing', text: 'denied' }]);
 });
 
 it('reads context and session token counts from native assistant messages', () => {

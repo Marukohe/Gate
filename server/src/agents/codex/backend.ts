@@ -6,6 +6,7 @@ import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
 import { accountUsage, sessionUsage, type NativeRateLimits } from './usage.js';
 import { MAX_LISTED_SESSIONS, sameSessionList } from '../shared.js';
+import { classifyCommand, classifyToolName } from '../activity.js';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
@@ -46,12 +47,16 @@ export function itemFromCodex(item: any): Item | null {
   }
   if (item.type === 'agentMessage' || item.type === 'plan') return { id: item.id, kind: 'assistant', text: item.text ?? '' };
   if (item.type === 'commandExecution') return { id: item.id, kind: 'tool', title: compact(item.command), status: item.status,
+    activity: classifyCommand(String(item.command ?? '')),
     text: String(item.aggregatedOutput ?? '').slice(-32_000) };
   if (item.type === 'fileChange') return { id: item.id, kind: 'tool', title: 'File changes', status: item.status,
+    activity: 'editing',
     text: (item.changes ?? []).map((c: any) => `${c.path}\n${c.diff ?? ''}`).join('\n').slice(0, 32_000) };
   if (item.type === 'mcpToolCall') return { id: item.id, kind: 'tool', title: `${item.server} · ${item.tool}`, status: item.status,
+    activity: classifyToolName(String(item.tool ?? ''), item.arguments && typeof item.arguments === 'object' ? item.arguments : undefined),
     text: JSON.stringify(item.result ?? item.error ?? item.arguments ?? {}, null, 2).slice(0, 32_000) };
   return { id: item.id, kind: 'tool', title: item.type, status: item.status,
+    activity: classifyToolName(String(item.type ?? '')),
     text: JSON.stringify(item, null, 2).slice(0, 32_000) };
 }
 

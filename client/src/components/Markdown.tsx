@@ -1,11 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ChevronRight } from 'lucide-react';
 import { CodeBlock } from './chat/CodeBlock';
 import { MermaidBlock } from './chat/MermaidBlock';
 import { ScrollableTable } from './chat/ScrollableTable';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
+import { FoldLongCode } from '@/lib/fold-long-code';
 import { messageUrl } from '@/lib/message-url';
 import { splitStableMarkdownBlocks } from '@/lib/markdown-blocks';
 import { hasMathSyntax, normalizeMathDelimiters } from '@/lib/markdown-math';
@@ -17,6 +19,17 @@ type MathPluginBundle = {
 
 // Lets a caller mark up its own words. The ID tells cached results of different settings apart.
 export interface TextPlugin { id: string; applies: (text: string) => boolean; plugin: () => (tree: never) => void }
+
+const LONG_CODE = 8;
+function Block({ code, language }: { code: string; language?: string }) {
+  const fold = useContext(FoldLongCode), [open, setOpen] = useState(false);
+  const lines = code.split('\n').length, block = <CodeBlock code={code} language={language ?? 'text'} />;
+  if (!fold || lines <= LONG_CODE) return block;
+  const log = !language || /^(text|txt|log|console|output|plaintext)$/i.test(language);
+  return <details open={open} className="team-details my-2" onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
+    <summary className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded text-sm text-muted-foreground hover:text-foreground"><ChevronRight className="size-3" aria-hidden="true" />{log ? 'Log' : 'Code'}, {lines} lines</summary>
+    {open ? block : <pre className="text-xs whitespace-pre-wrap">{code}</pre>}</details>;
+}
 
 const baseRemarkPlugins: NonNullable<Options['remarkPlugins']> = [remarkGfm];
 let loadedMath: MathPluginBundle | null = null;
@@ -82,7 +95,7 @@ const components: Components = {
     if (language && /^(md|markdown)$/i.test(language) && code.includes('|')) {
       return <MarkdownTableBlock code={code} language={language} />;
     }
-    return language || code.includes('\n') ? <CodeBlock code={code} language={language ?? 'text'} />
+    return language || code.includes('\n') ? <Block code={code} language={language} />
       : <code className="break-all rounded bg-muted px-1 py-0.5" {...props}>{children}</code>;
   },
   pre({ children }) { return <>{children}</>; },

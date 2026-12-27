@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentService } from '../agents/service.js';
+import { itemFromCodex } from '../agents/codex/backend.js';
+import { Transcript } from '../agents/sdk/transcript.js';
 import { createDb, type Database } from '../db.js';
 import type { RouteContext } from '../routes/helpers.js';
 import { registerMonitorRoutes } from '../routes/monitor.js';
@@ -1443,6 +1445,179 @@ exec ${quote(nativeGit)} "$@"
       now.mockRestore();
     }
     expect(cursors).toEqual([]);
+  });
+
+  it('tracks stabilized activity doing on running deliveries, omits doing on queued deliveries, and preserves quiet notices', async () => {
+    const transport = new FakeTransport(() => ({ say: 'Done.', actions: [{ type: 'finish' }] }));
+    let reads = 0;
+    const baseRead = transport.read.bind(transport);
+    transport.read = async (serverId, sessionId) => { reads++; return baseRead(serverId, sessionId); };
+    const published: string[] = [];
+    const subject = new TeamEngine(store, transport, (teamId) => published.push(teamId), { pollInterval: 3_000, settleTime: 0 });
+    const startedAt = 1_700_000_000_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    try {
+      const { taskId } = subject.say(team, 'Inspect and test');
+      // Queued delivery before tick must not include doing.
+      const beforeStart = subject.activity(team.id);
+      expect(beforeStart).toHaveLength(1);
+      expect(beforeStart[0].state).toBe('queued');
+      expect('doing' in beforeStart[0]).toBe(false);
+
+      await subject.tick(startedAt);
+      const session = transport.sessions.get(transport.turns[0].sessionId)!;
+      session.busy = true;
+      // Queue a second user message for the same busy member; queued entry omits doing while running entry has doing.
+      subject.say(team, 'Follow-up question', { taskId, memberIds: [store.members(team.id)[0].id] });
+      const activities = subject.activity(team.id);
+      const running = activities.find(({ state }) => state === 'running')!;
+      const queued = activities.find(({ state }) => state === 'queued')!;
+      expect(running.doing).toBe('thinking');
+      expect('doing' in queued).toBe(false);
+      expect(queued.note).toMatch(/is finishing #1/);
+
+      // First poll observes a reading tool -> immediately adopts reading.
+      const readCount0 = reads;
+      session.items = [{ id: 't1', kind: 'tool', title: 'Read server/src/types.ts', activity: 'reading', status: 'in_progress', text: '' }];
+      now.mockReturnValue(startedAt + 3_000);
+      await subject.tick(startedAt + 3_000);
+      expect(reads - readCount0).toBe(1);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')).toMatchObject({
+        doing: 'reading',
+        note: 'Read server/src/types.ts',
+      });
+
+      // Transient 1-poll searching blip does not flicker doing away from reading.
+      session.items = [
+        { id: 't1', kind: 'tool', title: 'Read server/src/types.ts', activity: 'reading', status: 'completed', text: 'ok' },
+        { id: 't2', kind: 'tool', title: 'Grep TeamActivity', activity: 'searching', status: 'in_progress', text: '' },
+      ];
+      now.mockReturnValue(startedAt + 6_000);
+      await subject.tick(startedAt + 6_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('reading');
+
+      // Switching straight to testing starts a fresh pending window, then promotes after 3s without extra reads.
+      session.items = [
+        { id: 't1', kind: 'tool', title: 'Read server/src/types.ts', activity: 'reading', status: 'completed', text: 'ok' },
+        { id: 't2', kind: 'tool', title: 'Grep TeamActivity', activity: 'searching', status: 'completed', text: 'ok' },
+        { id: 't3', kind: 'tool', title: 'Bash cd /repo && npm test', activity: 'testing', status: 'in_progress', text: '' },
+      ];
+      now.mockReturnValue(startedAt + 9_000);
+      await subject.tick(startedAt + 9_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('reading');
+
+      const publishedBeforePromote = published.length;
+      now.mockReturnValue(startedAt + 12_000);
+      await subject.tick(startedAt + 12_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')).toMatchObject({
+        doing: 'testing',
+        note: 'Bash cd /repo && npm test',
+      });
+      expect(published.length).toBe(publishedBeforePromote + 1);
+
+      // Next unchanged poll with same doing and note does not publish spurious updates.
+      const publishedAfterPromote = published.length;
+      now.mockReturnValue(startedAt + 15_000);
+      await subject.tick(startedAt + 15_000);
+      expect(published.length).toBe(publishedAfterPromote);
+
+      // Completed tool settles back to thinking after unchanged polls, without resetting the 45-minute quiet notice timer.
+      session.items = [
+        ...session.items.slice(0, -1),
+        { id: 't3', kind: 'tool', title: 'Bash cd /repo && npm test', activity: 'testing', status: 'completed', text: 'ok' },
+      ];
+      now.mockReturnValue(startedAt + 18_000);
+      await subject.tick(startedAt + 18_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('testing');
+      now.mockReturnValue(startedAt + 21_000);
+      await subject.tick(startedAt + 21_000);
+      now.mockReturnValue(startedAt + 24_000);
+      await subject.tick(startedAt + 24_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('thinking');
+
+      // 46 minutes after last stamp change (startedAt + 18_000) still fires the quiet notice!
+      now.mockReturnValue(startedAt + 18_000 + 46 * 60_000);
+      await subject.tick(startedAt + 18_000 + 46 * 60_000);
+      expect(store.taskMessages(taskId).filter(({ text }) => text.includes('shown no progress'))).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('tracks parallel tools finishing out of order via real Transcript and preserves Codex webSearch note', async () => {
+    const startedAt = 2_000_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    try {
+      const transport = new FakeTransport(() => ({ say: 'Done.', actions: [{ type: 'finish' }] }));
+      const subject = new TeamEngine(store, transport, () => {}, { pollInterval: 3_000, settleTime: 0, doingHoldMs: 3_000 });
+      subject.say(team, 'Run tests and read docs');
+      await subject.tick(startedAt);
+      const session = transport.sessions.get(transport.turns[0].sessionId)!;
+      session.busy = true;
+
+      const transcript = new Transcript();
+      transcript.apply({
+        type: 'assistant',
+        uuid: 'a1',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'bash-1', name: 'Bash', input: { command: 'npm test' } },
+            { type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: 'README.md' } },
+          ],
+        },
+      });
+      session.items = [...transcript.items];
+      now.mockReturnValue(startedAt + 3_000);
+      await subject.tick(startedAt + 3_000);
+      expect(subject.activity(team.id)[0]?.doing).toBe('reading');
+
+      // Read finishes while Bash npm test remains in_progress.
+      transcript.apply({
+        type: 'user',
+        uuid: 'u1',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'read-1', content: '# README', is_error: false }],
+        },
+      });
+      session.items = [...transcript.items];
+      now.mockReturnValue(startedAt + 6_000);
+      await subject.tick(startedAt + 6_000);
+      // Debounce holds reading for one poll cycle before switching to testing.
+      expect(subject.activity(team.id)[0]?.doing).toBe('reading');
+
+      for (const offset of [9_000, 12_000, 15_000]) {
+        now.mockReturnValue(startedAt + offset);
+        await subject.tick(startedAt + offset);
+        expect(subject.activity(team.id)[0]?.doing).toBe('testing');
+      }
+
+      // Once Bash finishes too, doing settles to thinking without flickering back to reading.
+      transcript.apply({
+        type: 'user',
+        uuid: 'u2',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'bash-1', content: 'all passed', is_error: false }],
+        },
+      });
+      session.items = [...transcript.items];
+      now.mockReturnValue(startedAt + 18_000);
+      await subject.tick(startedAt + 18_000);
+      expect(subject.activity(team.id)[0]?.doing).toBe('testing');
+      now.mockReturnValue(startedAt + 21_000);
+      await subject.tick(startedAt + 21_000);
+      expect(subject.activity(team.id)[0]?.doing).toBe('thinking');
+
+      // Codex webSearch preserves its original title/note (`webSearch`) while reporting doing: 'browsing'.
+      const webSearch = itemFromCodex({ id: 'ws-1', type: 'webSearch', query: 'Codex docs', status: 'inProgress' })!;
+      session.items = [...session.items, webSearch];
+      now.mockReturnValue(startedAt + 24_000);
+      await subject.tick(startedAt + 24_000);
+      now.mockReturnValue(startedAt + 27_000);
+      await subject.tick(startedAt + 27_000);
+      expect(subject.activity(team.id)[0]).toMatchObject({ doing: 'browsing', note: 'webSearch' });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it.each([25, 45])('handles a reply with the prompt %s pages back', async (promptPage) => {
@@ -4476,6 +4651,88 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect((await (await readTeam(progress.version)).json()).activity).toEqual([]);
   });
 
+  it('returns GET /teams last from the shared direct-visibility rules and streams blocked open changes in deltas', async () => {
+    const teamId = teamA.id;
+    const [lead, dev] = store.members(teamId);
+    const { id: taskId } = store.createTask(teamId, 'Check last', 40);
+    const item = store.addItem(taskId, { assigneeId: dev.id, key: 'api', title: 'API', after: [], detail: '', files: false, review: false });
+
+    const listTeams = async () => (await (await fetch(`${origin}/teams`)).json()).teams as Array<{
+      id: string;
+      latest?: { id: number; kind: string; text: string };
+      last?: { id: number; from: string; kind: string; text: string; createdAt: number };
+    }>;
+
+    // Empty team omits both latest and last.
+    expect((await listTeams()).find(({ id }) => id === teamId)?.last).toBeUndefined();
+
+    const longText = 'A'.repeat(260);
+    const userMsg = store.addMessage({ teamId, taskId, from: 'user', kind: 'message', text: longText });
+    // Folded and routine messages after userMsg must be skipped for `last`.
+    store.addMessage({ teamId, taskId, from: 'gate', kind: 'system', text: 'Created branch team/1 in /r', payload: { routine: true } });
+    store.addMessage({ teamId, taskId, itemId: item.id, from: dev.id, to: lead.id, kind: 'notify', text: 'Heads up' });
+    store.addMessage({ teamId, taskId, itemId: item.id, from: dev.id, to: lead.id, kind: 'message', text: 'Private chat' });
+    store.addMessage({ teamId, taskId, itemId: item.id, from: dev.id, to: lead.id, kind: 'done', text: 'Done' });
+
+    let summary = (await listTeams()).find(({ id }) => id === teamId)!;
+    expect(summary.latest).toBeUndefined();
+    expect(summary.last).toEqual({
+      id: userMsg.id,
+      from: 'user',
+      kind: 'message',
+      text: 'A'.repeat(200),
+      createdAt: userMsg.createdAt,
+    });
+
+    // Open doubt is directly visible; resolving it folds it and reveals the previous direct message again.
+    const doubt = store.addMessage({ teamId, taskId, from: dev.id, kind: 'doubt', text: 'Unclear spec', payload: { open: true } });
+    expect((await listTeams()).find(({ id }) => id === teamId)?.last).toMatchObject({ id: doubt.id, from: dev.id, kind: 'doubt', text: 'Unclear spec' });
+    store.updateMessage(doubt.id, { payload: { open: false, answer: 'Clarified' } });
+    expect((await listTeams()).find(({ id }) => id === teamId)?.last?.id).toBe(userMsg.id);
+
+    // Blocked notify appears in `last` and updating open -> false flows through X-Gate-Team-Version delta.
+    const initial = await (await readTeam('0')).json();
+    const blocked = store.addMessage({
+      teamId, taskId, itemId: item.id, from: dev.id, to: lead.id, kind: 'notify', text: 'Blocked on token',
+      payload: { blocked: true, open: true },
+    });
+    const afterBlock = await (await readTeam(initial.version)).json();
+    expect(afterBlock).toMatchObject({ delta: true, messages: [{ id: blocked.id, itemId: item.id, payload: { blocked: true, open: true } }] });
+    expect((await listTeams()).find(({ id }) => id === teamId)?.last).toMatchObject({ id: blocked.id, from: dev.id, kind: 'notify', text: 'Blocked on token' });
+
+    // Report updates both `latest` (unchanged behavior) and `last`.
+    const report = store.addMessage({ teamId, taskId, from: lead.id, to: 'user', kind: 'report', text: 'R'.repeat(250) });
+    summary = (await listTeams()).find(({ id }) => id === teamId)!;
+    expect(summary.latest).toEqual({ id: report.id, kind: 'report', text: 'R'.repeat(250) });
+    expect(summary.last).toEqual({ id: report.id, from: lead.id, kind: 'report', text: 'R'.repeat(200), createdAt: report.createdAt });
+
+    // Flipping blocked open -> false pushes the updated message via delta.
+    store.updateMessage(blocked.id, { payload: { blocked: true, open: false } });
+    const afterResolve = await (await readTeam(afterBlock.version)).json();
+    expect(afterResolve.delta).toBe(true);
+    expect(afterResolve.messages.find((m: { id: number }) => m.id === blocked.id)?.payload).toEqual({ blocked: true, open: false });
+
+    // Many folded messages at the tail still resolve `last` across batches cleanly.
+    for (let i = 0; i < 80; i++) {
+      store.addMessage({ teamId, taskId, from: 'gate', kind: 'handoff', to: dev.id, text: `Handoff ${i}` });
+    }
+    expect((await listTeams()).find(({ id }) => id === teamId)?.last?.id).toBe(report.id);
+
+    // Truncating at 200 characters must keep surrogate pairs intact (never emit lone surrogates).
+    const emojiBoundary = `${'文'.repeat(199)}🙂后续文字`;
+    const emojiMsg = store.addMessage({ teamId, taskId, from: 'user', kind: 'message', text: emojiBoundary });
+    const emojiLast = (await listTeams()).find(({ id }) => id === teamId)?.last;
+    expect(emojiLast).toEqual({
+      id: emojiMsg.id,
+      from: 'user',
+      kind: 'message',
+      text: `${'文'.repeat(199)}🙂`,
+      createdAt: emojiMsg.createdAt,
+    });
+    expect(Array.from(emojiLast!.text)).toHaveLength(200);
+    expect(emojiLast!.text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
   it('offers a compact plan and loads full assignments only within their team', async () => {
     const path = origin + '/teams/' + teamA.id;
     const plan = async (version: string) => (await fetch(path, {
@@ -4696,6 +4953,291 @@ describe('team images routes, storage, and DB upgrade', () => {
       const stored = reopened.image('t1', msg.payload.images![0].id);
       expect(stored?.type).toBe('image/png');
       expect(stored?.data.subarray(8).toString()).toBe('png-upgraded');
+    } finally {
+      legacy.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('tracks blocked notifications, acceptance check totals, and routine system flags across the lifecycle', async () => {
+    // 1. Blocked notify lifecycle: resume, reassign, drop, cancel; voluntary notify stays unflagged.
+    const scenarios = ['resume', 'reassign', 'drop', 'cancel'] as const;
+    for (const mode of scenarios) {
+      const s = createTeamStore(openSqlite(':memory:'));
+      const t = s.createTeam('Gate', 'Ship', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 's1', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Code 1', serverId: 's1', cwd: '/repo' },
+        { handle: 'dev2', role: 'developer', duty: 'Code 2', serverId: 's1', cwd: '/repo' },
+      ]);
+      const [lead, dev1, dev2] = s.members(t.id);
+      let leadTurns = 0;
+      let dev1Turns = 0;
+      const tr = new FakeTransport(({ prompt }) => {
+        if (prompt.includes('This is a new request.')) {
+          return {
+            say: 'Starting.',
+            actions: [
+              { type: 'remember', text: 'Always test before reporting.' },
+              { type: 'assign', key: 'api', title: 'Build API', to: 'dev1', files: false, review: false },
+            ],
+          };
+        }
+        if (prompt.includes('Your assignment [api]') && dev1Turns++ === 0) {
+          return {
+            say: 'Stuck',
+            actions: [
+              { type: 'notify', to: 'dev2', text: 'Heads up, schema pending' },
+              { type: 'blocked', text: 'Missing schema' },
+            ],
+          };
+        }
+        if (prompt.includes('is blocked on [api]') && leadTurns++ === 0) {
+          if (mode === 'resume') return { say: 'Use v2 schema.', actions: [] };
+          if (mode === 'reassign') return { say: 'Moving to dev2.', actions: [{ type: 'assign', key: 'api', title: 'Build API', to: 'dev2', files: false, review: false }] };
+          if (mode === 'drop') return { say: 'Dropping api.', actions: [{ type: 'drop', key: 'api' }, { type: 'report', text: 'Dropped.' }] };
+          // cancel: ask user without answering dev1 yet so block remains open until cancel()
+          return { say: '', actions: [{ type: 'ask_user', text: 'Proceed?', options: ['Yes', 'No'] }] };
+        }
+        if (prompt.includes('@lead answered: Use v2 schema.')) {
+          return { say: 'Fixed', actions: [{ type: 'done', summary: 'Done' }] };
+        }
+        if (prompt.includes('Your assignment [api]')) {
+          return { say: 'Done by dev2', actions: [{ type: 'done', summary: 'Done' }] };
+        }
+        return { say: 'All done.', actions: [{ type: 'report', text: 'Finished.' }] };
+      });
+      tr.list = [server('s1', 'claude')];
+      const e = new TeamEngine(s, tr, () => {}, { pollInterval: 0, settleTime: 0 });
+      const { taskId } = e.say(t, `Test ${mode}`);
+      // Run lead plan + dev1 block
+      await e.tick();
+      await e.tick();
+      await e.tick();
+      await e.tick();
+
+      const item = s.items(taskId)[0];
+      const msgsAfterBlock = s.taskMessages(taskId);
+      // Remembered handbook note has routine: true.
+      const handbook = msgsAfterBlock.find((m) => m.kind === 'system' && m.text.startsWith('Added to the handbook: '));
+      expect(handbook?.payload.routine).toBe(true);
+      // Voluntary notify omits blocked/open.
+      const voluntary = msgsAfterBlock.find((m) => m.kind === 'notify' && m.to === dev2.id);
+      expect(voluntary?.payload.blocked).toBeUndefined();
+      expect(voluntary?.payload.open).toBeUndefined();
+      // Blocked notify has itemId, blocked: true, open: true.
+      const blockedMsg = msgsAfterBlock.find((m) => m.kind === 'notify' && m.to === lead.id);
+      expect(blockedMsg?.itemId).toBe(item.id);
+      expect(blockedMsg?.payload).toMatchObject({ blocked: true, open: true });
+
+      // Lead processes the block.
+      await e.tick();
+      await e.tick();
+      if (mode === 'cancel') {
+        // Still open while waiting on the user.
+        expect(s.message(blockedMsg!.id)?.payload).toMatchObject({ blocked: true, open: true });
+        await e.cancel(taskId);
+        // Stop notice is NOT routine; blocked notify is now closed.
+        expect(s.message(blockedMsg!.id)?.payload).toMatchObject({ blocked: true, open: false });
+        const stopMsg = s.taskMessages(taskId).find((m) => m.kind === 'system' && m.text.includes('The task was stopped'));
+        expect(stopMsg?.payload.routine).toBeUndefined();
+      } else {
+        expect(s.message(blockedMsg!.id)?.payload).toMatchObject({ blocked: true, open: false });
+      }
+      expect(dev1.id).toBeTruthy();
+    }
+
+    // 2. Multi-machine acceptance checks carry payload.checks = 2 in round 1, and fresh total in round 2 after reject.
+    const s2 = createTeamStore(openSqlite(':memory:'));
+    const t2 = s2.createTeam('Multi', 'Two machines', [
+      { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'linux', cwd: '/srv' },
+      { handle: 'web', role: 'developer', duty: 'Web', serverId: 'linux', cwd: '/srv' },
+      { handle: 'ios', role: 'developer', duty: 'iOS', serverId: 'mac', cwd: '/mac' },
+      { handle: 'qa-linux', role: 'tester', duty: 'QA Linux', serverId: 'linux', cwd: '/srv' },
+      { handle: 'qa-mac', role: 'tester', duty: 'QA Mac', serverId: 'mac', cwd: '/mac' },
+    ]);
+    let linuxAcceptCalls = 0;
+    let macAcceptCalls = 0;
+    const tr2 = new FakeTransport(({ prompt, handle }) => {
+      if (prompt.includes('This is a new request.')) {
+        return {
+          say: 'Split across both machines.',
+          actions: [
+            { type: 'assign', key: 'web', title: 'Web change', to: 'web', files: true, review: true },
+            { type: 'assign', key: 'ios', title: 'iOS change', to: 'ios', files: true, review: true },
+          ],
+        };
+      }
+      if (prompt.includes('Your assignment [web]') || prompt.includes('Your assignment [ios]') || prompt.includes('Your assignment [fix]')) {
+        return { say: 'Done.', actions: [{ type: 'done', summary: 'Implemented', evidence: ['ok'] }] };
+      }
+      if (prompt.includes('Review [')) {
+        return { say: 'Looks good.', actions: [{ type: 'approve', evidence: ['reviewed'] }] };
+      }
+      if (prompt.includes('Check it against the user')) {
+        if (handle === 'qa-linux') {
+          linuxAcceptCalls++;
+          if (linuxAcceptCalls === 1) return { say: 'Found bug on Linux', actions: [{ type: 'reject', reasons: ['Broken on Linux'] }] };
+          return { say: 'Linux passes', actions: [{ type: 'approve', evidence: ['linux ok'] }] };
+        }
+        macAcceptCalls++;
+        return { say: 'Mac passes', actions: [{ type: 'approve', evidence: ['mac ok'] }] };
+      }
+      if (prompt.includes('failed:\n- Broken on Linux')) {
+        return { say: 'Fixing on Linux.', actions: [{ type: 'assign', key: 'fix', title: 'Fix Linux', to: 'web', files: true, review: true }] };
+      }
+      if (prompt.includes('The acceptance check passed.')) {
+        return { say: 'Shipped.', actions: [{ type: 'report', text: 'Both machines verified.' }] };
+      }
+      return { say: 'Ok.', actions: [] };
+    });
+    tr2.list = [
+      server('linux', 'claude', { host: 'linux-host', port: 22, username: 'u' }),
+      server('mac', 'claude', { host: 'mac-host', port: 22, username: 'u' }),
+    ];
+    const e2 = new TeamEngine(s2, tr2, () => {}, { pollInterval: 0, settleTime: 0 });
+    const { taskId: task2Id } = e2.say(t2, 'Ship on both');
+    for (let i = 0; i < 30 && s2.task(task2Id)?.phase !== 'done'; i++) await e2.tick();
+    expect(s2.task(task2Id)?.phase).toBe('done');
+    const t2Msgs = s2.taskMessages(task2Id);
+    const createdBranches = t2Msgs.filter((m) => m.kind === 'system' && m.text.startsWith('Created branch '));
+    expect(createdBranches.length).toBeGreaterThanOrEqual(2);
+    expect(createdBranches.every((m) => m.payload.routine === true)).toBe(true);
+    const round1Handoffs = t2Msgs.filter((m) => m.kind === 'handoff' && m.payload.acceptance && m.payload.check === 1);
+    const round2Handoffs = t2Msgs.filter((m) => m.kind === 'handoff' && m.payload.acceptance && m.payload.check === 2);
+    const round2Approvals = t2Msgs.filter((m) => m.kind === 'approve' && m.payload.acceptance && m.payload.check === 2);
+    expect(round1Handoffs).toHaveLength(2);
+    expect(round1Handoffs.every((m) => m.payload.checks === 2)).toBe(true);
+    expect(round2Handoffs).toHaveLength(2);
+    expect(round2Handoffs.every((m) => m.payload.checks === 2)).toBe(true);
+    expect(round2Approvals).toHaveLength(2);
+    expect(round2Approvals.every((m) => m.payload.checks === 2)).toBe(true);
+    expect(macAcceptCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('backfills reliable blocked, checks, and routine metadata on upgrade without altering message text', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'gate-team-backfill-'));
+    const path = join(scratch, 'gate.db');
+    let legacy = openSqlite(path);
+    try {
+      // Seed a pre-upgrade schema without team_migrations.
+      legacy.exec(`
+        CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
+          paused INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_members (id TEXT PRIMARY KEY, teamId TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL,
+          duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL, model TEXT, effort TEXT,
+          paused INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, taskId TEXT);
+        CREATE TABLE team_tasks (id TEXT PRIMARY KEY, teamId TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL,
+          request TEXT NOT NULL, understanding TEXT NOT NULL DEFAULT '', phase TEXT NOT NULL DEFAULT 'planning',
+          turns INTEGER NOT NULL DEFAULT 0, turnLimit INTEGER NOT NULL, acceptRounds INTEGER NOT NULL DEFAULT 0,
+          workspaces TEXT NOT NULL DEFAULT '[]', createdAt INTEGER NOT NULL, finishedAt INTEGER);
+        CREATE TABLE team_items (id TEXT PRIMARY KEY, taskId TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
+          detail TEXT NOT NULL, assigneeId TEXT NOT NULL, dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1,
+          files INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0,
+          reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT, evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL, taskId TEXT, itemId TEXT,
+          sender TEXT NOT NULL, recipient TEXT, kind TEXT NOT NULL, text TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
+          serverId TEXT, sessionId TEXT, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_deliveries (id TEXT PRIMARY KEY, teamId TEXT NOT NULL, taskId TEXT NOT NULL, itemId TEXT,
+          memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
+          nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT,
+          startedAt INTEGER, superseded INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE team_sessions (memberId TEXT PRIMARY KEY, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
+          sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}');
+      `);
+      legacy.exec(`
+        INSERT INTO teams (id, name, goal, createdAt) VALUES ('t1', 'Gate', 'Goal', 1);
+        INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd) VALUES
+          ('lead', 't1', 'lead', 'lead', 'Lead', 's1', '/repo'),
+          ('dev', 't1', 'dev', 'developer', 'Dev', 's1', '/repo'),
+          ('qa-a', 't1', 'qa-a', 'tester', 'QA A', 's1', '/repo'),
+          ('qa-b', 't1', 'qa-b', 'tester', 'QA B', 's2', '/mac');
+        INSERT INTO team_tasks (id, teamId, number, title, request, phase, turnLimit, createdAt) VALUES
+          ('open-task', 't1', 1, 'Open', 'Open req', 'working', 40, 10),
+          ('done-task', 't1', 2, 'Done', 'Done req', 'done', 40, 20),
+          ('accept-task', 't1', 3, 'Dual accept', 'Dual req', 'accepting', 40, 30),
+          ('recheck-task', 't1', 4, 'Recheck', 'Recheck req', 'accepting', 40, 40);
+        INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, status) VALUES
+          ('item-blocked', 'open-task', 'a', 'A', '', 'dev', 'working'),
+          ('item-resumed', 'open-task', 'b', 'B', '', 'dev', 'working'),
+          ('item-done', 'done-task', 'c', 'C', '', 'dev', 'done');
+
+        -- Blocked notifications (1: still open, 2: resumed by later work delivery, 3: task done) + 4: voluntary notify
+        INSERT INTO team_messages (id, teamId, taskId, itemId, sender, recipient, kind, text, payload, createdAt) VALUES
+          (1, 't1', 'open-task', NULL, 'dev', 'lead', 'notify', 'Still stuck on a', '{}', 100),
+          (2, 't1', 'open-task', 'item-resumed', 'dev', 'lead', 'notify', 'Was stuck on b', '{}', 101),
+          (3, 't1', 'done-task', 'item-done', 'dev', 'lead', 'notify', 'Was stuck on c', '{}', 102),
+          (4, 't1', 'open-task', 'item-blocked', 'dev', 'lead', 'notify', 'Voluntary note', '{}', 103);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, status) VALUES
+          ('d1', 't1', 'open-task', 'item-blocked', 'lead', 'lead', '@dev is blocked on [a]: Still stuck on a', 1, 'done'),
+          ('d2', 't1', 'open-task', 'item-resumed', 'lead', 'lead', '@dev is blocked on [b]: Was stuck on b', 2, 'done'),
+          ('d2-resume', 't1', 'open-task', 'item-resumed', 'dev', 'work', '@lead answered: go ahead', NULL, 'done'),
+          ('d3', 't1', 'done-task', 'item-done', 'lead', 'lead', '@dev is blocked on [c]: Was stuck on c', 3, 'done');
+
+        -- Dual-machine acceptance: qa-a reports blocked while lead turn is still queued, qa-b approves -> qa-a MUST stay open!
+        -- In recheck-task, qa-a was blocked in check 1, then a new check 2 handoff started -> qa-a MUST close!
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, payload, createdAt) VALUES
+          (30, 't1', 'accept-task', 'gate', 'qa-a', 'handoff', 'Check A', '{"acceptance":true,"check":1}', 150),
+          (31, 't1', 'accept-task', 'gate', 'qa-b', 'handoff', 'Check B', '{"acceptance":true,"check":1}', 151),
+          (32, 't1', 'accept-task', 'qa-a', 'lead', 'notify', 'Need Mac access', '{}', 152),
+          (33, 't1', 'accept-task', 'qa-b', NULL, 'approve', 'B passed', '{"acceptance":true,"check":1}', 153),
+          (40, 't1', 'recheck-task', 'gate', 'qa-a', 'handoff', 'Check 1 A', '{"acceptance":true,"check":1}', 160),
+          (41, 't1', 'recheck-task', 'qa-a', 'lead', 'notify', 'Blocked in round 1', '{}', 161),
+          (42, 't1', 'recheck-task', 'gate', 'qa-a', 'handoff', 'Check 2 A', '{"acceptance":true,"check":2}', 162);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, status) VALUES
+          ('da-lead', 't1', 'accept-task', NULL, 'lead', 'lead', '@qa-a is blocked on [the acceptance check]: Need Mac access', 32, 'queued'),
+          ('db-accept', 't1', 'accept-task', NULL, 'qa-b', 'accept', 'Check B', 31, 'done'),
+          ('dr-lead', 't1', 'recheck-task', NULL, 'lead', 'lead', '@qa-a is blocked on [the acceptance check]: Blocked in round 1', 41, 'done');
+
+        -- Final checks: 2 handoffs + 2 approves for check 1 -> checks: 2; orphan approve with check 9 -> untouched
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, payload, createdAt) VALUES
+          (10, 't1', 'done-task', 'gate', 'dev', 'handoff', 'Check 1a', '{"acceptance":true,"check":1}', 200),
+          (11, 't1', 'done-task', 'gate', 'lead', 'handoff', 'Check 1b', '{"acceptance":true,"check":1}', 201),
+          (12, 't1', 'done-task', 'dev', NULL, 'approve', 'Ok 1a', '{"acceptance":true,"check":1}', 202),
+          (13, 't1', 'done-task', 'lead', NULL, 'approve', 'Ok 1b', '{"acceptance":true,"check":1}', 203),
+          (14, 't1', 'done-task', 'dev', NULL, 'approve', 'Orphan approve', '{"acceptance":true,"check":9}', 204);
+
+        -- System messages: 4 routine prefixes -> routine: true; non-routine & user-addressed -> untouched
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, payload, createdAt) VALUES
+          (20, 't1', 'done-task', 'gate', NULL, 'system', 'Created branch team/2 in /repo-team-2.', '{}', 300),
+          (21, 't1', 'done-task', 'gate', NULL, 'system', 'Task #2: removed 1 worktree. Branches and commits are preserved.', '{}', 301),
+          (22, 't1', 'done-task', 'lead', NULL, 'system', 'Added to the handbook: Keep it clean.', '{}', 302),
+          (23, 't1', 'done-task', 'gate', NULL, 'system', '@qa joined for this task as tester: Test it', '{}', 303),
+          (24, 't1', 'done-task', 'gate', NULL, 'system', 'Your own checkout in /repo changed while @dev was working.', '{}', 304),
+          (25, 't1', 'done-task', 'gate', NULL, 'system', 'Integration conflict for [c]. @dev will resolve it.', '{}', 305),
+          (26, 't1', 'done-task', 'gate', NULL, 'system', 'The task was stopped. Finished work stays on its branch.', '{}', 306),
+          (27, 't1', 'done-task', 'gate', 'user', 'system', 'Created branch notice addressed to user', '{}', 307);
+      `);
+      const textsBefore = legacy.prepare('SELECT id, text FROM team_messages ORDER BY id').all();
+      legacy.close();
+
+      legacy = openSqlite(path);
+      const upgraded = createTeamStore(legacy);
+      // Message texts are never altered.
+      expect(legacy.prepare('SELECT id, text FROM team_messages ORDER BY id').all()).toEqual(textsBefore);
+
+      expect(upgraded.message(1)).toMatchObject({ itemId: 'item-blocked', payload: { blocked: true, open: true } });
+      expect(upgraded.message(2)).toMatchObject({ itemId: 'item-resumed', payload: { blocked: true, open: false } });
+      expect(upgraded.message(3)).toMatchObject({ itemId: 'item-done', payload: { blocked: true, open: false } });
+      expect(upgraded.message(4)?.payload).toEqual({});
+      // Dual-machine acceptance: peer qa-b approving/delivering must NOT close qa-a's open block; a new check round DOES close it.
+      expect(upgraded.message(32)?.payload).toEqual({ blocked: true, open: true });
+      expect(upgraded.message(30)?.payload).toMatchObject({ acceptance: true, check: 1, checks: 2 });
+      expect(upgraded.message(33)?.payload).toMatchObject({ acceptance: true, check: 1, checks: 2 });
+      expect(upgraded.message(41)?.payload).toEqual({ blocked: true, open: false });
+
+      for (const id of [10, 11, 12, 13]) expect(upgraded.message(id)?.payload).toMatchObject({ acceptance: true, check: 1, checks: 2 });
+      expect(upgraded.message(14)?.payload.checks).toBeUndefined();
+
+      for (const id of [20, 21, 22, 23]) expect(upgraded.message(id)?.payload.routine).toBe(true);
+      for (const id of [24, 25, 26, 27]) expect(upgraded.message(id)?.payload.routine).toBeUndefined();
+
+      // Reopening is idempotent.
+      legacy.close();
+      legacy = openSqlite(path);
+      const reopened = createTeamStore(legacy);
+      expect(reopened.message(1)?.payload).toEqual({ blocked: true, open: true });
+      expect(reopened.message(12)?.payload.checks).toBe(2);
+      expect(reopened.message(20)?.payload.routine).toBe(true);
     } finally {
       legacy.close();
       rmSync(scratch, { recursive: true, force: true });

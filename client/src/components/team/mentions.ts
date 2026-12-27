@@ -52,6 +52,8 @@ const hues = [270, 30, 160, 330, 90, 220, 0, 120, 300, 190];
 // Neighbours in the member list get clearly different colours.
 export const hueOf = (index = 0) => hues[index % hues.length];
 
+export const initialOf = ({ handle }: Pick<TeamMember, 'handle'>) => ([...handle][0] ?? '?').toUpperCase();
+
 interface Node { type: string; value?: string; children?: Node[]; data?: object }
 // Shows names in rendered Markdown as tags. Code and links stay untouched.
 export function mentionPlugin(members: TeamMember[], order: Map<string, number>): TextPlugin {
@@ -60,7 +62,8 @@ export function mentionPlugin(members: TeamMember[], order: Map<string, number>)
     node.children = node.children.flatMap((child) => {
       if (child.type !== 'text' || !child.value) { visit(child); return [child]; }
       return splitMentions(child.value, members).map((part): Node => typeof part === 'string' ? { type: 'text', value: part } : {
-        type: 'mention', children: [{ type: 'text', value: part.text }], data: { hName: 'button', hProperties: { type: 'button', className: ['team-mention'],
+        type: 'mention', children: part.member ? [{ type: 'mention-at', data: { hName: 'span', hProperties: { className: ['team-at'], dataInitial: initialOf(part.member) } }, children: [{ type: 'text', value: part.text.slice(0, 1) }] },
+          { type: 'text', value: part.text.slice(1) }] : [{ type: 'text', value: part.text }], data: { hName: 'button', hProperties: { type: 'button', className: ['team-mention'],
           dataMention: part.name, ...(part.member && { style: `--team-hue: ${hueOf(order.get(part.member.id))}` }) } },
       });
     });
