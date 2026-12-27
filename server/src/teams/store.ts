@@ -187,7 +187,7 @@ export function createTeamStore(db: GateSqlite) {
   if (!db.prepare("SELECT 1 FROM team_migrations WHERE name = 'simple-chat-fields-v1'").get()) {
     db.transaction(() => {
       // 1. Backfill blocked notifications from persisted lead deliveries without guessing from message text.
-      const blockedRows = db.prepare(`SELECT m.id, m.taskId, m.itemId, m.payload, d.rowid AS deliveryRowId, d.itemId AS deliveryItemId
+      const blockedRows = db.prepare(`SELECT m.id, m.taskId, m.itemId, m.sender, m.payload, d.rowid AS deliveryRowId, d.itemId AS deliveryItemId
         FROM team_messages m
         JOIN team_deliveries d ON d.replyTo = m.id
         WHERE m.kind = 'notify'
@@ -201,6 +201,7 @@ export function createTeamStore(db: GateSqlite) {
         if (seenBlocked.has(id)) continue;
         seenBlocked.add(id);
         const taskId = row.taskId === null ? null : String(row.taskId);
+        const sender = String(row.sender);
         const itemId = row.itemId !== null ? String(row.itemId) : row.deliveryItemId !== null ? String(row.deliveryItemId) : null;
         const deliveryRowId = Number(row.deliveryRowId);
         const taskRow = taskId ? db.prepare('SELECT phase FROM team_tasks WHERE id = ?').get(taskId) as { phase: string } | undefined : undefined;
@@ -220,11 +221,21 @@ export function createTeamStore(db: GateSqlite) {
               open = !resumed;
             }
           } else if (taskRow.phase === 'accepting') {
+            const checkRow = db.prepare(`SELECT json_extract(payload, '$.check') AS checkNum FROM team_messages
+              WHERE taskId = ? AND id < ? AND kind = 'handoff' AND json_extract(payload, '$.acceptance') = 1
+              ORDER BY (recipient = ?) DESC, id DESC LIMIT 1`).get(taskId, id, sender) as { checkNum: number | null } | undefined;
+            const blockedCheck = typeof checkRow?.checkNum === 'number' ? checkRow.checkNum : null;
             const resumed = !!db.prepare(`SELECT 1 FROM team_deliveries
-              WHERE taskId = ? AND purpose = 'accept' AND rowid > ? LIMIT 1`).get(taskId, deliveryRowId)
+              WHERE taskId = ? AND memberId = ? AND purpose = 'accept' AND rowid > ? LIMIT 1`).get(taskId, sender, deliveryRowId)
               || !!db.prepare(`SELECT 1 FROM team_messages
-                WHERE taskId = ? AND id > ? AND kind IN ('handoff', 'approve', 'reject')
-                  AND json_extract(payload, '$.acceptance') = 1 LIMIT 1`).get(taskId, id);
+                WHERE taskId = ? AND id > ? AND json_extract(payload, '$.acceptance') = 1 AND (
+                  (kind = 'approve' AND sender = ?)
+                  OR kind = 'reject'
+                  OR (kind = 'handoff' AND (
+                    (? IS NOT NULL AND json_type(payload, '$.check') = 'integer' AND json_extract(payload, '$.check') > ?)
+                    OR (? IS NULL AND recipient = ?)
+                  ))
+                ) LIMIT 1`).get(taskId, id, sender, blockedCheck, blockedCheck, blockedCheck, sender);
             open = !resumed;
           }
         }
@@ -466,7 +477,7 @@ export function createTeamStore(db: GateSqlite) {
             createdAt: Number(row.createdAt),
           };
           if (isDirectTeamMessage(candidate)) {
-            return { id: candidate.id, from: candidate.from, kind: candidate.kind, text: candidate.text.slice(0, 200), createdAt: candidate.createdAt };
+            return { id: candidate.id, from: candidate.from, kind: candidate.kind, text: candidate.text, createdAt: candidate.createdAt };
           }
         }
         if (rows.length < 32) return undefined;

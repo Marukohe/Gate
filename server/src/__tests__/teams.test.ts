@@ -4717,6 +4717,20 @@ describe('team images routes, storage, and DB upgrade', () => {
       store.addMessage({ teamId, taskId, from: 'gate', kind: 'handoff', to: dev.id, text: `Handoff ${i}` });
     }
     expect((await listTeams()).find(({ id }) => id === teamId)?.last?.id).toBe(report.id);
+
+    // Truncating at 200 characters must keep surrogate pairs intact (never emit lone surrogates).
+    const emojiBoundary = `${'文'.repeat(199)}🙂后续文字`;
+    const emojiMsg = store.addMessage({ teamId, taskId, from: 'user', kind: 'message', text: emojiBoundary });
+    const emojiLast = (await listTeams()).find(({ id }) => id === teamId)?.last;
+    expect(emojiLast).toEqual({
+      id: emojiMsg.id,
+      from: 'user',
+      kind: 'message',
+      text: `${'文'.repeat(199)}🙂`,
+      createdAt: emojiMsg.createdAt,
+    });
+    expect(Array.from(emojiLast!.text)).toHaveLength(200);
+    expect(emojiLast!.text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
   it('offers a compact plan and loads full assignments only within their team', async () => {
@@ -5134,10 +5148,14 @@ describe('team images routes, storage, and DB upgrade', () => {
         INSERT INTO teams (id, name, goal, createdAt) VALUES ('t1', 'Gate', 'Goal', 1);
         INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd) VALUES
           ('lead', 't1', 'lead', 'lead', 'Lead', 's1', '/repo'),
-          ('dev', 't1', 'dev', 'developer', 'Dev', 's1', '/repo');
+          ('dev', 't1', 'dev', 'developer', 'Dev', 's1', '/repo'),
+          ('qa-a', 't1', 'qa-a', 'tester', 'QA A', 's1', '/repo'),
+          ('qa-b', 't1', 'qa-b', 'tester', 'QA B', 's2', '/mac');
         INSERT INTO team_tasks (id, teamId, number, title, request, phase, turnLimit, createdAt) VALUES
           ('open-task', 't1', 1, 'Open', 'Open req', 'working', 40, 10),
-          ('done-task', 't1', 2, 'Done', 'Done req', 'done', 40, 20);
+          ('done-task', 't1', 2, 'Done', 'Done req', 'done', 40, 20),
+          ('accept-task', 't1', 3, 'Dual accept', 'Dual req', 'accepting', 40, 30),
+          ('recheck-task', 't1', 4, 'Recheck', 'Recheck req', 'accepting', 40, 40);
         INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, status) VALUES
           ('item-blocked', 'open-task', 'a', 'A', '', 'dev', 'working'),
           ('item-resumed', 'open-task', 'b', 'B', '', 'dev', 'working'),
@@ -5154,6 +5172,21 @@ describe('team images routes, storage, and DB upgrade', () => {
           ('d2', 't1', 'open-task', 'item-resumed', 'lead', 'lead', '@dev is blocked on [b]: Was stuck on b', 2, 'done'),
           ('d2-resume', 't1', 'open-task', 'item-resumed', 'dev', 'work', '@lead answered: go ahead', NULL, 'done'),
           ('d3', 't1', 'done-task', 'item-done', 'lead', 'lead', '@dev is blocked on [c]: Was stuck on c', 3, 'done');
+
+        -- Dual-machine acceptance: qa-a reports blocked while lead turn is still queued, qa-b approves -> qa-a MUST stay open!
+        -- In recheck-task, qa-a was blocked in check 1, then a new check 2 handoff started -> qa-a MUST close!
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, payload, createdAt) VALUES
+          (30, 't1', 'accept-task', 'gate', 'qa-a', 'handoff', 'Check A', '{"acceptance":true,"check":1}', 150),
+          (31, 't1', 'accept-task', 'gate', 'qa-b', 'handoff', 'Check B', '{"acceptance":true,"check":1}', 151),
+          (32, 't1', 'accept-task', 'qa-a', 'lead', 'notify', 'Need Mac access', '{}', 152),
+          (33, 't1', 'accept-task', 'qa-b', NULL, 'approve', 'B passed', '{"acceptance":true,"check":1}', 153),
+          (40, 't1', 'recheck-task', 'gate', 'qa-a', 'handoff', 'Check 1 A', '{"acceptance":true,"check":1}', 160),
+          (41, 't1', 'recheck-task', 'qa-a', 'lead', 'notify', 'Blocked in round 1', '{}', 161),
+          (42, 't1', 'recheck-task', 'gate', 'qa-a', 'handoff', 'Check 2 A', '{"acceptance":true,"check":2}', 162);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, status) VALUES
+          ('da-lead', 't1', 'accept-task', NULL, 'lead', 'lead', '@qa-a is blocked on [the acceptance check]: Need Mac access', 32, 'queued'),
+          ('db-accept', 't1', 'accept-task', NULL, 'qa-b', 'accept', 'Check B', 31, 'done'),
+          ('dr-lead', 't1', 'recheck-task', NULL, 'lead', 'lead', '@qa-a is blocked on [the acceptance check]: Blocked in round 1', 41, 'done');
 
         -- Final checks: 2 handoffs + 2 approves for check 1 -> checks: 2; orphan approve with check 9 -> untouched
         INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, payload, createdAt) VALUES
@@ -5186,6 +5219,11 @@ describe('team images routes, storage, and DB upgrade', () => {
       expect(upgraded.message(2)).toMatchObject({ itemId: 'item-resumed', payload: { blocked: true, open: false } });
       expect(upgraded.message(3)).toMatchObject({ itemId: 'item-done', payload: { blocked: true, open: false } });
       expect(upgraded.message(4)?.payload).toEqual({});
+      // Dual-machine acceptance: peer qa-b approving/delivering must NOT close qa-a's open block; a new check round DOES close it.
+      expect(upgraded.message(32)?.payload).toEqual({ blocked: true, open: true });
+      expect(upgraded.message(30)?.payload).toMatchObject({ acceptance: true, check: 1, checks: 2 });
+      expect(upgraded.message(33)?.payload).toMatchObject({ acceptance: true, check: 1, checks: 2 });
+      expect(upgraded.message(41)?.payload).toEqual({ blocked: true, open: false });
 
       for (const id of [10, 11, 12, 13]) expect(upgraded.message(id)?.payload).toMatchObject({ acceptance: true, check: 1, checks: 2 });
       expect(upgraded.message(14)?.payload.checks).toBeUndefined();
