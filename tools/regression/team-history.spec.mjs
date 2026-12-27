@@ -161,8 +161,9 @@ test('details opened while heights are still being learned stay where they are a
     await teams.click();
     await expect(summary(200)).toBeInViewport();
     await wait(page, delay);
-    const before = await summary(200).evaluate((el) => el.getBoundingClientRect().top);
-    await summary(200).click();
+    // locator.click() may scroll the page itself when it retries, so press the mouse where the button is.
+    const box = await summary(200).boundingBox(), before = box.y;
+    await page.mouse.click(box.x + 20, box.y + box.height / 2);
     await expect(chat(page).locator('article').filter({ hasText: 'Result 200.' }).locator('details').first()).toHaveAttribute('open', '');
     await wait(page, 1500);
     expect(Math.abs(await summary(200).evaluate((el) => el.getBoundingClientRect().top) - before), `opened after ${delay} ms`).toBeLessThan(3);
