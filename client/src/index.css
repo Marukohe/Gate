@@ -571,7 +571,7 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 @media (hover: hover) { .team-tool:hover { color: var(--foreground); } }
 /* The last sentence of a team, below its name. */
 .team-row { padding-block: 0.3125rem; }
-.team-row > :is(.glyph-slot, .shrink-0:last-child) { align-self: flex-start; height: 1.25rem; line-height: 1.25rem; }
+.team-row > .glyph-slot { align-self: flex-start; height: 1.25rem; }
 .team-said { display: block; overflow: hidden; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1rem; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Lies behind the transparent text area with the same text metrics, so names look like tags while they stay editable text. */

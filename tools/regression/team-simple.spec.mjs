@@ -264,7 +264,7 @@ test('the sidebar quotes the last thing said to everybody, not what members tell
   say('kai', 'notify', 'Private detail.', { to: 'rae' });
   await refresh();
   const entry = page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Quiet chat/ });
-  await expect(entry).toContainText('API');
+  await expect(entry).toContainText('The API is ready.');
   await expect(entry).not.toContainText('Private detail');
   await open();
   await expect(chat(page)).toBeVisible();

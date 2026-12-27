@@ -66,14 +66,15 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
     </div>
     <div className="max-h-56 overflow-y-auto">
       {shown?.map((team) => {
-        const { label, tone } = status(team), said = sentence(team).replace(/\s+/g, ' ').trim();
+        const { label, tone } = status(team), said = sentence(team).replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
         return <button key={team.id} type="button" aria-current={current === team.id ? 'page' : undefined} onClick={() => onOpen(team.id)}
           className={`sidebar-row ${said ? 'team-row' : ''}`}>
           <span className="glyph-slot"><span className={`monitor-dot monitor-${tone}`} aria-hidden="true" /></span>
-          <span className="min-w-0 flex-1"><span className="block truncate">{team.name}</span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate">{team.name}</span>
+              {label ? <span className={`shrink-0 text-[11px] ${team.needsUser ? 'font-medium monitor-waiting' : 'text-muted-foreground'}`}>{label}</span>
+                : team.last && <span aria-hidden="true" className="shrink-0 text-[11px] text-muted-foreground">{when(team.last.createdAt)}</span>}</span>
             {said && <span className="team-said" aria-hidden="true">{said}</span>}</span>
-          {!label && team.last && <span className="shrink-0 text-[11px] text-muted-foreground">{when(team.last.createdAt)}</span>}
-          {label && <span className={`shrink-0 text-[11px] ${team.needsUser ? 'font-medium monitor-waiting' : 'text-muted-foreground'}`}>{label}</span>}
         </button>;
       })}
       {teams?.length === 0 && <button type="button" onClick={() => onOpen('new')}
