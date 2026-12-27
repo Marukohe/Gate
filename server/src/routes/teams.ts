@@ -50,7 +50,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
       const open = store.openTasks().filter(({ teamId }) => teamId === entry.id);
       const latest = store.latestForUser(entry.id);
       return { ...entry, ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }), activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
-        needsUser: store.tasks(entry.id).flatMap(({ id }) => store.openMessages(id, 'question')).length };
+        needsUser: store.openQuestions(entry.id).length };
     });
     res.json({ teams, sessions: store.activeSessions(), images: true });
   });
@@ -71,7 +71,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const hasMore = messages.length > PAGE;
     const tasks = store.tasks(found.id);
     res.json({ team: found, members: store.members(found.id, true), tasks, items: tasks.flatMap(({ id }) => store.items(id)),
-      messages: hasMore ? messages.slice(1) : messages, activity: engine.activity(found.id), hasMore } satisfies TeamDetail);
+      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id), activity: engine.activity(found.id), hasMore } satisfies TeamDetail);
   });
   router.put('/teams/:id', (req, res) => {
     const found = team(req.params.id);

@@ -196,3 +196,60 @@ test('a server with an outdated tool shows a dot and opens its updates from the 
   await expect(page.getByRole('menuitem', { name: /^Edit / })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: /^Update AI tools on / })).toHaveCount(0);
 });
+
+const background = (locator) => locator.evaluate((node) => getComputedStyle(node).backgroundColor);
+const clear = 'rgba(0, 0, 0, 0)';
+
+test('a status filter is only filled while it is selected, even under the pointer', async ({ page, gate }) => {
+  await gate.open(page);
+  for (const name of ['Running', 'Needs you']) {
+    const filter = page.getByRole('button', { name, exact: true });
+    const before = await background(filter);
+    await filter.hover();
+    expect(await background(filter)).toBe(before);
+    await filter.click();
+    await expect(filter).toHaveAttribute('aria-pressed', 'true');
+    expect(await background(filter)).not.toBe(before);
+    await filter.click();
+    await expect(filter).toHaveAttribute('aria-pressed', 'false');
+    expect(await filter.evaluate((node) => node.matches(':hover'))).toBe(true);
+    expect(await background(filter)).toBe(before);
+  }
+  // Rows still answer the pointer.
+  const heading = page.getByRole('button', { name: /^Collapse Development/ });
+  await heading.hover();
+  expect(await background(heading)).not.toBe(clear);
+});
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('a tap leaves no hover fill, while selected and open controls stay filled', async ({ page, gate }) => {
+    await gate.open(page);
+    expect(await page.evaluate(() => matchMedia('(hover: hover)').matches)).toBe(false);
+    for (const name of ['Running', 'Needs you']) {
+      const filter = page.getByRole('button', { name, exact: true });
+      const before = await background(filter);
+      await filter.tap();
+      await expect(filter).toHaveAttribute('aria-pressed', 'true');
+      expect(await background(filter)).not.toBe(before);
+      await filter.tap();
+      await expect(filter).toHaveAttribute('aria-pressed', 'false');
+      expect(await background(filter)).toBe(before);
+    }
+    const server = page.getByRole('button', { name: /^(Collapse|Expand) Development/ });
+    await server.tap();
+    await expect(server).toHaveAttribute('aria-expanded', 'false');
+    expect(await background(server)).toBe(clear);
+    await server.tap();
+    for (const name of ['Servers', /^Manage /]) {
+      const trigger = page.getByRole('button', { name, exact: typeof name === 'string' });
+      // Emulated WebKit taps also send a mousedown that focuses the button, which closes the menu again.
+      await trigger.press('Enter');
+      await expect(page.getByRole('menu')).toBeVisible();
+      expect(await background(trigger)).not.toBe(clear);
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('menu')).toHaveCount(0);
+    }
+  });
+});

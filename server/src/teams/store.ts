@@ -128,6 +128,9 @@ export function createTeamStore(db: GateSqlite) {
   );
   CREATE UNIQUE INDEX IF NOT EXISTS team_member_work_active ON team_member_work(itemId) WHERE active = 1;
   CREATE INDEX IF NOT EXISTS team_member_work_task ON team_member_work(taskId);
+  CREATE TABLE IF NOT EXISTS team_cleanup (
+    taskId TEXT PRIMARY KEY REFERENCES team_tasks(id) ON DELETE CASCADE, finishedAt INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS team_images (
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
     messageId INTEGER NOT NULL REFERENCES team_messages(id) ON DELETE CASCADE,
@@ -191,6 +194,18 @@ export function createTeamStore(db: GateSqlite) {
     tasks: (teamId: string) => all(task, 'SELECT * FROM team_tasks WHERE teamId = ? ORDER BY number', teamId),
     task: (id: string) => one(task, 'SELECT * FROM team_tasks WHERE id = ?', id),
     openTasks: () => all(task, "SELECT * FROM team_tasks WHERE phase NOT IN ('done', 'cancelled') ORDER BY createdAt"),
+    // A new completion time makes a reopened task eligible again. Old databases need no backfill.
+    cleanupCandidates: (cutoff: number) => all(task, `SELECT t.* FROM team_tasks t
+      WHERE phase = 'done' AND finishedAt <= ? AND workspaces <> '[]'
+      AND NOT EXISTS (SELECT 1 FROM team_cleanup c WHERE c.taskId = t.id AND c.finishedAt = t.finishedAt)
+      ORDER BY finishedAt`, cutoff),
+    cleanupComplete: (id: string, finishedAt: number) =>
+      run('INSERT OR REPLACE INTO team_cleanup (taskId, finishedAt) VALUES (?, ?)', id, finishedAt),
+    taskSession: (taskId: string, serverId: string) => one((row) => String(row.sessionId),
+      'SELECT sessionId FROM team_deliveries WHERE taskId = ? AND serverId = ? AND sessionId IS NOT NULL ORDER BY rowid DESC LIMIT 1',
+      taskId, serverId),
+    memberDirectories: () => all(row => ({ serverId: String(row.serverId), cwd: String(row.cwd) }),
+      'SELECT DISTINCT serverId, cwd FROM team_members WHERE removed = 0'),
     createTask(teamId: string, request: string, turnLimit: number, fallbackTitle = '') {
       const id = randomUUID();
       const number = Number((db.prepare('SELECT coalesce(max(number), 0) + 1 AS next FROM team_tasks WHERE teamId = ?').get(teamId) as { next: number }).next);
@@ -276,6 +291,8 @@ export function createTeamStore(db: GateSqlite) {
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
+    openQuestions: (teamId: string) =>
+      all(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind = 'question' ORDER BY createdAt, id", teamId).filter(({ payload }) => payload.open),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
       run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged)

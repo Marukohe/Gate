@@ -18,8 +18,10 @@ export default defineConfig({
         background_color: '#ffffff',
         display: 'standalone',
         icons: [
-          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          // Rename a file when its picture changes: browsers and installed apps keep icons by URL.
+          { src: '/cat-icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/cat-icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/cat-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {

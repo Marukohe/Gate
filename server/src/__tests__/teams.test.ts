@@ -1,13 +1,15 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentService } from '../agents/service.js';
-import type { Database } from '../db.js';
-import type { Gateways } from '../gateways.js';
+import { createDb, type Database } from '../db.js';
+import type { RouteContext } from '../routes/helpers.js';
+import { registerMonitorRoutes } from '../routes/monitor.js';
+import { Gateways } from '../gateways.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
 import { connectLocal } from '../local.js';
@@ -24,7 +26,7 @@ import { IntegrationGit } from '../teams/integration.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
 
 const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
-  ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasMore: false, tool, toolName: tool, ...extra });
+  ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasFilters: false, hasMore: false, tool, toolName: tool, ...extra });
 
 const png = (label = 'a') => `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`png-${label}`)]).toString('base64')}`;
 const jpeg = (label = 'b') => `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`jpeg-${label}`)]).toString('base64')}`;
@@ -240,6 +242,405 @@ describe('team engine', () => {
       for (const member of store.members(team.id)) store.updateMember(member.id, { cwd: repo });
     });
     afterEach(() => { rmSync(scratch, { recursive: true, force: true }); });
+
+    describe('automatic worktree cleanup', () => {
+      const hour = 3_600_000;
+      const removed = () => store.taskMessages(task().id).filter(m => m.kind === 'system' && m.text.includes('Branches and commits'));
+      function completed() {
+        const transport = new GitTransport(() => undefined);
+        const dev = store.members(team.id)[1];
+        const { id, number } = store.createTask(team.id, 'Old task', 40);
+        const suffix = `${number}-${id.slice(0, 4)}`;
+        const directory = `${repo}-team-${suffix}`;
+        const branch = 'team/' + suffix;
+        const workspace = { directory, branch, serverId: dev.serverId, endpoint: JSON.stringify(['', 'h', 22, 'u']),
+          root: repo, base: git(repo, 'rev-parse', 'HEAD') };
+        git(repo, 'worktree', 'add', '-b', branch, directory);
+        const finishedAt = Date.now();
+        store.updateTask(id, { workspaces: [workspace], phase: 'done', finishedAt });
+        transport.sessions.set('native', { serverId: dev.serverId, cwd: repo, items: [], busy: false, handle: dev.handle });
+        store.saveSession(dev.id, { serverId: dev.serverId, cwd: repo, sessionId: 'native', told: {} });
+        return { transport, dev, id, directory, branch, due: finishedAt + hour };
+      }
+
+      it('waits for a local merge, removes members first, then restores retained branches for more work', async () => {
+        let key = 'first';
+        const transport = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment(key, 'dev'));
+          file(work(key).directory, key, key);
+          return done;
+        });
+        const subject = engine(transport);
+        subject.say(team, 'Edit');
+        await settle(subject);
+        expect(task().phase).toBe('done');
+        const first = work(key), workspace = summary();
+        const oldHead = git(repo, 'rev-parse', workspace.branch!);
+        const due = task().finishedAt! + hour;
+        git(repo, 'update-ref', 'refs/remotes/origin/main', oldHead);
+        const order: string[] = [];
+        const execute = transport.shell.bind(transport);
+        transport.shell = async (server, session, command) => {
+          if (command.includes('worktree remove')) {
+            expect(command).not.toContain('--force');
+            order.push(command.includes(first.directory) ? 'member' : 'task');
+          }
+          return execute(server, session, command);
+        };
+        await subject.tick(due);
+        expect(removed()).toHaveLength(0);
+        expect(existsSync(first.directory)).toBe(true);
+        expect(existsSync(workspace.directory)).toBe(true);
+        git(repo, 'merge', '--ff-only', workspace.branch!);
+        writeFileSync(join(first.directory, 'cache.tmp'), 'ignored');
+        writeFileSync(join(repo, '.git/info/exclude'), 'cache.tmp\n');
+        await subject.tick(due + hour);
+        expect(order).toEqual(['member', 'task', 'member', 'task']);
+        expect(removed().map(m => m.text)).toEqual(['Task #1: removed 2 worktrees. Branches and commits are preserved.']);
+        expect(existsSync(first.directory)).toBe(false);
+        expect(existsSync(workspace.directory)).toBe(false);
+        expect(git(repo, 'rev-parse', workspace.branch!)).toBe(oldHead);
+        expect(git(repo, 'show', first.branch + ':first')).toBe('first');
+        store = createTeamStore(db);
+        const restarted = engine(transport);
+        await restarted.tick(due + 2 * hour);
+        expect(order).toHaveLength(4);
+        file(repo, 'later', 'unrelated');
+        key = 'second';
+        restarted.say(team, 'One more', { taskId: task().id });
+        await settle(restarted);
+        expect(task().phase).toBe('done');
+        expect(task().workspaces).toEqual([workspace]);
+        expect(work(key)).toMatchObject({ directory: first.directory, base: oldHead });
+        expect(work(key).branch).not.toBe(first.branch);
+        expect(git(workspace.directory, 'ls-files')).toBe('common\nfirst\nsecond');
+        expect(git(repo, 'ls-files')).toBe('common\nfirst\nlater');
+        git(repo, 'merge', '--no-edit', workspace.branch!);
+        await restarted.tick(due + 3 * hour);
+        expect(removed()).toHaveLength(2);
+      });
+
+      it('restores a manually removed legacy task checkout without creating a duplicate branch', async () => {
+        const { transport, directory, branch, id } = completed();
+        git(repo, 'worktree', 'remove', directory);
+        const native = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('again', 'dev'));
+          file(work('again').directory, 'again', 'ok');
+          return done;
+        });
+        native.sessions = transport.sessions;
+        const subject = engine(native);
+        subject.say(team, 'Resume', { taskId: id });
+        await settle(subject);
+        expect(task().phase).toBe('done');
+        expect(git(directory, 'branch', '--show-current')).toBe(branch);
+        expect(git(repo, 'show', branch + ':again')).toBe('ok');
+        expect(removed()).toHaveLength(0);
+      });
+
+      if (shell === 'sh') {
+        it.each(['archived', 'excluded'])('protects a running session %s by an account Gate', async mode => {
+          const { transport, directory, due } = completed();
+          const account = createDb(':memory:');
+          const tool = account.createServer({ name: 'Other tool', host: 'h', port: 22, username: 'u', authType: 'password' });
+          const session: Session = { id: 'other', cwd: join(directory, 'nested'), projectPath: repo,
+            state: 'running', name: 'Other', updatedAt: 0, canInput: true, preview: '' };
+          const snapshot = { servers: [transport.list[0], server(tool.id, 'codex', { sessions: [session] })] };
+          const app = express();
+          registerMonitorRoutes(app, { db: account, agents: { monitor: () => snapshot }, manager: {} } as unknown as RouteContext);
+          const http = app.listen(0, '127.0.0.1');
+          await new Promise<void>(resolve => http.once('listening', resolve));
+          try {
+            const address = http.address();
+            const get = async (path: string) => {
+              const response = await fetch(`http://127.0.0.1:${typeof address === 'object' && address?.port}${path}`);
+              expect(response.ok).toBe(true);
+              return response.json();
+            };
+            const remote = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, {
+              monitor: () => get('/monitor?local=1'),
+              call: async (id: string, path: string) => ({ value: await get('/servers/' + id + path) }),
+            } as unknown as Gateways);
+            remote.shell = transport.shell.bind(transport);
+            const subject = engine(remote);
+            await subject.tick(due);
+            expect(existsSync(directory)).toBe(true);
+            // Both the saved archive path and the excluded project root can differ from the active cwd.
+            if (mode === 'archived') account.archiveSession(tool.id, { id: session.id, name: session.name, cwd: repo });
+            else account.setExcludedDirectories(tool.id, [repo]);
+            expect((await remote.servers()).find(s => s.id === tool.id)).toMatchObject({ hasFilters: true, sessions: [] });
+            await subject.tick(due + hour);
+            expect(existsSync(directory)).toBe(true);
+            expect(removed()).toHaveLength(0);
+            session.cwd = join(repo, 'unrelated');
+            await subject.tick(due + 2 * hour);
+            expect(existsSync(directory)).toBe(false);
+            expect(removed()).toHaveLength(1);
+          } finally {
+            await new Promise<void>(resolve => http.close(() => resolve()));
+            account.close();
+          }
+        });
+
+        it('ignores a peer SSH account row but protects hidden sessions on its tools', async () => {
+          const { transport, dev, id, directory, due } = completed();
+          const local = createDb(':memory:');
+          const peer = createDb(':memory:');
+          const account = createDb(':memory:');
+          const links = new Gateways(peer, () => {});
+          const servers: HttpServer[] = [];
+          const agents = (rows: MonitorServer[]) => ({ monitor: () => ({ servers: rows }) }) as unknown as AgentService;
+          const listen = async (db: Database, rows: MonitorServer[], gateways?: Gateways) => {
+            const app = express();
+            const router = express.Router();
+            if (gateways) router.use(gateways.router());
+            registerMonitorRoutes(router, { db, agents: agents(rows), gateways, manager: { catalog: () => [] } } as unknown as RouteContext);
+            app.use('/api', router);
+            const http = app.listen(0, '127.0.0.1');
+            servers.push(http);
+            await new Promise<void>(resolve => http.once('listening', resolve));
+            const address = http.address();
+            return `http://127.0.0.1:${typeof address === 'object' && address?.port}`;
+          };
+          let gateways: Gateways | undefined;
+          try {
+            const ssh = peer.createServer({ name: 'Host', host: 'h', port: 22, username: 'u', authType: 'password', tool: 'ssh' });
+            const tool = account.createServer({ name: 'Other', host: 'localhost', port: 0, username: 'u', authType: 'local', tool: 'codex' });
+            const session: Session = { id: 'hidden', name: 'Other', cwd: directory, state: 'running', updatedAt: 0, canInput: true, preview: '' };
+            account.archiveSession(tool.id, { id: session.id, name: session.name, cwd: repo });
+            const url = await listen(account, [transport.list[0], server(tool.id, 'codex', { sessions: [session] })]);
+            links.attachAccount({ id: ssh.id, name: ssh.name, url, token: 't', instanceId: account.instanceId }, () => ssh);
+            local.saveGateway({ id: 'peer', name: 'Peer', url: await listen(peer, [], links), token: 't', instanceId: peer.instanceId });
+            gateways = new Gateways(local, () => {});
+            const remote = createTeamTransport(agents([]), gateways);
+            remote.shell = transport.shell.bind(transport);
+            const serverId = 'peer~' + dev.serverId;
+            store.updateMember(dev.id, { serverId });
+            store.saveSession(dev.id, { serverId, cwd: repo, sessionId: 'native', told: {} });
+            store.updateTask(id, { workspaces: [{ ...summary(), serverId, endpoint: JSON.stringify(['peer', 'h', 22, 'u']) }] });
+            const snapshot = await remote.servers();
+            const header = snapshot.find(s => s.id === 'peer~' + ssh.id);
+            expect(header?.tool).toBe('ssh');
+            expect(header?.hasFilters).toBeUndefined();
+            expect(snapshot.find(s => s.id === 'peer~' + tool.id)).toMatchObject({ hasFilters: true, sessions: [] });
+            const inventory = vi.spyOn(remote, 'unfilteredDirectories');
+            const subject = engine(remote);
+            await subject.tick(due);
+            expect(inventory).toHaveBeenCalledExactlyOnceWith('peer~' + tool.id);
+            expect(existsSync(directory)).toBe(true);
+            session.cwd = join(repo, 'unrelated');
+            await subject.tick(due + hour);
+            expect(existsSync(directory)).toBe(false);
+            expect(removed()).toHaveLength(1);
+          } finally {
+            gateways?.close();
+            links.close();
+            await Promise.all(servers.map(http => new Promise<void>(resolve => http.close(() => resolve()))));
+            local.close();
+            peer.close();
+            account.close();
+          }
+        });
+
+        it('keeps the worktree when a filtered connection cannot confirm its session directories', async () => {
+          const { transport, due, directory } = completed();
+          transport.list[1].hasFilters = true;
+          await engine(transport).tick(due);
+          expect(existsSync(directory)).toBe(true);
+          expect(removed()).toHaveLength(0);
+        });
+
+        it.each(['answer', 'direct', 'lead', 'legacy'])('preserves stopped work until a new completion: %s', async mode => {
+          const { transport, directory, id, dev, branch } = completed();
+          const item = store.addItem(id, { key: 'old', title: 'Old', detail: '', assigneeId: dev.id, files: true, review: false, after: [] });
+          store.updateTask(id, { phase: 'working', finishedAt: undefined });
+          const native = new GitTransport(turn => {
+            if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('again', 'dev'));
+            if (isAccept(turn) || turn.handle === 'reviewer') return approve;
+            if (turn.prompt.includes('Your assignment')) {
+              file(store.taskWork(id).at(-1)!.directory, 'again', 'resumed');
+              return done;
+            }
+            return mode === 'direct' ? { actions: [startWork] } : { say: 'Only answering.' };
+          });
+          native.sessions = transport.sessions;
+          const subject = engine(native);
+          await subject.cancel(id);
+          expect(store.item(item.id)?.status).toBe('dropped');
+          const stopped = Date.now() - 2 * hour;
+          store.updateTask(id, { finishedAt: stopped });
+          if (mode === 'legacy') {
+            // Older engines recorded an answer as done with the time the user stopped the task.
+            store.updateTask(id, { phase: 'done' });
+          } else {
+            subject.say(team, mode === 'answer' ? 'What happened?' : 'Resume', { taskId: id, memberIds: mode === 'lead' ? [] : [dev.id] });
+            await settle(subject);
+          }
+          if (mode === 'answer' || mode === 'legacy') {
+            if (mode === 'answer') expect(store.taskMessages(id).some(m => m.text === 'Only answering.')).toBe(true);
+            await engine(native).tick(Date.now());
+            expect(existsSync(directory)).toBe(true);
+            expect(removed()).toHaveLength(0);
+            if (mode === 'answer') expect(task().phase).toBe('cancelled');
+          } else {
+            expect(task().phase).toBe('done');
+            expect(task().finishedAt!).toBeGreaterThan(stopped + hour);
+            git(repo, 'merge', '--ff-only', branch);
+            expect(git(repo, 'show', 'HEAD:again')).toBe('resumed');
+            await engine(native).tick(task().finishedAt! + hour - 1);
+            expect(existsSync(directory)).toBe(true);
+            await engine(native).tick(task().finishedAt! + hour);
+            expect(existsSync(directory)).toBe(false);
+            expect(removed()).toHaveLength(1);
+          }
+        });
+
+        it('restores the task branch for read-only follow-up work without creating a member branch', async () => {
+          const { transport, directory, id, due } = completed();
+          await engine(transport).tick(due);
+          expect(existsSync(directory)).toBe(false);
+          let present = false;
+          const native = new GitTransport(turn => {
+            if (turn.handle === 'lead') return turn.prompt.includes('No files were changed') ? report : plan({ ...assignment('inspect', 'dev'), files: false });
+            present = existsSync(directory) && turn.prompt.includes(directory);
+            return done;
+          });
+          native.sessions = transport.sessions;
+          const subject = engine(native);
+          subject.say(team, 'Inspect the previous change', { taskId: id });
+          await settle(subject);
+          expect(present).toBe(true);
+          expect(task().phase).toBe('done');
+          expect(store.taskWork(id)).toEqual([]);
+          expect(git(directory, 'branch', '--show-current')).toBe(summary().branch);
+        });
+
+        it.each(['under one hour', 'cancelled', 'working', 'queued', 'running', 'sending', 'question', 'ask', 'doubt', 'merging',
+          'untracked', 'unstaged', 'staged', 'merge', 'rebase-merge', 'rebase-apply', 'locked', 'wrong branch', 'detached',
+          'wrong directory', 'wrong endpoint', 'running session', 'waiting session', 'non-Git', 'configured checkout',
+          'assume-unchanged', 'skip-worktree', 'session via symlink'])('keeps the checkout for %s', async reason => {
+          const { transport, dev, id, directory, due } = completed();
+          const subject = engine(transport);
+          const workspace = summary();
+          if (reason === 'working' || reason === 'cancelled') store.updateTask(id, { phase: reason });
+          if (reason === 'queued' || reason === 'sending' || reason === 'running') {
+            store.updateMember(dev.id, { paused: true });
+            const d = store.addDelivery({ taskId: id, teamId: team.id, memberId: dev.id, purpose: 'work', event: 'More' });
+            store.updateDelivery(d.id, { status: reason, serverId: dev.serverId, sessionId: 'native' });
+            transport.sessions.get('native')!.busy = true;
+          }
+          if (reason === 'question' || reason === 'ask' || reason === 'doubt') {
+            store.addMessage({ teamId: team.id, taskId: id, kind: reason, from: 'gate', text: 'Wait', payload: { open: true } });
+          }
+          if (reason === 'merging') {
+            const item = store.addItem(id, { key: 'a', title: 'A', assigneeId: dev.id, detail: '', files: true, after: [], review: false });
+            store.updateItem(item.id, { status: 'merging' });
+          }
+          if (reason === 'untracked') writeFileSync(join(directory, 'extra'), 'mine');
+          if (reason === 'unstaged' || reason === 'staged') writeFileSync(join(directory, 'common'), 'mine');
+          if (reason === 'assume-unchanged' || reason === 'skip-worktree') {
+            git(directory, 'update-index', '--' + reason, 'common');
+            writeFileSync(join(directory, 'common'), 'hidden edit');
+          }
+          if (reason === 'staged') git(directory, 'add', 'common');
+          const gitdir = git(directory, 'rev-parse', '--absolute-git-dir');
+          if (reason === 'merge') writeFileSync(join(gitdir, 'MERGE_HEAD'), workspace.base! + '\n');
+          if (reason.startsWith('rebase-')) mkdirSync(join(gitdir, reason));
+          if (reason === 'locked') git(repo, 'worktree', 'lock', directory);
+          if (reason === 'wrong branch') git(directory, 'checkout', '-b', 'team/elsewhere');
+          if (reason === 'detached') git(directory, 'checkout', '--detach');
+          if (reason === 'wrong directory') store.updateTask(id, { workspaces: [{ ...workspace, directory: repo }] });
+          if (reason === 'non-Git') store.updateTask(id, { workspaces: [{ ...workspace, branch: null, directory: repo }] });
+          if (reason === 'wrong endpoint') transport.list[0].host = 'different';
+          if (reason === 'configured checkout') store.updateMember(store.members(team.id)[2].id, { cwd: directory });
+          if (reason === 'running session' || reason === 'waiting session' || reason === 'session via symlink') {
+            const cwd = reason === 'session via symlink' ? join(scratch, 'alias') : join(directory, 'nested');
+            if (reason === 'session via symlink') symlinkSync(directory, cwd);
+            transport.list[1].sessions.push({ id: 'outside', name: 'Chat', cwd, preview: '', updatedAt: 0,
+              state: reason === 'waiting session' ? 'waiting' : 'running', canInput: false });
+          }
+          await subject.tick(reason === 'under one hour' ? due - 1 : due);
+          expect(removed()).toHaveLength(0);
+          expect(existsSync(join(directory, 'common'))).toBe(true);
+          expect(existsSync(join(repo, 'common'))).toBe(true);
+        });
+
+        it('cleans each checkout independently and retries the unmerged one after a restart', async () => {
+          const { transport, id, dev, directory, due } = completed();
+          const item = store.addItem(id, { key: 'a', title: 'A', assigneeId: dev.id, detail: '', files: true, after: [], review: false });
+          const memberPath = directory + '-' + dev.id.slice(0, 8);
+          const branch = 'team-work/assignment';
+          git(repo, 'worktree', 'add', '-b', branch, memberPath);
+          file(memberPath, 'pending', 'unmerged');
+          const member = store.addWork({ id: 'w1', taskId: id, itemId: item.id, memberId: dev.id, workspace: summary(),
+            serverId: dev.serverId, checkoutRoot: repo, directory: memberPath, branch, base: summary().base! });
+          store.updateWork(member.id, { ready: true, merge: { paused: true, commit: git(memberPath, 'rev-parse', 'HEAD') } });
+          await engine(transport).tick(due);
+          expect(existsSync(directory)).toBe(true);
+          store.updateWork(member.id, { merge: undefined });
+          await engine(transport).tick(due);
+          expect(existsSync(directory)).toBe(false);
+          expect(existsSync(memberPath)).toBe(true);
+          expect(removed()).toHaveLength(1);
+          git(repo, 'merge', '--ff-only', branch);
+          await engine(transport).tick(due + hour);
+          expect(existsSync(memberPath)).toBe(false);
+          expect(removed()).toHaveLength(2);
+        });
+
+        it('holds follow-up deliveries while removal is in flight', async () => {
+          const { transport, id, directory, due } = completed();
+          const subject = engine(transport);
+          const execute = transport.shell.bind(transport);
+          transport.shell = async (...args) => {
+            subject.say(team, 'More', { taskId: id });
+            await subject.tick(due + 1000);
+            expect(transport.turns).toHaveLength(0);
+            expect(subject.busy).toBe(true);
+            return execute(...args);
+          };
+          await subject.tick(due);
+          expect(existsSync(directory)).toBe(false);
+          expect(subject.busy).toBe(false);
+          await subject.tick(due + 2000);
+          expect(transport.turns).toHaveLength(1);
+          expect(transport.turns[0].prompt).not.toContain('Directory for this task: ' + directory);
+        });
+
+        it('rechecks after a slow server lookup when the user has added work', async () => {
+          const { transport, id, directory, due } = completed();
+          const subject = engine(transport);
+          transport.servers = async () => {
+            subject.say(team, 'More', { taskId: id });
+            return transport.list;
+          };
+          await subject.tick(due);
+          expect(existsSync(directory)).toBe(true);
+          expect(removed()).toHaveLength(0);
+        });
+
+        it('retries offline machines and failed commands without messages or monitor polling', async () => {
+          const { transport, directory, due } = completed();
+          const subject = engine(transport);
+          const lookup = vi.spyOn(transport, 'servers');
+          transport.list[0].state = 'error';
+          await subject.tick(due);
+          await subject.tick(due + 1000);
+          expect(lookup).toHaveBeenCalledOnce();
+          transport.list[0].state = 'connected';
+          vi.spyOn(transport, 'shell').mockRejectedValueOnce(new Error('Disconnected'));
+          await subject.tick(due + hour);
+          expect(removed()).toHaveLength(0);
+          expect(existsSync(directory)).toBe(true);
+          await engine(transport).tick(due + 2 * hour);
+          expect(existsSync(directory)).toBe(false);
+          expect(removed()).toHaveLength(1);
+          expect(task().phase).toBe('done');
+        });
+      }
+    });
 
     it('runs separate Git worktrees concurrently and starts dependents on the integrated commits', async () => {
       const linked = join(scratch, 'linked');
@@ -2976,6 +3377,52 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM team_images').get()).toEqual({ n: 0 });
   });
 
+  it('returns all open questions in chronological order on GET /teams/:id regardless of message pagination', async () => {
+    const [lead] = store.members(teamA.id);
+    const [otherLead] = store.members(teamB.id);
+    const task1 = store.createTask(teamA.id, 'First task', 40);
+    const task2 = store.createTask(teamA.id, 'Second task', 40);
+    const otherTask = store.createTask(teamB.id, 'Other team task', 40);
+
+    const oldOpen = store.addMessage({
+      teamId: teamA.id, taskId: task1.id, from: lead.id, to: 'user', kind: 'question',
+      text: 'Old buried question?', payload: { open: true, options: ['Yes', 'No'] },
+    });
+    const settled = store.addMessage({
+      teamId: teamA.id, taskId: task1.id, from: lead.id, to: 'user', kind: 'question',
+      text: 'Already answered?', payload: { open: false, answer: 'Done' },
+    });
+    store.addMessage({
+      teamId: teamB.id, taskId: otherTask.id, from: otherLead.id, to: 'user', kind: 'question',
+      text: 'Other team question?', payload: { open: true },
+    });
+
+    // Push oldOpen beyond the 200-message page window.
+    for (let i = 0; i < 210; i++) {
+      store.addMessage({ teamId: teamA.id, taskId: task2.id, from: lead.id, kind: 'message', text: `Chatter ${i}` });
+    }
+    const gateOpen = store.addMessage({
+      teamId: teamA.id, taskId: task2.id, from: 'gate', to: 'user', kind: 'question',
+      text: 'Could not finish this turn.', payload: { open: true, options: ['Try again', 'Skip this step'] },
+    });
+
+    const detail = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    expect(detail.hasMore).toBe(true);
+    expect(detail.messages.some((m: { id: number }) => m.id === oldOpen.id)).toBe(false);
+    expect(detail.questions.map((q: { id: number }) => q.id)).toEqual([oldOpen.id, gateOpen.id]);
+    expect(detail.questions.some((q: { id: number }) => q.id === settled.id)).toBe(false);
+
+    // Paginated requests with ?before= still include the full open questions list.
+    const older = await (await fetch(`${origin}/teams/${teamA.id}?before=${detail.messages[0].id}`)).json();
+    expect(older.messages.some((m: { id: number }) => m.id === oldOpen.id)).toBe(true);
+    expect(older.questions.map((q: { id: number }) => q.id)).toEqual([oldOpen.id, gateOpen.id]);
+
+    // Answering removes it from questions on the next read.
+    expect((await postJson(`/teams/${teamA.id}/messages/${oldOpen.id}/answer`, { text: 'Yes' })).status).toBe(204);
+    const afterAnswer = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    expect(afterAnswer.questions.map((q: { id: number }) => q.id)).toEqual([gateOpen.id]);
+  });
+
   it('upgrades an existing database created before team_images existed', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'gate-team-upgrade-'));
     const path = join(scratch, 'legacy.sqlite');
@@ -3028,6 +3475,8 @@ describe('team images routes, storage, and DB upgrade', () => {
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
       expect(readExisting()).toEqual(before);
+      expect(upgraded.cleanupCandidates(Date.now())).toEqual([]);
+      upgraded.cleanupComplete('task1', 123);
       const workspace = { serverId: 'server', endpoint: 'local', root: '/repo', directory: '/repo-team-1', branch: 'team/1', base: 'a'.repeat(40) };
       upgraded.addWork({ id: 'w1', taskId: 'task1', itemId: 'item1', memberId: 'm1', workspace, serverId: 'server',
         checkoutRoot: '/repo', directory: '/repo-team-1-m1', branch: 'team-work/1-a', base: workspace.base });
@@ -3036,6 +3485,7 @@ describe('team images routes, storage, and DB upgrade', () => {
       legacy.close();
       legacy = openSqlite(path);
       const reopened = createTeamStore(legacy);
+      expect(legacy.prepare('SELECT finishedAt FROM team_cleanup WHERE taskId = ?').get('task1')).toMatchObject({ finishedAt: 123 });
       expect(reopened.itemWork('item1')).toMatchObject({ workspace, branch: 'team-work/1-a' });
       const stored = reopened.image('t1', msg.payload.images![0].id);
       expect(stored?.type).toBe('image/png');

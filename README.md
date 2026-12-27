@@ -192,7 +192,7 @@ Put several agents in one team and give it work in a single message. Press **+**
 - **Any mix of machines and tools:** members work on their own server. Each has one lasting native session for conversations and work, so it remembers earlier tasks. Select a member to open that session or to start a new one. Gate collects changes on a `team/…` branch in a separate worktree next to your checkout. You decide when to merge that branch into your own.
 - **Checked results:** another member reviews each change. After that, someone who did not build it checks the result against your original words on every machine with changes. The report lists what was not verified. Questions and research that change no files get no branch and no final check.
 - Start a message with **one `@name`** to ask that member a question or give them work. They can answer directly or queue their own assignment in the selected task, even if it was finished. File changes still go through review, integration and final checks. The lead reports the result.
-- The **lead** coordinates plain messages and work addressed to several members or `@all`. Type `@` or select a name or avatar in the group to address a member. Questions for you are marked **Needs you**. You can pause the team or one member, stop a task, or select a task to add to it.
+- The **lead** coordinates plain messages and work addressed to several members or `@all`. Type `@` or select a name or avatar in the group to address a member. Questions for you are marked **Needs you** and stay pinned in a collapsible panel above the composer across all tasks—even after dozens of newer messages—so you can switch between open questions, jump to their context in chat, and answer in place. You can pause the team or one member, stop a task, or select a task to add to it.
 - **Images:** use the paperclip, paste, or drag an image into a team message or question answer. Each message can carry up to four PNG, JPEG, WebP, or GIF images, up to 5 MB each and 10 MB total. Addressed members receive the images, and Gate brings unseen task images to members when they continue work, take over an assignment, or do a final check. Tools without image support get a text note, and Gate tells the group.
 
 Removing a member cancels their queued turns. The lead can reassign unfinished work or remove it from the plan.
@@ -202,6 +202,16 @@ Independent Git assignments can run together. Each member reuses a worktree and 
 When the lead updates an unfinished assignment for the same member, they continue in its existing branch.
 Gate integrates reviewed changes into the task worktree before dependents and final checks start.
 A conflict goes back to the author for resolution and another review. Work outside Git runs one member at a time.
+
+**Automatic cleanup.** Once a task has been complete for an hour, Gate checks its worktrees every ten minutes.
+It skips stopped tasks and waits for pending turns, merges and questions to settle. Gate removes a recorded worktree
+only when its path and branch still match, it has no uncommitted or untracked files, no merge or rebase is in progress,
+no known session is active there, and its commit is on a local branch outside `team/` and `team-work/`.
+If archives or directory filters hide session activity, Gate keeps worktrees that might still be in use.
+Asking about a stopped task leaves it stopped. New work must finish before the one-hour wait begins again.
+**Git-ignored files, including dependencies and build output, are removed with the directory.** Keep anything you
+need elsewhere. Gate reports the count in chat and keeps the branches and commits. When you add work to the task,
+Gate restores the task directory from its branch and recreates member directories as needed.
 
 Gate asks you before it repeats a turn with an unknown outcome, after three rejected reviews, and after every 40 turns in a task. Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 

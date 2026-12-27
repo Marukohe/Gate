@@ -80,6 +80,9 @@ keep other project workflows out.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
   neutral. Sidebar glyphs share one 16px line and names one 40px line. Every menu action must work by keyboard and touch.
+  A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.
+  The Gate cat comes from the owner's artwork: crop and scale it, never redraw it. Use `GateMark` in the page, with only the
+  head below about 40px. Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
@@ -131,6 +134,13 @@ keep other project workflows out.
   Restart review or integration for the amended work. Reassigning to a different member starts from the task branch.
   Gate integrates reviewed work into the task worktree before dependents start. Legacy shared work finishes in place,
   and non-Git work still takes turns. Reviewers on another machine receive the patch from Gate.
+  Check for retired worktrees every ten minutes. After one hour in done, require no pending turns, merges or open
+  questions. Check each recorded member worktree before the task worktree on its owning account. Verify its path,
+  branch, clean state, absence of active sessions and inclusion of HEAD in a local branch outside team/ and team-work/.
+  A filtered monitor cannot prove a directory is idle. Protect unfiltered session paths from the account's visibility
+  endpoint and skip cleanup if the inventory is unavailable. Questions alone never reopen stopped tasks.
+  Use git worktree remove without force. Ignored files go with the directory. Keep branches and restore the task
+  checkout from its retained branch on follow-up work, including tasks cleaned manually before this feature.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the
   user when their own checkout changed during a member's work. Members must not log in to other machines. Every machine with changes gets its own final
   check by somebody who did not build it, and the report lists what was not verified.
@@ -142,6 +152,13 @@ keep other project workflows out.
   Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
   Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
   question answers settle `payload.answer` to `""` so clients localize the label cleanly.
+  `GET /teams/:id` includes `questions` with every open `kind=question` message in chronological order regardless of message
+  pagination (older servers without `questions` fall back to open questions in loaded messages). The web team view pins open
+  questions in a single-layout collapsible dock above the composer independent of the active task filter (capped at
+  `max(40%, 20rem)` within available height, keeping at least `4.5rem` for long question text, hiding the lower composer at
+  `max-height: 500px` while expanded without losing its draft), keeps per-question answer drafts, resets dock/body scroll and
+  preserves pager focus when switching questions, preserves reading position and input focus, and links each docked question
+  to its in-chat message (loading older pages on demand).
   Mute completion notices for single team turns and announce questions and reports of the team instead.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
