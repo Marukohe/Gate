@@ -326,7 +326,7 @@
 .gate-sidebar :is(.sidebar-header, .sidebar-footer) [data-size="icon-sm"] { color: var(--muted-foreground); }
 .gate-sidebar :is(.sidebar-header, .sidebar-footer) [data-size="icon-sm"]:is(:hover, [data-state="open"]) { color: var(--foreground); }
 .session-monitor { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.sidebar-controls { padding: 0.75rem 0.5rem 0; }
+.sidebar-controls { padding: 0 0.5rem 0.5rem; }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 0.5rem 1.5rem; scrollbar-width: thin; contain: layout style; scroll-padding-top: 6.5rem; }
 .sidebar-list > [role="alert"] { padding: 0.5rem; }
 /* Shared sidebar pieces: section label, row, leading glyph and trailing action. */

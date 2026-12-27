@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Archive, ArrowUpCircle, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Filter, ChevronRight, Pin, Plus, Server as ServerIcon, Settings2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -6,6 +6,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger, MenuSeparator } from '@/compo
 import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
+import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import { endpointLabel, groupServers, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { serverToolUpdates, type ToolUpdateItem } from '@/lib/tool-updates';
@@ -56,9 +57,11 @@ function sameServerGroup(a: ServerGroup, b: ServerGroup) {
   return true;
 }
 
-export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServer, statusFilter, onStatusFilter }: {
+export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, onAddServer, statusFilter, onStatusFilter }: {
   onOpen: (serverId: string, sessionId: string) => void; onNew: (serverKey: string) => void; onEditServer: (id: string) => void;
   onAddServer?: () => void;
+  // The status filters above cover the teams too.
+  teams?: ReactNode;
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
 }) {
   const { servers, gateways, error, refresh } = useMonitorStore(useShallow((state) => ({
@@ -82,6 +85,8 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
   const serversTrigger = useRef<HTMLButtonElement>(null);
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
+  // A team counts once, however many questions it has.
+  const waitingTeams = useTeamStore((state) => state.teams?.filter((team) => team.needsUser).length ?? 0);
   const groups = useMemo(() => groupServers(servers ?? []), [servers]);
   const duplicateNames = useMemo(() => {
     const seen = new Set<string>();
@@ -113,6 +118,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
     sessions: server.sessions.filter((session) => !error && (statusFilter === 'waiting' ? needsAttention(session) : session.state === statusFilter)),
   })).filter((server) => server.sessions.length || server.connections.some((connection) => connection.error)) : groups, [filtering, groups, error, statusFilter]);
   const filtered = useMemo(() => activeServerKey ? statusFiltered.filter((server) => server.key === activeServerKey) : statusFiltered, [activeServerKey, statusFiltered]);
+  const onlyTeamsWait = statusFilter === 'waiting' && waitingTeams > 0 && !statusFiltered.length;
   const currentKey = current ? sessionKey(current.serverId, current.threadId) : null;
   const collapsedSet = useMemo(() => collapsedServers.length ? new Set(collapsedServers) : null, [collapsedServers]);
   const allCollapsed = groups.length > 0 && groups.every((server) => collapsedSet?.has(server.key));
@@ -137,7 +143,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
     <div className="sidebar-controls">
       <div role="group" aria-label="Session summary" className="flex items-center gap-1">
         {([
-          { label: 'Needs you', count: waitingCount, tone: 'waiting' },
+          { label: 'Needs you', count: waitingCount + waitingTeams, tone: 'waiting' },
           { label: 'Running', count: runningCount, tone: 'running' },
         ] as const).map(({ label, count, tone }) => {
           const known = !error && !!servers;
@@ -148,6 +154,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
         })}
       </div>
     </div>
+    {teams}
     <nav ref={listRef} aria-label="Server sessions" className="sidebar-list" data-has-switcher={showSwitcher || undefined}>
     <PinnedSessions groups={groups} visibleGroups={statusFiltered} current={current} stale={!!error}
       choosing={choosingPins} onChoosing={setChoosingPins} onFocusFallback={() => serversTrigger.current?.focus()} onOpen={openSession} />
@@ -194,7 +201,7 @@ export function SessionMonitor({ current, onOpen, onNew, onEditServer, onAddServ
         selectedKey={serverSelected} toolUpdates={toolUpdates} onToggleCollapse={handleToggleCollapse} onFilter={setFilterServer}
         onInstall={setInstallAccount} onOpen={openSession} onNew={onNew} onEditServer={onEditServer} />;
     })}
-    {servers && !error && filtering && !filtered.length && <div role="status" className="py-12 text-center text-sm text-muted-foreground">
+    {servers && !error && filtering && !filtered.length && !onlyTeamsWait && <div role="status" className="py-12 text-center text-sm text-muted-foreground">
       <p>{statusFilter === 'running'
         ? (activeServer ? `No sessions are running on ${activeServer.name}.` : 'No sessions are running.')
         : (activeServer ? `No sessions need your attention on ${activeServer.name}.` : 'No sessions need your attention.')}</p>
