@@ -572,24 +572,19 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 /* The last sentence of a team, below its name. */
 /* Two lines beside the team's picture. Every team has the same height, whatever its size or state. */
 .team-row.team-row { gap: 0.625rem; padding-block: 0.5rem; border-radius: 0.5rem; }
+/* The picture is taller than the two lines. Rows without one, from older servers, keep the same height. */
+.team-row.team-row:has(> .team-picture) { padding-block: 0.375rem; }
 .team-row .team-name { font-size: 0.875rem; font-weight: 500; line-height: 1.25rem; }
-.team-picture { position: relative; flex: none; width: 2.25rem; height: 2.25rem; }
-.team-tiles { display: grid; grid-template: 1fr / 1fr; gap: 1px; width: 100%; height: 100%; overflow: hidden; border-radius: 50%; }
-.team-tiles:not([data-count="1"]) { grid-template-columns: 1fr 1fr; }
-.team-tiles:is([data-count="3"], [data-count="4"]) { grid-template-rows: 1fr 1fr; }
-.team-tiles[data-count="3"] > :first-child { grid-row: span 2; }
+.team-picture { position: relative; flex: none; width: 2.5rem; height: 2.5rem; }
+/* Translucent, so the disc also stands out on a hovered or selected row. */
+.team-disc { position: absolute; inset: 0; border-radius: 50%; background: color-mix(in srgb, var(--foreground) 10%, transparent); }
 /* The notch keeps the state dot readable on every row background. */
-.team-tiles[data-marked] { mask: radial-gradient(circle at calc(100% - 0.125rem) calc(100% - 0.125rem), transparent 0.34375rem, #000 0.375rem); }
-.team-tiles > * { display: grid; place-items: center; min-width: 0; font-size: 0.75rem; font-weight: 600; line-height: 1; }
-.team-tiles[data-count="1"] > * { font-size: 1rem; }
-/* The round edge cuts the outer corners, so quarter letters move towards the middle. */
-.team-tiles[data-count="4"] > *, .team-tiles[data-count="3"] > :not(:first-child) { font-size: 0.625rem; }
-.team-tiles[data-count="4"] > :nth-child(odd) { padding-left: 0.1875rem; }
-.team-tiles[data-count="4"] > :nth-child(even), .team-tiles[data-count="3"] > :not(:first-child) { padding-right: 0.1875rem; }
-.team-tiles[data-count="4"] > :nth-child(-n + 2), .team-tiles[data-count="3"] > :nth-child(2) { padding-top: 0.1875rem; }
-.team-tiles[data-count="4"] > :nth-child(n + 3), .team-tiles[data-count="3"] > :nth-child(3) { padding-bottom: 0.1875rem; }
-.team-tiles[data-marked]:is([data-count="3"], [data-count="4"]) > :last-child { padding: 0 0.3125rem 0.3125rem 0; }
-.team-picture > .monitor-dot { position: absolute; right: -0.125rem; bottom: -0.125rem; width: 0.5rem; height: 0.5rem; }
+.team-disc[data-marked] { mask: radial-gradient(circle at calc(100% - 0.1875rem) calc(100% - 0.1875rem), transparent 0.34375rem, #000 0.375rem); }
+.team-disc > * { position: absolute; display: grid; place-items: center; border-radius: 50%; font-weight: 650; line-height: 1; }
+/* Stronger fills than in the chat, because small circles on grey need more contrast. The hue stays the same. */
+.team-disc > .team-avatar { background: oklch(0.83 0.1 var(--team-hue)); color: oklch(0.32 0.1 var(--team-hue)); }
+.dark .team-disc > .team-avatar { background: oklch(0.45 0.11 var(--team-hue)); color: oklch(0.95 0.04 var(--team-hue)); }
+.team-picture > .monitor-dot { position: absolute; right: -0.0625rem; bottom: -0.0625rem; width: 0.5rem; height: 0.5rem; }
 .team-row > .glyph-slot { align-self: flex-start; height: 1.25rem; }
 .team-said { display: block; overflow: hidden; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1rem; text-overflow: ellipsis; white-space: nowrap; }
 
