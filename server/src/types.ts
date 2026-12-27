@@ -213,6 +213,7 @@ export interface TeamSummary extends Team {
 }
 export interface TeamDetail {
   team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];
+  questions?: TeamMessage[];
   hasMore: boolean;
 }
 export interface TeamProject {

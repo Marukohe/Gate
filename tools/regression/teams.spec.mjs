@@ -113,7 +113,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
   const log = page.getByRole('log', { name: 'Group messages' });
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 needs you')).toBeVisible();
-  await log.getByRole('button', { name: 'CSV', exact: true }).click();
+  await page.getByRole('region', { name: 'Questions needing your answer' }).getByRole('button', { name: 'CSV', exact: true }).click();
 
   // Interleave another task while reviewer is running so the approve message displays its #1 task tag.
   await reviewReady;
@@ -1772,4 +1772,1292 @@ test('pasting an image into team chat delivers it to Codex RPC and survives page
   const reloadedThumb = page.getByRole('log', { name: 'Group messages' }).getByRole('img', { name: 'Attached image 1' });
   await expect(reloadedThumb).toBeVisible();
   await expect.poll(() => reloadedThumb.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+});
+
+test('question dock keeps buried open questions visible and answerable without scrolling', async ({ page, gate }) => {
+  let asked = false;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && !asked && prompt.includes('Need approval')) {
+      asked = true;
+      return { say: 'Waiting on your choice.', actions: [{ type: 'ask_user', text: 'Deploy to staging first?', options: ['Yes, staging', 'No, skip'] }] };
+    }
+    if (prompt.includes('Follow-up chatter')) return { say: 'Acknowledged chatter.', actions: [{ type: 'finish' }] };
+    return { say: 'Proceeding with staging.', actions: [{ type: 'finish' }] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Dock check', goal: 'Keep open questions reachable',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // Trigger an open question on task #1.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Need approval' } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.messages.filter((m) => m.kind === 'question' && m.payload.open).length;
+  }).toBe(1);
+
+  // Send 35 follow-up requests -> 70+ messages (user + lead reply each), burying the question far above the fold.
+  for (let i = 1; i <= 35; i++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Follow-up chatter ${i}` } })).status()).toBe(201);
+  }
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.messages.length;
+  }, { timeout: 20_000 }).toBeGreaterThanOrEqual(70);
+
+  // Open the team fresh at 768x700 — without scrolling, the buried question must be visible and answerable in the dock.
+  await page.setViewportSize({ width: 768, height: 700 });
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Dock check/ }).click();
+  await expect(page.getByRole('log', { name: 'Group messages' }).getByText('Acknowledged chatter.').last()).toBeVisible();
+
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('Deploy to staging first?');
+  await expect(dock).toContainText('lead');
+  await expect(dock).toContainText('#1');
+  // In-chat open question keeps an Answer button instead of duplicating the form.
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByLabel('Your answer', { exact: true })).toHaveCount(0);
+  await expect(log.getByRole('button', { name: 'Yes, staging', exact: true })).toHaveCount(0);
+
+  const option = dock.getByRole('button', { name: 'Yes, staging', exact: true });
+  await expect(option).toBeVisible();
+  const inView = await option.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight && r.height > 0;
+  });
+  expect(inView).toBe(true);
+
+  await option.click();
+  await expect(dock).toHaveCount(0);
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.messages.filter((m) => m.kind === 'question' && m.payload.open).length;
+  }).toBe(0);
+});
+
+test('question dock supports multiple questions, task filters, drafts, jump, collapse, focus, reading position, and responsive themes', async ({ page, gate }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const longPrompt = Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1}: detailed rollout check for staging, metrics, rollback steps, and permissions.`).join('\n\n');
+  const longPrompt2 = Array.from({ length: 14 }, (_, i) => `Branch check ${i + 1}: confirm release branch vs main branch policy, freeze window, and tag conventions.`).join('\n\n');
+  let qCount = 0;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Ask long one') && qCount === 0) {
+      qCount = 1;
+      return { say: 'Need rollout choice.', actions: [{ type: 'ask_user', text: longPrompt, options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    if (member === 'lead' && prompt.includes('Ask second one') && qCount === 1) {
+      qCount = 2;
+      return { say: 'Need branch choice.', actions: [{ type: 'ask_user', text: longPrompt2, options: ['Release branch', 'Main branch'] }] };
+    }
+    if (member === 'lead' && prompt.includes('Ask third one') && qCount === 2) {
+      qCount = 3;
+      return { say: 'One more check.', actions: [{ type: 'ask_user', text: 'Notify QA channel too?', options: ['Notify QA', 'Skip notice'] }] };
+    }
+    return { say: 'Noted.', actions: [{ type: 'finish' }] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Multi dock', goal: 'Test full dock workflow',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // Create two open questions in two separate tasks, plus chatter so the log is scrollable.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask long one' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask second one' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(2);
+  for (let i = 1; i <= 15; i++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Status update ${i}` } })).status()).toBe(201);
+  }
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(34);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Multi dock/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock).toContainText('Paragraph 1:');
+  await expect(dock).toContainText('#1');
+
+  // Filtering to task #2 must still show task #1's open question in the dock.
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#2 / }).click();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock).toContainText('#1');
+
+  // Clicking "View in chat" on #1 while filtered to #2 clears the filter and scrolls #1 into view.
+  await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+  const firstQuestionRow = log.locator('article[data-kind="question"]').filter({ hasText: 'Paragraph 1:' }).first();
+  await expect(firstQuestionRow).toBeVisible();
+  await expect(firstQuestionRow.getByRole('button', { name: 'Answer', exact: true })).toBeVisible();
+  await expect(firstQuestionRow.getByLabel('Your answer', { exact: true })).toHaveCount(0);
+
+  // Check max(40%, 20rem) height cap, internal scrolling, visible options, and zero overflow across 320, 390, 768, 1440 in light and dark themes.
+  for (const [width, height, dark] of [[320, 640, false], [390, 844, true], [768, 700, false], [1440, 900, true]]) {
+    await page.evaluate((isDark) => {
+      document.documentElement.classList.toggle('dark', isDark);
+      localStorage.setItem('gate-dark-mode', String(isDark));
+    }, dark);
+    await page.setViewportSize({ width, height });
+    const check = await dock.evaluate((section) => {
+      const main = section.closest('main');
+      const body = section.querySelector('[aria-label="Question text"]');
+      const option = section.querySelector('button[data-variant="outline"]');
+      const answerInput = section.querySelector('input[aria-label="Your answer"]');
+      const mainH = main.getBoundingClientRect().height;
+      const dockH = section.getBoundingClientRect().height;
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      return {
+        dockH,
+        maxH: Math.max(mainH * 0.4, 20 * rem),
+        bodyScrolls: body.scrollHeight > body.clientHeight,
+        optionInView: option.getBoundingClientRect().bottom <= window.innerHeight + 1,
+        inputInView: answerInput.getBoundingClientRect().bottom <= window.innerHeight + 1,
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    expect(check.dockH, `${width}x${height} dock height <= max(40%, 20rem)`).toBeLessThanOrEqual(check.maxH + 2);
+    expect(check.bodyScrolls, `${width}x${height} long question scrolls internally`).toBe(true);
+    expect(check.optionInView, `${width}x${height} option stays visible`).toBe(true);
+    expect(check.inputInView, `${width}x${height} input stays visible`).toBe(true);
+    expect(check.overflow, `${width}x${height} no horizontal overflow`).toBe(false);
+  }
+
+  // Restore desktop light theme for interactive draft, focus, and scroll checks.
+  await page.evaluate(() => {
+    document.documentElement.classList.remove('dark');
+    localStorage.setItem('gate-dark-mode', 'false');
+  });
+  await page.setViewportSize({ width: 1024, height: 768 });
+
+  // Draft text + attached image persist across switching questions, collapsing, new messages, and navigating away and back.
+  const answerInput = dock.getByLabel('Your answer', { exact: true });
+  await answerInput.fill('Draft for question one');
+  await answerInput.evaluate((target, bytes) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(bytes)], 'proof.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+    target.dispatchEvent(event);
+  }, [...pngBytes]);
+  await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+
+  // With 3 options AND an attached image, question text remains readable and Answer button is clickable across 320x640, 768x700 (default sidebar open), and 844x390 landscape.
+  for (const [width, height, label] of [[320, 640, '320x640'], [768, 700, '768x700'], [844, 390, '844x390 landscape']]) {
+    await page.setViewportSize({ width, height });
+    // The media query change updates React state asynchronously. Measure the resulting layout.
+    await expect(page.locator('textarea[aria-label="Message the team"]')).toBeVisible({ visible: height > 500 });
+    const tight = await dock.evaluate((section) => {
+      const dockRect = section.getBoundingClientRect();
+      const body = section.querySelector('[aria-label="Question text"]');
+      const optionBtn = section.querySelector('.question-dock-options button');
+      const answerBtn = section.querySelector('form button[type="submit"], form button:not([type])');
+      const answerInputEl = section.querySelector('input[aria-label="Your answer"]');
+      const composerEl = document.querySelector('textarea[aria-label="Message the team"]');
+      const btnRect = answerBtn.getBoundingClientRect();
+      const inputRect = answerInputEl.getBoundingClientRect();
+      const optionRect = optionBtn.getBoundingClientRect();
+      const composerRect = composerEl.getBoundingClientRect();
+      const hitBtn = document.elementFromPoint(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2);
+      const hitOpt = document.elementFromPoint(optionRect.left + optionRect.width / 2, optionRect.top + optionRect.height / 2);
+      return {
+        bodyH: body.getBoundingClientRect().height,
+        bodyScrolls: body.scrollHeight > body.clientHeight,
+        inputInsideDock: inputRect.bottom <= dockRect.bottom + 1,
+        btnInsideDock: btnRect.bottom <= dockRect.bottom + 1,
+        composerHidden: composerRect.height === 0,
+        inputAboveComposer: composerRect.height === 0 || inputRect.bottom <= composerRect.top + 1,
+        btnAboveComposer: composerRect.height === 0 || btnRect.bottom <= composerRect.top + 1,
+        btnHit: hitBtn === answerBtn || answerBtn.contains(hitBtn),
+        optHit: hitOpt === optionBtn || optionBtn.contains(hitOpt),
+      };
+    });
+    expect(tight.bodyH, `${label}: readable question body height`).toBeGreaterThanOrEqual(71);
+    expect(tight.bodyScrolls, `${label}: question body scrolls`).toBe(true);
+    expect(tight.inputInsideDock, `${label}: answer input inside dock`).toBe(true);
+    expect(tight.btnInsideDock, `${label}: Answer button inside dock`).toBe(true);
+    expect(tight.composerHidden, `${label}: composer hidden when height <= 500`).toBe(height <= 500);
+    expect(tight.inputAboveComposer, `${label}: answer input above composer`).toBe(true);
+    expect(tight.btnAboveComposer, `${label}: Answer button above composer`).toBe(true);
+    expect(tight.btnHit, `${label}: Answer button center clickable`).toBe(true);
+    expect(tight.optHit, `${label}: first option center clickable`).toBe(true);
+  }
+  await page.setViewportSize({ width: 1024, height: 768 });
+
+  // Keyboard: Tab from Collapse button lands on Question text region and PageDown scrolls it (including WebKit).
+  const questionBody = dock.getByRole('region', { name: 'Question text' });
+  await dock.getByRole('button', { name: 'Collapse questions', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  expect(await questionBody.evaluate((el) => document.activeElement === el)).toBe(true);
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => questionBody.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+  // Switching to question 2 resets question body scrollTop to 0 so the beginning is never skipped.
+  await dock.getByRole('button', { name: 'Next question', exact: true }).click();
+  await expect(dock).toContainText('2 of 2');
+  await expect(dock).toContainText('Branch check 1:');
+  expect(await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => el.scrollTop)).toBe(0);
+  await dock.getByLabel('Your answer', { exact: true }).fill('Draft for question two');
+  await dock.getByRole('button', { name: 'Previous question', exact: true }).click();
+  await expect(dock).toContainText('1 of 2');
+
+  // Activating the in-chat Answer button for the ALREADY-active expanded question moves focus immediately
+  // without leaving a stale focus flag that could later steal focus when a 3rd question arrives.
+  const firstInChatAnswer = firstQuestionRow.getByRole('button', { name: 'Answer', exact: true });
+  await firstInChatAnswer.focus();
+  await page.keyboard.press('Enter');
+  expect(await answerInput.evaluate((el) => document.activeElement === el)).toBe(true);
+
+  await dock.getByRole('button', { name: 'Next question', exact: true }).click();
+  await expect(dock).toContainText('2 of 2');
+  await expect(dock).toContainText('Branch check 1:');
+
+  // Collapse dock, click in-chat Answer button on #1 -> expands and selects #1 with its draft intact.
+  await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
+  const collapsedToggle = dock.getByRole('button', { name: 'Expand questions', exact: true });
+  await expect(collapsedToggle).toContainText('2 questions');
+  await expect(collapsedToggle).toContainText('Branch check 1:');
+  await firstQuestionRow.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock.getByLabel('Your answer', { exact: true })).toHaveValue('Draft for question one');
+  await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+
+  // Navigate away to another view and return -> both per-question drafts remain.
+  await page.getByRole('button', { name: 'New team', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Questions needing your answer' })).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Multi dock/ }).click();
+  await expect(dock.getByLabel('Your answer', { exact: true })).toHaveValue('Draft for question one');
+  await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+  await dock.getByRole('button', { name: 'Next question', exact: true }).click();
+  await expect(dock.getByLabel('Your answer', { exact: true })).toHaveValue('Draft for question two');
+  await dock.getByRole('button', { name: 'Previous question', exact: true }).click();
+
+  // Reading position stays pinned while scrolled up across collapse, expand, and answering.
+  const midRow = log.locator('article').filter({ hasText: 'Status update 6' }).first();
+  await midRow.scrollIntoViewIfNeeded();
+  const topBefore = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
+  const topAfterCollapse = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(topAfterCollapse - topBefore)).toBeLessThanOrEqual(2);
+
+  // Focusing composer while collapsed and receiving a 3rd question re-expands WITHOUT stealing focus.
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+  await composer.focus();
+  await composer.fill('Still typing in composer');
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask third one' } })).status()).toBe(201);
+  await expect(dock).toContainText('1 of 3');
+  await expect(dock.getByLabel('Your answer', { exact: true })).toBeVisible();
+  expect(await composer.evaluate((el) => document.activeElement === el)).toBe(true);
+  const topAfterReexpand = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(topAfterReexpand - topBefore)).toBeLessThanOrEqual(2);
+
+  // On mobile (390px), focusing the lower composer collapses the dock so it does not cover the input.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+  await composer.click();
+  await expect(dock.getByRole('button', { name: 'Expand questions', exact: true })).toBeVisible();
+  await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+  await page.setViewportSize({ width: 1024, height: 768 });
+
+  // At 390x844, scroll question 1 all the way to the bottom, then submit -> auto-advancing to question 2 starts at scrollTop 0.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  expect(await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => el.scrollTop)).toBeGreaterThan(50);
+  await dock.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock).toContainText('Branch check 1:');
+  expect(await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => el.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await dock.getByRole('button', { name: 'Release branch', exact: true }).click();
+  await expect(dock).toContainText('Notify QA channel too?');
+  await expect(dock.getByRole('button', { name: 'Next question', exact: true })).toHaveCount(0);
+
+  // Measure midRow right before answering the final (below-fold) question: dock disappearing must not shift reading position.
+  await midRow.scrollIntoViewIfNeeded();
+  const topBeforeDisappear = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  await dock.getByRole('button', { name: 'Notify QA', exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  const topAfterDone = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(topAfterDone - topBeforeDisappear)).toBeLessThanOrEqual(2);
+});
+
+test('question dock handles Gate questions, failed/settled answers, unloaded-page jump, and legacy Gate without questions field', async ({ page, gate }) => {
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.__dockMock = { stripQuestions: false, failAnswerOnce: false, fakeUnloadedId: null, failOlder: false };
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      if (window.__dockMock.failAnswerOnce && method === 'POST' && /\/api\/teams\/[^/]+\/messages\/\d+\/answer$/.test(url)) {
+        window.__dockMock.failAnswerOnce = false;
+        return new Response(JSON.stringify({ error: 'Temporary network failure' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (window.__dockMock.failOlder && method === 'GET' && /\/api\/teams\/[^/]+\?before=/.test(url)) {
+        return new Response(JSON.stringify({ error: 'History page unavailable' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+      const res = await nativeFetch(input, init);
+      if (method === 'GET' && /\/api\/teams\/[^/?]+(\?before=\d+)?$/.test(url) && res.ok) {
+        const clone = res.clone();
+        const body = await clone.json();
+        const isOlder = url.includes('?before=');
+        if (window.__dockMock.stripQuestions) {
+          delete body.questions;
+        }
+        if (window.__dockMock.fakeUnloadedId !== null) {
+          const targetId = window.__dockMock.fakeUnloadedId;
+          if (!isOlder) {
+            body.messages = body.messages.filter((m) => m.id > targetId);
+            body.hasMore = true;
+          } else {
+            body.hasMore = false;
+          }
+        }
+        return new Response(JSON.stringify(body), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+      }
+      return res;
+    };
+  });
+
+  let leadTurns = 0;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nLegacy check\n"""')) {
+      return { say: 'Legacy question.', actions: [{ type: 'ask_user', text: 'Continue on older Gate?', options: ['Proceed', 'Cancel'] }] };
+    }
+    if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nTrigger gate failure\n"""')) {
+      leadTurns++;
+      return { say: 'Ok.', actions: [{ type: 'finish' }] };
+    }
+    return { say: 'Done.', actions: [{ type: 'finish' }] };
+  });
+  // Force Gate's own "Could not finish this turn" question by rejecting the first turn/start with an error.
+  const baseReq = gate.native.request;
+  let failTurnOnce = true;
+  gate.native.request = (method, params) => {
+    if (method === 'turn/start' && failTurnOnce && params?.input?.some((p) => p.text?.includes('Trigger gate failure'))) {
+      failTurnOnce = false;
+      throw new Error('simulated transport drop');
+    }
+    return baseReq(method, params);
+  };
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Edge dock', goal: 'Test edge cases',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // 1. Gate's own "Could not finish this turn" question appears in the dock and can be answered.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Trigger gate failure' } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.questions.find((q) => q.from === 'gate')?.id ?? null;
+  }).not.toBeNull();
+  const gateQuestionId = (await (await page.request.get(url)).json()).questions.find((q) => q.from === 'gate').id;
+  // Post a newer message so the newest page has a message after gateQuestionId while gateQuestionId is simulated on an older page.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Newer ping' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.some((m) => m.id > gateQuestionId)).toBe(true);
+
+  // Test unloaded-page jump: hide messages <= gateQuestionId from newest page, verify error first then successful auto-load & scroll!
+  await page.evaluate((qid) => { window.__dockMock.fakeUnloadedId = qid; window.__dockMock.failOlder = true; }, gateQuestionId);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Edge dock/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  await expect(dock).toContainText('Gate');
+  await expect(dock).toContainText(/could not finish this turn/i);
+  await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+  await expect(dock.getByRole('alert')).toContainText('History page unavailable');
+
+  await page.evaluate(() => { window.__dockMock.failOlder = false; });
+  await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+  const gateRow = page.getByRole('log', { name: 'Group messages' }).locator(`[data-message-id="${gateQuestionId}"]`);
+  await expect(gateRow).toBeVisible();
+  await expect(gateRow).toContainText('Needs you');
+  await expect(gateRow.getByRole('button', { name: 'Answer', exact: true })).toBeVisible();
+
+  // Answer Gate's question while fakeUnloadedId keeps it on an older page outside newest messages:
+  // the already-loaded older row must immediately sync to Answered and remove its Answer button.
+  await dock.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  await expect(gateRow).toContainText('Answered');
+  await expect(gateRow.getByRole('button', { name: 'Answer', exact: true })).toHaveCount(0);
+  await expect.poll(() => leadTurns).toBeGreaterThanOrEqual(1);
+  await page.evaluate(() => { window.__dockMock.fakeUnloadedId = null; });
+
+  // 2. On mobile (390px) with 0 open questions, typing in the composer when the 1st question arrives keeps it collapsed to one row.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileComposer = page.getByRole('textbox', { name: 'Message the team' });
+  await mobileComposer.click();
+  await mobileComposer.fill('Typing before first question');
+  await page.evaluate(() => { window.__dockMock.stripQuestions = true; });
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Legacy check' } })).status()).toBe(201);
+  await expect(dock).toBeVisible();
+  await expect(dock.getByRole('button', { name: 'Expand questions', exact: true })).toBeVisible();
+  expect(await mobileComposer.evaluate((el) => document.activeElement === el)).toBe(true);
+  await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(dock).toContainText('Continue on older Gate?');
+
+  const input = dock.getByLabel('Your answer', { exact: true });
+  await input.fill('My preserved answer');
+  await page.evaluate(() => { window.__dockMock.failAnswerOnce = true; });
+  await dock.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(dock.getByRole('alert')).toContainText('Temporary network failure');
+  await expect(input).toHaveValue('My preserved answer');
+
+  // 3. Another client answers while the user is drafting -> normal event refresh shows an explicit notice without needing another click.
+  const legacyQ = (await (await page.request.get(url)).json()).questions[0];
+  expect((await page.request.post(`${url}/messages/${legacyQ.id}/answer`, { headers, data: { text: 'Proceed' } })).status()).toBe(204);
+  await expect(page.getByRole('status').filter({ hasText: 'That question was already answered elsewhere.' })).toBeVisible();
+  await expect(dock).toHaveCount(0);
+});
+
+test('question dock meets height, visibility, scroll-reset, and keyboard focus rules across all 7 viewports', async ({ page, gate }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: confirm staging rollout, rollback plan, metrics, and permissions before proceeding.`).join('\n\n');
+  let round = 0;
+  script(gate.native, (member, prompt) => {
+    const firstMatch = /The user asked, in their own words:\n"""\nViewport (\d+) first\n"""/.exec(prompt);
+    if (member === 'lead' && firstMatch) {
+      round = Number(firstMatch[1]);
+      return { say: `Q1 r${round}`, actions: [{ type: 'ask_user', text: longText(`First-r${round}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    const secondMatch = /The user asked, in their own words:\n"""\nViewport (\d+) second\n"""/.exec(prompt);
+    if (member === 'lead' && secondMatch) {
+      round = Number(secondMatch[1]);
+      return { say: `Q2 r${round}`, actions: [{ type: 'ask_user', text: longText(`Second-r${round}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Matrix dock', goal: 'Verify 7 viewports',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Matrix dock/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+
+  // Seed composer draft text + image so we can verify hiding the composer at height <= 500 preserves both.
+  await composer.fill('Saved composer draft');
+  await composer.evaluate((target, bytes) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(bytes)], 'composer.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+    target.dispatchEvent(event);
+  }, [...pngBytes]);
+  await expect(page.getByLabel('Attached images', { exact: true }).getByRole('img', { name: 'composer.png' })).toBeVisible();
+  await composer.blur();
+
+  const viewports = [
+    [320, 640],
+    [390, 844],
+    [768, 390],
+    [768, 700],
+    [844, 390],
+    [1024, 540],
+    [1440, 900],
+  ];
+
+  const pasteIntoAnswer = async (input) => {
+    await input.evaluate((target, bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(bytes)], 'proof.png', { type: 'image/png' }));
+      const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+      target.dispatchEvent(event);
+    }, [...pngBytes]);
+  };
+
+  const assertFirstParagraphVisible = async (expectedPrefix, label) => {
+    const check = await dock.evaluate((section, prefix) => {
+      const dockRect = section.getBoundingClientRect();
+      const body = section.querySelector('[aria-label="Question text"]');
+      const bodyRect = body.getBoundingClientRect();
+      const firstP = body.querySelector('p');
+      const pRect = firstP?.getBoundingClientRect();
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const visibleTop = Math.max(bodyRect.top, dockRect.top, 0);
+      const visibleBottom = Math.min(bodyRect.bottom, dockRect.bottom, window.innerHeight);
+      return {
+        dockScrollTop: section.scrollTop,
+        bodyScrollTop: body.scrollTop,
+        visibleBodyH: visibleBottom - visibleTop,
+        minBodyH: 4.5 * rem - 1,
+        firstText: firstP?.textContent ?? '',
+        firstVisible: !!pRect && pRect.top >= visibleTop - 1 && pRect.top < visibleBottom - 8 && pRect.bottom > visibleTop + 8,
+        matchesPrefix: (firstP?.textContent ?? '').includes(prefix),
+      };
+    }, expectedPrefix);
+    expect(check.dockScrollTop, `${label}: dock scrollTop reset`).toBe(0);
+    expect(check.bodyScrollTop, `${label}: body scrollTop reset`).toBe(0);
+    expect(check.visibleBodyH, `${label}: visible question body >= 4.5rem`).toBeGreaterThanOrEqual(check.minBodyH);
+    expect(check.matchesPrefix, `${label}: first paragraph text`).toBe(true);
+    expect(check.firstVisible, `${label}: first paragraph actually visible in clip rect`).toBe(true);
+  };
+
+  for (let idx = 0; idx < viewports.length; idx++) {
+    const [width, height] = viewports[idx];
+    const r = idx + 1;
+    const label = `${width}x${height}`;
+
+    if (width >= 768) {
+      await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    }
+    await page.setViewportSize({ width, height });
+
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Viewport ${r} first` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Viewport ${r} second` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(2);
+
+    await expect(dock).toBeVisible();
+    await expect(dock).toContainText('1 of 2');
+    await expect(dock).toContainText(`First-r${r} 1:`);
+
+    // Attach 1 image to the answer and fill text so the Answer button is enabled and clickable.
+    const answerInput = dock.getByLabel('Your answer', { exact: true });
+    await answerInput.fill(`Answer r${r}`);
+    await pasteIntoAnswer(answerInput);
+    await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+
+    // Check first paragraph visibility & >= 4.5rem visible body height.
+    await assertFirstParagraphVisible(`First-r${r} 1:`, `${label} Q1 initial`);
+
+    // Check all 3 options (horizontally scrolling if needed), image, input, and Answer button are inside dock, unclipped, clickable, and page has no overflow.
+    const controls = await dock.evaluate((section) => {
+      const dockRect = section.getBoundingClientRect();
+      const insideDock = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top >= dockRect.top - 1 && r.bottom <= dockRect.bottom + 1
+          && r.left >= dockRect.left - 1 && r.right <= dockRect.right + 1 && r.bottom <= window.innerHeight + 1;
+      };
+      const clickable = (el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit === el || el.contains(hit);
+      };
+      // If the dock itself scrolls on very tight viewports, verify controls after scrolling dock to bottom, then restore scrollTop = 0.
+      const prevScroll = section.scrollTop;
+      const optBox = section.querySelector('.question-dock-options');
+      const optionBtns = [...optBox.querySelectorAll('button')];
+      const optionsOk = optionBtns.length === 3 && optionBtns.every((btn) => {
+        btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return insideDock(btn) && clickable(btn);
+      });
+      optBox.scrollLeft = 0;
+
+      const img = section.querySelector('[aria-label="Answer images"] img');
+      const inputEl = section.querySelector('input[aria-label="Your answer"]');
+      const submitBtn = section.querySelector('form button[type="submit"], form button:not([type])');
+      img?.scrollIntoView({ block: 'nearest' });
+      const imgOk = !!img && insideDock(img);
+      inputEl.scrollIntoView({ block: 'nearest' });
+      const inputOk = insideDock(inputEl) && clickable(inputEl);
+      submitBtn.scrollIntoView({ block: 'nearest' });
+      const submitOk = insideDock(submitBtn) && clickable(submitBtn);
+      section.scrollTop = prevScroll;
+
+      const mainComposer = document.querySelector('textarea[aria-label="Message the team"]');
+      const composerVisible = !!mainComposer && mainComposer.getBoundingClientRect().height > 0;
+      return {
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+        optionsOk, imgOk, inputOk, submitOk, composerVisible,
+      };
+    });
+    expect(controls.overflow, `${label}: no page overflow`).toBe(false);
+    expect(controls.optionsOk, `${label}: all 3 options visible and clickable inside dock`).toBe(true);
+    expect(controls.imgOk, `${label}: attached image inside dock`).toBe(true);
+    expect(controls.inputOk, `${label}: answer input inside dock and clickable`).toBe(true);
+    expect(controls.submitOk, `${label}: Answer button inside dock and clickable`).toBe(true);
+
+    // At height <= 500, composer is hidden while dock is expanded, and restored with draft + image on collapse.
+    if (height <= 500) {
+      expect(controls.composerVisible, `${label}: lower composer hidden while dock expanded`).toBe(false);
+      await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
+      await expect(composer).toBeVisible();
+      await expect(composer).toHaveValue('Saved composer draft');
+      await expect(page.getByLabel('Attached images', { exact: true }).getByRole('img', { name: 'composer.png' })).toBeVisible();
+      await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+      await expect(dock.getByLabel('Your answer', { exact: true })).toBeVisible();
+    }
+
+    // Scroll Q1 to the bottom, then manually switch to Q2 via keyboard -> Q2 starts at top and pager keeps keyboard focus.
+    await dock.evaluate((section) => {
+      const body = section.querySelector('[aria-label="Question text"]');
+      body.scrollTop = body.scrollHeight;
+      section.scrollTop = section.scrollHeight;
+    });
+    const nextBtn = dock.getByRole('button', { name: 'Next question', exact: true });
+    await nextBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(dock).toContainText('2 of 2');
+    await assertFirstParagraphVisible(`Second-r${r} 1:`, `${label} Q2 after manual switch`);
+    const pagerFocused = await dock.evaluate((section) => {
+      const prev = section.querySelector('button[aria-label="Previous question"]');
+      const next = section.querySelector('button[aria-label="Next question"]');
+      return document.activeElement === prev || document.activeElement === next;
+    });
+    expect(pagerFocused, `${label}: pager button keeps keyboard focus after switching`).toBe(true);
+
+    // Switch back to Q1 via keyboard, scroll Q1 to the bottom, submit Q1 -> auto-advance to Q2 starts at top.
+    await page.keyboard.press('Enter');
+    await expect(dock).toContainText('1 of 2');
+    await assertFirstParagraphVisible(`First-r${r} 1:`, `${label} Q1 after switching back`);
+    await dock.evaluate((section) => {
+      const body = section.querySelector('[aria-label="Question text"]');
+      body.scrollTop = body.scrollHeight;
+      section.scrollTop = section.scrollHeight;
+    });
+    await dock.getByRole('button', { name: 'Answer', exact: true }).click();
+    await expect(dock).toContainText(`Second-r${r} 1:`);
+    await assertFirstParagraphVisible(`Second-r${r} 1:`, `${label} Q2 after submit auto-advance`);
+
+    // Answer Q2 to clear the dock before the next viewport round.
+    await dock.getByRole('button', { name: 'Web preview only', exact: true }).click();
+    await expect(dock).toHaveCount(0);
+  }
+});
+
+test('short-viewport View in chat collapses dock, scrolls and highlights original message, and focuses expand button', async ({ page, gate }) => {
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: verify short-viewport View in chat reveals the original question message.`
+  ).join('\n\n');
+  let q = 0;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Ask short view') && q === 0) {
+      q = 1;
+      return { say: `Question ${q}`, actions: [{ type: 'ask_user', text: longText(`JumpQ${q}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Noted.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Short view', goal: 'Short viewport checks',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // Seed enough messages above and below the question so scrolling is genuinely required.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask short view' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+  for (let i = 1; i <= 14; i++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Later filler ${i}` } })).status()).toBe(201);
+  }
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(28);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Short view/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(dock).toBeVisible();
+
+  for (const [width, height] of [[768, 390], [844, 390]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    if (await expandBtn.count()) await expandBtn.click();
+    await expect(dock.getByRole('button', { name: 'View question in chat', exact: true })).toBeVisible();
+
+    await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+    await expect(expandBtn).toBeVisible();
+    expect(await expandBtn.evaluate((el) => document.activeElement === el), `${width}x${height}: focus moves to Expand button`).toBe(true);
+
+    const row = log.locator('article[data-kind="question"]').filter({ hasText: 'JumpQ1 1:' }).first();
+    await expect(row, `${width}x${height}: original question highlighted`).toHaveClass(/bg-muted\/70/);
+    const visibleInScroller = await row.evaluate((article) => {
+      const scroller = article.closest('[class*="overflow-y-auto"]');
+      const s = scroller.getBoundingClientRect();
+      const r = article.getBoundingClientRect();
+      return { scrollerH: s.height, inView: s.height > 80 && r.bottom > s.top + 10 && r.top < s.bottom - 10 };
+    });
+    expect(visibleInScroller.inView, `${width}x${height}: original question scrolled into visible chat area`).toBe(true);
+
+    // Clicking in-chat Answer button re-expands the dock and focuses the answer input.
+    await row.getByRole('button', { name: 'Answer', exact: true }).click();
+    const answerInput = dock.getByLabel('Your answer', { exact: true });
+    await expect(answerInput).toBeVisible();
+    expect(await answerInput.evaluate((el) => document.activeElement === el), `${width}x${height}: in-chat Answer focuses dock input`).toBe(true);
+  }
+});
+
+test('short-viewport typing or IME composing in team composer stays collapsed when new questions arrive or change', async ({ page, gate }) => {
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: check short-viewport composer protection while typing.`
+  ).join('\n\n');
+  const seenTriggers = new Set();
+  let seq = 0;
+  script(gate.native, (member, prompt) => {
+    const match = /Trigger Q (\S+)/.exec(prompt);
+    if (member === 'lead' && match && !seenTriggers.has(match[1])) {
+      seenTriggers.add(match[1]);
+      seq += 1;
+      return { say: `Asked ${seq}`, actions: [{ type: 'ask_user', text: longText(`TypingQ${seq}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Short typing', goal: 'Preserve composer typing',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Short typing/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+
+  for (const [width, height] of [[768, 390], [844, 390]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+
+    // Start typing in the composer before a question arrives -> dock must stay collapsed on arrival.
+    await composer.focus();
+    await composer.fill(`Drafting ${width}x${height}`);
+    const beforeCount = (await (await page.request.get(url)).json()).questions.length;
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Trigger Q ${width}a` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(beforeCount + 1);
+
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    await expect(expandBtn, `${width}x${height}: stays collapsed on first arrival while typing`).toBeVisible();
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveValue(`Drafting ${width}x${height}`);
+    expect(await composer.evaluate((el) => document.activeElement === el), `${width}x${height}: composer keeps focus`).toBe(true);
+
+    // While IME is composing in the composer, a second question arrives -> stays collapsed and updates count.
+    await composer.evaluate((el) => el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'zhong' })));
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Trigger Q ${width}b` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(beforeCount + 2);
+    await expect(expandBtn, `${width}x${height}: stays collapsed during IME composition`).toBeVisible();
+    await expect(expandBtn).toContainText(`${beforeCount + 2} questions`);
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveValue(`Drafting ${width}x${height}`);
+
+    // Answering the active question elsewhere updates the collapsed preview without expanding or stealing focus.
+    const openQs = (await (await page.request.get(url)).json()).questions;
+    expect((await page.request.post(`${url}/messages/${openQs[0].id}/answer`, { headers, data: { text: 'Web preview only' } })).status()).toBe(204);
+    await expect(expandBtn, `${width}x${height}: preview updates to next question while staying collapsed`).toContainText(`TypingQ${seq}`);
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveValue(`Drafting ${width}x${height}`);
+    await composer.evaluate((el) => el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中' })));
+
+    // Explicitly clicking Expand opens the dock normally.
+    await expandBtn.click();
+    await expect(dock.getByLabel('Your answer', { exact: true })).toBeVisible();
+    await dock.getByRole('button', { name: 'Web preview only', exact: true }).click();
+    await expect(dock).toHaveCount(0);
+  }
+});
+
+test('short-viewport paste, drop, and member mention handle hidden team composer cleanly', async ({ page, gate, browserName }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGP8z8DAwMDAxEAIAgAHzgEBBf7HrgAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: verify paste, drop, and mention when the team composer is hidden.`
+  ).join('\n\n');
+  const seenMedia = new Set();
+  let seq = 0;
+  script(gate.native, (member, prompt) => {
+    const match = /Need media (\d+)/.exec(prompt);
+    if (member === 'lead' && match && !seenMedia.has(match[1])) {
+      seenMedia.add(match[1]);
+      seq += 1;
+      return { say: `Media ${seq}`, actions: [{ type: 'ask_user', text: longText(`MediaQ${seq}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  if (browserName === 'chromium') {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: gate.origin });
+  }
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Short media', goal: 'Paste drop mention',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Short media/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+
+  for (const [width, height] of [[768, 390], [844, 390]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Need media ${width}` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+    await expect(dock).toBeVisible();
+    await expect(composer).toBeHidden();
+
+    // Focus the question body (NOT the answer input), then paste an image.
+    const questionBody = dock.getByRole('region', { name: 'Question text' });
+    await questionBody.focus();
+    if (browserName === 'chromium') {
+      await page.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 16;
+        canvas.height = 16;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#2563eb';
+        ctx.fillRect(0, 0, 16, 16);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      });
+      await page.keyboard.press('Control+v');
+    } else {
+      await questionBody.evaluate((target, bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(bytes)], 'pasted.png', { type: 'image/png' }));
+        const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+        target.dispatchEvent(event);
+      }, [...pngBytes]);
+    }
+    const answerImages = dock.getByLabel('Answer images', { exact: true });
+    await expect(answerImages.locator('img'), `${width}x${height}: pasted image attaches to active question`).toHaveCount(1);
+    const answerInput = dock.getByLabel('Your answer', { exact: true });
+    expect(await answerInput.evaluate((el) => document.activeElement === el), `${width}x${height}: paste focuses answer input, not hidden composer`).toBe(true);
+
+    // Drag and drop an image onto the question body (outside QuestionCard's form) -> attaches to active question too.
+    await questionBody.evaluate((target, bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(bytes)], 'dropped.png', { type: 'image/png' }));
+      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    }, [...pngBytes]);
+    await expect(answerImages.locator('img'), `${width}x${height}: dropped image attaches to active question`).toHaveCount(2);
+
+    // Mentioning a member from the toolbar while composer is hidden collapses the dock, inserts @dev, and focuses composer.
+    await page.getByRole('button', { name: /^dev,/ }).click();
+    await page.getByRole('button', { name: 'Mention', exact: true }).click();
+    await expect(dock.getByRole('button', { name: 'Expand questions', exact: true }), `${width}x${height}: Mention collapses dock`).toBeVisible();
+    await expect(composer, `${width}x${height}: Mention reveals composer`).toBeVisible();
+    await expect(composer).toHaveValue('@dev ');
+    expect(await composer.evaluate((el) => document.activeElement === el), `${width}x${height}: Mention focuses composer`).toBe(true);
+    // Neither pasted nor dropped image leaked into the team composer draft.
+    await expect(page.getByLabel('Attached images', { exact: true })).toHaveCount(0);
+
+    // Now that the composer IS visible, pasting goes to the team composer as before.
+    await composer.fill('');
+    await composer.blur();
+    if (browserName === 'chromium') {
+      await page.keyboard.press('Control+v');
+    } else {
+      await page.evaluate((bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(bytes)], 'team-paste.png', { type: 'image/png' }));
+        const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+        document.body.dispatchEvent(event);
+      }, [...pngBytes]);
+    }
+    await expect(page.getByLabel('Attached images', { exact: true }).locator('img'), `${width}x${height}: paste goes to team composer when visible`).toHaveCount(1);
+    expect(await composer.evaluate((el) => document.activeElement === el), `${width}x${height}: paste focuses visible team composer`).toBe(true);
+    await page.getByLabel('Attached images', { exact: true }).locator('button').first().click();
+
+    // Re-expand and answer to clear the dock for the next viewport.
+    await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+    await dock.getByRole('button', { name: 'Web preview only', exact: true }).click();
+    await expect(dock).toHaveCount(0);
+  }
+});
+
+test('shrinking viewport height past 500px while typing or IME composing never hides composer or loses focus', async ({ page, gate, browserName }) => {
+  const longText = Array.from({ length: 14 }, (_, i) =>
+    `ResizeCheck ${i + 1}: keep typing uninterrupted when window height crosses 500px.`
+  ).join('\n\n');
+  let asked = false;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Open dock for resize') && !asked) {
+      asked = true;
+      return { say: 'Need answer.', actions: [{ type: 'ask_user', text: longText, options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Resize typing', goal: 'Preserve active typing on resize',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Open dock for resize' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Resize typing/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+  await expect(dock).toBeVisible();
+
+  const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+
+  for (const width of [768, 844]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height: 700 });
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    if (await expandBtn.count()) await expandBtn.click();
+    await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+    await expect(composer).toBeVisible();
+
+    await composer.fill('');
+    await composer.focus();
+    await composer.evaluate((el) => {
+      el.__blurCount = 0;
+      el.__compEndCount = 0;
+      el.__onBlur = () => { el.__blurCount += 1; };
+      el.__onCompEnd = () => { el.__compEndCount += 1; };
+      el.addEventListener('blur', el.__onBlur);
+      el.addEventListener('compositionend', el.__onCompEnd);
+    });
+
+    // Type continuously across a height drop from 700px to 390px.
+    await page.keyboard.type('hello ');
+    await page.setViewportSize({ width, height: 390 });
+    await page.keyboard.type('world');
+
+    await expect(expandBtn, `${width}x390: dock collapses to protect active typing`).toBeVisible();
+    await expect(composer, `${width}x390: composer stays visible`).toBeVisible();
+    await expect(composer, `${width}x390: no typed character lost`).toHaveValue('hello world');
+    const state = await composer.evaluate((el) => ({
+      focused: document.activeElement === el,
+      blurs: el.__blurCount,
+    }));
+    expect(state.focused, `${width}x390: composer keeps focus`).toBe(true);
+    expect(state.blurs, `${width}x390: composer never blurred even for a single frame`).toBe(0);
+
+    // On Chromium, verify real IME composition via CDP is not interrupted when shrinking from 700px to 390px.
+    if (cdp) {
+      await page.setViewportSize({ width, height: 700 });
+      await expandBtn.click();
+      await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+      await composer.fill('');
+      await composer.focus();
+      await composer.evaluate((el) => { el.__blurCount = 0; el.__compEndCount = 0; });
+
+      await cdp.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+      await page.setViewportSize({ width, height: 390 });
+      await expect(expandBtn, `${width}x390 IME: dock collapses during composition`).toBeVisible();
+      const mid = await composer.evaluate((el) => ({
+        focused: document.activeElement === el,
+        blurs: el.__blurCount,
+        compEnds: el.__compEndCount,
+      }));
+      expect(mid.focused, `${width}x390 IME: focus kept during composition`).toBe(true);
+      expect(mid.blurs, `${width}x390 IME: zero blurs during composition`).toBe(0);
+      expect(mid.compEnds, `${width}x390 IME: composition not prematurely ended`).toBe(0);
+
+      await cdp.send('Input.insertText', { text: '中文' });
+      await expect(composer, `${width}x390 IME: committed text intact`).toHaveValue('中文');
+    }
+
+    await composer.evaluate((el) => {
+      el.removeEventListener('blur', el.__onBlur);
+      el.removeEventListener('compositionend', el.__onCompEnd);
+    });
+  }
+});
+
+test('clicking @member inside question dock body inserts mention and focuses composer on 844x390 and 1440x900', async ({ page, gate }) => {
+  const questionWithMention = 'Please check with @dev before we ship this change.\n\n' +
+    Array.from({ length: 12 }, (_, i) => `Detail ${i + 1}: confirm rollout notes.`).join('\n\n');
+  let asked = false;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Ask mention question') && !asked) {
+      asked = true;
+      return { say: 'Check mention.', actions: [{ type: 'ask_user', text: questionWithMention, options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Dock mention', goal: 'Mention from dock body',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask mention question' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Dock mention/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+  await expect(dock).toBeVisible();
+
+  for (const [width, height] of [[844, 390], [1440, 900]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    if (await expandBtn.count()) await expandBtn.click();
+    await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+
+    if (height > 500) {
+      await composer.fill('');
+      await composer.blur();
+    } else {
+      await expect(composer).toBeHidden();
+    }
+
+    const questionBody = dock.getByRole('region', { name: 'Question text' });
+    await questionBody.locator('[data-mention="dev"]').first().click();
+
+    if (height <= 500) {
+      await expect(expandBtn, `${width}x${height}: clicking @dev collapses dock`).toBeVisible();
+    } else {
+      await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true }), `${width}x${height}: dock stays expanded when composer already visible`).toBeVisible();
+    }
+    await expect(composer, `${width}x${height}: composer visible`).toBeVisible();
+    await expect(composer, `${width}x${height}: @dev inserted`).toHaveValue('@dev ');
+    expect(await composer.evaluate((el) => document.activeElement === el && el.selectionStart === el.value.length), `${width}x${height}: composer focused at end`).toBe(true);
+    await composer.fill('');
+    await composer.blur();
+  }
+});
+
+test('user messages reply immediately while three workers run and show live waiting reasons when a member is busy or paused', async ({ page, gate }) => {
+  let holdLead = false;
+  let releaseLead = () => {};
+  const releaseWorkers = [];
+  const threads = new Map();
+  const original = gate.native.request.bind(gate.native);
+  gate.native.request = (method, params) => {
+    const thread = threads.get(params?.threadId);
+    if (method === 'thread/start') {
+      const created = { id: `qr-${threads.size + 1}`, name: '', cwd: params.cwd, updatedAt: 1700000000, status: { type: 'idle' }, canAcceptDirectInput: true };
+      threads.set(created.id, { thread: created, items: [], turns: [] });
+      return { thread: created };
+    }
+    if (!thread) return original(method, params);
+    if (method === 'thread/read' || method === 'thread/resume') return { thread: thread.thread };
+    if (method === 'thread/items/list') return { data: [...thread.items].reverse().map(item => ({ item })), nextCursor: null };
+    if (method === 'thread/turns/list') return { data: thread.turns.slice(-1), nextCursor: null };
+    if (method === 'thread/name/set') { thread.thread.name = params.name; return {}; }
+    if (method !== 'turn/start') throw new Error('Unexpected RPC: ' + method);
+    const prompt = params.input.find(({ type }) => type === 'text').text;
+    thread.member = /You are @(\S+),/.exec(prompt)?.[1] ?? thread.member;
+    const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (thread.member === 'lead' && prompt.includes('Kick off three workers')) {
+      const turn = { id: turnId, status: 'completed' };
+      thread.turns.push(turn);
+      const block = {
+        say: 'Starting three workers.',
+        actions: [
+          { type: 'plan', title: 'Three workers', understanding: 'Run three items in parallel' },
+          { type: 'assign', key: 'w1', to: 'dev1', title: 'Work 1', files: false, review: false },
+          { type: 'assign', key: 'w2', to: 'dev2', title: 'Work 2', files: false, review: false },
+          { type: 'assign', key: 'w3', to: 'dev3', title: 'Work 3', files: false, review: false },
+        ],
+      };
+      thread.items.push(
+        { id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] },
+        { id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n' + JSON.stringify(block) + '\n```' },
+      );
+      return { turn };
+    }
+    if (thread.member.startsWith('dev')) {
+      const turn = { id: turnId, status: 'inProgress' };
+      thread.thread.status = { type: 'active' };
+      thread.turns.push(turn);
+      thread.items.push({ id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] });
+      releaseWorkers.push(() => {
+        thread.thread.status = { type: 'idle' };
+        turn.status = 'completed';
+        thread.items.push({ id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n{"say":"Done","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
+      });
+      return { turn };
+    }
+    if (thread.member === 'lead' && holdLead) {
+      holdLead = false;
+      const turn = { id: turnId, status: 'inProgress' };
+      thread.thread.status = { type: 'active' };
+      thread.turns.push(turn);
+      thread.items.push({ id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] });
+      releaseLead = () => {
+        thread.thread.status = { type: 'idle' };
+        turn.status = 'completed';
+        thread.items.push({ id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n{"say":"Finished long lead turn.","actions":[{"type":"finish"}]}\n```' });
+      };
+      return { turn };
+    }
+    const turn = { id: turnId, status: 'completed' };
+    thread.turns.push(turn);
+    const replyText = prompt.includes('Ping while workers busy') ? 'Lead replied immediately.' : 'Handled follow-up.';
+    thread.items.push(
+      { id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] },
+      { id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n' + JSON.stringify({ say: replyText, actions: [{ type: 'finish' }] }) + '\n```' },
+    );
+    return { turn };
+  };
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Fast reply', goal: 'Respond fast',
+      members: [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'W1', serverId, cwd: '/repo1' },
+        { handle: 'dev2', role: 'developer', duty: 'W2', serverId, cwd: '/repo2' },
+        { handle: 'dev3', role: 'developer', duty: 'W3', serverId, cwd: '/repo3' },
+        { handle: 'helper', role: 'developer', duty: 'Helper', serverId, cwd: '/repo4' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const detail = await (await page.request.get(`${gate.origin}/api/teams/${id}`)).json();
+  const helper = detail.members.find(({ handle }) => handle === 'helper');
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Fast reply/ }).click();
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  const sendBtn = page.getByRole('button', { name: /^Send to/ });
+  const log = page.getByRole('log', { name: 'Group messages' });
+
+  // Start 3 concurrent worker turns to fill all 3 team work slots.
+  await input.fill('Kick off three workers');
+  await sendBtn.click();
+  const working = page.getByRole('list', { name: 'Working now' });
+  await expect(working.getByText(/dev1 is working/)).toBeVisible();
+  await expect(working.getByText(/dev2 is working/)).toBeVisible();
+  await expect(working.getByText(/dev3 is working/)).toBeVisible();
+
+  // While all 3 workers are busy, a user message to the idle lead starts and replies immediately.
+  await input.fill('Ping while workers busy');
+  await sendBtn.click();
+  await expect(log.getByText('Lead replied immediately.', { exact: true })).toBeVisible();
+
+  // When the lead IS busy finishing a turn, subsequent user messages immediately display waiting reasons in Working now.
+  holdLead = true;
+  await input.fill('Long lead task');
+  await sendBtn.click();
+  await expect(working.getByText(/lead is working/)).toBeVisible();
+  await input.fill('First waiting message');
+  await sendBtn.click();
+  await expect(working.getByText('lead is finishing #3 and will read your message next', { exact: false })).toBeVisible();
+  await input.fill('Second waiting message');
+  await sendBtn.click();
+  await expect(working.getByText('lead is finishing #3 (1 message ahead)', { exact: false })).toBeVisible();
+
+  // Pausing helper and messaging @helper immediately displays the paused note.
+  expect((await page.request.put(`${gate.origin}/api/teams/${id}/members/${helper.id}`, { headers, data: { paused: true } })).status()).toBe(204);
+  await input.fill('@helper Quick check');
+  await sendBtn.click();
+  await expect(working.getByText('helper is paused and will read your message once resumed', { exact: false })).toBeVisible();
+
+  // Release held turns cleanly.
+  releaseLead();
+  for (const done of releaseWorkers) done();
+  await expect(log.getByText('Finished long lead turn.', { exact: true })).toBeVisible();
 });

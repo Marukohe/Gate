@@ -2129,7 +2129,7 @@ try {
   await page.getByRole('button', { name: 'View session', exact: true }).waitFor();
   assert.match(await page.getByRole('status').innerText(), /website/);
   {
-    const trigger = await page.getByRole('button', { name: 'Sessions needing you', exact: true }).boundingBox();
+    const trigger = await page.getByRole('button', { name: 'Sessions and teams needing you', exact: true }).boundingBox();
     const notice = await page.getByRole('status').filter({ has: page.getByRole('button', { name: 'View session', exact: true }) }).boundingBox();
     assert.ok(trigger && notice && notice.y >= trigger.y + trigger.height && notice.y - trigger.y - trigger.height <= 12,
       'Session notices must open directly below Needs you');
@@ -2146,7 +2146,7 @@ try {
   assert.equal(await modelPicker.textContent(), 'Current fixture model');
   assert.equal(await reasoning.textContent(), 'High');
   assert.equal(await viewport.evaluate(node => node.scrollTop), 0);
-  const attentionButton = page.getByRole('button', { name: 'Sessions needing you', exact: true });
+  const attentionButton = page.getByRole('button', { name: 'Sessions and teams needing you', exact: true });
   sessions[2].state = 'running'; sessions[2].attentionReason = 'Waiting for your answer';
   await attentionButton.filter({ hasText: /3$/ }).waitFor();
   await attentionButton.click();

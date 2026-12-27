@@ -50,7 +50,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
       const open = store.openTasks().filter(({ teamId }) => teamId === entry.id);
       const latest = store.latestForUser(entry.id);
       return { ...entry, ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }), activeTasks: open.length, running: engine.activity(entry.id).filter(({ state }) => state === 'running').length,
-        needsUser: store.tasks(entry.id).flatMap(({ id }) => store.openMessages(id, 'question')).length };
+        needsUser: store.openQuestions(entry.id).length };
     });
     res.json({ teams, sessions: store.activeSessions(), images: true });
   });
@@ -71,7 +71,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const hasMore = messages.length > PAGE;
     const tasks = store.tasks(found.id);
     res.json({ team: found, members: store.members(found.id, true), tasks, items: tasks.flatMap(({ id }) => store.items(id)),
-      messages: hasMore ? messages.slice(1) : messages, activity: engine.activity(found.id), hasMore } satisfies TeamDetail);
+      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id), activity: engine.activity(found.id), hasMore } satisfies TeamDetail);
   });
   router.put('/teams/:id', (req, res) => {
     const found = team(req.params.id);
@@ -91,6 +91,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
       }
     });
     changed(found.id);
+    if (paused === false) void engine.tick().catch(() => {});
     res.json(store.team(found.id));
   });
   router.delete('/teams/:id', async (req, res) => {
@@ -116,11 +117,13 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const images = decodeImageInputs(req.body?.images);
     const message = optionalText(req.body?.text, 'message', 20_000);
     if (!message && !images.length) throw new Error('Invalid message');
-    res.status(201).json(engine.say(found, message, {
+    const result = engine.say(found, message, {
       taskId: req.body?.taskId ? text(req.body.taskId, 'task ID', 100) : undefined,
       memberIds: Array.isArray(req.body?.memberIds) ? req.body.memberIds.slice(0, 50).map((value: unknown) => text(value, 'member ID', 100)) : undefined,
       images,
-    }));
+    });
+    void engine.tick().catch(() => {});
+    res.status(201).json(result);
   });
   router.post('/teams/:id/messages/:message/answer', (req, res) => {
     const found = team(req.params.id);
@@ -129,6 +132,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const answer = optionalText(req.body?.text, 'answer', 20_000);
     if (!answer && !images.length) throw new Error('Invalid answer');
     engine.answer(Number(req.params.message), answer, images);
+    void engine.tick().catch(() => {});
     res.sendStatus(204);
   });
   router.post('/teams/:id/tasks/:task/stop', async (req, res) => {
@@ -141,6 +145,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     if (store.member(req.params.member)?.teamId !== found.id || typeof req.body?.paused !== 'boolean') throw new Error('Member not found.');
     store.updateMember(req.params.member, { paused: req.body.paused });
     changed(found.id);
+    if (!req.body.paused) void engine.tick().catch(() => {});
     res.sendStatus(204);
   });
   router.post('/teams/:id/members/:member/new-session', (req, res) => {

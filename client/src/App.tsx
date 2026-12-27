@@ -319,8 +319,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
       </div>
-      <TeamList current={teamId} onOpen={openTeam} />
-      <SessionMonitor current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
+      <SessionMonitor teams={<TeamList current={teamId} waitingOnly={monitorFilter === 'waiting'} onOpen={openTeam} />} current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={editServer}
         onAddServer={add} />
@@ -424,7 +423,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     </aside>
     {!mobile && sidebarOpen && resizeHandle('sessions')}
     <div className="gate-workspace">
-      <AppHeader current={selected} onOpen={attentionOpen} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
+      <AppHeader current={selected} onOpen={attentionOpen} onOpenTeam={openTeam} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
         tools={tools} draftServer={teamName ?? (draftGroup && serverLabel(draftGroup))}
         sessionTitleRef={setSessionTitleTarget}
         back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
