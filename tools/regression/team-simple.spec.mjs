@@ -149,7 +149,7 @@ test('switching the mode keeps the reading position, also far up in a long chat'
     await expect(chat(page).getByText('Request 39.')).toBeInViewport();
     const at = (message) => row(page, message).evaluate((element) => element.getBoundingClientRect().top - element.closest('.team-scroller').getBoundingClientRect().top);
     for (const n of [31, 12, 3]) {
-      await row(page, shown[n]).evaluate((element) => { element.scrollIntoView(); element.closest('.team-scroller').scrollTop -= 90; });
+      await chat(page).evaluate((log, id) => { log.querySelector(`[data-message-id="${id}"]`).scrollIntoView(); log.parentElement.scrollTop -= 90; }, shown[n].id);
       await expect(row(page, shown[n])).not.toHaveAttribute('data-light');
       await page.waitForTimeout(300);
       const before = await at(shown[n]);
