@@ -25,6 +25,8 @@ export interface MemberSession { serverId: string; cwd: string; sessionId: strin
 export interface Delivery {
   id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
   event: string; replyTo?: number; nudged: boolean; priority?: number;
+  // Only a first, automatically assigned check can move. Clear its pointer on transfer.
+  checkMessage?: number; checkEndpoint?: string;
   // A superseded send still occupies its slot until its outcome is known.
   superseded?: boolean;
   // A superseded check with permission to retry waits for machine lookup, never for resending its old prompt.
@@ -50,7 +52,7 @@ const member = (row: Row): TeamMember => {
 };
 const task = (row: Row): TeamTask => ({ ...present(row), workspaces: json(row.workspaces, []) }) as unknown as TeamTask;
 const item = (row: Row): TeamItem => {
-  const { dependsOn, ...rest } = present(row);
+  const { dependsOn, autoReview: _autoReview, ...rest } = present(row);
   return { ...rest, review: !!row.review, files: !!row.files, after: json(dependsOn, []), evidence: json(row.evidence, []), unverified: json(row.unverified, []) } as unknown as TeamItem;
 };
 const message = (row: Row): TeamMessage => {
@@ -89,6 +91,42 @@ const memberWork = (row: Row): MemberWork => ({
   ...present(row), workspace: json(row.workspace, null), active: !!row.active, ready: !!row.ready, merge: json(row.merge, undefined),
 }) as unknown as MemberWork;
 
+// The old engine posted one handoff per machine, in workspace order. Check both
+// that order and the generated scope: different machines may use identical paths.
+function restoreCheckTargets(db: GateSqlite) {
+  const rows = db.prepare(`WITH handoffs AS (
+      SELECT id, taskId, recipient, json_extract(payload, '$.checks') AS total,
+        row_number() OVER checks AS position, count(*) OVER checks AS count
+      FROM team_messages WHERE sender = 'gate' AND kind = 'handoff' AND json_extract(payload, '$.acceptance')
+      WINDOW checks AS (PARTITION BY taskId, json_extract(payload, '$.check') ORDER BY id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+    )
+    SELECT d.id, d.event, d.replyTo, d.memberId, t.workspaces, h.total, h.position, h.count
+    FROM team_deliveries d JOIN handoffs h ON h.id = d.replyTo AND h.taskId = d.taskId AND h.recipient = d.memberId
+    JOIN team_tasks t ON t.id = d.taskId
+    WHERE d.purpose = 'accept' AND NOT d.nudged AND NOT d.priority`).all() as Row[];
+  const restore = db.prepare(`UPDATE team_deliveries SET checkEndpoint = ?,
+    checkMessage = CASE WHEN status = 'queued' AND NOT superseded AND id = ? THEN replyTo END
+    WHERE purpose = 'accept' AND replyTo = ? AND memberId = ?`);
+  for (const row of rows) {
+    const workspaces = json<TeamWorkspace[]>(row.workspaces, []);
+    const endpoints = [...new Set(workspaces.map(w => w.endpoint))];
+    const endpoint = endpoints[Number(row.position) - 1];
+    if (workspaces.length && (!endpoint || endpoints.length !== row.total || row.count !== row.total ||
+        !String(row.event).endsWith('\n\n' + checkScope(workspaces, endpoint)))) continue;
+    restore.run(endpoint ?? null, row.id, row.replyTo, row.memberId);
+  }
+}
+
+export function checkScope(workspaces: TeamWorkspace[], endpoint?: string) {
+  const places = workspaces.filter(w => w.endpoint === endpoint);
+  const elsewhere = workspaces.filter(w => w.endpoint !== endpoint);
+  return [
+    places.length ? `On your machine:\n${places.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}` : '',
+    elsewhere.length ? `Another member checks the part on other machines (${elsewhere.map(({ directory }) => directory).join(', ')}). Judge your part, and list under unverified what only works together.` : '',
+  ].filter(Boolean).join('\n\n');
+}
+
 export function createTeamStore(db: GateSqlite) {
   db.exec(`CREATE TABLE IF NOT EXISTS teams (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
@@ -108,7 +146,7 @@ export function createTeamStore(db: GateSqlite) {
   CREATE TABLE IF NOT EXISTS team_items (
     id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE, key TEXT NOT NULL, title TEXT NOT NULL,
     detail TEXT NOT NULL, assigneeId TEXT NOT NULL, dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1,
-    files INTEGER NOT NULL DEFAULT 1,
+    files INTEGER NOT NULL DEFAULT 1, autoReview INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
     evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]', UNIQUE (taskId, key)
   );
@@ -122,7 +160,7 @@ export function createTeamStore(db: GateSqlite) {
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT NOT NULL, itemId TEXT,
     memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
     nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER,
-    superseded INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0
+    superseded INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0, checkMessage INTEGER, checkEndpoint TEXT
   );
   CREATE INDEX IF NOT EXISTS team_deliveries_status ON team_deliveries(status);
   CREATE TABLE IF NOT EXISTS team_sessions (
@@ -182,6 +220,37 @@ export function createTeamStore(db: GateSqlite) {
               AND json_extract(q.payload, '$.answer') = 'Try again'
           )
         )`);
+    })();
+  }
+  if (!deliveryColumns.includes('checkMessage')) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE team_deliveries ADD COLUMN checkMessage INTEGER');
+      db.exec('ALTER TABLE team_deliveries ADD COLUMN checkEndpoint TEXT');
+      restoreCheckTargets(db);
+      // Before checkMessage, automatic reviews were addressed directly by the author.
+      // A reviewer hired later had an unaddressed first completion, even if subsequent
+      // rounds named them. Never infer an automatic assignment from a later round alone.
+      db.exec(`WITH completions AS (
+          SELECT i.id AS itemId, i.reviewerId, max(m.id) AS messageId
+          FROM team_messages m JOIN team_items i ON i.id = m.itemId AND i.taskId = m.taskId
+          WHERE m.kind = 'done' AND m.sender = i.assigneeId
+          GROUP BY i.id HAVING count(m.recipient) = count(*)
+        )
+        UPDATE team_deliveries AS d SET checkMessage = c.messageId FROM completions c
+        JOIN team_messages m ON m.id = c.messageId AND m.recipient = c.reviewerId
+        WHERE d.itemId = c.itemId AND d.memberId = c.reviewerId AND d.taskId = m.taskId
+          AND d.status IN ('queued', 'done') AND d.rowid IN (
+            SELECT max(rowid) FROM team_deliveries WHERE purpose = 'review' AND NOT nudged
+              AND NOT priority AND replyTo IS NULL AND event LIKE 'Review [%' GROUP BY itemId
+          )`);
+    })();
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('team_items') WHERE name = 'autoReview'").get()) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE team_items ADD COLUMN autoReview INTEGER NOT NULL DEFAULT 0');
+      // Keep old named reviewers pinned. A recorded automatic handoff identifies a previous selection.
+      db.exec(`UPDATE team_items SET autoReview = 1 WHERE (id, reviewerId) IN
+        (SELECT itemId, memberId FROM team_deliveries WHERE purpose = 'review' AND checkMessage IS NOT NULL)`);
     })();
   }
   if (!db.prepare("SELECT 1 FROM team_migrations WHERE name = 'simple-chat-fields-v1'").get()) {
@@ -417,7 +486,10 @@ export function createTeamStore(db: GateSqlite) {
         id, taskId, value.key, value.title, value.detail, value.assigneeId, JSON.stringify(value.after), Number(value.review), Number(value.files));
       return store.item(id)!;
     },
-    updateItem(id: string, { after, ...values }: Partial<TeamItem>) { patch('team_items', id, { ...values, ...(after && { dependsOn: after }) }); },
+    updateItem(id: string, { after, autoReview = false, ...values }: Partial<TeamItem> & { autoReview?: boolean }) {
+      patch('team_items', id, { ...values, ...(after && { dependsOn: after }), ...('reviewerId' in values && { autoReview }) });
+    },
+    autoReview: (id: string) => !!db.prepare('SELECT 1 FROM team_items WHERE id = ? AND autoReview').get(id),
     itemWork: (itemId: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE itemId = ? AND active = 1', itemId),
     work: (id: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE id = ?', id),
     taskWork: (taskId: string) => all(memberWork, 'SELECT * FROM team_member_work WHERE taskId = ? ORDER BY rowid', taskId),
@@ -467,7 +539,7 @@ export function createTeamStore(db: GateSqlite) {
       return new Map(rows.map(({ id, mimeType, data }) => [id, encodeImageDataUrl(mimeType, data)]));
     },
     message: (id: number) => one(message, 'SELECT * FROM team_messages WHERE id = ?', id),
-    updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string }) => patch('team_messages', id, values),
+    updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string; recipient?: string }) => patch('team_messages', id, values),
     messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
@@ -510,6 +582,9 @@ export function createTeamStore(db: GateSqlite) {
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask' | 'notify') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
+    participants: (taskId: string) => all(row => ({ id: String(row.memberId), built: row.purpose === 'work' }),
+      `SELECT DISTINCT memberId, purpose FROM team_deliveries WHERE taskId = ? AND purpose IN ('work','review')
+        AND (startedAt IS NOT NULL OR status = 'done')`, taskId),
     pendingCheckDecision: (memberId: string) => !!db.prepare(`SELECT 1 FROM team_deliveries d
       JOIN team_messages m ON m.taskId = d.taskId AND m.kind = 'question'
       WHERE d.memberId = ? AND d.purpose = 'accept' AND d.status IN ('failed', 'dropped')
@@ -520,12 +595,14 @@ export function createTeamStore(db: GateSqlite) {
         AND json_extract(payload, '$.open') ORDER BY createdAt, id`, teamId),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
-      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged, priority)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
-      value.event, value.replyTo ?? null, Number(!!value.nudged), Number(value.priority ?? 0));
+      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged, priority, checkMessage, checkEndpoint)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
+      value.event, value.replyTo ?? null, Number(!!value.nudged), Number(value.priority ?? 0), value.checkMessage ?? null, value.checkEndpoint ?? null);
       return store.delivery(id)!;
     },
     turnsIn: (serverId: string, sessionId: string) => all(delivery, "SELECT * FROM team_deliveries WHERE serverId = ? AND sessionId = ? AND status != 'failed'", serverId, sessionId),
+    checkEndpoint: (handoff: number) => one(row => String(row.checkEndpoint),
+      "SELECT checkEndpoint FROM team_deliveries WHERE purpose = 'accept' AND replyTo = ? AND checkEndpoint IS NOT NULL LIMIT 1", handoff),
     delivery: (id: string) => one(delivery, 'SELECT * FROM team_deliveries WHERE id = ?', id),
     deliveries: (...statuses: Delivery['status'][]) =>
       all(delivery, `SELECT * FROM team_deliveries WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY priority DESC, rowid`, ...statuses),
