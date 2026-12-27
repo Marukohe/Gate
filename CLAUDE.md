@@ -187,9 +187,12 @@ keep other project workflows out.
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
-  `GET /teams` also returns an optional `last` summary (`{ id, from, kind, text, createdAt }`, `text` capped at 200 chars)
-  for the newest directly visible Simple-mode message while keeping `latest` unchanged. Shared Simple-mode placement rules
-  live in `server/src/team-visibility.ts` (`@shared/team-visibility`). Member `blocked` reports emit `notify` with `itemId`
+  `GET /teams` includes active permanent members as `members?: { id, handle, role, order }[]`. Avatar colors use the
+  zero-based position in the full roster, including former and temporary members. The optional `last` summary
+  (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
+  Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.
+  Shared Simple-mode placement rules live in `server/src/team-visibility.ts` (`@shared/team-visibility`).
+  Member `blocked` reports emit `notify` with `itemId`
   and `payload: { blocked: true, open: true }`, closing `open` to `false` when the item restarts, is reassigned or dropped,
   or the task finishes or cancels (voluntary `notify` omits `blocked`). Acceptance `handoff` and `approve` messages include
   `payload.checks` for that round's total check count. Routine `system` notices (branch creation, worktree cleanup, handbook

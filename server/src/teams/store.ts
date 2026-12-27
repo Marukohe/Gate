@@ -359,6 +359,18 @@ export function createTeamStore(db: GateSqlite) {
     },
     updateTeam: (id: string, values: Partial<Pick<Team, 'name' | 'goal' | 'handbook' | 'paused'>>) => patch('teams', id, values),
     deleteTeam: (id: string) => run('DELETE FROM teams WHERE id = ?', id),
+    // One projection for the whole sidebar. Keep the same row order as members(id, true).
+    summaryMembers() {
+      type SummaryMember = Pick<TeamMember, 'id' | 'teamId' | 'handle' | 'role'> & { removed: number; taskId: string | null };
+      const rows = db.prepare('SELECT id, teamId, handle, role, removed, taskId FROM team_members ORDER BY rowid').all() as SummaryMember[];
+      const byTeam = new Map<string, SummaryMember[]>();
+      for (const row of rows) {
+        const list = byTeam.get(row.teamId) ?? [];
+        list.push(row);
+        byTeam.set(row.teamId, list);
+      }
+      return byTeam;
+    },
     // Removed members keep their name on earlier messages.
     members: (teamId: string, includeRemoved = false) =>
       all(member, `SELECT m.*, s.sessionId FROM team_members m LEFT JOIN team_sessions s ON s.memberId = m.id AND s.serverId = m.serverId AND s.cwd = m.cwd
