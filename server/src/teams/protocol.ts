@@ -214,7 +214,9 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   if (purpose === 'lead') {
     parts.push('Give independent file assignments distinct scopes so members can work in parallel. Gate integrates each reviewed branch before starting its dependents.');
     if (items.length) parts.push(`Current plan:\n${describePlan(items, members)}`);
-    if (task.workspaces.length) {
+    if (task.phase === 'done' && task.workspaces.length) {
+      parts.push('Finished worktrees may have been cleaned up. Gate restores retained task branches when new work starts.');
+    } else if (task.workspaces.length) {
       parts.push(`Work in progress is in:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}`);
     }
     if (newTask && otherTasks.length) {
