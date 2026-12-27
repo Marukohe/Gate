@@ -20,23 +20,30 @@ interface Range { first: number; last: number | null; keep: number[] }
 const known = { full: new Map<number, Height>(), simple: new Map<number, Height>() };
 const heightsOf = (simple: boolean) => simple ? known.simple : known.full;
 
-function estimate(row: Row, width: number, simple: boolean) {
-  if (row.line) return window.matchMedia('(max-width: 767px)').matches ? 46 : 34;
-  const { kind, payload, from, text } = row.message;
-  // Half-width characters per line of 15px text, beside the avatar.
-  const perLine = Math.max(20, (width - 40) * (from === 'user' ? 0.85 : 1) / 7.5);
+// Lines of a text when `perLine` half-width characters fit on one.
+function linesOf(text: string, perLine: number) {
   let lines = 0;
   for (const line of text.split('\n')) {
     let units = 0;
     for (let index = 0; index < line.length; index++) units += line.charCodeAt(index) > 0x2e80 ? 2 : 1;
     lines += line ? Math.ceil(units / perLine) : 0.5;
   }
-  if (simple) return (row.alert ? 42 : 44) + lines * (row.alert ? 22 : 24) + (payload.items?.length || payload.evidence?.length || payload.unverified?.length || payload.reasons?.length ? 24 : 0)
-    + (payload.images?.length ? 170 : 0) + (kind === 'question' && payload.answer ? 28 : 0);
-  if (kind === 'system' || kind === 'handoff') return 12 + lines * 20;
-  const folded = [payload.summary, payload.understanding, payload.evidence?.length || payload.unverified?.length, payload.workspaces?.length].filter(Boolean).length;
-  return 44 + lines * 24 + folded * 22 + (kind === 'plan' ? (payload.items?.length ?? 0) * 58 : 0)
-    + (payload.reasons?.length ?? 0) * 44 + (payload.images?.length ? 170 : 0) + (payload.commit ? 24 : 0);
+  return lines;
+}
+function estimate(row: Row, width: number, simple: boolean) {
+  if (row.line) return window.matchMedia('(max-width: 767px)').matches ? 46 : 34;
+  const { kind, payload, from, text } = row.message;
+  // 15px text beside the avatar. Notes and lists are 14px, with a sign before them.
+  const perLine = Math.max(20, (width - 40) * (from === 'user' ? 0.85 : 1) / 7.5), perNote = Math.max(20, (width - 62) / 7);
+  const notes = (entries: string[] = []) => entries.length ? 28 + entries.reduce((sum, entry) => sum + 4 + linesOf(entry, perNote) * 20, 0) : 0;
+  const extra = (payload.images?.length ? 170 : 0) + (kind === 'question' && !payload.open ? 34 : 0);
+  if (simple) return (row.alert ? 42 : 44) + linesOf(text, perLine) * (row.alert ? 22 : 24) + extra
+    + (payload.items?.length || payload.evidence?.length || payload.unverified?.length || payload.reasons?.length ? 30 : 0);
+  if (kind === 'system' || kind === 'handoff') return 12 + linesOf(text, perLine * (kind === 'system' ? 1.25 : 1.07)) * 20;
+  const report = kind === 'report';
+  const folded = [payload.summary, payload.understanding, payload.evidence?.length || (!report && payload.unverified?.length), payload.earlier?.length, report && payload.workspaces?.length].filter(Boolean).length;
+  return 44 + linesOf(text, perLine) * 24 + folded * 30 + (kind === 'plan' ? 12 + (payload.items?.length ?? 0) * 58 : 0) + extra
+    + notes(payload.reasons) + (report ? notes(payload.unverified) : 0) + (payload.commit ? 24 : 0);
 }
 function heightOf(row: Row, width: number, simple: boolean) {
   const heights = heightsOf(simple), entry = heights.get(row.id);

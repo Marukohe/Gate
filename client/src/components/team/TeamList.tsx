@@ -9,9 +9,8 @@ import type { TeamSummary } from '@shared/types';
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const when = (at: number) => new Date(at).toDateString() === new Date().toDateString() ? clock.format(at) : day.format(at);
-// An open question matters more than what was said after it.
-function sentence({ id, latest, last, needsUser }: TeamSummary) {
-  if (needsUser && latest?.kind === 'question') return latest.text;
+// `latest` may be a question that is already answered, so only what was said last is quoted here.
+function sentence({ id, last }: TeamSummary) {
   if (!last) return '';
   const speaker = last.from === 'user' ? 'You' : last.from === 'gate' ? 'Gate' : useTeamStore.getState().details[id]?.members.find((member) => member.id === last.from)?.handle;
   return `${speaker ? `${speaker}: ` : ''}${last.text}`;
