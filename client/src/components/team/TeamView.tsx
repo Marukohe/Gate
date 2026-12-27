@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { ArrowUp, AtSign, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleStop, CornerLeftUp, ExternalLink, LoaderCircle, Paperclip, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { GateMark } from '@/components/GateMark';
@@ -137,7 +137,14 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const media = window.matchMedia('(max-height: 500px)');
-    const update = () => setShortViewport(media.matches);
+    const update = () => {
+      const short = media.matches;
+      // Check active typing/composition in the same render update so the composer is never hidden for a single frame.
+      if (short && (document.activeElement === input.current || composingComposer.current)) {
+        setDockCollapsed(true);
+      }
+      setShortViewport(short);
+    };
     update();
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
@@ -177,7 +184,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const activeQuestionIndex = !openQuestions.length ? -1 : foundQuestionIndex >= 0 ? foundQuestionIndex : Math.min(lastQuestionIndex.current, openQuestions.length - 1);
   const activeQuestion = activeQuestionIndex >= 0 ? openQuestions[activeQuestionIndex] : undefined;
   const hasDetail = !!detail;
-  // Single source of truth matching @media (max-height: 500px) [data-dock-open] .team-composer.
+  // Single source of truth controlling whether the lower team composer is hidden.
   const composerHidden = !!activeQuestion && !dockCollapsed && shortViewport;
 
   // Before the next key arrives, so that fast typing continues after the inserted name.
@@ -297,12 +304,6 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       setDockCollapsed(keepCollapsed);
     }
   }, [hasDetail, detail?.tasks, openQuestions, activeQuestion, activeQuestionId, activeQuestionIndex, shortViewport]);
-
-  useEffect(() => {
-    if (composerHidden && (document.activeElement === input.current || composingComposer.current)) {
-      setDockCollapsed(true);
-    }
-  }, [composerHidden]);
 
   const activeQuestionIdVal = activeQuestion?.id ?? null;
   const activeQuestionText = activeQuestion?.text ?? '';
@@ -547,11 +548,15 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const collapseForMobileInput = () => {
     if (openQuestions.length > 0 && !dockCollapsed && window.matchMedia('(max-width: 639px)').matches) setDockCollapsed(true);
   };
+  const handleMentionClick = (event: MouseEvent) => {
+    const name = (event.target as Element).closest<HTMLElement>('[data-mention]')?.dataset.mention;
+    if (name) mentionMember(name);
+  };
 
   return <>
     {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
       onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
-    <main aria-label={`Team ${team.name}`} hidden={settings} data-dock-open={activeQuestion && !dockCollapsed ? '' : undefined}
+    <main aria-label={`Team ${team.name}`} hidden={settings}
       onDragOver={(event) => { if (composerHidden && supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
       onDrop={(event) => {
         if (!composerHidden || !supportsImages || event.defaultPrevented) return;
@@ -596,10 +601,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       }
       atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
     }}>
-      <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6" onClick={(event) => {
-        const name = (event.target as Element).closest<HTMLElement>('[data-mention]')?.dataset.mention;
-        if (name) mentionMember(name);
-      }}>
+      <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6" onClick={handleMentionClick}>
         {detail.hasMore && <div className="pb-3 text-center"><Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => {
           setLoadingOlder(true);
           anchor.current = scroller.current ? scroller.current.scrollHeight - scroller.current.scrollTop : null;
@@ -691,6 +693,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           </div>
         </div>
         <div key={activeQuestion.id} tabIndex={0} role="region" aria-label="Question text" data-long={longQuestionBody ? '' : undefined}
+          onClick={handleMentionClick}
           className="question-dock-body mx-auto mb-1 w-full max-w-3xl rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring @[560px]:mb-1.5 @[560px]:pt-1.5">
           <div ref={dockBodyContent}><Markdown text={activeQuestion.text} fileEndpoint={questionFileEndpoint} words={context.names} /></div>
         </div>
@@ -701,7 +704,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </div>
       </section>;
     })()}
-    <div className="team-composer border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+    <div hidden={composerHidden} className={composerHidden ? 'hidden' : 'team-composer border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6'}>
       <div className="mx-auto max-w-3xl space-y-2">
         {task && <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">Writing in #{task.number} {task.title}{detail.items.some((item) => item.taskId === task.id) &&

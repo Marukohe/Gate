@@ -2748,3 +2748,176 @@ test('short-viewport paste, drop, and member mention handle hidden team composer
     await expect(dock).toHaveCount(0);
   }
 });
+
+test('shrinking viewport height past 500px while typing or IME composing never hides composer or loses focus', async ({ page, gate, browserName }) => {
+  const longText = Array.from({ length: 14 }, (_, i) =>
+    `ResizeCheck ${i + 1}: keep typing uninterrupted when window height crosses 500px.`
+  ).join('\n\n');
+  let asked = false;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Open dock for resize') && !asked) {
+      asked = true;
+      return { say: 'Need answer.', actions: [{ type: 'ask_user', text: longText, options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Resize typing', goal: 'Preserve active typing on resize',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Open dock for resize' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Resize typing/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+  await expect(dock).toBeVisible();
+
+  const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+
+  for (const width of [768, 844]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height: 700 });
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    if (await expandBtn.count()) await expandBtn.click();
+    await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+    await expect(composer).toBeVisible();
+
+    await composer.fill('');
+    await composer.focus();
+    await composer.evaluate((el) => {
+      el.__blurCount = 0;
+      el.__compEndCount = 0;
+      el.__onBlur = () => { el.__blurCount += 1; };
+      el.__onCompEnd = () => { el.__compEndCount += 1; };
+      el.addEventListener('blur', el.__onBlur);
+      el.addEventListener('compositionend', el.__onCompEnd);
+    });
+
+    // Type continuously across a height drop from 700px to 390px.
+    await page.keyboard.type('hello ');
+    await page.setViewportSize({ width, height: 390 });
+    await page.keyboard.type('world');
+
+    await expect(expandBtn, `${width}x390: dock collapses to protect active typing`).toBeVisible();
+    await expect(composer, `${width}x390: composer stays visible`).toBeVisible();
+    await expect(composer, `${width}x390: no typed character lost`).toHaveValue('hello world');
+    const state = await composer.evaluate((el) => ({
+      focused: document.activeElement === el,
+      blurs: el.__blurCount,
+    }));
+    expect(state.focused, `${width}x390: composer keeps focus`).toBe(true);
+    expect(state.blurs, `${width}x390: composer never blurred even for a single frame`).toBe(0);
+
+    // On Chromium, verify real IME composition via CDP is not interrupted when shrinking from 700px to 390px.
+    if (cdp) {
+      await page.setViewportSize({ width, height: 700 });
+      await expandBtn.click();
+      await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+      await composer.fill('');
+      await composer.focus();
+      await composer.evaluate((el) => { el.__blurCount = 0; el.__compEndCount = 0; });
+
+      await cdp.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+      await page.setViewportSize({ width, height: 390 });
+      await expect(expandBtn, `${width}x390 IME: dock collapses during composition`).toBeVisible();
+      const mid = await composer.evaluate((el) => ({
+        focused: document.activeElement === el,
+        blurs: el.__blurCount,
+        compEnds: el.__compEndCount,
+      }));
+      expect(mid.focused, `${width}x390 IME: focus kept during composition`).toBe(true);
+      expect(mid.blurs, `${width}x390 IME: zero blurs during composition`).toBe(0);
+      expect(mid.compEnds, `${width}x390 IME: composition not prematurely ended`).toBe(0);
+
+      await cdp.send('Input.insertText', { text: '中文' });
+      await expect(composer, `${width}x390 IME: committed text intact`).toHaveValue('中文');
+    }
+
+    await composer.evaluate((el) => {
+      el.removeEventListener('blur', el.__onBlur);
+      el.removeEventListener('compositionend', el.__onCompEnd);
+    });
+  }
+});
+
+test('clicking @member inside question dock body inserts mention and focuses composer on 844x390 and 1440x900', async ({ page, gate }) => {
+  const questionWithMention = 'Please check with @dev before we ship this change.\n\n' +
+    Array.from({ length: 12 }, (_, i) => `Detail ${i + 1}: confirm rollout notes.`).join('\n\n');
+  let asked = false;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Ask mention question') && !asked) {
+      asked = true;
+      return { say: 'Check mention.', actions: [{ type: 'ask_user', text: questionWithMention, options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Dock mention', goal: 'Mention from dock body',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask mention question' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Dock mention/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+  await expect(dock).toBeVisible();
+
+  for (const [width, height] of [[844, 390], [1440, 900]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    if (await expandBtn.count()) await expandBtn.click();
+    await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+
+    if (height > 500) {
+      await composer.fill('');
+      await composer.blur();
+    } else {
+      await expect(composer).toBeHidden();
+    }
+
+    const questionBody = dock.getByRole('region', { name: 'Question text' });
+    await questionBody.locator('[data-mention="dev"]').first().click();
+
+    if (height <= 500) {
+      await expect(expandBtn, `${width}x${height}: clicking @dev collapses dock`).toBeVisible();
+    } else {
+      await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true }), `${width}x${height}: dock stays expanded when composer already visible`).toBeVisible();
+    }
+    await expect(composer, `${width}x${height}: composer visible`).toBeVisible();
+    await expect(composer, `${width}x${height}: @dev inserted`).toHaveValue('@dev ');
+    expect(await composer.evaluate((el) => document.activeElement === el && el.selectionStart === el.value.length), `${width}x${height}: composer focused at end`).toBe(true);
+    await composer.fill('');
+    await composer.blur();
+  }
+});
