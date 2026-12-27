@@ -134,7 +134,7 @@ Neither conversation details nor return navigation adds a second toolbar above t
 The header shows other sessions that need attention (waiting or native session error), and all
 running sessions, including the current one, marked Current in the running list. Click a count for names, servers, and
 native waiting reasons, then choose a conversation. Needs you lists teams with open questions first, with the number of
-questions and the start of the newest one; choosing a team opens it. The same shared
+questions and the start of the newest unanswered one; choosing a team opens it. The same shared
 monitor snapshot respects directory filters and Gate archives. This does not subscribe to or resume other threads.
 Unavailable servers are excluded from known counts and identified in the list.
 

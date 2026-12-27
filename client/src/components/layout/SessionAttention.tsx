@@ -19,12 +19,26 @@ import {
 import { ToolTag } from '@/components/monitor/ToolTag';
 import type { TeamSummary } from '@shared/types';
 
-// The start of the newest question. The list only knows the newest message for the user, which may be a report or,
-// once the team has been opened, a question that is already answered.
-function teamQuestion({ id, latest }: TeamSummary) {
-  if (latest?.kind !== 'question') return '';
-  const seen = useTeamStore.getState().details[id]?.messages.find((message) => message.id === latest.id);
-  return seen && !seen.payload.open ? '' : latest.text.replace(/\*\*|`/g, '');
+const questionState = ({ needsUser, latest }: TeamSummary) => `${needsUser}:${latest?.id ?? 0}`;
+
+// The start of each team's newest open question. The team list cannot tell which question is still open, since another
+// browser may have answered it, so read the teams while the list is open. Show nothing that is not confirmed.
+function useTeamQuestions(teams: TeamSummary[], active: boolean) {
+  const [previews, setPreviews] = useState<Record<string, { state: string; text: string }>>({});
+  const wanted = active ? JSON.stringify(teams.map((team) => [team.id, questionState(team)])) : '[]';
+  useEffect(() => {
+    let current = true;
+    for (const [id, state] of JSON.parse(wanted) as [string, string][]) {
+      void useTeamStore.getState().load(id).then(() => {
+        const { details, errors } = useTeamStore.getState();
+        if (!current || errors[id]) return;
+        const question = details[id]?.messages.filter(({ kind, payload }) => kind === 'question' && payload.open).at(-1);
+        setPreviews((old) => ({ ...old, [id]: { state, text: question?.text.slice(0, 300).replace(/\*\*|`/g, '') ?? '' } }));
+      });
+    }
+    return () => { current = false; setPreviews({}); };
+  }, [wanted]);
+  return (team: TeamSummary) => previews[team.id]?.state === questionState(team) ? previews[team.id].text : '';
 }
 
 const pairKey = (serverId: string, threadId: string) => `${serverId}\0${threadId}`;
@@ -38,6 +52,7 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
   const teams = useTeamStore((state) => state.teams);
   const waitingTeams = useMemo(() => teams?.filter((team) => team.needsUser) ?? [], [teams]);
   const [panel, setPanel] = useState<'waiting' | 'running' | null>(null);
+  const teamQuestion = useTeamQuestions(waitingTeams, panel === 'waiting');
   const [notices, setNotices] = useState<SessionNotice[]>([]);
   const previous = useRef(new Map<string, SessionSnapshot>());
   const onOpenRef = useRef(onOpen);

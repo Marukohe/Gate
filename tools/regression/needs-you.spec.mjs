@@ -149,21 +149,38 @@ for (const [name, width] of [['a closed sidebar', 1280], ['a 390px window', 390]
   });
 }
 
-test('the header never previews a question that was answered on the team page', async ({ page, gate }) => {
+test('the header previews only questions that are still open after an answer from another browser', async ({ page, other, gate }) => {
   askingLead(gate.native, ['Use **CSV** for the export?', 'Ship it today?']);
   await gate.open(page);
   const { teams, header } = parts(page);
   const core = await createTeam(page, gate, 'Core');
   await core.say('Add an export');
   await expect(teams).toContainText('2 need you');
-  await teams.getByRole('button', { name: /^Core/ }).click();
-  const latest = page.getByRole('log', { name: 'Group messages' }).locator('article').filter({ hasText: 'Ship it today?' });
-  await expect(latest.getByText('Needs you', { exact: true })).toBeVisible();
-  await core.answer('Ship it today?');
-  await expect(latest.getByText('Needs you', { exact: true })).toHaveCount(0);
-  await page.goBack();
+  const preview = (name) => page.getByRole('button', { name, exact: true });
+
+  // The other browser answers the newest question while this one has the list open.
   await header.click();
-  await expect(page.getByRole('button', { name: 'Core 1 question Waiting for your answer', exact: true })).toBeVisible();
+  await expect(preview('Core 2 questions Ship it today?')).toBeVisible();
+  await gate.open(other);
+  await parts(other).teams.getByRole('button', { name: /^Core/ }).click();
+  const latest = other.getByRole('log', { name: 'Group messages' }).locator('article').filter({ hasText: 'Ship it today?' });
+  await latest.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(preview('Core 1 question Use CSV for the export?')).toBeVisible();
+
+  // A fresh page has never opened the team.
+  await page.reload();
+  await expect(header).toHaveText(/1$/);
+  await header.click();
+  await expect(preview('Core 1 question Use CSV for the export?')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Without a confirmed question the row stays general.
+  gate.native.beforeApi = (req, res, next) => /^\/teams\/[^/]+$/.test(req.path) ? res.status(500).json({ error: 'Unavailable' }) : next();
+  const failed = page.waitForResponse((response) => response.status() === 500 && response.url().includes('/api/teams/'));
+  await header.click();
+  await failed;
+  await expect(preview('Core 1 question Waiting for your answer')).toBeVisible();
+  await expect(page.getByText('Ship it today?')).toHaveCount(0);
 });
 
 test('a team question sends one notification while the counts follow it', async ({ page, gate }) => {

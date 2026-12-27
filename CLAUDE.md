@@ -85,6 +85,7 @@ keep other project workflows out.
   so it survives switching conversations. Summary counts remain independent of status filters.
   Needs you, in the sidebar and in the conversation header, also counts each team with open questions once and lists it.
   Take teams from the team store that TeamList refreshes while mounted, even when hidden. Running counts sessions only.
+  The header reads team details when its list opens and previews only a question confirmed as open.
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
 - App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.
   A native asynchronous Codex question also needs attention while work continues, until the next user message. Both respect visibility preferences and known connection state;
