@@ -35,12 +35,16 @@ async function createTeam(page, gate, name) {
     name, goal: 'Ship', members: ['lead', 'developer'].map((role) => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })) } });
   expect(created.status()).toBe(201);
   const url = `${gate.origin}/api/teams/${(await created.json()).id}`;
+  const answerId = async (id) => expect((await page.request.post(`${url}/messages/${id}/answer`, { headers, data: { text: 'Yes' } })).status()).toBe(204);
   return {
     say: async (text) => expect((await page.request.post(url + '/messages', { headers, data: { text } })).status()).toBe(201),
+    pause: async () => expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true),
+    // Questions on the newest page of messages.
+    questions: async () => (await (await page.request.get(url)).json()).messages.filter(({ kind }) => kind === 'question'),
+    answerId,
     answer: async (question) => {
       const { messages } = await (await page.request.get(url)).json();
-      const { id } = messages.find(({ kind, text }) => kind === 'question' && text === question);
-      expect((await page.request.post(`${url}/messages/${id}/answer`, { headers, data: { text: 'Yes' } })).status()).toBe(204);
+      await answerId(messages.find(({ kind, text }) => kind === 'question' && text === question).id);
     },
   };
 }
@@ -181,6 +185,54 @@ test('the header previews only questions that are still open after an answer fro
   await failed;
   await expect(preview('Core 1 question Waiting for your answer')).toBeVisible();
   await expect(page.getByText('Ship it today?')).toHaveCount(0);
+});
+
+test('the header trusts only fresh data once the questions have left the newest page', async ({ page, gate }) => {
+  test.setTimeout(60_000);
+  askingLead(gate.native, ['Use **CSV** for the export?', 'Ship it today?']);
+  await gate.open(page);
+  const { teams, header } = parts(page);
+  const core = await createTeam(page, gate, 'Core');
+  await core.say('Add an export');
+  await expect(teams).toContainText('2 need you');
+  const preview = (name) => page.getByRole('button', { name, exact: true });
+  // Load the page that holds both questions, in the list and on the team page.
+  await header.click();
+  await expect(preview('Core 2 questions Ship it today?')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const open = teams.getByRole('button', { name: /^Core/ });
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await open.click();
+  await expect(log.getByText('Ship it today?').first()).toBeVisible();
+
+  const questions = await core.questions();
+  await core.pause();
+  for (let i = 0; i < 205; i++) await core.say(`Note ${i}`);
+  await expect(log.getByText('Note 204', { exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(header).toBeVisible();
+  await core.answerId(questions.find(({ text }) => text === 'Ship it today?').id);
+  await expect(teams).toContainText('1 needs you');
+  expect(await core.questions()).toEqual([]);
+
+  // Serve the detail as an older and as a current Gate does.
+  const serve = (list) => { gate.native.beforeApi = (req, res, next) => {
+    if (/^\/teams\/[^/]+$/.test(req.path)) {
+      const json = res.json.bind(res);
+      res.json = (detail) => json({ ...detail, questions: list });
+    }
+    next();
+  }; };
+  for (const [list, text] of [[undefined, 'Waiting for your answer'],
+    [questions.filter(({ text }) => text !== 'Ship it today?'), 'Use CSV for the export?']]) {
+    serve(list);
+    const read = page.waitForResponse((response) => /\/api\/teams\/[^/]+$/.test(response.url()));
+    await header.click();
+    await (await read).finished();
+    await expect(preview(`Core 1 question ${text}`)).toBeVisible();
+    await expect(page.getByRole('dialog').getByText('Ship it today?')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  }
 });
 
 test('a team question sends one notification while the counts follow it', async ({ page, gate }) => {

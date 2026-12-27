@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from 'radix-ui';
 import { Activity, CheckCircle2, CircleAlert, X } from 'lucide-react';
+import { api } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
@@ -17,7 +18,7 @@ import {
   type SessionSnapshot,
 } from '@/lib/notifications';
 import { ToolTag } from '@/components/monitor/ToolTag';
-import type { TeamSummary } from '@shared/types';
+import type { TeamDetail, TeamMessage, TeamSummary } from '@shared/types';
 
 const questionState = ({ needsUser, latest }: TeamSummary) => `${needsUser}:${latest?.id ?? 0}`;
 
@@ -27,16 +28,18 @@ function useTeamQuestions(teams: TeamSummary[], active: boolean) {
   const [previews, setPreviews] = useState<Record<string, { state: string; text: string }>>({});
   const wanted = active ? JSON.stringify(teams.map((team) => [team.id, questionState(team)])) : '[]';
   useEffect(() => {
-    let current = true;
+    const request = new AbortController();
     for (const [id, state] of JSON.parse(wanted) as [string, string][]) {
-      void useTeamStore.getState().load(id).then(() => {
-        const { details, errors } = useTeamStore.getState();
-        if (!current || errors[id]) return;
-        const question = details[id]?.messages.filter(({ kind, payload }) => kind === 'question' && payload.open).at(-1);
-        setPreviews((old) => ({ ...old, [id]: { state, text: question?.text.slice(0, 300).replace(/\*\*|`/g, '') ?? '' } }));
-      });
+      // The team store also keeps older pages, whose questions may have been answered since.
+      void api<TeamDetail & { questions?: TeamMessage[] }>(`/teams/${encodeURIComponent(id)}`, { signal: request.signal, cache: 'no-store' })
+        .then(({ questions, messages }) => {
+          if (request.signal.aborted) return;
+          // An older Gate returns only its newest page of messages.
+          const question = (questions ?? messages).filter(({ kind, payload }) => kind === 'question' && payload.open).at(-1);
+          setPreviews((old) => ({ ...old, [id]: { state, text: question?.text.slice(0, 300).replace(/\*\*|`/g, '') ?? '' } }));
+        }).catch(() => { /* The row stays general without a confirmed question. */ });
     }
-    return () => { current = false; setPreviews({}); };
+    return () => { request.abort(); setPreviews({}); };
   }, [wanted]);
   return (team: TeamSummary) => previews[team.id]?.state === questionState(team) ? previews[team.id].text : '';
 }
