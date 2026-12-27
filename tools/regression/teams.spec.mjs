@@ -960,7 +960,8 @@ test('closing team settings keeps expanded details open and preserves reading po
   await summaryToggle.click();
   const details = summaryToggle.locator('..');
   await expect(details).toHaveAttribute('open', '');
-  const marker = log.getByText('Expanded section marker 22:', { exact: false });
+  // Opened details show plain text until they are formatted. Only the formatted paragraph has a position of its own.
+  const marker = log.locator('p').filter({ hasText: 'Expanded section marker 22:' });
   await expect(marker).toBeVisible();
 
   // Scroll so the middle of the expanded Full result sits near the top of the viewport.

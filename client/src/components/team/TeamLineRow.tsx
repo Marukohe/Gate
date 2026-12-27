@@ -19,7 +19,7 @@ function Sentence({ phrase: [before, title, after], result }: { phrase: Phrase; 
 }
 
 interface LineProps {
-  line: Line; context: RowContext; opened: ReadonlySet<number>; onToggle: (line: Line, open: boolean) => void;
+  line: Line; context: RowContext; opened: ReadonlySet<number>; onToggle: (line: Line, open: boolean, nested: boolean) => void;
   // Far from the view: closed, and as high as the complete row.
   height?: number; nested?: boolean;
 }
@@ -34,7 +34,7 @@ export const TeamLineRow = memo(function TeamLineRow({ line, context, opened, on
   const Tag = nested ? 'div' : 'article';
   return <Tag className={light ? 'team-row-light team-line-light' : 'pt-0.5'} style={light ? { height } : undefined} data-line={line.type} data-light={light ? '' : undefined}
     {...nested ? {} : { 'data-message-id': line.messages[0].id }}>
-    <details className="team-details" open={open} onToggle={(event) => { if (event.target === event.currentTarget) onToggle(line, event.currentTarget.open); }}>
+    <details className="team-details" open={open} onToggle={(event) => { if (event.target === event.currentTarget) onToggle(line, event.currentTarget.open, !!nested); }}>
       <summary className="team-line">
         {!light && <Faces line={line} context={context} />}
         <Sentence phrase={describe(line, senderName(context.members), context.items)} result={verdict(line)} />

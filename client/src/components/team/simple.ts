@@ -82,8 +82,23 @@ function foldRun(run: TeamMessage[], loaded: TeamMessage[], complete: boolean): 
     lines.sort((a, b) => a.messages[0].id - b.messages[0].id);
   } else if (quiet.length) lines.push({ type: 'notes', count: quiet.length, messages: quiet });
   if (lines.length <= SHOWN_LINES) return lines;
-  const older = lines.slice(0, -SHOWN_LINES);
-  return [{ type: 'more', count: older.length, lines: older, messages: older.flatMap(({ messages }) => messages).sort((a, b) => a.id - b.id) }, ...lines.slice(-SHOWN_LINES)];
+  return [moreLine(lines.slice(0, -SHOWN_LINES)), ...lines.slice(-SHOWN_LINES)];
+}
+const moreLine = (lines: Line[]): Line => ({ type: 'more', count: lines.length, lines, messages: lines.flatMap(({ messages }) => messages).sort((a, b) => a.id - b.id) });
+
+/** Takes the lines with these messages out of "2 more", so that nothing closes while it is being read. */
+export function keepApart(list: Row[], apart: ReadonlySet<number>): Row[] {
+  if (!apart.size) return list;
+  const stays = (line: Line) => line.messages.some(({ id }) => apart.has(id));
+  return list.flatMap((row) => {
+    if (!row.line?.lines?.some(stays)) return [row];
+    const result: Line[] = [];
+    let folded: Line[] = [];
+    const flush = () => { if (folded.length) result.push(moreLine(folded)); folded = []; };
+    for (const line of row.line.lines) if (stays(line)) { flush(); result.push(line); } else folded.push(line);
+    flush();
+    return result.map((line) => ({ id: line.messages[0].id, line }));
+  });
 }
 
 const rows = new WeakMap<TeamMessage, Row>();

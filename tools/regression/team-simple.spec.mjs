@@ -176,6 +176,90 @@ test('switching the mode keeps the reading position, also far up in a long chat'
   }
 });
 
+test('switching the mode inside a long log keeps the log in view and comes back to the same line', async ({ page, gate }) => {
+  test.setTimeout(60_000);
+  await gate.open(page);
+  const { say, item, open } = await team(page, gate);
+  for (let n = 1; n < 13; n++) say('mira', 'message', `Before ${n}.`);
+  const log = Array.from({ length: 150 }, (_, n) => `log line ${n}`).join('\n');
+  const long = say('mira', 'message', `The log:\n\n\`\`\`\n${log}\n\`\`\`\n\n${Array.from({ length: 12 }, (_, n) => `Paragraph ${n} after the log. ${'More words follow here. '.repeat(12)}`).join('\n\n')}`);
+  const work = item('api', 'Refund API');
+  const done = say('kai', 'done', 'Finished.', { to: 'rae', itemId: work, payload: { summary: Array.from({ length: 60 }, (_, n) => `Result part ${n}.`).join('\n\n') } });
+  for (let n = 0; n < 25; n++) say('mira', 'message', `After ${n}.`);
+  const scroll = (id, by) => chat(page).evaluate((element, [id, by]) => {
+    const scroller = element.parentElement;
+    scroller.scrollTop += element.querySelector(`[data-message-id="${id}"]`).getBoundingClientRect().top - scroller.getBoundingClientRect().top + by;
+  }, [id, by]);
+  const at = (locator) => locator.evaluate((element) => element.getBoundingClientRect().top - element.closest('.team-scroller').getBoundingClientRect().top);
+  const change = async (pressed) => { await mode(page).click(); await expect(mode(page)).toHaveAttribute('aria-pressed', pressed); await page.waitForTimeout(300); };
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 390) await page.goto(gate.origin);
+    await open();
+    await scroll(long.id, 0);
+    await expect(row(page, long)).not.toHaveAttribute('data-light');
+    await page.waitForTimeout(500);
+    // In the middle of the log.
+    await scroll(long.id, 1000);
+    await page.waitForTimeout(300);
+    const before = await at(row(page, long));
+    expect(Math.abs(before + 1000), `${width}px`).toBeLessThan(2);
+    await change('true');
+    await expect(row(page, long).locator('summary', { hasText: 'Log, 150 lines' })).toBeInViewport({ ratio: 1 });
+    await change('false');
+    expect(Math.abs(await at(row(page, long)) - before), `${width}px, back in the log`).toBeLessThan(2);
+    // In the text after it, the same paragraph stays.
+    const paragraph = row(page, long).locator('p').filter({ hasText: 'Paragraph 6 after' });
+    await scroll(long.id, await at(paragraph) - before + 20);
+    await page.waitForTimeout(300);
+    const text = await at(paragraph);
+    expect(text).toBeLessThan(0);
+    for (const pressed of ['true', 'false']) {
+      await change(pressed);
+      expect(Math.abs(await at(paragraph) - text), `${width}px, paragraph, simple ${pressed}`).toBeLessThan(2);
+    }
+    // In opened details that simple mode folds away, and back to the same spot with them still open.
+    await scroll(done.id, 0);
+    await expect(row(page, done)).not.toHaveAttribute('data-light');
+    await row(page, done).getByText('Full result', { exact: true }).click();
+    await expect(row(page, done).locator('p').filter({ hasText: 'Result part 40.' })).toBeAttached();
+    await scroll(done.id, 1200);
+    await page.waitForTimeout(300);
+    const inside = await at(row(page, done));
+    await change('true');
+    await expect(lines(page).filter({ hasText: 'Kai finished Refund API' })).toBeInViewport();
+    await change('false');
+    expect(Math.abs(await at(row(page, done)) - inside), `${width}px, back in the details`).toBeLessThan(2);
+  }
+});
+
+test('an opened line stays open in its place when newer work arrives', async ({ page, gate }) => {
+  await gate.open(page);
+  await startSimple(page, gate);
+  const { say, item, open, refresh } = await team(page, gate);
+  const finish = (n) => say('kai', 'done', `Report of part ${n}.`, { to: 'rae', itemId: item(`w${n}`, `Part ${n}`) });
+  say('user', 'message', 'Start.', { to: 'mira' });
+  for (let n = 1; n <= 3; n++) finish(n);
+  await open();
+  const first = lines(page).filter({ hasText: 'Kai finished Part 1' }).first();
+  await first.locator('summary').first().click();
+  const report = chat(page).locator('p').filter({ hasText: 'Report of part 1.' });
+  await expect(report).toBeVisible();
+  const before = await report.evaluate((element) => element.getBoundingClientRect().top);
+  for (let n = 4; n <= 6; n++) {
+    finish(n);
+    await refresh();
+    await expect(lines(page).filter({ hasText: `Kai finished Part ${n}` })).toBeVisible();
+    await expect(report).toBeVisible();
+    expect(await report.evaluate((element) => element.getBoundingClientRect().top)).toBe(before);
+  }
+  await expect(lines(page).nth(1).locator('summary').first()).toHaveText('2 more');
+  // Closing it leaves the line where it is.
+  await first.locator('summary').first().click();
+  await expect(report).toBeHidden();
+  await expect(first).toBeVisible();
+});
+
 test('long logs and long runs of work fold, and several workers share one line', async ({ page, gate }) => {
   await gate.open(page);
   await startSimple(page, gate);

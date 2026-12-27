@@ -13,6 +13,7 @@ import type { TeamItem, TeamItemStatus, TeamMember, TeamMessage, TeamTask, TeamW
 import { itemStatusNames } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { hueOf, initialOf, splitMentions } from './mentions';
+import { openParts } from './open-parts';
 import { alertHeading } from './simple';
 
 const emptyImages: ImageAttachment[] = [];
@@ -59,9 +60,13 @@ function Notes({ title, entries, tone }: { title: string; entries?: string[]; to
 }
 // Details stay one click away so that the group reads like a conversation.
 // While closed they hold only plain text, which find in page can still reach and open.
-export function Folded({ label, text, children }: { label: string; text: string; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return <details className="team-details mt-1.5" onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}><summary className="inline-flex cursor-pointer items-center gap-1 rounded text-xs text-muted-foreground hover:text-foreground">
+function Folded({ id, label, text, children }: { id: string; label: string; text: string; children: ReactNode }) {
+  const [open, setOpen] = useState(() => openParts.has(id));
+  return <details open={open} className="team-details mt-1.5" onToggle={(event) => {
+    if (event.target !== event.currentTarget) return;
+    setOpen(event.currentTarget.open);
+    if (event.currentTarget.open) openParts.add(id); else openParts.delete(id);
+  }}><summary className="inline-flex cursor-pointer items-center gap-1 rounded text-xs text-muted-foreground hover:text-foreground">
     <ChevronRight className="size-3" aria-hidden="true" />{label}</summary><div className="mt-1 border-l pl-3">{open ? children : text}</div></details>;
 }
 
@@ -204,7 +209,7 @@ function Details({ message, context, routine = [], fileEndpoint }: { message: Te
   if (!texts.length && !steps.length) return null;
   const task = message.taskId ? context.tasks.get(message.taskId) : undefined;
   const label = steps.length ? `${steps.length} step${steps.length === 1 ? '' : 's'}, ${steps.filter(({ status }) => status === 'done').length} done` : 'Details';
-  return <Folded label={`${label}${open ? ` · ${open} not checked` : ''}`} text={[...steps.map(({ title }) => title), ...texts].join('\n')}>
+  return <Folded id={`${message.id}-details`} label={`${label}${open ? ` · ${open} not checked` : ''}`} text={[...steps.map(({ title }) => title), ...texts].join('\n')}>
     {task && <p className="text-xs text-muted-foreground">#{task.number} {task.title}</p>}
     {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
     <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
@@ -326,21 +331,21 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
           : <QuestionCard key={String(payload.open)} message={message} supportsImages={context.supportsImages} onAnswer={context.onAnswer} />)}
         {simple ? <Details message={message} context={context} routine={routine} fileEndpoint={fileEndpoint} /> : <>
         <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
-        {payload.summary && <Folded label="Full result" text={payload.summary}><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
-        {payload.understanding && <Folded label="Understanding of the request" text={payload.understanding}><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
+        {payload.summary && <Folded id={`${message.id}-summary`} label="Full result" text={payload.summary}><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
+        {payload.understanding && <Folded id={`${message.id}-understanding`} label="Understanding of the request" text={payload.understanding}><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}
         {kind === 'report' ? <>
           <Notes title="Not verified" entries={payload.unverified} tone="open" />
-          {!!payload.evidence?.length && <Folded label={`Final check: ${payload.evidence.length} result${payload.evidence.length === 1 ? '' : 's'}`} text={payload.evidence.join('\n')}><Entries entries={payload.evidence} tone="good" /></Folded>}
-          {!!payload.earlier?.length && <Folded label={`Open points from earlier steps: ${payload.earlier.length}`} text={payload.earlier.join('\n')}><Entries entries={payload.earlier} tone="open" /></Folded>}
+          {!!payload.evidence?.length && <Folded id={`${message.id}-check`} label={`Final check: ${payload.evidence.length} result${payload.evidence.length === 1 ? '' : 's'}`} text={payload.evidence.join('\n')}><Entries entries={payload.evidence} tone="good" /></Folded>}
+          {!!payload.earlier?.length && <Folded id={`${message.id}-earlier`} label={`Open points from earlier steps: ${payload.earlier.length}`} text={payload.earlier.join('\n')}><Entries entries={payload.earlier} tone="open" /></Folded>}
         </> : (!!payload.evidence?.length || !!payload.unverified?.length) &&
-          <Folded label={[payload.evidence?.length && `${payload.evidence.length} checked`, payload.unverified?.length && `${payload.unverified.length} not verified`].filter(Boolean).join(', ')}
+          <Folded id={`${message.id}-evidence`} label={[payload.evidence?.length && `${payload.evidence.length} checked`, payload.unverified?.length && `${payload.unverified.length} not verified`].filter(Boolean).join(', ')}
             text={[...payload.evidence ?? [], ...payload.unverified ?? []].join('\n')}>
             {!!payload.evidence?.length && <Entries entries={payload.evidence} tone="good" />}{!!payload.unverified?.length && <Entries entries={payload.unverified} tone="open" />}
           </Folded>}
         {kind === 'report' && !payload.unverified?.length && !payload.earlier?.length && <p className="mt-2.5 text-xs text-muted-foreground">No open points were reported.</p>}
         {kind === 'doubt' && !payload.open && <p className="mt-1 text-sm text-muted-foreground">Settled: {payload.answer}</p>}
         {payload.commit && <Commit id={payload.commit} />}
-        {kind === 'report' && !!payload.workspaces?.length && <Folded label={`${payload.workspaces.length} branch${payload.workspaces.length === 1 ? '' : 'es'}`} text={payload.workspaces.map(({ branch, directory }) => `${branch ?? ''} ${directory}`).join('\n')}>
+        {kind === 'report' && !!payload.workspaces?.length && <Folded id={`${message.id}-branches`} label={`${payload.workspaces.length} branch${payload.workspaces.length === 1 ? '' : 'es'}`} text={payload.workspaces.map(({ branch, directory }) => `${branch ?? ''} ${directory}`).join('\n')}>
           {payload.workspaces.map((workspace) => <Branch key={workspace.directory} workspace={workspace} />)}</Folded>}
         </>}
       </div>

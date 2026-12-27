@@ -213,7 +213,8 @@ keep other project workflows out.
   from its line or from Details. `createArranger` keeps the rows before the first changed message; do not arrange the whole chat on each update.
   A line says "Final check passed" only with the server's `checks` total or a complete history. Commands, paths and commits belong to
   full mode or Details. Code and logs over eight lines fold. Switching the mode keeps the first row that both modes show in place,
-  and switching back without scrolling returns to the same spot. Full mode keeps every message as its own row.
+  and switching back without scrolling returns to the same spot. Inside a long message the paragraph or code block at the top edge
+  is what stays; its fold line stays in view. A line the user opened never moves into "N more". Full mode keeps every message as its own row.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses

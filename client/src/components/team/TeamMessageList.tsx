@@ -1,9 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { isDirectTeamMessage } from '@shared/team-visibility';
 import type { TeamMessage } from '@shared/types';
 import { TeamLineRow } from './TeamLineRow';
+import { openParts } from './open-parts';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
-import { lineKeys, rowIndex, senderName, type Line, type Row } from './simple';
+import { keepApart, lineKeys, rowIndex, senderName, type Line, type Row } from './simple';
 
 // Rows this far outside the view are complete. New ones are added once the distance falls below MARGIN.
 const OVERSCAN = 700;
@@ -54,6 +55,18 @@ function heightOf(row: Row, width: number, simple: boolean) {
   heights.set(row.id, next);
   return next;
 }
+// Where a message starts below the top edge of the view. If it starts above, also the paragraph or code block at that edge.
+// `left` is how much of it is below the edge.
+interface Spot { id: number; at: number; left: number; block?: { index: number; at: number; left: number }; nested?: boolean }
+const VISIBLE = 48;
+function spotOf(message: Element, id: number, top: number): Spot {
+  const own = message.getBoundingClientRect(), at = own.top - top, left = own.bottom - top;
+  if (at < 0) for (const [index, child] of [...message.querySelector('.markdown-prose')?.children ?? []].entries()) {
+    const box = child.getBoundingClientRect();
+    if (box.bottom > top) return { id, at, left, block: { index, at: box.top - top, left: box.bottom - top } };
+  }
+  return { id, at, left };
+}
 const completeHeights = (rows: HTMLCollection) => {
   const result = new Map<number, number>();
   for (const row of rows) if (row instanceof HTMLElement && !('light' in row.dataset)) result.set(Number(row.dataset.messageId), row.getBoundingClientRect().height);
@@ -73,26 +86,32 @@ const LightRow = memo(function LightRow({ id, kind, name, text, height }: { id: 
   return <article className="team-row-light" data-message-id={id} data-kind={kind} data-light="" style={{ height }}>{`${name}\n${text}`}</article>;
 });
 
-export const TeamMessageList = memo(function TeamMessageList({ rows: list, simple, context, showTask, filter, atBottom, onLeaveEnd, focusId, highlightedId }: {
+export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, simple, context, showTask, filter, atBottom, onLeaveEnd, focusId, highlightedId }: {
   rows: Row[]; simple: boolean; filter?: string; context: RowContext; showTask: boolean; atBottom: RefObject<boolean>; onLeaveEnd: () => void;
   // The message a jump is about to show, and the one it has just shown.
   focusId: number | null; highlightedId: number | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  // Lines the user opened, by the messages in them: a line may gain messages and get another first one.
+  const [openLines, setOpenLines] = useState<ReadonlySet<number>>(() => new Set());
+  // Lines opened in the chat itself stay there when newer ones would move them into "2 more".
+  const [apart, setApart] = useState<ReadonlySet<number>>(() => new Set());
+  const list = useMemo(() => keepApart(arranged, apart), [arranged, apart]);
+  const toggle = useCallback((line: Line, open: boolean, nested: boolean) => {
+    const keys = lineKeys(line);
+    setOpenLines((current) => {
+      if (keys.some((key) => current.has(key)) === open) return current;
+      const next = new Set(current);
+      for (const key of keys) if (open) next.add(key); else next.delete(key);
+      return next;
+    });
+    if (open && !nested && line.type !== 'more') setApart((current) => keys.every((key) => current.has(key)) ? current : new Set([...current, ...keys]));
+  }, []);
   const [width, setWidth] = useState(() => Math.min(720, window.innerWidth - (window.innerWidth < 768 ? 32 : 360)));
   const [range, setRange] = useState<Range>(() => rowsAround(list, width, simple));
   const [shownFocus, setShownFocus] = useState<number | null>(null);
   // Rows the user clicked in stay complete: opened details or a chosen table view live in the row.
   const [touched, setTouched] = useState<ReadonlySet<number>>(() => new Set());
-  // Lines the user opened, by the messages in them: a line may gain messages and get another first one.
-  const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
-  const toggle = useCallback((line: Line, open: boolean) => setOpened((current) => {
-    const keys = lineKeys(line);
-    if (keys.some((key) => current.has(key)) === open) return current;
-    const next = new Set(current);
-    for (const key of keys) if (open) next.add(key); else next.delete(key);
-    return next;
-  }), []);
   const [shownFilter, setShownFilter] = useState(filter);
   if (filter !== shownFilter) {
     setShownFilter(filter);
@@ -115,10 +134,10 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
   // WebKit scrolls by whole pixels; `rest` carries what a correction left over, so that many small ones do not add up.
   const anchor = useRef<{ id: number; position: number; scroll: number; rest: number; gap: number; oldest: number; width: number; rows: Map<number, number>;
     // Every row in view, for the switch between the modes: the first one that both modes show stays in place.
-    simple: boolean; view: { id: number; at: number }[] } | null>(null);
+    simple: boolean; view: Spot[] } | null>(null);
 
   // The last switch: which row it kept where, and what was there before. Switching back without scrolling returns to that.
-  const pivot = useRef<{ row: number; at: number; back: { id: number; at: number } } | null>(null);
+  const pivot = useRef<{ row: number; at: number; back: Spot } | null>(null);
 
   const remember = useCallback((scroller: HTMLElement, rows: HTMLCollection) => {
     const { list, simple, width } = latest.current;
@@ -128,11 +147,17 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
       while (low < high) { const middle = (low + high) >> 1; if (rows[middle].getBoundingClientRect().bottom > top + offset) high = middle; else low = middle + 1; }
       return low;
     };
-    const index = find(0), view: { id: number; at: number }[] = [];
+    const index = find(0), view: Spot[] = [];
     for (let row = index; row < rows.length; row++) {
       const at = rows[row].getBoundingClientRect().top - top;
       if (at > scroller.clientHeight) break;
-      view.push({ id: list[row].id, at });
+      const own = spotOf(rows[row], list[row].id, top), inner: Spot[] = [];
+      // Inside an opened line the reader is at one of its messages.
+      if (list[row].line) for (const article of rows[row].querySelectorAll('article[data-message-id]')) {
+        const { top: start, bottom } = article.getBoundingClientRect();
+        if (bottom > top && start < top + scroller.clientHeight) inner.push({ ...spotOf(article, Number((article as HTMLElement).dataset.messageId), top), nested: true });
+      }
+      view.push(...at < 0 ? [...inner, own] : [own, ...inner]);
     }
     anchor.current = { id: list[index].id, simple, view, position: rows[index].getBoundingClientRect().top - top + scroller.scrollTop, scroll: scroller.scrollTop, rest: anchor.current?.rest ?? 0,
       gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight, oldest: list[0].id, width, rows: completeHeights(rows) };
@@ -177,28 +202,38 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
     if (!element || !scroller?.clientHeight || !list.length) return;
     const rows = element.children;
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    const moved = !!before && before.simple !== simple;
+    const undo = moved && pivot.current && before.view.some(({ id, at }) => id === pivot.current!.row && Math.abs(at - pivot.current!.at) < 2) ? pivot.current.back : undefined;
+    if (moved) pivot.current = null;
+    // Folding a long message may have brought the end into view. That is not where the reader was.
+    if (undo) onLeaveEnd();
     // A scroll whose event is still on its way already counts as leaving the end.
     if (atBottom.current && (!before || gap < 1 || Math.abs(scroller.scrollTop - before.scroll) < 1)) {
       // Details the user opens grow downwards. Only the other changes are followed.
       let opened = 0;
       // After a switch between the modes the end is simply the end.
-      const switched = !!before && before.simple !== simple;
-      if (before && !switched) for (const [id, height] of completeHeights(rows)) {
+      if (before && !moved) for (const [id, height] of completeHeights(rows)) {
         const row = rows[rowIndex(list, id)];
         if (before.rows.has(id) && (touched.has(id) || row?.querySelector('details[open]'))) opened += height - before.rows.get(id)!;
       }
-      const change = gap - (switched ? 0 : before?.gap ?? 0) - opened;
+      const change = gap - (moved ? 0 : before?.gap ?? 0) - opened;
       if (Math.abs(change) >= 1) scroller.scrollTop += change;
       if (opened && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 60) onLeaveEnd();
-    } else if (before && before.simple !== simple) {
-      const undo = pivot.current && before.view.some(({ id, at }) => id === pivot.current!.row && Math.abs(at - pivot.current!.at) < 2) ? pivot.current.back : undefined;
+    } else if (before && moved) {
       const same = undo ?? before.view.find(({ id }) => list[rowIndex(list, id)]?.id === id);
       // Otherwise the line that now holds the message starts where the message was, or at the top edge.
-      const { id, at } = same ?? { id: before.id, at: Math.max(8, before.view[0]?.at ?? 0) };
-      const index = Math.min(rows.length - 1, rowIndex(list, id)), row = rows[index];
+      const spot: Spot = same ?? { id: before.id, at: Math.max(8, before.view[0]?.at ?? 0), left: VISIBLE };
+      const index = Math.min(rows.length - 1, rowIndex(list, spot.id)), row = rows[index];
       if (row) {
-        scroller.scrollTop += Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - at);
-        pivot.current = { row: list[index].id, at: row.getBoundingClientRect().top - scroller.getBoundingClientRect().top, back: same ?? before.view[0] ?? { id, at } };
+        const top = scroller.getBoundingClientRect().top;
+        const message = spot.nested && row.querySelector(`article[data-message-id="${spot.id}"]`) || row;
+        const block = spot.block && message.querySelector('.markdown-prose')?.children[spot.block.index];
+        const { top: start, height } = (block || message).getBoundingClientRect();
+        // What was long before may be a single line now: keep that line in view.
+        const was = block ? spot.block! : spot;
+        const at = Math.max(was.at, Math.min(8, Math.min(VISIBLE, was.left) - height));
+        scroller.scrollTop += Math.round(start - top - at);
+        pivot.current = { row: list[index].id, at: row.getBoundingClientRect().top - top, back: before.view[0] ?? spot };
       }
     } else if (before) {
       const index = rowIndex(list, before.id), row = rows[index];
@@ -261,6 +296,9 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
     return () => { element?.removeEventListener('click', touch, true); element?.removeEventListener('toggle', touch, true); };
   }, []);
 
+  // The details that are open belong to this visit.
+  useEffect(() => () => openParts.clear(), []);
+
   // Real heights make later scrolling and jumps exact. Learn them a few rows at a time while nothing else happens.
   useEffect(() => {
     const next: number[] = [];
@@ -284,7 +322,7 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
   const name = senderName(context.members);
   return <div ref={box} data-simple={simple || undefined}>{list.map((row, index) => {
     const whole = (index >= from && index <= to) || complete.has(row.id);
-    if (row.line) return <TeamLineRow key={row.id} line={row.line} context={context} opened={opened} onToggle={toggle} height={whole ? undefined : heightOf(row, width, simple).value} />;
+    if (row.line) return <TeamLineRow key={row.id} line={row.line} context={context} opened={openLines} onToggle={toggle} height={whole ? undefined : heightOf(row, width, simple).value} />;
     const { message } = row;
     return whole
       ? <TeamMessageRow key={row.id} message={message} previous={list[index - 1]?.message} context={context} showTask={showTask} highlighted={message.id === highlightedId}

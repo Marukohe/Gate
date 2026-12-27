@@ -26,7 +26,7 @@ function Block({ code, language }: { code: string; language?: string }) {
   const lines = code.split('\n').length, block = <CodeBlock code={code} language={language ?? 'text'} />;
   if (!fold || lines <= LONG_CODE) return block;
   const log = !language || /^(text|txt|log|console|output|plaintext)$/i.test(language);
-  return <details className="team-details my-2" onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
+  return <details open={open} className="team-details my-2" onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
     <summary className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded text-sm text-muted-foreground hover:text-foreground"><ChevronRight className="size-3" aria-hidden="true" />{log ? 'Log' : 'Code'}, {lines} lines</summary>
     {open ? block : <pre className="text-xs whitespace-pre-wrap">{code}</pre>}</details>;
 }

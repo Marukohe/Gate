@@ -1,7 +1,7 @@
 import { describe as group, expect, it } from 'vitest';
 import { placeTeamMessage as place } from '@shared/team-visibility';
 import type { TeamItem, TeamMessage, TeamMessageKind, TeamMessagePayload } from '@shared/types';
-import { alertHeading, createArranger, describe, fullRows, rowIndex, verdict, type Row } from '../simple';
+import { alertHeading, createArranger, describe, fullRows, keepApart, rowIndex, verdict, type Row } from '../simple';
 
 let id = 0;
 const message = (kind: TeamMessageKind, values: Partial<TeamMessage> = {}, payload: TeamMessagePayload = {}): TeamMessage =>
@@ -117,5 +117,16 @@ group('Simple mode of the group chat', () => {
     const before = keep(messages, hasMore), after = keep([...messages, said()], hasMore);
     expect(before.slice(0, -5).every((row, index) => row === after[index])).toBe(true);
     expect(fullRows(messages)[3]).toBe(fullRows([...messages])[3]);
+  });
+
+  it('keeps an opened line out of the folded older ones', () => {
+    const messages = ['a', 'b', 'c', 'd', 'e', 'f'].map((itemId) => message('done', { itemId }));
+    const list = arrange(messages);
+    expect(kinds(list)).toEqual(['more', 'finished', 'finished', 'finished']);
+    expect(keepApart(list, new Set())).toBe(list);
+    const apart = keepApart(list, new Set([messages[1].id]));
+    expect(kinds(apart)).toEqual(['more', 'finished', 'more', 'finished', 'finished', 'finished']);
+    expect(contents(apart)).toEqual(contents(list));
+    expect(apart.map((row) => row.id)).toEqual(messages.map((entry) => entry.id));
   });
 });
