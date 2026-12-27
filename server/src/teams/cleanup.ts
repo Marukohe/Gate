@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { quote } from '../ssh.js';
+import { WORKTREE_CONTAINER, worktreeContainerOf, worktreeContainerScript } from '../worktree-container.js';
 import type { MonitorServer, TeamTask, TeamWorkspace } from '../types.js';
 import { integrationKey } from './integration.js';
 import type { TeamStore } from './store.js';
@@ -38,6 +39,7 @@ function checkouts(store: TeamStore, task: TeamTask): Checkout[] {
 function removal(task: TeamTask, { workspace, directory, branch }: Checkout, protectedPaths: string[]) {
   // Run all Git guards on the owning account, in the same invocation as the non-forced removal.
   // Resolve the repository from the original checkout, never from the directory we're about to remove.
+  const suffix = `${task.number}-${task.id.slice(0, 4)}`;
   const script = `set -eu
 export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1
 root=${quote(workspace.root)}
@@ -45,9 +47,27 @@ dir=${quote(directory)}
 repo() { git -C "$root" -c core.hooksPath=/dev/null "$@"; }
 here() { git -C "$dir" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 top=$(repo rev-parse --show-toplevel)
-[ "$top"${quote(`-team-${task.number}-${task.id.slice(0, 4)}`)} = ${quote(workspace.directory)} ]
+parent=$(dirname -- "$top")
+name=$(basename -- "$top")
+case "$parent" in
+  /) container=${quote(`/${WORKTREE_CONTAINER}`)} ;;
+  *) container="$parent/${WORKTREE_CONTAINER}" ;;
+esac
+legacy="$top"${quote(`-team-${suffix}`)}
+hidden="$container/$name"${quote(`-team-${suffix}`)}
+[ "$legacy" = ${quote(workspace.directory)} ] || [ "$hidden" = ${quote(workspace.directory)} ]
+if [ "$hidden" = ${quote(workspace.directory)} ]; then
+  [ ! -L "$container" ]
+  [ "$(dirname -- "$dir")" = "$container" ]
+fi
 [ ! -L "$dir" ]
-if [ ! -e "$dir" ]; then echo absent; exit 0; fi
+if [ ! -e "$dir" ]; then
+  if [ "$hidden" = ${quote(workspace.directory)} ] && [ ! -L "$container" ] && [ -d "$container" ]; then
+    rmdir -- "$container" 2>/dev/null || true
+  fi
+  echo absent
+  exit 0
+fi
 [ -f "$dir/.git" ] && [ ! -L "$dir/.git" ] || exit 1
 [ "$(here rev-parse --show-toplevel)" = "$dir" ]
 trees=$(repo -c core.quotePath=false worktree list --porcelain)
@@ -72,6 +92,9 @@ printf '%s\\n' "$refs" | grep -vE '^refs/heads/(team|team-work)/' | grep -q '^re
 [ "$(here symbolic-ref -q HEAD)" = ${quote('refs/heads/' + branch)} ]
 [ "$(here rev-parse --verify HEAD)" = "$head" ]
 repo worktree remove -- "$dir"
+if [ "$hidden" = ${quote(workspace.directory)} ] && [ ! -L "$container" ] && [ -d "$container" ]; then
+  rmdir -- "$container" 2>/dev/null || true
+fi
 echo removed`;
   return `exec /bin/sh -c ${quote(script)}`;
 }
@@ -86,9 +109,11 @@ function sessionFor(store: TeamStore, task: TeamTask, serverId: string) {
 export async function restoreWorkspace(store: TeamStore, transport: TeamTransport, task: TeamTask, workspace: TeamWorkspace, serverId: string) {
   const session = sessionFor(store, task, serverId);
   if (!session) throw new Error('No session is available to restore the task worktree.');
+  const container = worktreeContainerOf(workspace.directory);
   const script = `set -eu
 repo() { git -C ${quote(workspace.root)} -c core.hooksPath=/dev/null "$@"; }
 repo show-ref --verify --quiet ${quote('refs/heads/' + workspace.branch)}
+${container ? worktreeContainerScript(container) : ''}
 dir=${quote(workspace.directory)}
 [ ! -e "$dir" ] && [ ! -L "$dir" ] || { echo 'The original task directory is occupied.' >&2; exit 1; }
 repo worktree add -- "$dir" ${quote(workspace.branch!)}`;

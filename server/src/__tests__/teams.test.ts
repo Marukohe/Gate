@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,7 @@ import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
 import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
 import { SessionGit } from '../session-git.js';
-import { quote, runShell, shellCommand } from '../ssh.js';
+import { projectPathsCommand, quote, runShell, shellCommand } from '../ssh.js';
 import { IntegrationGit } from '../teams/integration.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput } from '../types.js';
 
@@ -278,6 +278,13 @@ describe('team engine', () => {
         await settle(subject);
         expect(task().phase).toBe('done');
         const first = work(key), workspace = summary();
+        const container = join(scratch, '.gate-worktrees');
+        expect(workspace.directory).toBe(join(container, `repo-team-1-${task().id.slice(0, 4)}`));
+        expect(first.directory.startsWith(`${workspace.directory}-`)).toBe(true);
+        expect(statSync(container).mode & 0o777).toBe(0o700);
+        const createdNotice = store.taskMessages(task().id).find(m => m.kind === 'system' && m.text.startsWith('Created branch '));
+        expect(createdNotice?.text).toContain(workspace.directory);
+        expect(createdNotice?.payload.routine).toBe(true);
         const oldHead = git(repo, 'rev-parse', workspace.branch!);
         const due = task().finishedAt! + hour;
         git(repo, 'update-ref', 'refs/remotes/origin/main', oldHead);
@@ -302,6 +309,8 @@ describe('team engine', () => {
         expect(removed().map(m => m.text)).toEqual(['Task #1: removed 2 worktrees. Branches and commits are preserved.']);
         expect(existsSync(first.directory)).toBe(false);
         expect(existsSync(workspace.directory)).toBe(false);
+        // Empty .gate-worktrees folder is removed via rmdir once its last worktree is cleaned up.
+        expect(existsSync(container)).toBe(false);
         expect(git(repo, 'rev-parse', workspace.branch!)).toBe(oldHead);
         expect(git(repo, 'show', first.branch + ':first')).toBe('first');
         store = createTeamStore(db);
@@ -314,6 +323,7 @@ describe('team engine', () => {
         await settle(restarted);
         expect(task().phase).toBe('done');
         expect(task().workspaces).toEqual([workspace]);
+        expect(statSync(container).mode & 0o777).toBe(0o700);
         expect(work(key)).toMatchObject({ directory: first.directory, base: oldHead });
         expect(work(key).branch).not.toBe(first.branch);
         expect(git(workspace.directory, 'ls-files')).toBe('common\nfirst\nsecond');
@@ -321,6 +331,144 @@ describe('team engine', () => {
         git(repo, 'merge', '--no-edit', workspace.branch!);
         await restarted.tick(due + 3 * hour);
         expect(removed()).toHaveLength(2);
+        expect(existsSync(container)).toBe(false);
+      });
+
+      it('keeps legacy task directories and places newly added members alongside the legacy task', async () => {
+        const { transport, directory, branch, id, due } = completed();
+        const newcomer = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Code', serverId: 'claude', cwd: repo });
+        const native = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment('legacy-extra', 'dev2'));
+          file(work('legacy-extra').directory, 'legacy-extra', 'ok');
+          return done;
+        });
+        native.sessions = transport.sessions;
+        const subject = engine(native);
+        subject.say(team, 'Add follow-up on legacy task', { taskId: id });
+        await settle(subject);
+        expect(task().phase).toBe('done');
+        const extra = work('legacy-extra');
+        // New member on an old task follows the legacy task directory, NOT .gate-worktrees.
+        expect(extra.directory).toBe(`${directory}-${newcomer.id.slice(0, 8)}`);
+        expect(existsSync(join(scratch, '.gate-worktrees'))).toBe(false);
+        expect(git(directory, 'branch', '--show-current')).toBe(branch);
+        // Cleanup removes both legacy member & task directories while leaving the parent folder intact.
+        git(repo, 'merge', '--ff-only', branch);
+        await subject.tick(task().finishedAt! + hour);
+        expect(existsSync(extra.directory)).toBe(false);
+        expect(existsSync(directory)).toBe(false);
+        expect(existsSync(scratch)).toBe(true);
+        expect(due).toBeGreaterThan(0);
+      });
+
+      it('keeps non-empty .gate-worktrees during cleanup and rejects symlinked .gate-worktrees on create, restore, and cleanup', async () => {
+        const container = join(scratch, '.gate-worktrees');
+        // 1. Stray file inside .gate-worktrees prevents rmdir (non-recursive) while still removing the task worktrees.
+        let key = 'a';
+        const transport = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') return isReport(turn) ? report : plan(assignment(key, 'dev'));
+          file(work(key).directory, key, key);
+          return done;
+        });
+        const subject = engine(transport);
+        subject.say(team, 'Keep stray file');
+        await settle(subject);
+        const workspace = summary();
+        const stray = join(container, 'keep.txt');
+        writeFileSync(stray, 'do not delete');
+        git(repo, 'merge', '--ff-only', workspace.branch!);
+        await subject.tick(task().finishedAt! + hour);
+        expect(existsSync(workspace.directory)).toBe(false);
+        expect(existsSync(container)).toBe(true);
+        expect(readFileSync(stray, 'utf8')).toBe('do not delete');
+
+        // 2. Replacing .gate-worktrees with a symlink blocks restore cleanly without writing outside.
+        rmSync(stray);
+        rmSync(container, { recursive: true });
+        const outside = join(scratch, 'outside-target');
+        mkdirSync(outside);
+        symlinkSync(outside, container);
+        key = 'b';
+        subject.say(team, 'Try restore into symlink', { taskId: task().id });
+        for (let i = 0; i < 15 && !store.openMessages(task().id, 'question').length && !store.taskMessages(task().id).some(m => m.text.includes('symbolic link')); i++) {
+          await subject.tick(Date.now() + i * 60_000);
+        }
+        expect(existsSync(join(outside, `repo-team-1-${task().id.slice(0, 4)}`))).toBe(false);
+        expect(lstatSync(container).isSymbolicLink()).toBe(true);
+
+        // 3. Regular file at .gate-worktrees blocks a brand-new task cleanly without modifying the file.
+        rmSync(container);
+        writeFileSync(container, 'occupied');
+        const { taskId: fileTaskId } = subject.say(team, 'Blocked by regular file');
+        for (let i = 0; i < 15 && !store.taskMessages(fileTaskId).some(m => /occupied by a file/i.test(m.text)); i++) {
+          await subject.tick(Date.now() + i * 60_000);
+        }
+        expect(store.taskMessages(fileTaskId).some(m => /occupied by a file/i.test(m.text))).toBe(true);
+        expect(readFileSync(container, 'utf8')).toBe('occupied');
+      });
+
+      it('isolates two same-named repos, supports spaces and Chinese paths, and runs two parallel members in .gate-worktrees', async () => {
+        const dirA = join(scratch, '空间 A', 'app');
+        const dirB = join(scratch, '空间 B', 'app');
+        for (const r of [dirA, dirB]) {
+          mkdirSync(r, { recursive: true });
+          git(r, 'init', '-b', 'main');
+          git(r, 'config', 'user.email', 'gate@example.invalid');
+          git(r, 'config', 'user.name', 'Gate Test');
+          file(r, 'base.txt', 'base\n');
+        }
+        const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Code 2', serverId: 'claude', cwd: dirA });
+        const devB = store.addMember(team.id, { handle: 'devb', role: 'developer', duty: 'Code B', serverId: 'claude', cwd: dirB });
+        store.updateMember(store.members(team.id)[0].id, { cwd: dirA });
+        store.updateMember(store.members(team.id)[1].id, { cwd: dirA });
+        store.updateMember(store.members(team.id)[2].id, { cwd: dirA });
+        store.updateMember(store.members(team.id)[3].id, { cwd: dirA });
+
+        const transport = new GitTransport(turn => {
+          if (isAccept(turn)) return approve;
+          if (turn.handle === 'lead') {
+            return isReport(turn) ? report : plan(
+              assignment('one', 'dev'),
+              assignment('two', 'dev2'),
+              assignment('other', 'devb'),
+            );
+          }
+          const k = turn.handle === 'dev' ? 'one' : turn.handle === 'dev2' ? 'two' : 'other';
+          file(work(k).directory, `${k}.txt`, `${k}\n`);
+          return done;
+        });
+        const subject = engine(transport);
+        subject.say(team, 'Parallel work across two same-named repos');
+        await settle(subject);
+        expect(task().phase).toBe('done');
+
+        const wA = task().workspaces.find(w => w.root === dirA)!;
+        const wB = task().workspaces.find(w => w.root === dirB)!;
+        const containerA = join(scratch, '空间 A', '.gate-worktrees');
+        const containerB = join(scratch, '空间 B', '.gate-worktrees');
+        expect(wA.directory).toBe(join(containerA, `app-team-1-${task().id.slice(0, 4)}`));
+        expect(wB.directory).toBe(join(containerB, `app-team-1-${task().id.slice(0, 4)}`));
+        expect(work('one').directory.startsWith(`${wA.directory}-`)).toBe(true);
+        expect(work('two').directory).toBe(`${wA.directory}-${dev2.id.slice(0, 8)}`);
+        expect(work('other').directory).toBe(`${wB.directory}-${devB.id.slice(0, 8)}`);
+        expect(statSync(containerA).mode & 0o777).toBe(0o700);
+        expect(statSync(containerB).mode & 0o777).toBe(0o700);
+        expect(git(wA.directory, 'ls-files')).toBe('base.txt\none.txt\ntwo.txt');
+        expect(git(wB.directory, 'ls-files')).toBe('base.txt\nother.txt');
+
+        // Sidebar repository grouping resolves hidden worktrees back to their own distinct main checkouts.
+        const probe = spawnSync('/bin/sh', ['-c', projectPathsCommand([work('one').directory, work('other').directory])], { encoding: 'utf8' });
+        expect(probe.status).toBe(0);
+        expect(probe.stdout.split('\0').slice(0, 2)).toEqual([dirA, dirB]);
+
+        // Cleanup removes all worktrees and both empty .gate-worktrees folders.
+        git(dirA, 'merge', '--ff-only', wA.branch!);
+        git(dirB, 'merge', '--ff-only', wB.branch!);
+        await subject.tick(task().finishedAt! + hour);
+        expect(existsSync(containerA)).toBe(false);
+        expect(existsSync(containerB)).toBe(false);
       });
 
       it('restores a manually removed legacy task checkout without creating a duplicate branch', async () => {
@@ -1870,7 +2018,7 @@ exec ${quote(nativeGit)} "$@"
     // The integration and member worktrees stay separate from the session's configured directory.
     expect(transport.worktreeCalls).toHaveLength(2);
     expect(transport.turns[1].cwd).toBe('/repo/server');
-    expect(transport.turns[1].prompt).toMatch(/Directory for this task: \/repo-team-1-\w+-\w+\/server/);
+    expect(transport.turns[1].prompt).toMatch(/Directory for this task: \/\.gate-worktrees\/repo-team-1-\w+-\w+\/server/);
     expect(transport.turns[3]).toMatchObject({ fresh: false, sessionId: transport.turns[1].sessionId });
     // The acceptance check judges the user's words, not the lead's interpretation.
     expect(transport.turns[4].prompt).toContain('Add an export button');

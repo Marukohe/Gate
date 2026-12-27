@@ -10,6 +10,7 @@ import { COMPACT_PREFIX } from '../agents/claude/history.js';
 import { endpointOf, type TeamTransport, type TurnState } from './transport.js';
 import { IntegrationGit, integrationKey } from './integration.js';
 import { restoreWorkspace, TeamCleanup } from './cleanup.js';
+import { hiddenTaskWorktree } from '../worktree-container.js';
 
 const TURN_LIMIT = 40;
 const CONCURRENT_TURNS = 3;
@@ -1940,7 +1941,7 @@ export class TeamEngine {
         if (!current?.head) throw new Error(`Create a first commit in ${repository.root} so that the team can work on its own branch.`);
         const suffix = `${task.number}-${task.id.slice(0, 4)}`;
         const branch = `team/${suffix}`;
-        const directory = posix.join(posix.dirname(repository.root), `${posix.basename(repository.root)}-team-${suffix}`);
+        const directory = hiddenTaskWorktree(repository.root, suffix);
         // A retry finds the worktree that an unconfirmed attempt already created.
         const retained = repository.worktrees.find(({ path }) => path === directory);
         if (retained && retained.branch !== branch) throw new Error('The integration directory is on an unexpected branch.');
