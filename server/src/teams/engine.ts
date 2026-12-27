@@ -15,6 +15,7 @@ const CONCURRENT_TURNS = 3;
 const REVIEW_ROUNDS = 3;
 const LEAD_DECISIONS = 3;
 const FINAL_FAILURE_LIMIT = 6;
+const RECHECK_HINT = 'Assign what is needed under new keys, or use say alone to request a fresh independent check. You cannot waive this final check.';
 const LEAD_ACCEPTED = 'The reviewer did not approve this. The lead accepted it: ';
 const POLL_INTERVAL = 3_000;
 const ENDPOINT_RETRY = 30_000;
@@ -262,21 +263,21 @@ export class TeamEngine {
     return { message, taskId };
   }
 
-  // People often reply in the group instead of on the question. That settles what the lead or the final check asked.
+  // Group replies can answer a lead's clarification, but cannot waive a failed final check.
   private addToTask(task: TeamTask, lead: TeamMember, text: string, replyTo?: number, imageCount = 0) {
     const display = text || (imageCount ? `(attached ${imageCountLabel(imageCount)})` : '');
     const notes: string[] = [];
     for (const question of this.store.openMessages(task.id, 'question')) {
-      const overrules = this.disputed(question);
-      if (!overrules && (question.from !== lead.id || question.payload.hire)) {
+      if (question.from !== lead.id || question.payload.hire) {
         notes.push(`Still waiting for the user's answer: ${short(question.text, 500)}`);
+        if (this.disputed(question)) notes.push('Only choosing "Accept the result" on that question waives the failed check.');
         continue;
       }
       this.settle(question, text ? short(text, 300) : '');
       notes.push(`This was open when they wrote, so read their message as the answer: ${short(question.text, 1000)}`);
-      if (overrules && !this.unfinished(task).length) {
-        this.store.updateTask(task.id, { phase: 'reporting' });
-        notes.push('Report only if the user explicitly accepted the failed check. Otherwise assign fixes under new keys.');
+      if (replyTo && question.payload.replyTo) {
+        const message = this.store.message(replyTo);
+        if (message) this.store.updateMessage(replyTo, { payload: { ...message.payload, replyTo: question.payload.replyTo } });
       }
     }
     this.deliver(task, lead, 'lead', [`The user added to this task:\n"""\n${display}\n"""`, ...notes, 'Adjust the plan if needed.'].join('\n'), { replyTo });
@@ -336,8 +337,9 @@ export class TeamEngine {
           this.integrateApproved(item, ['The reviewer did not approve this. The user accepted it.']);
         } else if (this.disputed(message) && !this.unfinished(task).length) {
           // Only the user can overrule the final check, so the lead may report now.
-          if (chosen === 2) this.store.updateTask(task.id, { phase: 'reporting' });
-          this.deliver(task, lead, 'lead', chosen === 2 ? 'The user accepted the result although the final check failed. Report it, and name what the check found.'
+          const accepted = chosen === 2 && text === 'Accept the result';
+          if (accepted) this.store.updateTask(task.id, { phase: 'reporting' });
+          this.deliver(task, lead, 'lead', accepted ? 'The user accepted the result although the final check failed. Report it, and name what the check found.'
             : `${message.text}\nThe user decided: ${display}\nAssign fixes under new keys. Only the user can accept a failed check.`);
         } else if (delivery?.purpose === 'accept' && task.phase === 'accepting') {
           toInterrupt = this.dropFinalTurns(task.id, delivery.id);
@@ -801,7 +803,7 @@ export class TeamEngine {
       if (action.type === 'ask_user' && action.text) {
         askedUser = true;
         say('question', action.text, { to: 'user', payload: { open: true, options: action.options,
-          ...(delivery.purpose === 'chat' && { replyTo: delivery.replyTo }) } });
+          replyTo: delivery.purpose === 'chat' ? delivery.replyTo : this.finalDecision(task, delivery)?.id } });
       }
     }
     if (superseded) {
@@ -883,7 +885,7 @@ export class TeamEngine {
   private ask(task: TeamTask, asker: TeamMember, targets: TeamMember[], question: string, delivery: Delivery,
     say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
     const message = say('ask', question, { to: targets.length === 1 ? targets[0].id : undefined,
-      payload: { open: true, turn: delivery.id, asked: targets.map(({ id }) => ({ id })) } });
+      payload: { open: true, turn: delivery.id, replyTo: this.finalDecision(task, delivery)?.id, asked: targets.map(({ id }) => ({ id })) } });
     for (const target of targets) if (target.role === 'lead') this.deliver(task, target, 'lead', `@${asker.handle} asks you: ${question}\n${ANSWER_HINT}`, { replyTo: message.id, itemId: message.itemId });
     else this.deliver(task, target, 'chat', `@${asker.handle} asks ${targets.length > 1 ? `${targets.map(({ handle }) => `@${handle}`).join(', ')}. Answer for yourself` : 'you'}: ${question}`, { replyTo: message.id });
   }
@@ -913,7 +915,7 @@ export class TeamEngine {
     }
     const item = source.itemId ? this.store.item(source.itemId) : undefined;
     if (asker.removed) return;
-    if (asker.role === 'lead') this.deliver(task, asker, 'lead', event);
+    if (asker.role === 'lead') this.deliver(task, asker, 'lead', event, { replyTo: source.payload.replyTo });
     else if (item && ['working', 'conflict'].includes(item.status) && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id });
     else if (item?.status === 'review' && item.reviewerId === asker.id) this.deliver(task, asker, 'review', event, { itemId: item.id });
     else if (task.phase === 'accepting') this.deliver(task, asker, 'accept', event);
@@ -924,6 +926,17 @@ export class TeamEngine {
   private decisions(task: TeamTask, itemId?: string) {
     return this.store.taskMessages(task.id).filter(m => m.from === 'gate' && m.kind === 'message' &&
       m.itemId === itemId && m.payload.round && (itemId ? !m.payload.acceptance : m.payload.acceptance));
+  }
+
+  // Keep the immediate user message as the delivery source for images. Clarifications
+  // point back to the same decision, even across multiple questions or a restart.
+  private finalDecision(task: TeamTask, delivery: Delivery) {
+    if (!task.acceptRounds || delivery.purpose !== 'lead' || !delivery.replyTo) return;
+    const source = this.store.message(delivery.replyTo);
+    const note = source?.payload.replyTo && (source.from === 'user' || source.kind === 'question')
+      ? this.store.message(source.payload.replyTo) : source;
+    if (note?.taskId === task.id && note.from === 'gate' && note.kind === 'message' &&
+        note.payload.acceptance && note.payload.open && note.payload.round === task.acceptRounds) return note;
   }
 
   private decisionHistory(decisions: TeamMessage[]) {
@@ -1007,9 +1020,11 @@ export class TeamEngine {
     }
     // A lead may request a fresh independent check without changing the item count.
     // A report or finish action does not authorize bypassing a failed check.
-    if (source?.from === 'gate' && source.payload.acceptance && source.payload.open &&
-        reply.say && !reply.actions.length) this.settle(source, reply.say);
-    if (assigned.items.length && (task.phase === 'accepting' || task.phase === 'reporting')) {
+    if (reply.say && !reply.actions.length) {
+      const decision = this.finalDecision(task, delivery);
+      if (decision) this.settle(decision, reply.say);
+    }
+    if (assigned.items.length && (task.phase === 'accepting' || task.phase === 'reporting' || task.acceptRounds)) {
       assigned.interrupted.push(...this.dropFinalTurns(task.id));
     }
     const asks = reply.actions.filter(({ type, text }) => type === 'ask' && text);
@@ -1243,6 +1258,9 @@ export class TeamEngine {
       const failed = this.store.delivery(id);
       if (failed?.taskId === taskId && failed.status === 'failed' && (failed.purpose === 'accept' || failed.purpose === 'report')) {
         this.retireFinalFailure(question, failed);
+      } else if (this.disputed(question)) {
+        // New work supersedes the result. It must pass a new check, even if the old question is still on screen.
+        this.settle(question, 'New work requires a fresh final check.');
       }
     }
     return running;
@@ -1269,10 +1287,9 @@ export class TeamEngine {
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
     const rounds = task.acceptRounds + 1;
     this.store.updateTask(task.id, { phase: 'working', acceptRounds: rounds });
-    const instructions = 'Assign what is needed under new keys, or use say alone to request a fresh independent check. You cannot waive this final check.';
     if (rounds >= FINAL_FAILURE_LIMIT) {
       this.askAboutFinalCheck(task, lead, `The result failed the acceptance check ${rounds} times. ${reason}`);
-    } else this.refer(task, reason, instructions, undefined, { acceptance: true, round: rounds, open: true });
+    } else this.refer(task, reason, RECHECK_HINT, undefined, { acceptance: true, round: rounds, open: true });
     return cancelled;
   }
 
@@ -1346,8 +1363,8 @@ export class TeamEngine {
       return owner?.removed ? [`[${key}] (@${owner.handle} was removed)`] : [];
     });
     const lead = this.lead(this.activeMembers(task.teamId, task.id));
+    const final = !unfinished.length && task.acceptRounds ? this.decisions(task).at(-1) : undefined;
     if (last?.nudged && (last.purpose === 'lead' || last.purpose === 'report')) {
-      const final = !unfinished.length && task.acceptRounds ? this.decisions(task).at(-1) : undefined;
       if (final?.payload.open) {
         this.askAboutFinalCheck(task, lead, `The task has stopped moving after a failed final check. ${final.text}`);
         return;
@@ -1362,6 +1379,10 @@ export class TeamEngine {
       }
       this.post(task, 'gate', 'question', `The task has stopped moving${open.length ? ` with unfinished items: ${open.join(', ')}` : ''}. What should the team do?`,
         { to: 'user', payload: { open: true, options: ['Continue with your best judgement'] } });
+      return;
+    }
+    if (final?.payload.open) {
+      this.deliver(task, lead, 'lead', `Nobody is working on this task now. ${RECHECK_HINT}`, { replyTo: final.id, nudged: true });
       return;
     }
     this.deliver(task, lead, 'lead', `Nobody is working on this task now.${removed.length ? ` Needs a new member: ${removed.join(', ')}.` : ''}` +

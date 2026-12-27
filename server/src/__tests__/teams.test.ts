@@ -2417,22 +2417,55 @@ exec ${quote(nativeGit)} "$@"
     expect(task().phase).toBe('done');
   });
 
-  it('ends a disputed task when the user writes in the group', async () => {
+  it.each(['finish', 'report'])('keeps the disputed result open after a group follow-up and a lead %s', async action => {
     let round = 0;
     const transport: FakeTransport = new FakeTransport((turn) => {
       if (isAccept(turn)) return { say: 'No.', actions: [{ type: 'reject', reasons: ['Not enough'] }] };
       if (turn.handle !== 'lead') return { say: 'Ok.', actions: [{ type: turn.handle === 'dev' ? 'done' : 'approve' }] };
-      if (turn.prompt.includes('Good enough')) return { say: 'Then this is the result.', actions: [{ type: 'finish' }] };
+      if (turn.prompt.includes('The user accepted')) return { actions: [{ type: 'report', text: 'Accepted.' }] };
+      if (turn.prompt.includes('The user added')) return { say: 'I will investigate.', actions: [{ type: action, text: 'Investigating.' }] };
       return plan({ key: `look-${round++}`, to: 'dev', title: 'Look' });
     });
     const subject = engine(transport);
     subject.say(team, 'Build it');
     await settle(subject);
-    subject.say(team, 'Good enough', { taskId: task().id });
+    expect(task().acceptRounds).toBe(6);
+    const [question] = store.openMessages(task().id, 'question');
+    subject.say(team, 'Why did it fail? Do not deliver yet.', { taskId: task().id });
+    await settle(subject);
+    expect(store.openMessages(task().id, 'question')).toEqual([question]);
+    expect(task().phase).toBe('working');
+    expect(kinds()).not.toContain('report');
+    subject.answer(question.id, 'Accept the result');
     await settle(subject);
     expect(task().phase).toBe('done');
     // The report does not hide that the check failed.
     expect(store.messages(team.id, 200).at(-1)).toMatchObject({ kind: 'report', payload: { unverified: expect.arrayContaining(['The final check did not pass.']) } });
+  });
+
+  it('requires a fresh check when the lead assigns fixes after a disputed result', async () => {
+    let checks = 0;
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (isAccept(turn)) return ++checks <= 6
+        ? { actions: [{ type: 'reject', reasons: ['Missing export'] }] }
+        : { actions: [{ type: 'approve', evidence: ['Export verified'] }] };
+      if (turn.handle !== 'lead') return happy(() => transport)(turn);
+      if (isReport(turn)) return { actions: [{ type: 'report', text: 'Verified.' }] };
+      if (turn.prompt.includes('The user added')) return plan({ key: 'fix', to: 'dev', title: 'Fix export', review: false });
+      if (checks) return { say: 'Please check again.' };
+      return plan({ key: 'api', to: 'dev', title: 'API', review: false });
+    });
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Export');
+    await settle(subject);
+    const [question] = store.openMessages(taskId, 'question');
+    expect(question.payload.options, question.text).toContain('Accept the result');
+    subject.say(team, 'Fix export first.', { taskId });
+    await settle(subject);
+    expect(checks).toBe(7);
+    expect(() => subject.answer(question.id, 'Accept the result')).toThrow('already settled');
+    expect(task().phase).toBe('done');
+    expect(store.messages(team.id, 200).at(-1)?.payload.evidence).toEqual(['Export verified']);
   });
 
   it('holds delivery until somebody else settles a doubt', async () => {
@@ -2772,6 +2805,42 @@ exec ${quote(nativeGit)} "$@"
     await expect(subject.adopt(dev.id, 'mine')).rejects.toThrow('Wait until the member has finished its turn.');
     release();
     await runningTick;
+  });
+
+  it.each(['ask', 'ask_user', 'group answer', 'reminder'])('rechecks a failed result after a lead clarification via %s', async mode => {
+    let checks = 0;
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (isAccept(turn)) return ++checks === 1
+        ? { actions: [{ type: 'reject', reasons: ['Test environment unavailable'] }] }
+        : { actions: [{ type: 'approve', evidence: ['Verified after clarification'] }] };
+      if (turn.handle === 'lead') {
+        if (isReport(turn)) return { actions: [{ type: 'report', text: 'Verified.' }] };
+        if (turn.prompt.includes('Environment restored') || turn.prompt.includes('Nobody is working')) return { say: 'Please check again.' };
+        if (turn.prompt.includes('The acceptance check by')) {
+          if (mode === 'reminder') return { actions: [{ type: 'finish' }] };
+          return { actions: [{ type: mode === 'ask' ? 'ask' : 'ask_user', to: 'dev', text: 'Is the environment ready?' }] };
+        }
+        return plan({ key: 'api', to: 'dev', title: 'API', review: false });
+      }
+      if (turn.prompt.includes('asks you: Is the environment ready?')) return { say: 'Environment restored' };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    const { taskId } = subject.say(team, 'Add export');
+    await settle(subject);
+    if (mode === 'ask_user' || mode === 'group answer') {
+      const [question] = store.openMessages(taskId, 'question');
+      expect(question.text).toBe('Is the environment ready?');
+      const restarted = engine(transport);
+      if (mode === 'ask_user') restarted.answer(question.id, 'Environment restored');
+      else restarted.say(team, 'Environment restored', { taskId });
+      await settle(restarted);
+    }
+    expect(checks).toBe(2);
+    expect(task().phase).toBe('done');
+    expect(store.openMessages(taskId, 'question')).toHaveLength(0);
+    expect(transport.turns.filter(t => t.prompt.includes('Nobody is working'))).toHaveLength(mode === 'reminder' ? 1 : 0);
+    expect(store.messages(team.id, 200).at(-1)?.payload.evidence).toEqual(['Verified after clarification']);
   });
 
   it('completes acceptance when a second check runs with the same number of items', async () => {

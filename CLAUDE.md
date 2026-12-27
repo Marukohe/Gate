@@ -119,7 +119,9 @@ keep other project workflows out.
   integration. The lead sees the plan on its next turn and reports the result. The lead coordinates multi-member requests.
   Members never mark their own work as accepted. A doubt must be settled by somebody else before the final check.
   One question message may address several members; the asker continues once, after all have answered. Items with `files: false` get no worktree.
-  Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it.
+  Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it
+  with "Accept the result" on the failed-check question. Keep group follow-ups separate and carry the pending
+  decision through clarifications so the lead can still request an independent recheck.
   Claim a delivery before sending. Never replay an uncertain send. Ask the user when the outcome is unknown.
   Route confirmed member failures, unavailable reviewers, paused integrations and rejected checks to the lead first.
   After three rejected reviews the lead can revise, reassign, drop or accept another member's disputed work with a
