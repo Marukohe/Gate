@@ -217,10 +217,12 @@ export interface TeamActivity {
 }
 export interface TeamSummary extends Team {
   running: number; needsUser: number; activeTasks: number;
+  // Permanent members only. Order indexes the full TeamDetail roster for avatar colors.
+  members?: { id: string; handle: string; role: TeamRole; order: number }[];
   // The newest message that is meant for the user.
   latest?: { id: number; kind: 'question' | 'report'; text: string };
   // The newest message shown directly in Simple mode.
-  last?: { id: number; from: string; kind: TeamMessageKind; text: string; createdAt: number };
+  last?: { id: number; from: string; handle?: string; kind: TeamMessageKind; text: string; createdAt: number };
 }
 export interface TeamDetail {
   team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];

@@ -130,7 +130,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await input.fill('Add an export');
   await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
   const log = page.getByRole('log', { name: 'Group messages' });
-  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 needs you')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 question')).toBeVisible();
   await page.getByRole('region', { name: 'Questions needing your answer' }).getByRole('button', { name: 'CSV', exact: true }).click();
 
   // Interleave another task while reviewer is running so the approve message displays its #1 task tag.

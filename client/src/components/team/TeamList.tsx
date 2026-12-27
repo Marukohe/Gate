@@ -6,18 +6,25 @@ import { playNotificationChime, sendBrowserNotification } from '@/lib/notificati
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import type { TeamSummary } from '@shared/types';
+import { TeamAvatar } from './TeamAvatar';
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-const when = (at: number) => new Date(at).toDateString() === new Date().toDateString() ? clock.format(at) : day.format(at);
+function when(at: number) {
+  const date = new Date(at).toDateString(), yesterday = new Date();
+  if (date === yesterday.toDateString()) return clock.format(at);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return date === yesterday.toDateString() ? 'Yesterday' : day.format(at);
+}
 // `latest` may be a question that is already answered, so only what was said last is quoted here.
-function sentence({ id, last }: TeamSummary) {
-  if (!last) return '';
-  const speaker = last.from === 'user' ? 'You' : last.from === 'gate' ? 'Gate' : useTeamStore.getState().details[id]?.members.find((member) => member.id === last.from)?.handle;
+function sentence({ id, last, members }: TeamSummary) {
+  // Only servers that list the members are known to report `last`.
+  if (!last) return members ? 'What should the team do?' : '';
+  const speaker = last.from === 'user' ? 'You' : last.from === 'gate' ? 'Gate' : last.handle ?? useTeamStore.getState().details[id]?.members.find((member) => member.id === last.from)?.handle;
   return `${speaker ? `${speaker}: ` : ''}${last.text}`;
 }
 
 function status(team: TeamSummary) {
-  if (team.needsUser) return { label: `${team.needsUser} need${team.needsUser === 1 ? 's' : ''} you`, tone: 'waiting' };
+  if (team.needsUser) return { label: `${team.needsUser} question${team.needsUser === 1 ? '' : 's'}`, tone: 'waiting' };
   if (team.paused) return { label: 'Paused', tone: 'saved' };
   if (team.running) return { label: `${team.running} working`, tone: 'running' };
   if (team.activeTasks) return { label: `${team.activeTasks} open`, tone: 'idle' };
@@ -69,9 +76,10 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
         const { label, tone } = status(team), said = sentence(team).replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
         return <button key={team.id} type="button" aria-current={current === team.id ? 'page' : undefined} onClick={() => onOpen(team.id)}
           className={`sidebar-row ${said ? 'team-row' : ''}`}>
-          <span className="glyph-slot"><span className={`monitor-dot monitor-${tone}`} aria-hidden="true" /></span>
+          {team.members?.length ? <TeamAvatar members={team.members} tone={tone === 'waiting' || tone === 'running' ? tone : undefined} />
+            : <span className="glyph-slot"><span className={`monitor-dot monitor-${tone}`} aria-hidden="true" /></span>}
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate">{team.name}</span>
+            <span className="flex items-center gap-2"><span className="team-name min-w-0 flex-1 truncate">{team.name}</span>
               {label ? <span className={`shrink-0 text-[11px] ${team.needsUser ? 'font-medium monitor-waiting' : 'text-muted-foreground'}`}>{label}</span>
                 : team.last && <span aria-hidden="true" className="shrink-0 text-[11px] text-muted-foreground">{when(team.last.createdAt)}</span>}</span>
             {said && <span className="team-said" aria-hidden="true">{said}</span>}</span>

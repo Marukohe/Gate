@@ -79,7 +79,7 @@ keep other project workflows out.
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
-  neutral. Sidebar glyphs share one 16px line and names one 40px line. Every menu action must work by keyboard and touch.
+  neutral. Sidebar glyphs share one 16px line and names one 40px line. Team rows start their picture on the 16px line and line up their own names. Every menu action must work by keyboard and touch.
   A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.
   The Gate cat comes from the owner's artwork: crop and scale it, never redraw it. The head images only add the short chin
   line that the drawing leaves open above the body. Use `GateMark` in the page, with only the head below about 40px, and keep
@@ -130,6 +130,14 @@ keep other project workflows out.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it
   with "Accept the result" on the failed-check question. Keep group follow-ups separate and carry the pending
   decision through clarifications so the lead can still request an independent recheck.
+  Choose a final checker on each affected machine. Prefer uninvolved members before comparing workload.
+  For automatic reviews and final checks, prefer an idle member with no queue, then the shortest backlog, then role.
+  Only transfer an unsent automatic check to an idle member, once, updating the original handoff and delivery together.
+  Re-evaluate automatic reviewers after each revision. Keep a named reviewer across rounds.
+  Preserve the original machine for a final check across upgrades and transfers. If the workspace and handoff
+  cannot establish it, stop before sending and surface the failure.
+  Never transfer a reserved start, a retry or a check awaiting user confirmation.
+  Record a user-waived final check and its reason in the report, even when no checker received a handoff.
   Claim a delivery before sending. Never replay an uncertain send. Ask the user when the outcome is unknown.
   Keep an incomplete final check in accepting when the user delegates the decision. A lead reply alone cannot
   retry an uncertain turn or waive the missing approval. Persist checkOutcome on failed check questions.
@@ -194,9 +202,12 @@ keep other project workflows out.
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
-  `GET /teams` also returns an optional `last` summary (`{ id, from, kind, text, createdAt }`, `text` capped at 200 chars)
-  for the newest directly visible Simple-mode message while keeping `latest` unchanged. Shared Simple-mode placement rules
-  live in `server/src/team-visibility.ts` (`@shared/team-visibility`). Member `blocked` reports emit `notify` with `itemId`
+  `GET /teams` includes active permanent members as `members?: { id, handle, role, order }[]`. Avatar colors use the
+  zero-based position in the full roster, including former and temporary members. The optional `last` summary
+  (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
+  Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.
+  Shared Simple-mode placement rules live in `server/src/team-visibility.ts` (`@shared/team-visibility`).
+  Member `blocked` reports emit `notify` with `itemId`
   and `payload: { blocked: true, open: true }`, closing `open` to `false` when the item restarts, is reassigned or dropped,
   or the task finishes or cancels (voluntary `notify` omits `blocked`). Acceptance `handoff` and `approve` messages include
   `payload.checks` for that round's total check count. Routine `system` notices (branch creation, worktree cleanup, handbook
@@ -224,6 +235,9 @@ keep other project workflows out.
   is what stays; its fold line stays in view. A line the user opened never moves into "N more". Full mode keeps every message as its own row.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
+  Its picture is one circle of a fixed size with the initials of up to four members, the lead first. Work never reorders them.
+  Colours follow each member's `order` in `GET /teams`, which counts removed members, so they match the chat. The corner dot
+  shows waiting or running and the row repeats it in words. Without `members` from an older server the row keeps its state dot.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
   auto-approve permission, execution, plan, and confirmation requests without prompting the user, while keeping
