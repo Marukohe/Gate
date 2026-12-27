@@ -86,7 +86,7 @@ keep other project workflows out.
   the whole head, chin included, inside its rounded or circular edge.
   Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
   Nothing may animate without end while work runs, which can take hours: a working member has a still blue ring that pulses twice
-  in the member strip. Spinners are for short waits only.
+  in the members panel. Spinners are for short waits only.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
@@ -207,6 +207,15 @@ keep other project workflows out.
   element with its measured or estimated height, so jumps, find in page and screen readers still reach it. The list keeps the first
   visible row in place in both browsers. Keep opened, focused or selected rows complete, and compare rows by content in `rowFacts`:
   a row that reads something new from the team must add it there. The log is not a live region; `NewMessageNotice` reads out arrivals.
+  Simple mode covers the group chat too: the Simple button there and the switch in Settings are one setting. `placeTeamMessage` decides
+  what is shown. `simple.ts` groups the other messages into lines such as "Kai and Rae went 2 rounds on Refund API · Approved".
+  Never drop a message: questions, reports, failures, blocked work, open doubts and unknown kinds stay visible, everything else opens
+  from its line or from Details. `createArranger` keeps the rows before the first changed message; do not arrange the whole chat on each update.
+  A line says "Final check passed" only with the server's `checks` total or a complete history. Commands, paths and commits belong to
+  full mode or Details. Code and logs over eight lines fold. Switching the mode keeps the first row that both modes show in place,
+  and switching back without scrolling returns to the same spot. Full mode keeps every message as its own row.
+  Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
+  The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
   auto-approve permission, execution, plan, and confirmation requests without prompting the user, while keeping
@@ -271,7 +280,7 @@ keep other project workflows out.
   output while preserving the Ghostty buffer and SSH connection.
 - Scrolling upward near the chat top loads one native history page at a time. Prepending anchors the visible message
   before paint; manual loading/retry remains available. Initial bottom positioning must not drain history pages.
-  The sidebar simple-mode switch is persisted per Gate instance and applies to every conversation shown there.
+  The sidebar simple-mode switch is persisted per Gate instance and applies to every conversation and group chat shown there.
   Simple mode may prefill a bounded number of pages when tools leave little visible dialogue.
   Collapse Claude Code context summaries in full view and exclude them from simple-mode display and history counts.
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.

@@ -257,6 +257,24 @@ test('a waiting question stays in reach in simple mode, whatever task is chosen'
   expect(store.message(question.id).payload.answer).toBe('Today');
 });
 
+test('the sidebar quotes the last thing said to everybody, not what members tell each other', async ({ page, gate }) => {
+  await gate.open(page);
+  const { say, open, refresh } = await team(page, gate);
+  say('mira', 'message', 'The **API** is ready.');
+  say('kai', 'notify', 'Private detail.', { to: 'rae' });
+  await refresh();
+  const entry = page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Quiet chat/ });
+  await expect(entry).toContainText('API');
+  await expect(entry).not.toContainText('Private detail');
+  await open();
+  await expect(chat(page)).toBeVisible();
+  // An answered question is not quoted as if it still waited.
+  say('mira', 'question', 'Ship it?', { payload: { open: false, answer: 'Yes' } });
+  say('user', 'message', 'Thanks.', { to: 'mira' });
+  await refresh();
+  await expect(entry).toContainText('You: Thanks.');
+});
+
 test('members open beside a wide chat and in a sheet that keeps the focus on a phone', async ({ page, gate }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await gate.open(page);
