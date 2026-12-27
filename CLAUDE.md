@@ -79,7 +79,7 @@ keep other project workflows out.
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
-  neutral. Sidebar glyphs share one 16px line and names one 40px line. Every menu action must work by keyboard and touch.
+  neutral. Sidebar glyphs share one 16px line and names one 40px line. Team rows start their picture on the 16px line and line up their own names. Every menu action must work by keyboard and touch.
   A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.
   The Gate cat comes from the owner's artwork: crop and scale it, never redraw it. The head images only add the short chin
   line that the drawing leaves open above the body. Use `GateMark` in the page, with only the head below about 40px, and keep
@@ -220,6 +220,9 @@ keep other project workflows out.
   is what stays; its fold line stays in view. A line the user opened never moves into "N more". Full mode keeps every message as its own row.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
+  Its picture is one circle of a fixed size with the initials of up to four members, the lead first. Work never reorders them.
+  Colours follow each member's `order` in `GET /teams`, which counts removed members, so they match the chat. The corner dot
+  shows waiting or running and the row repeats it in words. Without `members` from an older server the row keeps its state dot.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all
   auto-approve permission, execution, plan, and confirmation requests without prompting the user, while keeping

@@ -1,0 +1,125 @@
+import { expect } from 'playwright/test';
+import { test } from './gate.mjs';
+
+const handles = ['Mira', 'Kai', 'Rae', 'Tess', 'June', 'Otto'];
+function create(gate, name, size, { lead = 0, paused = true } = {}) {
+  const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1);
+  const { id } = store.createTeam(name, 'Ship', handles.slice(0, size)
+    .map((handle, index) => ({ handle, role: index === lead ? 'lead' : 'developer', duty: '', serverId, cwd: '/repo' })));
+  if (paused) store.updateTeam(id, { paused: true });
+  const members = Object.fromEntries(store.members(id).map((member) => [member.handle, member.id]));
+  return { id, members, say: (from, kind, text, payload = {}) => store.addMessage({ teamId: id, from: members[from] ?? from, kind, text, payload }) };
+}
+// Changes what the browser receives for the list of teams.
+function answer(gate, change) {
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path.endsWith('/teams')) {
+      const json = res.json.bind(res);
+      res.json = (body) => json({ ...body, teams: body.teams.map(change) });
+    }
+    next();
+  };
+}
+const row = (page, name) => page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: new RegExp('^' + name) });
+const letters = (page, name) => row(page, name).locator('.team-tiles > *');
+const hue = (locator) => locator.evaluate((element) => element.style.getPropertyValue('--team-hue'));
+
+test('team pictures keep one size and line up the names for any number of members', async ({ page, gate }) => {
+  for (const size of [1, 2, 3, 4, 6]) create(gate, `Team ${size}`, size, { lead: size === 6 ? 4 : 0 }).say(size > 1 ? 'Kai' : 'Mira', 'message', 'The **page** is ready.');
+  create(gate, 'Fresh', 2);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gate.open(page);
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    if (viewport.width === 390) await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
+    const boxes = [];
+    for (const name of ['Team 1', 'Team 2', 'Team 3', 'Team 4', 'Team 6', 'Fresh']) {
+      const entry = row(page, name);
+      await expect(entry).toBeVisible();
+      const [picture, title, whole] = await Promise.all([entry.locator('.team-picture'), entry.locator('.team-name'), entry].map((part) => part.boundingBox()));
+      boxes.push([picture.width, picture.height, picture.x, title.x, whole.height]);
+      // Every letter lies inside the circle.
+      const outside = await entry.locator('.team-tiles').evaluate((tiles) => {
+        const box = tiles.getBoundingClientRect(), radius = box.width / 2;
+        return [...tiles.children].filter((tile) => {
+          const range = document.createRange();
+          range.selectNodeContents(tile);
+          const text = range.getBoundingClientRect(), size = parseFloat(getComputedStyle(tile).fontSize) * 0.36, middle = (text.top + text.bottom) / 2;
+          return [text.left, text.right].some((x) => [middle - size, middle + size].some((y) => Math.hypot(x - box.left - radius, y - box.top - radius) > radius));
+        }).length;
+      });
+      expect(outside, name).toBe(0);
+    }
+    for (const box of boxes) box.forEach((value, index) => expect(value).toBeCloseTo(boxes[0][index], 1));
+    expect(boxes[0][0]).toBe(boxes[0][1]);
+  }
+  await expect(letters(page, 'Team 1')).toHaveText(['M']);
+  await expect(letters(page, 'Team 3')).toHaveText(['M', 'K', 'R']);
+  // The lead first, then the others in their own order.
+  await expect(letters(page, 'Team 6')).toHaveText(['J', 'M', 'K', 'R']);
+  // None of these teams was opened.
+  await expect(row(page, 'Team 2')).toContainText('Kai: The page is ready.');
+  await expect(row(page, 'Fresh')).toContainText('What should the team do?');
+});
+
+test('team pictures mark the state in the corner and the row says it in words', async ({ page, gate }) => {
+  const names = ['Asking', 'Working', 'Paused', 'Quiet'];
+  const teams = Object.fromEntries(names.map((name) => [name, create(gate, name, 4, { paused: name === 'Paused' })]));
+  for (const name of names) teams[name].say('Mira', 'message', 'Ready.');
+  teams.Asking.say('Mira', 'question', 'Ship it?', { open: true });
+  answer(gate, (team) => team.name === 'Working' ? { ...team, running: 2 } : team);
+  await gate.open(page);
+  for (const [name, dot, words] of [['Asking', 'waiting', '1 question'], ['Working', 'running', '2 working'], ['Paused', '', 'Paused'], ['Quiet', '', '']]) {
+    const entry = row(page, name), mark = entry.locator('.team-picture .monitor-dot');
+    await expect(entry).toHaveAccessibleName(`${name}${words && ' ' + words}`);
+    await expect(mark).toHaveCount(dot ? 1 : 0);
+    if (!dot) continue;
+    await expect(mark).toHaveClass(new RegExp(`monitor-${dot}`));
+    const [picture, spot] = await Promise.all([entry.locator('.team-picture'), mark].map((part) => part.boundingBox()));
+    expect(spot.x + spot.width / 2).toBeGreaterThan(picture.x + picture.width * 0.75);
+    expect(spot.y + spot.height / 2).toBeGreaterThan(picture.y + picture.height * 0.75);
+    // The notch around the dot leaves the fourth letter whole.
+    const gap = await entry.locator('.team-tiles > :last-child').evaluate((tile, center) => {
+      const range = document.createRange();
+      range.selectNodeContents(tile);
+      const text = range.getBoundingClientRect(), bottom = (text.top + text.bottom) / 2 + parseFloat(getComputedStyle(tile).fontSize) * 0.36;
+      return Math.hypot(center.x - text.right, center.y - bottom);
+    }, { x: spot.x + spot.width / 2, y: spot.y + spot.height / 2 });
+    expect(gap).toBeGreaterThan(6);
+    expect(await entry.evaluate((element) => element.getAnimations({ subtree: true }).filter(({ playState }) => playState === 'running').length)).toBe(0);
+  }
+});
+
+test('team pictures follow joins and departures and keep the chat colours', async ({ page, gate }) => {
+  const { id, members, say } = create(gate, 'Crew', 3);
+  say('Kai', 'message', 'I am done here.');
+  await gate.open(page);
+  await expect(letters(page, 'Crew')).toHaveText(['M', 'K', 'R']);
+  const before = await hue(letters(page, 'Crew').nth(2));
+  const url = gate.origin + '/api/teams/' + id, serverId = gate.serverUrl.split('/').at(-1);
+  const save = async (list) => {
+    const response = await page.request.put(url, { headers: { Origin: gate.origin }, data: { members: list.map(([handle, role]) => ({ id: members[handle], handle, role, duty: '', serverId, cwd: '/repo' })) } });
+    expect(response.ok(), await response.text()).toBe(true);
+  };
+  await save([['Mira', 'lead'], ['Rae', 'developer'], ['Tess', 'tester']]);
+  await expect(letters(page, 'Crew')).toHaveText(['M', 'R', 'T']);
+  expect(await hue(letters(page, 'Crew').nth(1))).toBe(before);
+  await expect(row(page, 'Crew')).toContainText('Kai: I am done here.');
+  // The same member has the same colour in the chat.
+  say('Rae', 'message', 'Taking over.');
+  await row(page, 'Crew').click();
+  await expect(page.getByRole('log', { name: 'Group messages' }).getByText('Taking over.')).toBeVisible();
+  const chat = page.getByRole('log', { name: 'Group messages' }).locator('article').filter({ hasText: 'Taking over.' }).locator('.team-avatar').first();
+  expect(await hue(chat)).toBe(before);
+});
+
+test('teams from an older server keep the state dot', async ({ page, gate }) => {
+  create(gate, 'Legacy', 3, { paused: false }).say('Kai', 'message', 'Ready.');
+  answer(gate, ({ members: _members, last: { handle: _handle, ...last }, ...team }) => ({ ...team, last, needsUser: 1 }));
+  await gate.open(page);
+  const entry = row(page, 'Legacy');
+  await expect(entry).toHaveAccessibleName('Legacy 1 question');
+  await expect(entry).toContainText('Ready.');
+  await expect(entry.locator('.team-picture')).toHaveCount(0);
+  await expect(entry.locator('.monitor-dot.monitor-waiting')).toBeVisible();
+});

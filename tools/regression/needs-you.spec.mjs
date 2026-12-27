@@ -75,7 +75,7 @@ test('Needs you counts a team with several questions once and keeps it in the fi
   await core.say('Add an export');
 
   // Only a team waits.
-  await expect(teams).toContainText('2 need you');
+  await expect(teams).toContainText('2 questions');
   await expect(filter).toHaveText(/1$/);
   await expect(header).toHaveText(/1$/);
   await expect(running).toHaveText(/0$/);
@@ -95,7 +95,7 @@ test('Needs you counts a team with several questions once and keeps it in the fi
 
   // One answer leaves the team waiting; the last one clears it.
   await core.answer('Ship it today?');
-  await expect(teams).toContainText('1 needs you');
+  await expect(teams).toContainText('1 question');
   await expect(filter).toHaveText(/2$/);
   await core.answer('Use **CSV** for the export?');
   await expect(filter).toHaveText(/1$/);
@@ -159,7 +159,7 @@ test('the header previews only questions that are still open after an answer fro
   const { teams, header } = parts(page);
   const core = await createTeam(page, gate, 'Core');
   await core.say('Add an export');
-  await expect(teams).toContainText('2 need you');
+  await expect(teams).toContainText('2 questions');
   const preview = (name) => page.getByRole('button', { name, exact: true });
 
   // Another client answers the newest question while the list is open here.
@@ -191,7 +191,7 @@ test('the header trusts only fresh data once the questions have left the newest 
   const { teams, header } = parts(page);
   const core = await createTeam(page, gate, 'Core');
   await core.say('Add an export');
-  await expect(teams).toContainText('2 need you');
+  await expect(teams).toContainText('2 questions');
   const preview = (name) => page.getByRole('button', { name, exact: true });
   // Load the page that holds both questions, in the list and on the team page.
   await header.click();
@@ -209,7 +209,7 @@ test('the header trusts only fresh data once the questions have left the newest 
   await page.goBack();
   await expect(header).toBeVisible();
   await core.answerId(questions.find(({ text }) => text === 'Ship it today?').id);
-  await expect(teams).toContainText('1 needs you');
+  await expect(teams).toContainText('1 question');
   expect(await core.questions()).toEqual([]);
 
   // Serve the detail as an older and as a current Gate does.
