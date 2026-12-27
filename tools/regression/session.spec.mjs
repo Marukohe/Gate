@@ -131,3 +131,42 @@ test('Codex auto-approves permission requests and arbitrates interactive questio
   expect(native.replies).toHaveLength(2);
   expect(native.writes).toEqual([]);
 });
+
+test('suppress session HTTP refreshes while hidden and revalidate on return', async ({ page, gate }) => {
+  await gate.open(page);
+  await expect.poll(() => gate.sockets.clients.size).toBe(1);
+  // Wait for initial connected revalidation to settle before tracking hidden requests.
+  await page.waitForTimeout(250);
+
+  const hiddenSessionReads = [];
+  let hidden = false;
+  page.on('request', (req) => {
+    if (hidden && req.url() === gate.sessionUrl) hiddenSessionReads.push(req.url());
+  });
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  hidden = true;
+
+  gate.native.peer.emit('event', { method: 'turn/started', params: { threadId: 'native', turn: { id: 'bg-turn', status: 'inProgress', items: [] } } });
+  gate.native.peer.emit('event', { method: 'item/started', params: {
+    threadId: 'native', item: { id: 'bg-reply', type: 'agentMessage', text: 'Updated' },
+  } });
+  gate.native.peer.emit('event', { method: 'item/agentMessage/delta', params: {
+    threadId: 'native', itemId: 'bg-reply', delta: ' while hidden',
+  } });
+  gate.native.peer.emit('event', { method: 'turn/completed', params: { threadId: 'native', turn: { id: 'bg-turn', status: 'completed', items: [] } } });
+  await page.waitForTimeout(400);
+  expect(hiddenSessionReads).toEqual([]);
+
+  hidden = false;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByText('Updated while hidden', { exact: true })).toBeVisible();
+});

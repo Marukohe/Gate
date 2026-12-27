@@ -28,6 +28,7 @@ const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.T
 
 const simpleHistoryTarget = 12;
 const simpleHistoryPageLimit = 4;
+const streamFlushIntervalMs = 65;
 export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
@@ -91,12 +92,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [renameError, setRenameError] = useState('');
   const [showDetails, setShowDetails] = useState(false);
   const [handoff, setHandoff] = useState<{ busy?: 'fork' | 'continue'; error?: string }>({});
-  const startHandoff = async (kind: 'fork' | 'continue', run: () => Promise<void>) => {
-    if (handoff.busy) return;
+  const handoffBusy = useRef(false);
+  const startHandoff = useCallback(async (kind: 'fork' | 'continue', run: () => Promise<void>) => {
+    if (handoffBusy.current) return;
+    handoffBusy.current = true;
     setHandoff({ busy: kind });
     try { await run(); setHandoff({}); setShowDetails(false); }
     catch (error) { setHandoff({ error: (error as Error).message }); }
-  };
+    finally { handoffBusy.current = false; }
+  }, []);
   const [showTodos, setShowTodos] = useState(false);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelError, setModelError] = useState('');
@@ -107,6 +111,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const focusAfterPaste = useRef(false);
   const lastScrollTop = useRef(0);
+  const pendingScrollRestore = useRef<number | null>(!saved.detail && !saved.follow && saved.scrollTop > 0 ? saved.scrollTop : null);
   const olderPending = useRef(false);
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
   const follow = useRef(saved.follow);
@@ -117,7 +122,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     const node = viewport.current;
     const cached = useSessionViewStore.getState().views[key];
     if (node && cached) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
-    return () => update(key, { detail: latestDetail.current, scrollTop: lastScrollTop.current, follow: follow.current });
+    return () => update(key, {
+      detail: latestDetail.current,
+      scrollTop: pendingScrollRestore.current ?? lastScrollTop.current,
+      follow: follow.current,
+    });
   }, [key, update]);
   useLayoutEffect(() => {
     // A mobile sidebar hides the pane without unmounting it. Hidden elements report scrollTop = 0.
@@ -130,12 +139,19 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const eventTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingDeltas = useRef(new Map<string, string>());
   const deltaFrame = useRef(0);
+  const deltaTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastDeltaFlush = useRef(0);
   const flushDeltas = useCallback(() => {
+    if (deltaTimer.current) {
+      clearTimeout(deltaTimer.current);
+      deltaTimer.current = undefined;
+    }
     if (deltaFrame.current) {
       cancelAnimationFrame(deltaFrame.current);
       deltaFrame.current = 0;
     }
     if (!pendingDeltas.current.size) return;
+    lastDeltaFlush.current = performance.now();
     const batch = pendingDeltas.current;
     pendingDeltas.current = new Map();
     setDetail((previous) => {
@@ -144,6 +160,18 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       return items === previous.items ? previous : { ...previous, items };
     });
   }, []);
+  const scheduleDeltaFlush = useCallback(() => {
+    if (document.hidden || deltaFrame.current || deltaTimer.current) return;
+    const elapsed = performance.now() - lastDeltaFlush.current;
+    if (elapsed >= streamFlushIntervalMs) {
+      deltaFrame.current = requestAnimationFrame(flushDeltas);
+    } else {
+      deltaTimer.current = setTimeout(() => {
+        deltaTimer.current = undefined;
+        if (!document.hidden && !deltaFrame.current) deltaFrame.current = requestAnimationFrame(flushDeltas);
+      }, streamFlushIntervalMs - elapsed);
+    }
+  }, [flushDeltas]);
   const draftModel = detail?.turnId ? '' : model;
   const selectedModel = models.find((option) => option.id === (draftModel || detail?.session.model));
   const tiers = selectedModel?.serviceTiers ?? [];
@@ -240,27 +268,33 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     alive.current = true;
     initialRead.current = refresh();
     const timer = setInterval(() => { if (!refreshing.current && !document.hidden) void refresh(); }, 5000);
-    const onVisibility = () => { if (!document.hidden && !refreshing.current) void refresh(); };
+    const onVisibility = () => {
+      if (document.hidden) return;
+      flushDeltas();
+      if (!refreshing.current) void refresh();
+    };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive.current = false;
       refreshing.current = false;
       initialRead.current = undefined;
+      if (deltaTimer.current) { clearTimeout(deltaTimer.current); deltaTimer.current = undefined; }
       if (deltaFrame.current) { cancelAnimationFrame(deltaFrame.current); deltaFrame.current = 0; }
       pendingDeltas.current.clear();
       clearInterval(timer); clearTimeout(eventTimer.current);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [refresh]);
+  }, [refresh, flushDeltas]);
   useEvents((event) => {
     if (event.type === 'connected') {
       const first = initialRead.current;
       initialRead.current = undefined;
+      if (document.hidden) return;
       if (!first) { void refresh(); return; }
       // Revalidate the gap before subscription using the first response’s ETag.
       // Waiting for that response avoids downloading two full copies on slow links.
       const revisionAtOpen = revision.current;
-      void first.then(() => { if (alive.current && revision.current === revisionAtOpen) void refresh(); });
+      void first.then(() => { if (alive.current && !document.hidden && revision.current === revisionAtOpen) void refresh(); });
       return;
     }
     if (event.serverId && event.serverId !== serverId) return;
@@ -271,14 +305,14 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (!chunk) return;
       const map = pendingDeltas.current;
       map.set(event.itemId, (map.get(event.itemId) ?? '') + chunk);
-      if (!deltaFrame.current) deltaFrame.current = requestAnimationFrame(flushDeltas);
+      scheduleDeltaFlush();
       return;
     }
     flushDeltas();
     if (event.type === 'item' && event.item) setDetail((previous) => previous ? { ...previous, items: mergeItems(previous.items, [event.item!]) } : previous);
-    else {
+    else if (!document.hidden) {
       clearTimeout(eventTimer.current);
-      eventTimer.current = setTimeout(() => void refresh(), 150);
+      eventTimer.current = setTimeout(() => { if (!document.hidden) void refresh(); }, 150);
     }
   });
   useLayoutEffect(() => {
@@ -290,6 +324,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (anchor?.isConnected) node.scrollTop += anchor.getBoundingClientRect().top - offset;
       else node.scrollTop = top + node.scrollHeight - height;
       prepend.current = null; olderPending.current = false;
+    } else if (pendingScrollRestore.current !== null && detail) {
+      node.scrollTop = pendingScrollRestore.current;
+      pendingScrollRestore.current = null;
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else return;
     lastScrollTop.current = node.scrollTop;
@@ -468,15 +505,24 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },
       ...efforts.map(({ id, description }) => ({ value: id, title: description,
         label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />;
+  const handleFork = useCallback(() => void startHandoff('fork', onFork), [startHandoff, onFork]);
+  const handleContinue = useCallback(() => void startHandoff('continue', () => onContinue(latestDetail.current!.session.cwd)), [startHandoff, onContinue]);
+  const handleOpenTodos = useCallback(() => { setShowDetails(false); setShowTodos(true); }, []);
+  const handleOpenRename = useCallback(() => {
+    setName(latestDetail.current!.session.name);
+    setRenameError('');
+    setShowDetails(false);
+    setRenaming(true);
+  }, []);
   return <main className="flex h-full min-h-0 flex-col">
     <SessionHeader
       target={headerTarget} open={showDetails} onOpenChange={setShowDetails}
       detail={detail} offline={offline} serverName={serverName} sessionKeyValue={key}
       canRename={canRename} savingName={savingName} handoff={handoff}
-      onFork={() => void startHandoff('fork', onFork)}
-      onContinue={() => void startHandoff('continue', () => onContinue(detail!.session.cwd))}
-      onOpenTodos={() => { setShowDetails(false); setShowTodos(true); }}
-      onOpenRename={() => { setName(detail!.session.name); setRenameError(''); setShowDetails(false); setRenaming(true); }}
+      onFork={handleFork}
+      onContinue={handleContinue}
+      onOpenTodos={handleOpenTodos}
+      onOpenRename={handleOpenRename}
     />
     <div role="region" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto [contain:layout_style]" ref={viewport} onLoadCapture={event => {
       // Diagrams and images can finish sizing after the message was committed.

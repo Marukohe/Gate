@@ -23,13 +23,19 @@ interface ViewState {
   files?: { directory: string; file: string | null; line?: number };
 }
 export const emptyView: ViewState = { text: '', model: '', effort: '', serviceTier: '', busy: false, detail: null, scrollTop: 0, follow: true, shellRuns: [], pending: [], images: [], attachedFiles: [] };
+export const MAX_CACHED_DETAILS = 8;
+
 // In-memory only: preserve a visit without writing conversations or drafts into browser storage.
+// Keep cached SessionDetail snapshots bounded by LRU while preserving drafts, scroll positions,
+// pending sends, shell outputs and file selections for every visited session.
 export const useSessionViewStore = create<{
-  views: Record<string, ViewState>; update: (key: string, patch: Partial<ViewState>) => void;
+  views: Record<string, ViewState>;
+  detailOrder: string[];
+  update: (key: string, patch: Partial<ViewState>) => void;
   drafts: Record<string, ConversationDraft>; updateDraft: (key: string, patch: Partial<ConversationDraft>) => void;
   clearDraft: (key: string) => void;
   shellRun: (key: string, run: ShellRun) => void;
-}>((set) => ({ views: {}, drafts: {},
+}>((set) => ({ views: {}, detailOrder: [], drafts: {},
   updateDraft: (key, patch) => set((state) => ({
     drafts: { ...state.drafts, [key]: { ...emptyDraft, ...state.drafts[key], ...patch } },
   })),
@@ -38,9 +44,19 @@ export const useSessionViewStore = create<{
     delete drafts[key];
     return { drafts };
   }),
-  update: (key, patch) => set((state) => ({
-  views: { ...state.views, [key]: { ...emptyView, ...state.views[key], ...patch } },
-})), shellRun: (key, run) => set((state) => {
+  update: (key, patch) => set((state) => {
+    const nextView = { ...emptyView, ...state.views[key], ...patch };
+    const views: Record<string, ViewState> = { ...state.views, [key]: nextView };
+    if (!('detail' in patch)) return { views };
+    const order = state.detailOrder.filter((entry) => entry !== key && views[entry]?.detail !== null && views[entry]?.detail !== undefined);
+    if (nextView.detail !== null) order.push(key);
+    while (order.length > MAX_CACHED_DETAILS) {
+      const evicted = order.shift()!;
+      const existing = views[evicted];
+      if (existing?.detail) views[evicted] = { ...existing, detail: null };
+    }
+    return { views, detailOrder: order };
+  }), shellRun: (key, run) => set((state) => {
   const view = state.views[key] ?? emptyView;
   const exists = view.shellRuns.some((item) => item.id === run.id);
   return { views: { ...state.views, [key]: { ...view, shellRuns: exists
