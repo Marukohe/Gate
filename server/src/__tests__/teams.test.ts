@@ -1617,6 +1617,33 @@ exec ${quote(nativeGit)} "$@"
     expect(kinds().at(-1)).toBe('report');
   });
 
+  it('tells a two-person team lead about a direct start only once without consuming chat during review', async () => {
+    const [lead, dev, ...others] = store.members(team.id);
+    for (const member of others) store.updateMember(member.id, { removed: true });
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (turn.prompt.includes('The user wrote to you directly')) return { actions: [startWork] };
+      if (turn.handle === 'lead') return isReport(turn) ? report : { actions: [{ type: 'approve' }] };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    const { taskId, message } = subject.say(team, 'Add export', { memberIds: [dev.id] });
+    const chat = store.addMessage({ teamId: team.id, taskId, from: dev.id, kind: 'message', text: 'Discuss the sample later.' });
+    for (let i = 0; i < 10 && !store.session(lead.id); i++) await subject.tick();
+    expect(store.deliveries('running')).toMatchObject([{ purpose: 'review', memberId: lead.id }]);
+    expect(store.session(lead.id)?.told.message).toBeLessThan(chat.id);
+    await settle(engine(transport));
+    expect(task().phase).toBe('done');
+    const turns = transport.turns.filter(turn => turn.handle === 'lead');
+    expect(turns).toHaveLength(3);
+    const [review, check, summary] = turns;
+    expect(isAccept(check)).toBe(true);
+    expect(isReport(summary)).toBe(true);
+    expect(review.prompt).not.toContain(chat.text);
+    expect(check.prompt).toContain(chat.text);
+    const notice = `@dev started [direct-${message.id}] Add export`;
+    expect(turns.map(turn => turn.prompt.includes(notice))).toEqual([true, false, false]);
+  });
+
   it('reports a direct start once and ignores subsequent revisions by the lead', async () => {
     const [lead, dev] = store.members(team.id);
     const transport = new FakeTransport(({ handle, prompt }) => {
