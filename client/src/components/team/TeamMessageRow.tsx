@@ -120,19 +120,19 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, clas
   };
   return <div className={className ?? 'mt-3 space-y-2'}>
     {!!message.payload.options?.length && <div className={compact
-      ? 'flex flex-nowrap gap-1.5 overflow-x-auto [scrollbar-width:none] sm:max-h-24 sm:flex-wrap sm:overflow-y-auto'
+      ? 'question-dock-options flex flex-nowrap gap-1.5 overflow-x-auto [scrollbar-width:none] @[560px]:max-h-24 @[560px]:flex-wrap @[560px]:overflow-y-auto'
       : 'flex max-h-24 flex-wrap gap-2 overflow-y-auto'}>{message.payload.options.map((option) =>
       <Button key={option} type="button" size="sm" variant="outline"
         className={compact
-          ? 'h-7 shrink-0 px-2.5 py-1 text-xs whitespace-nowrap sm:h-auto sm:min-h-8 sm:px-3 sm:py-1.5 sm:text-sm sm:whitespace-normal'
+          ? 'h-7 shrink-0 px-2.5 py-1 text-xs whitespace-nowrap @[560px]:h-auto @[560px]:min-h-8 @[560px]:px-3 @[560px]:py-1.5 @[560px]:text-sm @[560px]:whitespace-normal'
           : 'h-auto min-h-8 py-1.5 text-left whitespace-normal'}
         disabled={busy || attaching} onClick={() => void send(option)}>{option}</Button>)}</div>}
-    <form className={compact ? 'space-y-1.5 sm:space-y-2' : 'space-y-2'} onSubmit={(event) => { event.preventDefault(); void send(text.trim()); }}
+    <form className={compact ? 'flex flex-col gap-1.5 @[560px]:gap-2' : 'space-y-2'} onSubmit={(event) => { event.preventDefault(); void send(text.trim()); }}
       onDragOver={(event) => { if (supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
       onDrop={(event) => { if (!supportsImages) return; event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
-      {images.length > 0 && <div aria-label="Answer images" className={`flex items-center gap-2 overflow-x-auto ${compact ? 'py-0.5 sm:py-1' : 'py-1'}`}>
-        {images.map((image) => <div key={image.id} className={`relative shrink-0 rounded-lg border bg-muted/30 ${compact ? 'p-0.5 sm:p-1' : 'p-1'}`} title={image.name}>
-          <img src={image.url} alt={image.name} className={compact ? 'size-10 rounded object-contain sm:size-12' : 'size-14 rounded object-contain'} />
+      {images.length > 0 && <div aria-label="Answer images" className={`flex items-center gap-2 overflow-x-auto ${compact ? 'py-0.5 @[560px]:py-1' : 'py-1'}`}>
+        {images.map((image) => <div key={image.id} className={`relative shrink-0 rounded-lg border bg-muted/30 ${compact ? 'p-0.5 @[560px]:p-1' : 'p-1'}`} title={image.name}>
+          <img src={image.url} alt={image.name} className={compact ? 'size-10 rounded object-contain @[560px]:size-12' : 'size-14 rounded object-contain'} />
           <button type="button" aria-label={`Remove ${image.name}`} disabled={busy || attaching}
             onClick={() => setAnswerDraft(draftKey, { images: images.filter((entry) => entry.id !== image.id) })}
             className="absolute right-0 top-0 rounded-full border bg-background p-0.5 shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3" /></button>
@@ -142,10 +142,10 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, clas
         {supportsImages && <>
           <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Answer attachment images" multiple hidden
             onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-          <Button type="button" size="icon-sm" variant="outline" className={compact ? 'h-8 w-8 shrink-0 sm:h-9 sm:w-9' : 'h-9 w-9 shrink-0'} aria-label="Attach images to answer" title="Attach images (or paste / drop)"
+          <Button type="button" size="icon-sm" variant="outline" className={compact ? 'h-8 w-8 shrink-0 @[560px]:h-9 @[560px]:w-9' : 'h-9 w-9 shrink-0'} aria-label="Attach images to answer" title="Attach images (or paste / drop)"
             disabled={busy || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         </>}
-        <Input ref={inputRef} aria-label="Your answer" placeholder="Or write an answer" className={compact ? 'h-8 sm:h-9' : undefined} value={text} disabled={busy}
+        <Input ref={inputRef} aria-label="Your answer" placeholder="Or write an answer" className={compact ? 'h-8 @[560px]:h-9' : undefined} value={text} disabled={busy}
           onChange={(event) => setAnswerDraft(draftKey, { text: event.target.value })}
           onPaste={(event) => {
             if (!supportsImages || busy || attaching) return;
@@ -154,7 +154,7 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, clas
             event.preventDefault();
             void attach(files);
           }} />
-        <Button size="sm" className={compact ? 'h-8 sm:h-9' : 'h-9'} disabled={busy || attaching || (!text.trim() && !images.length)}>Answer</Button>
+        <Button size="sm" className={compact ? 'h-8 @[560px]:h-9' : 'h-9'} disabled={busy || attaching || (!text.trim() && !images.length)}>Answer</Button>
       </div>
     </form>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

@@ -576,3 +576,90 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   .gate-menu-item { min-height: 2.5rem; font-size: 0.875rem; }
   .task-trigger { height: 2.5rem; }
 }
+
+/* Team question dock adapts to its own pane width and short landscape viewports. */
+.question-dock {
+  container-type: inline-size;
+  max-height: 40%;
+}
+.question-dock-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 0 1 auto;
+}
+.question-dock-body {
+  min-height: 0;
+  flex: 0 1 auto;
+  overflow-y: auto;
+}
+.question-dock-controls {
+  flex-shrink: 0;
+}
+@media (max-height: 500px) {
+  .question-dock {
+    padding-block: 0.25rem;
+  }
+  .question-dock-controls .question-dock-options {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .question-dock-controls .question-dock-options button {
+    height: 1.75rem;
+    min-height: 0;
+    padding: 0.25rem 0.625rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+  .question-dock-controls form {
+    gap: 0.25rem;
+  }
+  .question-dock-controls [aria-label="Answer images"] {
+    padding-block: 0;
+  }
+  .question-dock-controls [aria-label="Answer images"] > div {
+    padding: 0.125rem;
+  }
+  .question-dock-controls [aria-label="Answer images"] img {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+  .question-dock-controls input[aria-label="Your answer"],
+  .question-dock-controls button[aria-label="Attach images to answer"],
+  .question-dock-controls form button[type="submit"],
+  .question-dock-controls form button:not([type]) {
+    height: 2rem;
+  }
+  .question-dock-controls button[aria-label="Attach images to answer"] {
+    width: 2rem;
+  }
+  @container (min-width: 440px) {
+    .question-dock-main {
+      flex-direction: row;
+      align-items: stretch;
+      gap: 0.75rem;
+      flex: 1 1 auto;
+    }
+    .question-dock-body {
+      flex: 1 1 0%;
+      min-width: 0;
+      margin-bottom: 0;
+      padding-block: 0.125rem;
+    }
+    .question-dock-controls {
+      width: min(52%, 24rem);
+      max-height: 100%;
+      overflow-y: auto;
+      align-self: stretch;
+    }
+  }
+  @container (max-width: 439px) {
+    .question-dock-main {
+      overflow-y: auto;
+    }
+    .question-dock-body {
+      flex-shrink: 0;
+    }
+  }
+}

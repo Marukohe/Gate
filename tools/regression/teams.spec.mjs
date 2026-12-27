@@ -1854,6 +1854,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
     'base64',
   );
   const longPrompt = Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1}: detailed rollout check for staging, metrics, rollback steps, and permissions.`).join('\n\n');
+  const longPrompt2 = Array.from({ length: 14 }, (_, i) => `Branch check ${i + 1}: confirm release branch vs main branch policy, freeze window, and tag conventions.`).join('\n\n');
   let qCount = 0;
   script(gate.native, (member, prompt) => {
     if (member === 'lead' && prompt.includes('Ask long one') && qCount === 0) {
@@ -1862,7 +1863,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
     }
     if (member === 'lead' && prompt.includes('Ask second one') && qCount === 1) {
       qCount = 2;
-      return { say: 'Need branch choice.', actions: [{ type: 'ask_user', text: 'Use release branch or main?', options: ['Release branch', 'Main branch'] }] };
+      return { say: 'Need branch choice.', actions: [{ type: 'ask_user', text: longPrompt2, options: ['Release branch', 'Main branch'] }] };
     }
     if (member === 'lead' && prompt.includes('Ask third one') && qCount === 2) {
       qCount = 3;
@@ -1927,7 +1928,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
     await page.setViewportSize({ width, height });
     const check = await dock.evaluate((section) => {
       const main = section.closest('main');
-      const body = section.children[1];
+      const body = section.querySelector('[aria-label="Question text"]');
       const option = section.querySelector('button[data-variant="outline"]');
       const answerInput = section.querySelector('input[aria-label="Your answer"]');
       const mainH = main.getBoundingClientRect().height;
@@ -1966,30 +1967,42 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   }, [...pngBytes]);
   await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
 
-  // At 320x640 with 3 options AND an attached image, question text remains readable and Answer button is clickable (never obscured by composer).
-  await page.setViewportSize({ width: 320, height: 640 });
-  const tight320 = await dock.evaluate((section) => {
-    const body = section.querySelector('[aria-label="Question text"]');
-    const answerBtn = section.querySelector('form button[type="submit"], form button:not([type])');
-    const answerInputEl = section.querySelector('input[aria-label="Your answer"]');
-    const composerEl = document.querySelector('textarea[aria-label="Message the team"]');
-    const btnRect = answerBtn.getBoundingClientRect();
-    const inputRect = answerInputEl.getBoundingClientRect();
-    const composerRect = composerEl.getBoundingClientRect();
-    const hit = document.elementFromPoint(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2);
-    return {
-      bodyH: body.getBoundingClientRect().height,
-      bodyScrolls: body.scrollHeight > body.clientHeight,
-      inputAboveComposer: inputRect.bottom <= composerRect.top + 1,
-      btnAboveComposer: btnRect.bottom <= composerRect.top + 1,
-      btnHit: hit === answerBtn || answerBtn.contains(hit),
-    };
-  });
-  expect(tight320.bodyH, '320x640 with 3 options + image keeps readable question body').toBeGreaterThanOrEqual(40);
-  expect(tight320.bodyScrolls, '320x640 question body scrolls').toBe(true);
-  expect(tight320.inputAboveComposer, '320x640 answer input not covered by composer').toBe(true);
-  expect(tight320.btnAboveComposer, '320x640 Answer button not covered by composer').toBe(true);
-  expect(tight320.btnHit, '320x640 Answer button center is clickable').toBe(true);
+  // With 3 options AND an attached image, question text remains readable and Answer button is clickable across 320x640, 768x700 (default sidebar open), and 844x390 landscape.
+  for (const [width, height, label] of [[320, 640, '320x640'], [768, 700, '768x700'], [844, 390, '844x390 landscape']]) {
+    await page.setViewportSize({ width, height });
+    const tight = await dock.evaluate((section) => {
+      const dockRect = section.getBoundingClientRect();
+      const body = section.querySelector('[aria-label="Question text"]');
+      const optionBtn = section.querySelector('.question-dock-options button');
+      const answerBtn = section.querySelector('form button[type="submit"], form button:not([type])');
+      const answerInputEl = section.querySelector('input[aria-label="Your answer"]');
+      const composerEl = document.querySelector('textarea[aria-label="Message the team"]');
+      const btnRect = answerBtn.getBoundingClientRect();
+      const inputRect = answerInputEl.getBoundingClientRect();
+      const optionRect = optionBtn.getBoundingClientRect();
+      const composerRect = composerEl.getBoundingClientRect();
+      const hitBtn = document.elementFromPoint(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2);
+      const hitOpt = document.elementFromPoint(optionRect.left + optionRect.width / 2, optionRect.top + optionRect.height / 2);
+      return {
+        bodyH: body.getBoundingClientRect().height,
+        bodyScrolls: body.scrollHeight > body.clientHeight,
+        inputInsideDock: inputRect.bottom <= dockRect.bottom + 1,
+        btnInsideDock: btnRect.bottom <= dockRect.bottom + 1,
+        inputAboveComposer: inputRect.bottom <= composerRect.top + 1,
+        btnAboveComposer: btnRect.bottom <= composerRect.top + 1,
+        btnHit: hitBtn === answerBtn || answerBtn.contains(hitBtn),
+        optHit: hitOpt === optionBtn || optionBtn.contains(hitOpt),
+      };
+    });
+    expect(tight.bodyH, `${label}: readable question body height`).toBeGreaterThanOrEqual(40);
+    expect(tight.bodyScrolls, `${label}: question body scrolls`).toBe(true);
+    expect(tight.inputInsideDock, `${label}: answer input inside dock`).toBe(true);
+    expect(tight.btnInsideDock, `${label}: Answer button inside dock`).toBe(true);
+    expect(tight.inputAboveComposer, `${label}: answer input above composer`).toBe(true);
+    expect(tight.btnAboveComposer, `${label}: Answer button above composer`).toBe(true);
+    expect(tight.btnHit, `${label}: Answer button center clickable`).toBe(true);
+    expect(tight.optHit, `${label}: first option center clickable`).toBe(true);
+  }
   await page.setViewportSize({ width: 1024, height: 768 });
 
   // Keyboard: Tab from Collapse button lands on Question text region and PageDown scrolls it (including WebKit).
@@ -2000,6 +2013,15 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   await page.keyboard.press('PageDown');
   await expect.poll(() => questionBody.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
+  // Switching to question 2 resets question body scrollTop to 0 so the beginning is never skipped.
+  await dock.getByRole('button', { name: 'Next question', exact: true }).click();
+  await expect(dock).toContainText('2 of 2');
+  await expect(dock).toContainText('Branch check 1:');
+  expect(await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => el.scrollTop)).toBe(0);
+  await dock.getByLabel('Your answer', { exact: true }).fill('Draft for question two');
+  await dock.getByRole('button', { name: 'Previous question', exact: true }).click();
+  await expect(dock).toContainText('1 of 2');
+
   // Activating the in-chat Answer button for the ALREADY-active expanded question moves focus immediately
   // without leaving a stale focus flag that could later steal focus when a 3rd question arrives.
   const firstInChatAnswer = firstQuestionRow.getByRole('button', { name: 'Answer', exact: true });
@@ -2009,14 +2031,13 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
 
   await dock.getByRole('button', { name: 'Next question', exact: true }).click();
   await expect(dock).toContainText('2 of 2');
-  await expect(dock).toContainText('Use release branch or main?');
-  await dock.getByLabel('Your answer', { exact: true }).fill('Draft for question two');
+  await expect(dock).toContainText('Branch check 1:');
 
   // Collapse dock, click in-chat Answer button on #1 -> expands and selects #1 with its draft intact.
   await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
   const collapsedToggle = dock.getByRole('button', { name: 'Expand questions', exact: true });
   await expect(collapsedToggle).toContainText('2 questions');
-  await expect(collapsedToggle).toContainText('Use release branch or main?');
+  await expect(collapsedToggle).toContainText('Branch check 1:');
   await firstQuestionRow.getByRole('button', { name: 'Answer', exact: true }).click();
   await expect(dock).toContainText('1 of 2');
   await expect(dock.getByLabel('Your answer', { exact: true })).toHaveValue('Draft for question one');
@@ -2059,10 +2080,15 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
   await page.setViewportSize({ width: 1024, height: 768 });
 
-  // Answer first two questions -> advances automatically to #3 (which sits below midRow).
+  // At 390x844, scroll question 1 all the way to the bottom, then submit -> auto-advancing to question 2 starts at scrollTop 0.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  expect(await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => el.scrollTop)).toBeGreaterThan(50);
   await dock.getByRole('button', { name: 'Answer', exact: true }).click();
   await expect(dock).toContainText('1 of 2');
-  await expect(dock).toContainText('Use release branch or main?');
+  await expect(dock).toContainText('Branch check 1:');
+  expect(await dock.getByRole('region', { name: 'Question text' }).evaluate((el) => el.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 1024, height: 768 });
   await dock.getByRole('button', { name: 'Release branch', exact: true }).click();
   await expect(dock).toContainText('Notify QA channel too?');
   await expect(dock.getByRole('button', { name: 'Next question', exact: true })).toHaveCount(0);

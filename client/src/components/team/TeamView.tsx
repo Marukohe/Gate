@@ -538,7 +538,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </section>;
       }
       return <section aria-label="Questions needing your answer"
-        className="@container flex max-h-[40%] shrink-0 flex-col overflow-hidden border-t bg-muted/25 px-4 py-1.5 sm:px-6 sm:py-2.5">
+        className="question-dock @container flex shrink-0 flex-col overflow-hidden border-t bg-muted/25 px-4 py-1.5 sm:px-6 @[560px]:py-2.5">
         <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
             <CircleHelp aria-hidden="true" className="size-3.5 shrink-0 monitor-waiting" />
@@ -575,14 +575,16 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
               <ChevronDown className="size-4" /></Button>
           </div>
         </div>
-        <div tabIndex={0} role="region" aria-label="Question text"
-          className="mx-auto mb-1 min-h-0 w-full max-w-3xl shrink overflow-y-auto rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring sm:mb-1.5 sm:pt-1.5">
-          <Markdown text={activeQuestion.text} fileEndpoint={questionFileEndpoint} words={context.names} />
-        </div>
-        <div className="mx-auto w-full max-w-3xl shrink-0">
-          {jumpError && <p role="alert" className="mb-1 text-xs text-destructive">{jumpError}</p>}
-          <QuestionCard key={activeQuestion.id} message={activeQuestion} supportsImages={supportsImages}
-            onAnswer={answer} inputRef={dockInput} className="space-y-1.5 sm:space-y-2" compact />
+        <div className="question-dock-main mx-auto w-full max-w-3xl">
+          <div key={activeQuestion.id} tabIndex={0} role="region" aria-label="Question text"
+            className="question-dock-body mb-1 rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring @[560px]:mb-1.5 @[560px]:pt-1.5">
+            <Markdown text={activeQuestion.text} fileEndpoint={questionFileEndpoint} words={context.names} />
+          </div>
+          <div className="question-dock-controls">
+            {jumpError && <p role="alert" className="mb-1 text-xs text-destructive">{jumpError}</p>}
+            <QuestionCard key={activeQuestion.id} message={activeQuestion} supportsImages={supportsImages}
+              onAnswer={answer} inputRef={dockInput} className="space-y-1.5 @[560px]:space-y-2" compact />
+          </div>
         </div>
       </section>;
     })()}
