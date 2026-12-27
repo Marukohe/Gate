@@ -153,7 +153,7 @@ for (const [name, width] of [['a closed sidebar', 1280], ['a 390px window', 390]
   });
 }
 
-test('the header previews only questions that are still open after an answer from another browser', async ({ page, other, gate }) => {
+test('the header previews only questions that are still open after an answer from another client', async ({ page, gate }) => {
   askingLead(gate.native, ['Use **CSV** for the export?', 'Ship it today?']);
   await gate.open(page);
   const { teams, header } = parts(page);
@@ -162,13 +162,10 @@ test('the header previews only questions that are still open after an answer fro
   await expect(teams).toContainText('2 need you');
   const preview = (name) => page.getByRole('button', { name, exact: true });
 
-  // The other browser answers the newest question while this one has the list open.
+  // Another client answers the newest question while the list is open here.
   await header.click();
   await expect(preview('Core 2 questions Ship it today?')).toBeVisible();
-  await gate.open(other);
-  await parts(other).teams.getByRole('button', { name: /^Core/ }).click();
-  const latest = other.getByRole('log', { name: 'Group messages' }).locator('article').filter({ hasText: 'Ship it today?' });
-  await latest.getByRole('button', { name: 'Yes', exact: true }).click();
+  await core.answer('Ship it today?');
   await expect(preview('Core 1 question Use CSV for the export?')).toBeVisible();
 
   // A fresh page has never opened the team.
