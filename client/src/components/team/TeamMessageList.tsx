@@ -3,8 +3,8 @@ import type { TeamMessage } from '@shared/types';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
 
 // Rows this far outside the view are complete. New ones are added once the distance falls below MARGIN.
-const OVERSCAN = 900;
-const MARGIN = 300;
+const OVERSCAN = 700;
+const MARGIN = 500;
 const LIGHT_MIN = 24;
 // Short chats stay complete.
 const SMALL = 40;
