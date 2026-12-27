@@ -119,9 +119,22 @@ keep other project workflows out.
   integration. The lead sees the plan on its next turn and reports the result. The lead coordinates multi-member requests.
   Members never mark their own work as accepted. A doubt must be settled by somebody else before the final check.
   One question message may address several members; the asker continues once, after all have answered. Items with `files: false` get no worktree.
-  Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it.
-  Claim a delivery before sending. After an uncertain send, a missing reply or a second invalid block, ask the user; never
-  resend on its own. Wait for disconnected machines and busy sessions without failing the turn. Limit turns per task,
+  Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it
+  with "Accept the result" on the failed-check question. Keep group follow-ups separate and carry the pending
+  decision through clarifications so the lead can still request an independent recheck.
+  Claim a delivery before sending. Never replay an uncertain send. Ask the user when the outcome is unknown.
+  Keep an incomplete final check in accepting when the user delegates the decision. A lead reply alone cannot
+  retry an uncertain turn or waive the missing approval. Persist checkOutcome on failed check questions.
+  When a peer rejects or new work supersedes a check, mark any pending send as superseded and keep it
+  in sending. Interrupt it on acknowledgement, drop a known unsent check, and ask the user on disconnect
+  or restart. Treat missing outcomes as uncertain. Keep these questions open until the user answers.
+  Hold new checks and completion while a send or decision is pending, but allow the lead to assign fixes.
+  Retry superseded checks against the current plan on all machines after restoring their endpoints.
+  Route confirmed member failures, unavailable reviewers, paused integrations and rejected checks to the lead first.
+  After three rejected reviews the lead can revise, reassign, drop or accept another member's disputed work with a
+  reason. Preserve the exception in the report. Ask the user if the lead is stuck, the lead authored the disputed
+  change, another rejection follows three lead decisions, or the final check fails six times. Keep user approval for
+  permanent hires, lead doubts and turn extensions. Wait for disconnected machines and busy sessions. Limit turns per task,
   parallel turns per team and review rounds. Read older native history pages to correlate replies with their delivery tags.
   Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.

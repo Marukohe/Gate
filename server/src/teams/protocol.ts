@@ -11,7 +11,7 @@ export interface TeamReply { say: string; actions: TeamAction[] }
 // Automatic reports use the lead protocol but can be withdrawn without cancelling unrelated lead turns.
 type Protocol = Exclude<DeliveryPurpose, 'report'>;
 const allowed: Record<Protocol, string[]> = {
-  lead: ['plan', 'assign', 'drop', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt'],
+  lead: ['plan', 'assign', 'drop', 'accept', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt'],
   work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve'],
   review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked'],
   accept: ['approve', 'reject', 'doubt', 'blocked'],
@@ -84,6 +84,7 @@ Actions:
   Assign the whole plan at once. Items without "after" start immediately. Repeat a key to change an unfinished item. Prefer few, self-contained items.
   Add "files":false when an item changes no files, such as research or a test run. It gets no branch, and no review or final check unless you set "review":true.
 - {"type":"drop","key":"api"} — cancel an unfinished item.
+- {"type":"accept","key":"api","text":"why the review objection is not blocking"} — only for an unresolved review dispute sent to you by Gate. Never accept your own work or overrule a final check.
 - {"type":"ask","to":["handle","handle"],"text":"..."} — ask one or more members something they can answer right away, or "to":"all". The group sees it as one message to all of them, so leave "say" empty unless you have something else to say. You are called again when all have answered.
 - {"type":"ask_user","text":"...","options":["...","..."]} — only for decisions that belong to the user.
 - {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
@@ -212,6 +213,7 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   }
 
   if (purpose === 'lead') {
+    parts.push('Decide internal disagreements and blockers yourself. Use ask_user only for user authorization, a change to the user’s requirements, or a decision you genuinely cannot make. Only the user can overrule a failed final check.');
     parts.push('Give independent file assignments distinct scopes so members can work in parallel. Gate integrates each reviewed branch before starting its dependents.');
     if (items.length) parts.push(`Current plan:\n${describePlan(items, members)}`);
     if (task.phase === 'done' && task.workspaces.length) {
