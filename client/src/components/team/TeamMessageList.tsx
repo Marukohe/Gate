@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { isDirectTeamMessage } from '@shared/team-visibility';
 import type { TeamMessage } from '@shared/types';
 import { TeamLineRow } from './TeamLineRow';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
-import { lineKeys, place, rowIndex, senderName, type Line, type Row } from './simple';
+import { lineKeys, rowIndex, senderName, type Line, type Row } from './simple';
 
 // Rows this far outside the view are complete. New ones are added once the distance falls below MARGIN.
 const OVERSCAN = 700;
@@ -299,7 +300,7 @@ export function NewMessageNotice({ messages, members, simple }: { messages: Team
     const arrived = messages.filter(({ id }) => id > last.current);
     if (!arrived.length) return;
     last.current = arrived.at(-1)!.id;
-    const fresh = arrived.filter((message) => !simple || ['show', 'alert'].includes(place(message))).map(({ id, from, text }) => ({ id,
+    const fresh = arrived.filter((message) => !simple || isDirectTeamMessage(message)).map(({ id, from, text }) => ({ id,
       text: `${from === 'user' ? 'You' : members.get(from)?.handle ?? 'Gate'}: ${text.slice(0, 300)}` }));
     if (!fresh.length) return;
     const later = (work: () => void, delay: number) => {

@@ -187,13 +187,11 @@ export interface TeamMessageImage { id: string; type: string }
 export interface TeamMessagePayload {
   items?: string[]; reasons?: string[]; evidence?: string[]; unverified?: string[]; options?: string[];
   images?: TeamMessageImage[];
-  // Doubts and questions stay open until somebody else settles them.
-  open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
-  // Final checks of the same result, one for each machine with changes. `checks` is how many there are.
+  // Doubts, questions and blocked notifications stay open until settled or resumed.
+  open?: boolean; blocked?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
+  // Final checks of the same result, one for each machine with changes, and the total for that check round.
   check?: number; checks?: number;
-  // A member reported that it cannot continue. `open` turns false once the work goes on.
-  blocked?: boolean;
-  // Housekeeping that needs no attention, such as a created branch.
+  // Routine Gate system records (branch creation, worktree cleanup, handbook notes, member joins).
   routine?: boolean;
   // On a failed final check question, a missing outcome also means uncertain.
   checkOutcome?: 'ended' | 'uncertain';
@@ -221,7 +219,7 @@ export interface TeamSummary extends Team {
   running: number; needsUser: number; activeTasks: number;
   // The newest message that is meant for the user.
   latest?: { id: number; kind: 'question' | 'report'; text: string };
-  // The last thing said in the group.
+  // The newest message shown directly in Simple mode.
   last?: { id: number; from: string; kind: TeamMessageKind; text: string; createdAt: number };
 }
 export interface TeamDetail {

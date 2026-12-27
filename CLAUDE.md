@@ -187,6 +187,14 @@ keep other project workflows out.
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
+  `GET /teams` also returns an optional `last` summary (`{ id, from, kind, text, createdAt }`, `text` capped at 200 chars)
+  for the newest directly visible Simple-mode message while keeping `latest` unchanged. Shared Simple-mode placement rules
+  live in `server/src/team-visibility.ts` (`@shared/team-visibility`). Member `blocked` reports emit `notify` with `itemId`
+  and `payload: { blocked: true, open: true }`, closing `open` to `false` when the item restarts, is reassigned or dropped,
+  or the task finishes or cancels (voluntary `notify` omits `blocked`). Acceptance `handoff` and `approve` messages include
+  `payload.checks` for that round's total check count. Routine `system` notices (branch creation, worktree cleanup, handbook
+  additions, member joins) set `payload.routine: true`, while user-affecting notices omit it. Existing databases backfill
+  reliable `blocked`/`open`, `checks`, and `routine` metadata once on upgrade without altering message text.
   `GET /teams/:id` includes `questions` with every open `kind=question` message in chronological order regardless of message
   pagination (older servers without `questions` fall back to open questions in loaded messages). The web team view pins open
   questions in a single-layout collapsible dock above the composer independent of the active task filter (capped at

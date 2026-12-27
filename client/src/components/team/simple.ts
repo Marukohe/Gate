@@ -1,7 +1,7 @@
+import { isDirectTeamMessage, placeTeamMessage } from '@shared/team-visibility';
 import type { TeamItem, TeamMember, TeamMessage } from '@shared/types';
 
-// Where each group message goes in Simple mode. Nothing is dropped: a message is shown, or it is inside a line or details.
-export type Place = 'show' | 'alert' | 'fold' | 'routine';
+// Simple mode of the group chat. placeTeamMessage says where a message goes. Nothing is dropped: a message is shown, or it is inside a line or details.
 export type LineType = 'rounds' | 'approved' | 'checked' | 'changes' | 'revised' | 'finished' | 'check-started' | 'check-passed' | 'check-part' | 'check-approved'
   | 'talk' | 'settled' | 'handed' | 'notes' | 'more';
 export interface Line {
@@ -12,23 +12,6 @@ export interface Line {
   lines?: Line[];
 }
 export type Row = { id: number; message: TeamMessage; alert: boolean; routine: TeamMessage[]; line?: undefined } | { id: number; line: Line; message?: undefined };
-
-// Messages from before payload.routine. Unknown texts stay visible.
-const ROUTINE = /^(Created branch |Task #\d+: removed |Added to the handbook: |@\S+ joined )/;
-
-export function place({ kind, from, to, text, payload }: TeamMessage): Place {
-  if (from === 'user' || to === 'user') return kind === 'system' ? 'alert' : 'show';
-  switch (kind) {
-    case 'doubt': return payload.open === false ? 'fold' : 'alert';
-    case 'notify': return payload.blocked ? 'alert' : 'fold';
-    case 'reject': return payload.acceptance ? 'alert' : 'fold';
-    // Gate writes these when the lead has to decide.
-    case 'message': return from === 'gate' ? 'alert' : to ? 'fold' : 'show';
-    case 'system': return payload.routine ?? ROUTINE.test(text) ? 'routine' : 'alert';
-    case 'handoff': case 'done': case 'approve': case 'ask': case 'answer': case 'resolved': return 'fold';
-    default: return 'show';
-  }
-}
 
 const isCheck = ({ kind, payload }: TeamMessage) => !!payload.acceptance && (kind === 'handoff' || kind === 'approve');
 
@@ -74,7 +57,7 @@ function foldRun(run: TeamMessage[], loaded: TeamMessage[], complete: boolean): 
     if (group) group.push(message); else groups.set(key, [message]);
   };
   for (const message of run) {
-    if (place(message) === 'routine') quiet.push(message);
+    if (placeTeamMessage(message) === 'routine') quiet.push(message);
     // An old check without a number must not be mixed with another round.
     else if (isCheck(message)) add(checks, `${message.taskId}/${message.payload.check ?? `#${message.id}`}`, message);
     else if (message.itemId) add(items, message.itemId, message);
@@ -126,16 +109,16 @@ export function createArranger() {
     known = messages; wasComplete = !hasMore;
     let at = parts.at(-1)?.end ?? 0;
     while (at < messages.length) {
-      const start = at, first = messages[at], where = place(first);
-      if (where === 'fold' || where === 'routine') {
-        while (at < messages.length && ['fold', 'routine'].includes(place(messages[at]))) at++;
+      const start = at, first = messages[at], where = placeTeamMessage(first);
+      if (!isDirectTeamMessage(first)) {
+        while (at < messages.length && !isDirectTeamMessage(messages[at])) at++;
         parts.push({ start, end: at, rows: foldRun(messages.slice(start, at), messages, !hasMore).map((line) => ({ id: line.messages[0].id, line })) });
         continue;
       }
       const routine: TeamMessage[] = [];
       at++;
       // The plan and the report have details that can hold what Gate noted right after them.
-      if (first.from !== 'user' && (first.kind === 'plan' || first.kind === 'report')) while (at < messages.length && place(messages[at]) === 'routine') routine.push(messages[at++]);
+      if (first.from !== 'user' && (first.kind === 'plan' || first.kind === 'report')) while (at < messages.length && placeTeamMessage(messages[at]) === 'routine') routine.push(messages[at++]);
       parts.push({ start, end: at, rows: [{ id: first.id, message: first, alert: where === 'alert', routine }] });
     }
     return parts.flatMap((part) => part.rows);

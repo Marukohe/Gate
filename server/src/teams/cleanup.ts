@@ -143,7 +143,8 @@ export class TeamCleanup {
     this.store.transaction(() => {
       if (complete) this.store.cleanupComplete(task.id, task.finishedAt!);
       if (removed) this.store.addMessage({ teamId: task.teamId, taskId: task.id, from: 'gate', kind: 'system',
-        text: `Task #${task.number}: removed ${removed} worktree${removed === 1 ? '' : 's'}. Branches and commits are preserved.` });
+        text: `Task #${task.number}: removed ${removed} worktree${removed === 1 ? '' : 's'}. Branches and commits are preserved.`,
+        payload: { routine: true } });
     });
     if (removed) this.publish(task.teamId);
   }

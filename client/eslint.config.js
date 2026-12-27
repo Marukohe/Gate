@@ -24,11 +24,11 @@ export default defineConfig([
         patterns: [
           {
             group: ['**/server/src/**', '**/server/dist/**'],
-            message: 'Import shared modules via @shared/* (types, file-language, images, schedule-timing) instead of relative server paths.',
+            message: 'Import shared modules via @shared/* (types, file-language, images, schedule-timing, team-visibility) instead of relative server paths.',
           },
           {
-            group: ['@shared/*', '!@shared/types', '!@shared/file-language', '!@shared/images', '!@shared/schedule-timing'],
-            message: 'Only pure shared modules (types, file-language, images, schedule-timing) may be imported from @shared/*.',
+            group: ['@shared/*', '!@shared/types', '!@shared/file-language', '!@shared/images', '!@shared/schedule-timing', '!@shared/team-visibility'],
+            message: 'Only pure shared modules (types, file-language, images, schedule-timing, team-visibility) may be imported from @shared/*.',
           },
         ],
       }],

@@ -1,6 +1,7 @@
 import { describe as group, expect, it } from 'vitest';
+import { placeTeamMessage as place } from '@shared/team-visibility';
 import type { TeamItem, TeamMessage, TeamMessageKind, TeamMessagePayload } from '@shared/types';
-import { alertHeading, createArranger, describe, fullRows, place, rowIndex, verdict, type Row } from '../simple';
+import { alertHeading, createArranger, describe, fullRows, rowIndex, verdict, type Row } from '../simple';
 
 let id = 0;
 const message = (kind: TeamMessageKind, values: Partial<TeamMessage> = {}, payload: TeamMessagePayload = {}): TeamMessage =>
