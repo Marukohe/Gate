@@ -136,7 +136,7 @@ export async function connectSsh(settings: ConnectionSettings, signal: AbortSign
       const lost = () => reject(new Error('SSH connection closed'));
       ssh.once('close', lost);
       ssh.on('error', reject);
-      ssh.once('ready', () => { ssh.off('close', lost); resolve(); });
+      ssh.once('ready', () => { ssh.off('close', lost); ssh.setNoDelay(true); resolve(); });
       const keyPath = settings.privateKeyPath?.replace(/^~(?=\/)/, homedir());
       ssh.connect({ host: settings.host, port: settings.port, username: settings.username, readyTimeout: 10_000,
         keepaliveInterval: 15_000, keepaliveCountMax: 3,
