@@ -170,3 +170,161 @@ test('suppress session HTTP refreshes while hidden and revalidate on return', as
   });
   await expect(page.getByText('Updated while hidden', { exact: true })).toBeVisible();
 });
+
+test('apply complete server reply after queued hidden deltas while keeping delayed-response protection', async ({ page, gate }) => {
+  let serverItemText = 'Existing history';
+  let holdNextSessionRead = false;
+  let releaseSessionRead;
+  const origRequest = gate.native.request.bind(gate.native);
+  gate.native.request = async (method, params) => {
+    if (method === 'thread/items/list') {
+      const snapshotText = serverItemText;
+      if (holdNextSessionRead) {
+        holdNextSessionRead = false;
+        await new Promise((resolve) => { releaseSessionRead = resolve; });
+      }
+      return { data: [{ item: { id: 'previous', type: 'agentMessage', text: snapshotText } }], nextCursor: null };
+    }
+    return origRequest(method, params);
+  };
+
+  await gate.open(page);
+  await expect.poll(() => gate.sockets.clients.size).toBe(1);
+  await expect(page.locator('[data-message-id="previous"]')).toHaveText('Existing history');
+  await page.waitForTimeout(250);
+
+  // 1) Hidden tab receives a partial delta, while server advances to the full reply.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  gate.native.peer.emit('event', { method: 'item/agentMessage/delta', params: {
+    threadId: 'native', itemId: 'previous', delta: ' partial',
+  } });
+  serverItemText = 'Existing history partial plus missing tail';
+  await page.waitForTimeout(200);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.locator('[data-message-id="previous"]')).toHaveText('Existing history partial plus missing tail');
+
+  // 2) Delayed HTTP response protection: a live delta arriving while an HTTP refresh is in flight
+  // must not be overwritten when that older HTTP response resolves.
+  holdNextSessionRead = true;
+  serverItemText = 'Existing history partial plus missing tail (stale snapshot)';
+  gate.native.peer.emit('event', { method: 'turn/started', params: {
+    threadId: 'native', turn: { id: 'delay-turn', status: 'inProgress', items: [] },
+  } });
+  await expect.poll(() => typeof releaseSessionRead).toBe('function');
+
+  gate.native.peer.emit('event', { method: 'item/agentMessage/delta', params: {
+    threadId: 'native', itemId: 'previous', delta: ' + live update',
+  } });
+  await expect(page.locator('[data-message-id="previous"]')).toHaveText('Existing history partial plus missing tail + live update');
+
+  releaseSessionRead();
+  await page.waitForTimeout(250);
+  await expect(page.locator('[data-message-id="previous"]')).toHaveText('Existing history partial plus missing tail + live update');
+});
+
+test('restore reading message and offset on an earlier history page after detail eviction at 390px', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const extraThreads = Array.from({ length: 9 }, (_, i) => ({
+    id: `extra-${i + 1}`,
+    name: `Extra session ${i + 1}`,
+    cwd: '/repo',
+    updatedAt: 1700000000 - (i + 1) * 10,
+    status: { type: 'idle' },
+    canAcceptDirectInput: true,
+  }));
+  // Codex returns thread/items/list in descending order; backend reverses each page to ascending.
+  const newerPageDesc = Array.from({ length: 50 }, (_, i) => {
+    const n = 100 - i;
+    const text = n === 100
+      ? 'Existing history'
+      : `Message #${n}\n\nParagraph content for message ${n} to ensure clear vertical height.`;
+    return { item: { id: `msg-${n}`, type: 'agentMessage', text } };
+  });
+  const olderPageDesc = Array.from({ length: 50 }, (_, i) => {
+    const n = 50 - i;
+    return { item: { id: `msg-${n}`, type: 'agentMessage', text: `Message #${n}\n\nParagraph content for message ${n} to ensure clear vertical height.` } };
+  });
+
+  const origRequest = gate.native.request.bind(gate.native);
+  gate.native.request = (method, params) => {
+    if (method === 'thread/list') {
+      const { model, reasoningEffort, ...summary } = gate.native.thread;
+      return { data: [summary, ...extraThreads], nextCursor: null };
+    }
+    if (method === 'thread/read' || method === 'thread/resume') {
+      const found = extraThreads.find((t) => t.id === params?.threadId);
+      return { thread: found ?? gate.native.thread };
+    }
+    if (method === 'thread/items/list') {
+      if (params?.threadId === 'native') {
+        if (params?.cursor === 'older-page') return { data: olderPageDesc, nextCursor: null };
+        return { data: newerPageDesc, nextCursor: 'older-page' };
+      }
+      return { data: [{ item: { id: `${params?.threadId}-m1`, type: 'agentMessage', text: `Content for ${params?.threadId}` } }], nextCursor: null };
+    }
+    return origRequest(method, params);
+  };
+
+  await gate.open(page);
+  await expect(page.locator('[data-message-id="msg-100"]')).toBeVisible();
+  await expect(page.locator('[data-message-id]')).toHaveCount(50);
+
+  // Load the earlier page by scrolling to the top (triggers auto-load; click fallback if needed).
+  await page.evaluate(() => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    vp.scrollTop = 0;
+  });
+  await expect(page.locator('[data-message-id="msg-1"]')).toBeAttached();
+  await expect(page.locator('[data-message-id]')).toHaveCount(100);
+
+  // Scroll to message #6 with a specific partial offset inside the viewport.
+  const beforePos = await page.evaluate(async () => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    const target = vp.querySelector('[data-message-id="msg-6"]');
+    const edge = vp.getBoundingClientRect().top;
+    vp.scrollTop += target.getBoundingClientRect().top - edge + 18;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const newEdge = vp.getBoundingClientRect().top;
+    const rect = target.getBoundingClientRect();
+    return { scrollTop: Math.round(vp.scrollTop), offset: Math.round(rect.top - newEdge) };
+  });
+  expect(beforePos.offset).toBeLessThanOrEqual(-14);
+  expect(beforePos.offset).toBeGreaterThanOrEqual(-22);
+
+  // Use Global Search to switch through 9 other sessions so `native`'s detail is LRU-evicted.
+  for (let i = 1; i <= 9; i++) {
+    await page.getByRole('button', { name: 'Search Gate' }).click();
+    const input = page.getByRole('combobox', { name: 'Search Gate' });
+    await input.fill(`Extra session ${i}`);
+    await page.getByRole('option', { name: new RegExp(`Extra session ${i}`) }).first().click();
+    await expect(page.locator(`[data-message-id="extra-${i}-m1"]`)).toBeVisible();
+  }
+
+  // Return to `Review` (`native`) via Global Search and verify message #6 and its relative offset are restored.
+  await page.getByRole('button', { name: 'Search Gate' }).click();
+  const returnInput = page.getByRole('combobox', { name: 'Search Gate' });
+  await returnInput.fill('Review');
+  await page.getByRole('option', { name: /Review/ }).first().click();
+
+  await expect(page.locator('[data-message-id]')).toHaveCount(100);
+  await expect.poll(async () => page.evaluate(() => {
+    const vp = document.querySelector('[role="region"][aria-label="Conversation"]');
+    const target = vp?.querySelector('[data-message-id="msg-6"]');
+    if (!vp || !target) return null;
+    const edge = vp.getBoundingClientRect().top;
+    const firstVisible = [...vp.querySelectorAll('[data-message-id]')].find((el) => el.getBoundingClientRect().bottom > edge);
+    return {
+      firstId: firstVisible?.getAttribute('data-message-id'),
+      offset: Math.round(target.getBoundingClientRect().top - edge),
+    };
+  })).toEqual({ firstId: 'msg-6', offset: beforePos.offset });
+});

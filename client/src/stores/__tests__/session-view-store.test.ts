@@ -53,6 +53,7 @@ describe('useSessionViewStore', () => {
       store.update(key, {
         text: `draft-${i}`,
         scrollTop: i * 100,
+        scrollAnchor: { itemId: `item-${i}`, offset: -12, historyVersion: 'v1' },
         follow: false,
         files: { directory: `/repo/${i}`, file: null },
         detail: makeDetail(`t-${i}`),
@@ -63,17 +64,19 @@ describe('useSessionViewStore', () => {
     const cachedKeys = Object.entries(state.views).filter(([, v]) => v.detail !== null).map(([k]) => k);
     expect(cachedKeys).toHaveLength(MAX_CACHED_DETAILS);
 
-    // Oldest entries have detail evicted, while drafts, scrollTop, follow and files remain intact.
+    // Oldest entries have detail evicted, while drafts, scrollTop, scrollAnchor, follow and files remain intact.
     const oldestKey = sessionKey('srv-a', 't-0');
     expect(state.views[oldestKey].detail).toBeNull();
     expect(state.views[oldestKey].text).toBe('draft-0');
     expect(state.views[oldestKey].scrollTop).toBe(0);
+    expect(state.views[oldestKey].scrollAnchor).toEqual({ itemId: 'item-0', offset: -12, historyVersion: 'v1' });
     expect(state.views[oldestKey].follow).toBe(false);
     expect(state.views[oldestKey].files).toEqual({ directory: '/repo/0', file: null });
 
     const evictedWithScroll = sessionKey('srv-a', 't-3');
     expect(state.views[evictedWithScroll].detail).toBeNull();
     expect(state.views[evictedWithScroll].scrollTop).toBe(300);
+    expect(state.views[evictedWithScroll].scrollAnchor).toEqual({ itemId: 'item-3', offset: -12, historyVersion: 'v1' });
     expect(state.views[evictedWithScroll].text).toBe('draft-3');
 
     // Most recent MAX_CACHED_DETAILS entries retain detail.

@@ -13,9 +13,15 @@ export const emptyDraft: ConversationDraft = { text: '' };
 export interface ShellRun {
   id: string; command: string; afterItemId?: string; result?: ShellResult; error?: string;
 }
+export interface ScrollAnchor {
+  itemId: string;
+  offset: number;
+  historyVersion?: string;
+}
 interface ViewState {
   text: string; model: string; effort: string; serviceTier: string; busy: boolean;
   detail: SessionDetail | null; scrollTop: number; follow: boolean;
+  scrollAnchor?: ScrollAnchor;
   shellRuns: ShellRun[];
   pending: PendingMessage[];
   images: ImageAttachment[];

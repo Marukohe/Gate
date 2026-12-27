@@ -20,7 +20,7 @@ import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
 import { needsAttention } from '@/lib/attention';
 import { pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
-import { emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { emptyView, sessionKey, useSessionViewStore, type ScrollAnchor } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '@shared/types';
 
@@ -29,6 +29,42 @@ const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.T
 const simpleHistoryTarget = 12;
 const simpleHistoryPageLimit = 4;
 const streamFlushIntervalMs = 65;
+const anchorRestorePageLimit = 20;
+
+interface PendingAnchorRestore {
+  anchor?: ScrollAnchor;
+  scrollTop: number;
+}
+
+function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string): ScrollAnchor | undefined {
+  if (!node || !node.clientHeight) return undefined;
+  const edge = node.getBoundingClientRect().top;
+  const items = node.querySelectorAll<HTMLElement>('[data-message-id]');
+  if (!items.length) return undefined;
+  let lo = 0;
+  let hi = items.length - 1;
+  let match = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (items[mid].getBoundingClientRect().bottom > edge) {
+      match = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (match < 0) return undefined;
+  const el = items[match];
+  const itemId = el.dataset.messageId;
+  return itemId ? { itemId, offset: el.getBoundingClientRect().top - edge, historyVersion } : undefined;
+}
+
+function findMessageElement(node: HTMLElement, itemId: string): HTMLElement | undefined {
+  for (const el of node.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    if (el.dataset.messageId === itemId) return el;
+  }
+  return undefined;
+}
 export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
@@ -111,7 +147,14 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const focusAfterPaste = useRef(false);
   const lastScrollTop = useRef(0);
-  const pendingScrollRestore = useRef<number | null>(!saved.detail && !saved.follow && saved.scrollTop > 0 ? saved.scrollTop : null);
+  const lastScrollAnchor = useRef<ScrollAnchor | undefined>(saved.scrollAnchor);
+  const [restoringAnchor, setRestoringAnchor] = useState<PendingAnchorRestore | null>(() =>
+    !saved.detail && !saved.follow && (saved.scrollAnchor || saved.scrollTop > 0)
+      ? { anchor: saved.scrollAnchor, scrollTop: saved.scrollTop }
+      : null,
+  );
+  const pendingRestore = useRef<PendingAnchorRestore | null>(restoringAnchor);
+  const anchorRestoreInFlight = useRef(false);
   const olderPending = useRef(false);
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
   const follow = useRef(saved.follow);
@@ -124,7 +167,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (node && cached) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
     return () => update(key, {
       detail: latestDetail.current,
-      scrollTop: pendingScrollRestore.current ?? lastScrollTop.current,
+      scrollTop: pendingRestore.current?.scrollTop ?? lastScrollTop.current,
+      scrollAnchor: follow.current
+        ? undefined
+        : (pendingRestore.current?.anchor ?? captureScrollAnchor(node, latestDetail.current?.historyVersion) ?? lastScrollAnchor.current),
       follow: follow.current,
     });
   }, [key, update]);
@@ -135,6 +181,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const alive = useRef(true);
   const revision = useRef(0);
   const refreshing = useRef(false);
+  const staleWhileHidden = useRef(false);
+  const liveUpdateSeq = useRef(0);
+  const itemLiveSeq = useRef(new Map<string, number>());
   const initialRead = useRef<Promise<void> | undefined>(undefined);
   const eventTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingDeltas = useRef(new Map<string, string>());
@@ -216,7 +265,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const refresh = useCallback(async () => {
     const current = ++revision.current;
     refreshing.current = true;
-    const startingItems = latestDetail.current?.items;
+    staleWhileHidden.current = false;
+    const startSeq = liveUpdateSeq.current;
     try {
       const next = await readSnapshot(base, snapshot.current);
       if (!alive.current || current !== revision.current) return;
@@ -230,14 +280,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       flushDeltas();
       setDetail((previous) => {
         const sameHistory = previous?.historyVersion === data.historyVersion;
-        // HTTP can arrive after newer live output. Reconcile only items unchanged since this read began.
+        // HTTP can arrive after newer live output. Reconcile only items updated via live WS events after this read began.
         let items = data.items;
-        if (sameHistory && previous && previous.items !== startingItems) {
-          const before = new Map(startingItems?.map(item => [item.id, item]));
-          const current = new Map(previous.items.map(item => [item.id, item]));
+        if (sameHistory && previous && liveUpdateSeq.current > startSeq) {
+          const currentItems = new Map(previous.items.map(item => [item.id, item]));
           items = items.map(item => {
-            const latest = current.get(item.id);
-            return latest && latest !== before.get(item.id) ? latest : item;
+            if ((itemLiveSeq.current.get(item.id) ?? 0) <= startSeq) return item;
+            return currentItems.get(item.id) ?? item;
           });
         }
         return { ...data, items: mergeItems(sameHistory ? previous?.items ?? [] : [], items),
@@ -250,7 +299,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         setOffline(true);
       }
     }
-    finally { if (current === revision.current) refreshing.current = false; }
+    finally {
+      if (current === revision.current) {
+        refreshing.current = false;
+        if (alive.current && !document.hidden && staleWhileHidden.current) {
+          staleWhileHidden.current = false;
+          void refresh();
+        }
+      }
+    }
   }, [base, flushDeltas]);
   async function recoverSession(cwd: string) {
     setBusy(true);
@@ -271,7 +328,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     const onVisibility = () => {
       if (document.hidden) return;
       flushDeltas();
-      if (!refreshing.current) void refresh();
+      if (refreshing.current) staleWhileHidden.current = true;
+      else void refresh();
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -289,7 +347,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (event.type === 'connected') {
       const first = initialRead.current;
       initialRead.current = undefined;
-      if (document.hidden) return;
+      if (document.hidden) { staleWhileHidden.current = true; return; }
       if (!first) { void refresh(); return; }
       // Revalidate the gap before subscription using the first response’s ETag.
       // Waiting for that response avoids downloading two full copies on slow links.
@@ -303,14 +361,19 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (event.type === 'delta' && event.itemId) {
       const chunk = event.delta ?? '';
       if (!chunk) return;
+      itemLiveSeq.current.set(event.itemId, ++liveUpdateSeq.current);
       const map = pendingDeltas.current;
       map.set(event.itemId, (map.get(event.itemId) ?? '') + chunk);
       scheduleDeltaFlush();
       return;
     }
     flushDeltas();
-    if (event.type === 'item' && event.item) setDetail((previous) => previous ? { ...previous, items: mergeItems(previous.items, [event.item!]) } : previous);
-    else if (!document.hidden) {
+    if (event.type === 'item' && event.item) {
+      itemLiveSeq.current.set(event.item.id, ++liveUpdateSeq.current);
+      setDetail((previous) => previous ? { ...previous, items: mergeItems(previous.items, [event.item!]) } : previous);
+    } else if (document.hidden) {
+      staleWhileHidden.current = true;
+    } else {
       clearTimeout(eventTimer.current);
       eventTimer.current = setTimeout(() => { if (!document.hidden) void refresh(); }, 150);
     }
@@ -324,13 +387,91 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (anchor?.isConnected) node.scrollTop += anchor.getBoundingClientRect().top - offset;
       else node.scrollTop = top + node.scrollHeight - height;
       prepend.current = null; olderPending.current = false;
-    } else if (pendingScrollRestore.current !== null && detail) {
-      node.scrollTop = pendingScrollRestore.current;
-      pendingScrollRestore.current = null;
+      if (!follow.current) lastScrollAnchor.current = captureScrollAnchor(node, detail?.historyVersion) ?? lastScrollAnchor.current;
+    } else if (pendingRestore.current && detail) {
+      const target = pendingRestore.current;
+      if (target.anchor) {
+        const anchorEl = findMessageElement(node, target.anchor.itemId);
+        if (anchorEl) {
+          const edge = node.getBoundingClientRect().top;
+          node.scrollTop += anchorEl.getBoundingClientRect().top - (edge + target.anchor.offset);
+          lastScrollTop.current = node.scrollTop;
+          lastScrollAnchor.current = captureScrollAnchor(node, detail.historyVersion) ?? target.anchor;
+          pendingRestore.current = null;
+          setRestoringAnchor(null);
+          return;
+        }
+        const versionMatches = !target.anchor.historyVersion || !detail.historyVersion || target.anchor.historyVersion === detail.historyVersion;
+        const alreadyLoaded = detail.items.some((item) => item.id === target.anchor!.itemId);
+        if (!alreadyLoaded && versionMatches && detail.nextCursor && !offline) {
+          // Wait for earlier history pages containing the saved anchor item before restoring scroll.
+          return;
+        }
+      }
+      node.scrollTop = target.scrollTop;
+      lastScrollTop.current = node.scrollTop;
+      lastScrollAnchor.current = captureScrollAnchor(node, detail.historyVersion) ?? lastScrollAnchor.current;
+      pendingRestore.current = null;
+      setRestoringAnchor(null);
+      return;
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, pending, shellRuns, visible, simpleMode]);
+  }, [detail, pending, shellRuns, visible, simpleMode, offline, restoringAnchor]);
+  useEffect(() => {
+    const target = restoringAnchor?.anchor;
+    if (!target || !detail || !visible || offline || anchorRestoreInFlight.current) return;
+    if (detail.items.some((item) => item.id === target.itemId)) return;
+    if (target.historyVersion && detail.historyVersion && target.historyVersion !== detail.historyVersion) return;
+    if (!detail.nextCursor) return;
+    anchorRestoreInFlight.current = true;
+    const historyVersion = detail.historyVersion;
+    const targetId = target.itemId;
+    const seen = new Set<string>();
+    void (async () => {
+      let cursor: string | null = detail.nextCursor;
+      let items: Item[] = [];
+      let found = false;
+      try {
+        for (let count = 0; cursor && !found && count < anchorRestorePageLimit; count++) {
+          if (!alive.current || pendingRestore.current?.anchor?.itemId !== targetId) return;
+          if (seen.has(cursor)) break;
+          seen.add(cursor);
+          const page = await api<SessionDetail>(`${base}?cursor=${encodeURIComponent(cursor)}`);
+          if (!alive.current || pendingRestore.current?.anchor?.itemId !== targetId) return;
+          if (latestDetail.current?.historyVersion !== historyVersion) return;
+          if (page.historyVersion !== historyVersion) {
+            pendingRestore.current = null;
+            setRestoringAnchor(null);
+            await refresh();
+            return;
+          }
+          items = mergeItems(page.items, items);
+          cursor = page.nextCursor ?? null;
+          if (page.items.some((item) => item.id === targetId)) found = true;
+        }
+        if (!alive.current || pendingRestore.current?.anchor?.itemId !== targetId) return;
+        if (items.length || cursor !== detail.nextCursor) {
+          setDetail((previous) => previous && previous.historyVersion === historyVersion
+            ? { ...previous, items: mergeItems(items, previous.items), nextCursor: cursor }
+            : previous);
+        }
+        if (!found) {
+          const fallback: PendingAnchorRestore = { scrollTop: pendingRestore.current.scrollTop };
+          pendingRestore.current = fallback;
+          setRestoringAnchor(fallback);
+        }
+      } catch {
+        if (alive.current && pendingRestore.current?.anchor?.itemId === targetId) {
+          const fallback: PendingAnchorRestore = { scrollTop: pendingRestore.current.scrollTop };
+          pendingRestore.current = fallback;
+          setRestoringAnchor(fallback);
+        }
+      } finally {
+        anchorRestoreInFlight.current = false;
+      }
+    })();
+  }, [restoringAnchor, detail, visible, offline, base, refresh]);
   const supportsImages = capabilities?.images !== false;
   const canAttach = !!detail?.session.canInput && !offline;
   const attach = useCallback(async (files: File[]) => {
@@ -445,7 +586,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }
   const older = useCallback(async (prefill = false) => {
     const history = latestDetail.current;
-    if (!history?.nextCursor || olderPending.current || offline) return;
+    if (!history?.nextCursor || olderPending.current || anchorRestoreInFlight.current || offline) return;
     olderPending.current = true;
     if (prefill) setPrefilledHistory({ version: history.historyVersion });
     else follow.current = false;
@@ -494,10 +635,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     }
   }, [base, offline, refresh, simpleMode]);
   useEffect(() => {
-    if (!shouldPrefill || !visible || offline || loadingOlder || historyError) return;
+    if (!shouldPrefill || !visible || offline || loadingOlder || historyError || restoringAnchor) return;
     const frame = requestAnimationFrame(() => void older(true));
     return () => cancelAnimationFrame(frame);
-  }, [shouldPrefill, visible, offline, loadingOlder, historyError, older]);
+  }, [shouldPrefill, visible, offline, loadingOlder, historyError, restoringAnchor, older]);
   const effortPicker = capabilities?.effort !== false && <SelectMenu aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} side="top"
     className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setEffort}
     disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
@@ -536,10 +677,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (!node || !visible || !node.clientHeight) return;
       // Ignore scroll events from our own positioning; they must not turn follow back on.
       if (Math.abs(node.scrollTop - lastScrollTop.current) < 1) return;
+      if (pendingRestore.current) {
+        pendingRestore.current = null;
+        setRestoringAnchor(null);
+      }
       const scrollingUp = node.scrollTop < lastScrollTop.current;
       const enteredTop = lastScrollTop.current > 48 && node.scrollTop <= 48;
       lastScrollTop.current = node.scrollTop;
       follow.current = !scrollingUp && node.scrollHeight - node.scrollTop - node.clientHeight < 100;
+      lastScrollAnchor.current = follow.current ? undefined : captureScrollAnchor(node, latestDetail.current?.historyVersion) ?? lastScrollAnchor.current;
       // One request per entry, not per scroll tick. Failed pages require explicit retry.
       if (scrollingUp && enteredTop && !historyError && !shouldPrefill) void older();
     }}><div data-simple-mode={simpleMode} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
