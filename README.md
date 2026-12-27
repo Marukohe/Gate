@@ -203,6 +203,16 @@ When the lead updates an unfinished assignment for the same member, they continu
 Gate integrates reviewed changes into the task worktree before dependents and final checks start.
 A conflict goes back to the author for resolution and another review. Work outside Git runs one member at a time.
 
+**Automatic cleanup.** Once a task has been complete for an hour, Gate checks its worktrees every ten minutes.
+It skips stopped tasks and waits for pending turns, merges and questions to settle. Gate removes a recorded worktree
+only when its path and branch still match, it has no uncommitted or untracked files, no merge or rebase is in progress,
+no known session is active there, and its commit is on a local branch outside `team/` and `team-work/`.
+If archives or directory filters hide session activity, Gate keeps worktrees that might still be in use.
+Asking about a stopped task leaves it stopped. New work must finish before the one-hour wait begins again.
+**Git-ignored files, including dependencies and build output, are removed with the directory.** Keep anything you
+need elsewhere. Gate reports the count in chat and keeps the branches and commits. When you add work to the task,
+Gate restores the task directory from its branch and recreates member directories as needed.
+
 Gate asks you before it repeats a turn with an unknown outcome, after three rejected reviews, and after every 40 turns in a task. Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 
 ## How It Works

@@ -80,6 +80,9 @@ keep other project workflows out.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
   neutral. Sidebar glyphs share one 16px line and names one 40px line. Every menu action must work by keyboard and touch.
+  A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.
+  The Gate cat comes from the owner's artwork: crop and scale it, never redraw it. Use `GateMark` in the page, with only the
+  head below about 40px. Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
@@ -131,6 +134,13 @@ keep other project workflows out.
   Restart review or integration for the amended work. Reassigning to a different member starts from the task branch.
   Gate integrates reviewed work into the task worktree before dependents start. Legacy shared work finishes in place,
   and non-Git work still takes turns. Reviewers on another machine receive the patch from Gate.
+  Check for retired worktrees every ten minutes. After one hour in done, require no pending turns, merges or open
+  questions. Check each recorded member worktree before the task worktree on its owning account. Verify its path,
+  branch, clean state, absence of active sessions and inclusion of HEAD in a local branch outside team/ and team-work/.
+  A filtered monitor cannot prove a directory is idle. Protect unfiltered session paths from the account's visibility
+  endpoint and skip cleanup if the inventory is unavailable. Questions alone never reopen stopped tasks.
+  Use git worktree remove without force. Ignored files go with the directory. Keep branches and restore the task
+  checkout from its retained branch on follow-up work, including tasks cleaned manually before this feature.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the
   user when their own checkout changed during a member's work. Members must not log in to other machines. Every machine with changes gets its own final
   check by somebody who did not build it, and the report lists what was not verified.

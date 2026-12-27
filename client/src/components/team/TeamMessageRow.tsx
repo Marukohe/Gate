@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Paperclip, Undo2, X } from 'lucide-react';
+import { GateMark } from '@/components/GateMark';
 import { ChatImage } from '@/components/chat/ChatImage';
 import { Markdown, type TextPlugin } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
@@ -223,7 +224,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
 
   return <article className={`flex min-w-0 gap-3 py-2 transition-colors ${highlighted ? '-mx-2 rounded-lg bg-muted/70 px-2' : ''}`} data-kind={kind} data-message-id={message.id}>
     {sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
-      <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
+      <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <GateMark variant="avatar" />}
     <div className="min-w-0 flex-1">
       <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 sm:gap-x-2">
