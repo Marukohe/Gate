@@ -612,10 +612,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
         {messages.map((message, index) => <TeamMessageRow key={message.id} message={message} previous={messages[index - 1]} context={context} showTask={!taskId && detail.tasks.length > 1} />)}
         {(live.length > 0 || waiting.length > 0) && <ul aria-label="Working now" className="mt-3 space-y-3">
-          {[...live, ...waiting].map((entry) => {
+          {[...live, ...waiting].map((entry, index) => {
             const member = context.members.get(entry.memberId);
             const item = entry.itemId ? context.items.get(entry.itemId) : undefined;
-            return <li key={`${entry.memberId}:${entry.taskId}:${entry.itemId}`} className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground">
+            return <li key={`${entry.state}:${entry.memberId}:${entry.taskId}:${entry.itemId}:${index}`} className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground">
               <MemberAvatar member={member} index={context.order.get(entry.memberId)} active={entry.state === 'running'} />
               <span className="min-w-0 truncate"><strong className="font-medium text-foreground">{member?.handle}</strong>{' '}
                 {entry.state === 'queued' ? entry.note : <>is {item?.status === 'review' ? 'reviewing' : 'working'}{item ? `${item.status === 'review' ? ' ' : ' on '}${item.title}` : ''}{entry.note ? <span className="text-muted-foreground/80">: {entry.note}</span> : '…'}</>}</span>

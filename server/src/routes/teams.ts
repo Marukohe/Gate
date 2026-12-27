@@ -91,6 +91,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
       }
     });
     changed(found.id);
+    if (paused === false) void engine.tick().catch(() => {});
     res.json(store.team(found.id));
   });
   router.delete('/teams/:id', async (req, res) => {
@@ -116,11 +117,13 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const images = decodeImageInputs(req.body?.images);
     const message = optionalText(req.body?.text, 'message', 20_000);
     if (!message && !images.length) throw new Error('Invalid message');
-    res.status(201).json(engine.say(found, message, {
+    const result = engine.say(found, message, {
       taskId: req.body?.taskId ? text(req.body.taskId, 'task ID', 100) : undefined,
       memberIds: Array.isArray(req.body?.memberIds) ? req.body.memberIds.slice(0, 50).map((value: unknown) => text(value, 'member ID', 100)) : undefined,
       images,
-    }));
+    });
+    void engine.tick().catch(() => {});
+    res.status(201).json(result);
   });
   router.post('/teams/:id/messages/:message/answer', (req, res) => {
     const found = team(req.params.id);
@@ -129,6 +132,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const answer = optionalText(req.body?.text, 'answer', 20_000);
     if (!answer && !images.length) throw new Error('Invalid answer');
     engine.answer(Number(req.params.message), answer, images);
+    void engine.tick().catch(() => {});
     res.sendStatus(204);
   });
   router.post('/teams/:id/tasks/:task/stop', async (req, res) => {
@@ -141,6 +145,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     if (store.member(req.params.member)?.teamId !== found.id || typeof req.body?.paused !== 'boolean') throw new Error('Member not found.');
     store.updateMember(req.params.member, { paused: req.body.paused });
     changed(found.id);
+    if (!req.body.paused) void engine.tick().catch(() => {});
     res.sendStatus(204);
   });
   router.post('/teams/:id/members/:member/new-session', (req, res) => {

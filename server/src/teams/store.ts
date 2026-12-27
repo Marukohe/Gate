@@ -23,7 +23,7 @@ export interface StoredTeamImage { id: string; teamId: string; messageId: number
 export interface MemberSession { serverId: string; cwd: string; sessionId: string; told: Partial<Told> }
 export interface Delivery {
   id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
-  event: string; replyTo?: number; nudged: boolean;
+  event: string; replyTo?: number; nudged: boolean; priority?: number;
   // A superseded send still occupies its slot until its outcome is known.
   superseded?: boolean;
   // A superseded check with permission to retry waits for machine lookup, never for resending its old prompt.
@@ -52,7 +52,7 @@ const message = (row: Row): TeamMessage => {
   const { sender, recipient, ...rest } = present(row);
   return { ...rest, from: sender, to: recipient, payload: json(row.payload, {}) } as unknown as TeamMessage;
 };
-const delivery = (row: Row): Delivery => ({ ...present(row), nudged: !!row.nudged, superseded: !!row.superseded }) as unknown as Delivery;
+const delivery = (row: Row): Delivery => ({ ...present(row), nudged: !!row.nudged, superseded: !!row.superseded, priority: Number(row.priority ?? 0) }) as unknown as Delivery;
 
 export type NewMessage = Omit<TeamMessage, 'id' | 'createdAt' | 'payload'> & { payload?: TeamMessagePayload };
 
@@ -117,7 +117,7 @@ export function createTeamStore(db: GateSqlite) {
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT NOT NULL, itemId TEXT,
     memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
     nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER,
-    superseded INTEGER NOT NULL DEFAULT 0
+    superseded INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS team_deliveries_status ON team_deliveries(status);
   CREATE TABLE IF NOT EXISTS team_sessions (
@@ -141,8 +141,42 @@ export function createTeamStore(db: GateSqlite) {
     mimeType TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL, createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId)`);
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('team_deliveries') WHERE name = 'superseded'").get()) {
+  const deliveryColumns = (db.prepare('PRAGMA table_info(team_deliveries)').all() as { name: string }[]).map((column) => column.name);
+  if (!deliveryColumns.includes('superseded')) {
     db.exec('ALTER TABLE team_deliveries ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!deliveryColumns.includes('priority')) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE team_deliveries ADD COLUMN priority INTEGER NOT NULL DEFAULT 0');
+      // Restore priority for queued/active turns that were triggered by a user message or answer before this column existed.
+      db.exec(`UPDATE team_deliveries SET priority = 1
+        WHERE status IN ('queued', 'sending', 'running') AND (
+          (purpose IN ('lead', 'chat') AND EXISTS (
+            SELECT 1 FROM team_messages m WHERE m.id = team_deliveries.replyTo AND m.sender = 'user'
+          ))
+          OR EXISTS (
+            SELECT 1 FROM team_messages m WHERE m.id = team_deliveries.replyTo
+              AND m.kind = 'question' AND m.recipient = 'user'
+          )
+          OR event LIKE 'The user wrote to %'
+          OR event LIKE 'This is a new request.%'
+          OR event LIKE 'The user added to this task:%'
+          OR event LIKE 'The user answered your hiring proposal for %'
+          OR event LIKE 'The user accepted the result although the final check failed.%'
+          OR event LIKE 'You asked the user:%'
+          OR instr(event, char(10) || 'The user decided: ') > 0
+          OR EXISTS (
+            SELECT 1 FROM team_deliveries old
+            JOIN team_messages q ON q.taskId = old.taskId AND q.kind = 'question' AND q.recipient = 'user'
+            WHERE old.status IN ('failed', 'dropped') AND old.taskId = team_deliveries.taskId
+              AND old.itemId IS team_deliveries.itemId AND old.memberId = team_deliveries.memberId
+              AND old.purpose = team_deliveries.purpose AND old.event = team_deliveries.event
+              AND old.rowid < team_deliveries.rowid
+              AND json_extract(q.payload, '$.deliveryId') = old.id
+              AND json_extract(q.payload, '$.answer') = 'Try again'
+          )
+        )`);
+    })();
   }
 
   let txDepth = 0;
@@ -307,15 +341,15 @@ export function createTeamStore(db: GateSqlite) {
       all(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind = 'question' ORDER BY createdAt, id", teamId).filter(({ payload }) => payload.open),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
-      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
-      value.event, value.replyTo ?? null, Number(!!value.nudged));
+      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged, priority)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
+      value.event, value.replyTo ?? null, Number(!!value.nudged), Number(value.priority ?? 0));
       return store.delivery(id)!;
     },
     turnsIn: (serverId: string, sessionId: string) => all(delivery, "SELECT * FROM team_deliveries WHERE serverId = ? AND sessionId = ? AND status != 'failed'", serverId, sessionId),
     delivery: (id: string) => one(delivery, 'SELECT * FROM team_deliveries WHERE id = ?', id),
     deliveries: (...statuses: Delivery['status'][]) =>
-      all(delivery, `SELECT * FROM team_deliveries WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY rowid`, ...statuses),
+      all(delivery, `SELECT * FROM team_deliveries WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY priority DESC, rowid`, ...statuses),
     updateDelivery: (id: string, values: Partial<Delivery>) => patch('team_deliveries', id, values),
     claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
     session: (memberId: string) => one((row) => ({ ...row, told: json(row.told, {}) }) as unknown as MemberSession, 'SELECT * FROM team_sessions WHERE memberId = ?', memberId),

@@ -2816,7 +2816,7 @@ exec ${quote(nativeGit)} "$@"
     let release!: () => void;
     const paused = new Promise<void>((resolve) => { release = resolve; });
     const all = store.members(team.id);
-    const transport = new FakeTransport(({ handle }) => ({ say: `Hi from ${handle}.`, actions: handle === 'lead' ? [{ type: 'finish' }] : [] }));
+    const transport = new FakeTransport(() => ({ say: 'Done.', actions: [{ type: 'done', evidence: ['ok'] }] }));
     const subject = engine(transport);
     for (const { id, cwd, serverId, handle } of all) {
       transport.sessions.set(handle, { cwd, serverId, items: [], busy: false, handle });
@@ -2828,7 +2828,11 @@ exec ${quote(nativeGit)} "$@"
       if (++blocked <= 3) await paused;
       return read(...args);
     };
-    subject.say(team, 'Hello everyone', { memberIds: all.map(({ id }) => id) });
+    const workTask = store.createTask(team.id, 'Concurrent work', 40);
+    for (const [index, member] of all.entries()) {
+      const item = store.addItem(workTask.id, { key: `k${index}`, title: `Task ${index}`, detail: '', assigneeId: member.id, after: [], review: false, files: false });
+      store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Do ${index}` });
+    }
     const t1 = subject.tick();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(blocked).toBe(3);
@@ -3856,6 +3860,481 @@ exec ${quote(nativeGit)} "$@"
     expect(transport.turns.at(-1)?.prompt).toContain('cannot view images');
     expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
   });
+
+  it('starts lead and chat turns even while three work turns occupy all team slots, while keeping a fourth work turn queued', async () => {
+    const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Build 2', serverId: 'codex', cwd: '/repo2' });
+    const dev3 = store.addMember(team.id, { handle: 'dev3', role: 'developer', duty: 'Build 3', serverId: 'codex', cwd: '/repo3' });
+    const dev4 = store.addMember(team.id, { handle: 'dev4', role: 'developer', duty: 'Build 4', serverId: 'codex', cwd: '/repo4' });
+    const chatMember = store.addMember(team.id, { handle: 'helper', role: 'developer', duty: 'Help', serverId: 'codex', cwd: '/repo5' });
+    const transport = new FakeTransport(() => undefined);
+    const subject = engine(transport);
+    const [, dev] = store.members(team.id);
+    const workTask = store.createTask(team.id, 'Parallel work', 40);
+    for (const [key, member] of [['w1', dev], ['w2', dev2], ['w3', dev3], ['w4', dev4]] as const) {
+      const item = store.addItem(workTask.id, { key, title: key, detail: '', assigneeId: member.id, after: [], review: false, files: false });
+      store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Run ${key}` });
+    }
+    await subject.tick();
+    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2', 'dev3']);
+    // A fourth work turn stays queued while 3 work slots are busy.
+    expect(store.deliveries('queued').map(({ memberId }) => memberId)).toEqual([dev4.id]);
+
+    // User messages to an idle lead and an idle member start immediately without waiting for the 3 work slots.
+    subject.say(team, 'Quick question for lead');
+    subject.say(team, 'Quick question for helper', { memberIds: [chatMember.id] });
+    await subject.tick();
+    expect(transport.turns.map(({ handle }) => handle)).toContain('lead');
+    expect(transport.turns.map(({ handle }) => handle)).toContain('helper');
+    // The fourth work turn is still held by CONCURRENT_TURNS = 3.
+    expect(transport.turns.map(({ handle }) => handle)).not.toContain('dev4');
+    expect(store.deliveries('queued').map(({ memberId }) => memberId)).toEqual([dev4.id]);
+  });
+
+  it('prioritizes user messages and answers ahead of automatic turns for the same member, preserves FIFO among user turns, and keeps order across restart', async () => {
+    const order: string[] = [];
+    let holdFirst = true;
+    const transport = new FakeTransport((turn) => {
+      order.push(turn.prompt);
+      if (holdFirst) { holdFirst = false; return undefined; }
+      return { say: 'Replied.', actions: [{ type: 'finish' }] };
+    });
+    const subject = engine(transport);
+    const [lead] = store.members(team.id);
+    const { taskId: t1 } = subject.say(team, 'First task');
+    await subject.tick();
+    expect(store.deliveries('running')).toHaveLength(1);
+
+    // Queue an automatic lead turn, then two user messages, a user answer, and another automatic lead turn.
+    store.addDelivery({ teamId: team.id, taskId: t1, memberId: lead.id, purpose: 'lead', event: 'AUTO_ONE' });
+    subject.say(team, 'USER_ONE');
+    subject.say(team, 'USER_TWO');
+    const qMsg = store.addMessage({ teamId: team.id, taskId: t1, from: lead.id, to: 'user', kind: 'question', text: 'Pick color?', payload: { open: true } });
+    subject.answer(qMsg.id, 'USER_ANSWER');
+    store.addDelivery({ teamId: team.id, taskId: t1, memberId: lead.id, purpose: 'lead', event: 'AUTO_TWO' });
+
+    // Running turn is never interrupted.
+    await subject.tick();
+    expect(order).toHaveLength(1);
+
+    // Simulate a server restart: create a brand-new TeamEngine on the same store.
+    const restarted = engine(transport);
+    const runningSession = [...transport.sessions.values()][0];
+    runningSession.busy = false;
+    runningSession.items.push({ id: 'a-first', kind: 'assistant', text: '```gate-team\n{"say":"Done 1","actions":[{"type":"finish"}]}\n```' });
+
+    await settle(restarted);
+    const afterFirst = order.slice(1).map((prompt) =>
+      prompt.includes('AUTO_ONE') ? 'AUTO_ONE'
+        : prompt.includes('AUTO_TWO') ? 'AUTO_TWO'
+          : prompt.includes('The user answered: USER_ANSWER') ? 'USER_ANSWER'
+            : prompt.includes('"""\nUSER_ONE\n"""') ? 'USER_ONE'
+              : prompt.includes('"""\nUSER_TWO\n"""') ? 'USER_TWO' : 'OTHER');
+    expect(afterFirst).toEqual(['USER_ONE', 'USER_TWO', 'USER_ANSWER', 'AUTO_ONE', 'AUTO_TWO']);
+  });
+
+  it('reports immediate activity notes for waiting user messages without flashing when idle', async () => {
+    const transport = new FakeTransport(() => undefined);
+    const subject = engine(transport);
+    const [lead, dev] = store.members(team.id);
+
+    // Idle member: no queued note flashes before tick starts the turn.
+    const { taskId: t1 } = subject.say(team, 'Work on #1');
+    expect(subject.activity(team.id)).toEqual([expect.objectContaining({ memberId: lead.id, taskId: t1, state: 'queued', note: undefined })]);
+    await subject.tick();
+    expect(subject.activity(team.id)[0]).toMatchObject({ memberId: lead.id, state: 'running' });
+
+    // Busy lead: user messages immediately show finishing #1 and queue position before the next tick.
+    const { taskId: t2 } = subject.say(team, 'Second question');
+    const { taskId: t3 } = subject.say(team, 'Third question');
+    const { taskId: t4 } = subject.say(team, 'Fourth question');
+    const queued = subject.activity(team.id).filter(({ state }) => state === 'queued');
+    expect(queued.find(({ taskId }) => taskId === t2)?.note).toBe('is finishing #1 and will read your message next');
+    expect(queued.find(({ taskId }) => taskId === t3)?.note).toBe('is finishing #1 (1 message ahead)');
+    expect(queued.find(({ taskId }) => taskId === t4)?.note).toBe('is finishing #1 (2 messages ahead)');
+
+    // Paused member and paused team immediately show paused notes.
+    store.updateMember(dev.id, { paused: true });
+    const { taskId: tPaused } = subject.say(team, 'Ping paused dev', { memberIds: [dev.id] });
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toBe('is paused and will read your message once resumed');
+    store.updateTeam(team.id, { paused: true });
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toBe('is waiting because the team is paused');
+    store.updateTeam(team.id, { paused: false });
+    store.updateMember(dev.id, { paused: false });
+
+    // Offline server: shows offline note with machine name.
+    const devServer = transport.list.find(({ id }) => id === dev.serverId)!;
+    devServer.state = 'error';
+    await subject.tick();
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toMatch(/offline.*Linux/i);
+
+    // Session busy with the user: shows waiting for session to become idle.
+    devServer.state = 'connected';
+    store.saveSession(dev.id, { serverId: dev.serverId, cwd: dev.cwd, sessionId: 'user-busy', told: {} });
+    transport.sessions.set('user-busy', { cwd: dev.cwd, serverId: dev.serverId, handle: dev.handle, busy: true, items: [] });
+    await subject.tick();
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toBe('is waiting for its session to become idle');
+  });
+
+  it('keeps user messages in order during the default 3-second retry window after a busy session', async () => {
+    const started: string[] = [];
+    const transport = new FakeTransport((turn) => {
+      started.push(turn.prompt);
+      return undefined; // hold each turn until manually completed
+    });
+    const [lead] = store.members(team.id);
+    store.saveSession(lead.id, { serverId: lead.serverId, cwd: lead.cwd, sessionId: 'lead-s', told: {} });
+    const session = { cwd: lead.cwd, serverId: lead.serverId, handle: lead.handle, busy: true, items: [] as { id: string; kind: 'user' | 'assistant' | 'tool' | 'notice'; text: string }[] };
+    transport.sessions.set('lead-s', session);
+
+    // Use the default 3-second pollInterval (not 0) to reproduce the retry backoff window.
+    const subject = new TeamEngine(store, transport, () => {}, { settleTime: 0 });
+    const now = vi.spyOn(Date, 'now');
+    const t0 = 1_700_000_000_000;
+    try {
+      now.mockReturnValue(t0);
+      const { taskId: tA } = subject.say(team, 'MSG_A');
+      await subject.tick(t0);
+      expect(started).toEqual([]);
+      expect(subject.activity(team.id).find(({ taskId }) => taskId === tA)?.note).toBe('is waiting for its session to become idle');
+
+      // Session becomes idle within the 3-second backoff window, and user sends B.
+      session.busy = false;
+      now.mockReturnValue(t0 + 1_000);
+      const { taskId: tB } = subject.say(team, 'MSG_B');
+      await subject.tick(t0 + 1_000);
+      // B must NOT jump ahead of A during A's backoff window.
+      expect(started).toEqual([]);
+      expect(subject.activity(team.id).find(({ taskId }) => taskId === tA)?.note).toBe('is waiting for its session to become idle');
+      expect(subject.activity(team.id).find(({ taskId }) => taskId === tB)?.note).toBe('is waiting for its session to become idle (1 message ahead)');
+
+      // Once A's 3-second backoff expires, A starts first and B waits behind A.
+      now.mockReturnValue(t0 + 3_000);
+      await subject.tick(t0 + 3_000);
+      expect(started).toHaveLength(1);
+      expect(started[0]).toContain('MSG_A');
+      expect(subject.activity(team.id).find(({ taskId }) => taskId === tA)?.state).toBe('running');
+      expect(subject.activity(team.id).find(({ taskId }) => taskId === tB)?.note).toBe('is finishing #1 and will read your message next');
+
+      // Finish A, then B runs second.
+      session.busy = false;
+      session.items.push({ id: 'a-done', kind: 'assistant', text: '```gate-team\n{"say":"Done A","actions":[{"type":"finish"}]}\n```' });
+      now.mockReturnValue(t0 + 6_000);
+      await subject.tick(t0 + 6_000);
+      now.mockReturnValue(t0 + 9_000);
+      await subject.tick(t0 + 9_000);
+      expect(started).toHaveLength(2);
+      expect(started[1]).toContain('MSG_B');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not let a later chat message overtake a slot-blocked user-answer work turn for the same member', async () => {
+    const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Build 2', serverId: 'codex', cwd: '/repo2' });
+    const dev3 = store.addMember(team.id, { handle: 'dev3', role: 'developer', duty: 'Build 3', serverId: 'codex', cwd: '/repo3' });
+    const dev4 = store.addMember(team.id, { handle: 'dev4', role: 'developer', duty: 'Build 4', serverId: 'codex', cwd: '/repo4' });
+    const [, dev] = store.members(team.id);
+    const dev4Turns: string[] = [];
+    const transport = new FakeTransport((turn) => {
+      if (turn.handle === 'dev4') dev4Turns.push(turn.prompt);
+      return undefined;
+    });
+    const subject = engine(transport);
+
+    // Fill all 3 team work slots with dev, dev2, dev3.
+    const workTask = store.createTask(team.id, 'Full slots', 40);
+    for (const [key, member] of [['w1', dev], ['w2', dev2], ['w3', dev3]] as const) {
+      const item = store.addItem(workTask.id, { key, title: key, detail: '', assigneeId: member.id, after: [], review: false, files: false });
+      store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Run ${key}` });
+    }
+    const dev4Item = store.addItem(workTask.id, { key: 'w4', title: 'w4', detail: '', assigneeId: dev4.id, after: [], review: false, files: false });
+    store.updateItem(dev4Item.id, { status: 'working' });
+    await subject.tick();
+    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2', 'dev3']);
+
+    // User answers dev4's open question (queues user-priority work A), then sends @dev4 chat B.
+    const q = store.addMessage({ teamId: team.id, taskId: workTask.id, itemId: dev4Item.id, from: dev4.id, to: 'user',
+      kind: 'question', text: 'Use option X?', payload: { open: true } });
+    subject.answer(q.id, 'ANSWER_WORK_A');
+    const { taskId: chatTask } = subject.say(team, 'CHAT_B', { memberIds: [dev4.id] });
+
+    await subject.tick();
+    // CHAT_B must NOT jump ahead of ANSWER_WORK_A for dev4 while slots are full.
+    expect(dev4Turns).toEqual([]);
+    const dev4Queued = subject.activity(team.id).filter(({ memberId, state }) => memberId === dev4.id && state === 'queued');
+    expect(dev4Queued.find(({ taskId }) => taskId === workTask.id)?.note).toBe('is waiting for a team slot to open');
+    expect(dev4Queued.find(({ taskId }) => taskId === chatTask)?.note).toBe('has 1 message ahead');
+
+    // Free one work slot -> ANSWER_WORK_A runs first, then CHAT_B runs after ANSWER_WORK_A finishes.
+    const firstSession = [...transport.sessions.values()][0];
+    firstSession.busy = false;
+    firstSession.items.push({ id: 'w1-done', kind: 'assistant', text: '```gate-team\n{"say":"Done","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
+    await subject.tick();
+    await subject.tick();
+    expect(dev4Turns).toHaveLength(1);
+    expect(dev4Turns[0]).toContain('ANSWER_WORK_A');
+
+    const dev4Session = [...transport.sessions.values()].find(({ handle }) => handle === 'dev4')!;
+    dev4Session.busy = false;
+    dev4Session.items.push({ id: 'w4-done', kind: 'assistant', text: '```gate-team\n{"say":"Done w4","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
+    await subject.tick();
+    await subject.tick();
+    expect(dev4Turns).toHaveLength(2);
+    expect(dev4Turns[1]).toContain('CHAT_B');
+  });
+
+  it('restores priority and waiting notes for queued user-triggered deliveries when upgrading a legacy database', async () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'gate-legacy-prio-'));
+    const path = join(scratch, 'gate.db');
+    let legacy = openSqlite(path);
+    try {
+      legacy.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
+          paused INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_members (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          handle TEXT NOT NULL, role TEXT NOT NULL, duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
+          model TEXT, effort TEXT, paused INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, taskId TEXT);
+        CREATE TABLE team_tasks (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          number INTEGER NOT NULL, title TEXT NOT NULL, request TEXT NOT NULL, understanding TEXT NOT NULL DEFAULT '',
+          phase TEXT NOT NULL DEFAULT 'planning', turns INTEGER NOT NULL DEFAULT 0, turnLimit INTEGER NOT NULL,
+          acceptRounds INTEGER NOT NULL DEFAULT 0, workspaces TEXT NOT NULL DEFAULT '[]', createdAt INTEGER NOT NULL, finishedAt INTEGER);
+        CREATE TABLE team_items (id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE,
+          key TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, assigneeId TEXT NOT NULL,
+          dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1, files INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
+          evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT, itemId TEXT, sender TEXT NOT NULL, recipient TEXT, kind TEXT NOT NULL, text TEXT NOT NULL,
+          payload TEXT NOT NULL DEFAULT '{}', serverId TEXT, sessionId TEXT, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_deliveries (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT NOT NULL, itemId TEXT, memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
+          nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER);
+        CREATE TABLE team_sessions (memberId TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE,
+          serverId TEXT NOT NULL, cwd TEXT NOT NULL, sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}');
+      `);
+      // Legacy DB: lead is paused with an automatic turn, a user message A, and a Try again work retry queued.
+      legacy.exec(`
+        INSERT INTO teams (id, name, goal, createdAt) VALUES ('t1', 'Gate', 'Goal', 1);
+        INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd, paused)
+          VALUES ('m-lead', 't1', 'lead', 'lead', 'Lead', 'claude', '/repo', 1);
+        INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd, paused)
+          VALUES ('m-dev', 't1', 'dev', 'developer', 'Dev', 'codex', '/repo', 1);
+        INSERT INTO team_tasks (id, teamId, number, title, request, turnLimit, createdAt)
+          VALUES ('taskA', 't1', 1, 'LEGACY_A', 'LEGACY_A', 40, 2);
+        INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, files, review, status)
+          VALUES ('item1', 'taskA', 'a', 'Work', '', 'm-dev', 0, 0, 'working');
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, createdAt)
+          VALUES (1, 't1', 'taskA', 'user', 'm-lead', 'message', 'LEGACY_A', 3);
+        INSERT INTO team_deliveries (id, teamId, taskId, memberId, purpose, event, status)
+          VALUES ('d-auto', 't1', 'taskA', 'm-lead', 'lead', 'AUTO_LEGACY', 'queued');
+        INSERT INTO team_deliveries (id, teamId, taskId, memberId, purpose, event, replyTo, status)
+          VALUES ('d-user-a', 't1', 'taskA', 'm-lead', 'lead', 'This is a new request. State your understanding and start.', 1, 'queued');
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status)
+          VALUES ('d-fail', 't1', 'taskA', 'item1', 'm-dev', 'work', 'Work on a', 'failed');
+        INSERT INTO team_messages (id, teamId, taskId, itemId, sender, recipient, kind, text, payload, createdAt)
+          VALUES (2, 't1', 'taskA', 'item1', 'gate', 'user', 'question', 'Retry?', '{"open":false,"answer":"Try again","deliveryId":"d-fail"}', 4);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status)
+          VALUES ('d-retry', 't1', 'taskA', 'item1', 'm-dev', 'work', 'Work on a', 'queued');
+      `);
+      legacy.close();
+      legacy = openSqlite(path);
+
+      const upgraded = createTeamStore(legacy);
+      expect(upgraded.delivery('d-user-a')?.priority).toBe(1);
+      expect(upgraded.delivery('d-auto')?.priority).toBe(0);
+      expect(upgraded.delivery('d-retry')?.priority).toBe(1);
+
+      const order: string[] = [];
+      const transport = new FakeTransport((turn) => {
+        if (turn.handle === 'lead') order.push(turn.prompt);
+        return { say: 'Ok.', actions: [{ type: 'finish' }] };
+      });
+      const subject = new TeamEngine(upgraded, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+      const upgradedTeam = upgraded.team('t1')!;
+
+      // Before sending B, upgraded A already shows the paused waiting note.
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-lead' && taskId === 'taskA')?.note)
+        .toBe('is paused and will read your message once resumed');
+
+      // Send B after upgrade: A stays ahead of B, and B shows 1 message ahead.
+      const { taskId: taskB } = subject.say(upgradedTeam, 'NEW_B');
+      const leadQueued = subject.activity('t1').filter(({ memberId, state }) => memberId === 'm-lead' && state === 'queued');
+      expect(leadQueued.find(({ taskId }) => taskId === 'taskA')?.note).toBe('is paused and will read your message once resumed');
+      expect(leadQueued.find(({ taskId }) => taskId === taskB)?.note).toBe('is paused (1 message ahead)');
+
+      // Unpause lead and let turns finish: LEGACY_A -> NEW_B -> AUTO_LEGACY.
+      upgraded.updateMember('m-lead', { paused: false });
+      for (let i = 0; i < 20; i++) {
+        await subject.tick(Date.now() + 60_000 * i);
+        if (!upgraded.deliveries('queued', 'sending', 'running').some(({ memberId }) => memberId === 'm-lead')) break;
+      }
+      const labels = order.map((prompt) =>
+        prompt.includes('AUTO_LEGACY') ? 'AUTO_LEGACY'
+          : prompt.includes('"""\nNEW_B\n"""') ? 'NEW_B'
+            : prompt.includes('"""\nLEGACY_A\n"""') ? 'LEGACY_A' : 'OTHER');
+      expect(labels).toEqual(['LEGACY_A', 'NEW_B', 'AUTO_LEGACY']);
+    } finally {
+      legacy.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('restores priority for dropped review/acceptance Try again retries and keeps legacy direct-start work at priority 0', async () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'gate-legacy-retries-'));
+    const path = join(scratch, 'gate.db');
+    let legacy = openSqlite(path);
+    try {
+      legacy.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
+          paused INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_members (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          handle TEXT NOT NULL, role TEXT NOT NULL, duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
+          model TEXT, effort TEXT, paused INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, taskId TEXT);
+        CREATE TABLE team_tasks (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          number INTEGER NOT NULL, title TEXT NOT NULL, request TEXT NOT NULL, understanding TEXT NOT NULL DEFAULT '',
+          phase TEXT NOT NULL DEFAULT 'planning', turns INTEGER NOT NULL DEFAULT 0, turnLimit INTEGER NOT NULL,
+          acceptRounds INTEGER NOT NULL DEFAULT 0, workspaces TEXT NOT NULL DEFAULT '[]', createdAt INTEGER NOT NULL, finishedAt INTEGER);
+        CREATE TABLE team_items (id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE,
+          key TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, assigneeId TEXT NOT NULL,
+          dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1, files INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
+          evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT, itemId TEXT, sender TEXT NOT NULL, recipient TEXT, kind TEXT NOT NULL, text TEXT NOT NULL,
+          payload TEXT NOT NULL DEFAULT '{}', serverId TEXT, sessionId TEXT, createdAt INTEGER NOT NULL);
+        CREATE TABLE team_deliveries (id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+          taskId TEXT NOT NULL, itemId TEXT, memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
+          nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER);
+        CREATE TABLE team_sessions (memberId TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE,
+          serverId TEXT NOT NULL, cwd TEXT NOT NULL, sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}');
+      `);
+      // Reproduce exact legacy rows created by 2c10948:
+      // 1) 3-round review rejection -> held delivery saved as 'dropped', user answered 'Try again' -> queued retry for dev1.
+      // 2) 3-round acceptance failure -> held delivery saved as 'dropped', user answered 'Try again' -> queued retry for lead.
+      // 3) Direct-start work -> automatic work delivery with replyTo pointing to user's original message for devDirect.
+      legacy.exec(`
+        INSERT INTO teams (id, name, goal, createdAt) VALUES ('t1', 'Gate', 'Goal', 1);
+        INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd, paused) VALUES
+          ('m-lead', 't1', 'lead', 'lead', 'Lead', 'claude', '/repo', 1),
+          ('m-dev1', 't1', 'dev1', 'developer', 'Dev1', 'codex', '/repo1', 1),
+          ('m-direct', 't1', 'direct', 'developer', 'Direct', 'codex', '/repo2', 1),
+          ('m-w1', 't1', 'w1', 'developer', 'W1', 'codex', '/repo3', 0),
+          ('m-w2', 't1', 'w2', 'developer', 'W2', 'codex', '/repo4', 0),
+          ('m-w3', 't1', 'w3', 'developer', 'W3', 'codex', '/repo5', 0);
+        INSERT INTO team_tasks (id, teamId, number, title, request, phase, acceptRounds, turnLimit, createdAt) VALUES
+          ('task1', 't1', 1, 'Review retry', 'Fix bug', 'working', 0, 40, 2),
+          ('task2', 't1', 2, 'Accept retry', 'Ship it', 'working', 3, 40, 3),
+          ('task3', 't1', 3, 'Direct start', 'Build direct', 'working', 0, 40, 4);
+        INSERT INTO team_items (id, taskId, key, title, detail, assigneeId, files, review, status, rounds) VALUES
+          ('item-rev', 'task1', 'fix', 'Fix bug', '', 'm-dev1', 0, 1, 'working', 3),
+          ('item-dir', 'task3', 'direct-1', 'Build direct', '', 'm-direct', 0, 0, 'working', 0),
+          ('item-w1', 'task3', 'w1', 'W1', '', 'm-w1', 0, 0, 'working', 0),
+          ('item-w2', 'task3', 'w2', 'W2', '', 'm-w2', 0, 0, 'working', 0),
+          ('item-w3', 'task3', 'w3', 'W3', '', 'm-w3', 0, 0, 'working', 0);
+
+        -- 1) 3-round review rejection held as dropped + Try again retry
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status)
+          VALUES ('d-rev-held', 't1', 'task1', 'item-rev', 'm-dev1', 'work', '@reviewer returned [fix] Fix bug:\n- fix it', 'dropped');
+        INSERT INTO team_messages (id, teamId, taskId, itemId, sender, recipient, kind, text, payload, createdAt)
+          VALUES (1, 't1', 'task1', 'item-rev', 'gate', 'user', 'question', '3 rounds disagreed',
+            '{"open":false,"answer":"Try again","deliveryId":"d-rev-held"}', 5);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status)
+          VALUES ('d-rev-retry', 't1', 'task1', 'item-rev', 'm-dev1', 'work', '@reviewer returned [fix] Fix bug:\n- fix it', 'queued');
+
+        -- 2) 3-round acceptance failure held as dropped + Try again retry
+        INSERT INTO team_deliveries (id, teamId, taskId, memberId, purpose, event, status)
+          VALUES ('d-acc-held', 't1', 'task2', 'm-lead', 'lead', 'The acceptance check by @tester failed:\n- broken', 'dropped');
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, payload, createdAt)
+          VALUES (2, 't1', 'task2', 'gate', 'user', 'question', 'Failed acceptance 3 times',
+            '{"open":false,"answer":"Try again","deliveryId":"d-acc-held"}', 6);
+        INSERT INTO team_deliveries (id, teamId, taskId, memberId, purpose, event, status)
+          VALUES ('d-acc-retry', 't1', 'task2', 'm-lead', 'lead', 'The acceptance check by @tester failed:\n- broken', 'queued');
+
+        -- 3) Direct-start automatic work carrying replyTo = user message 3
+        INSERT INTO team_messages (id, teamId, taskId, sender, recipient, kind, text, createdAt)
+          VALUES (3, 't1', 'task3', 'user', 'm-direct', 'message', '@direct build it', 7);
+        INSERT INTO team_messages (id, teamId, taskId, itemId, sender, kind, text, payload, createdAt)
+          VALUES (4, 't1', 'task3', 'item-dir', 'm-direct', 'plan', 'Build direct', '{"items":["item-dir"],"replyTo":3}', 8);
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, status)
+          VALUES ('d-direct-work', 't1', 'task3', 'item-dir', 'm-direct', 'work', 'Your assignment [direct-1] Build direct', 3, 'queued');
+
+        -- Fill 3 work slots with w1, w2, w3
+        INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status) VALUES
+          ('d-w1', 't1', 'task3', 'item-w1', 'm-w1', 'work', 'Run w1', 'queued'),
+          ('d-w2', 't1', 'task3', 'item-w2', 'm-w2', 'work', 'Run w2', 'queued'),
+          ('d-w3', 't1', 'task3', 'item-w3', 'm-w3', 'work', 'Run w3', 'queued');
+      `);
+      legacy.close();
+      legacy = openSqlite(path);
+
+      const upgraded = createTeamStore(legacy);
+      // Both dropped-held Try again retries must have priority 1; direct-start automatic work must stay priority 0.
+      expect(upgraded.delivery('d-rev-retry')?.priority).toBe(1);
+      expect(upgraded.delivery('d-acc-retry')?.priority).toBe(1);
+      expect(upgraded.delivery('d-direct-work')?.priority).toBe(0);
+
+      const leadOrder: string[] = [];
+      const dev1Order: string[] = [];
+      const directStarted: string[] = [];
+      const transport = new FakeTransport((turn) => {
+        if (turn.handle === 'lead') { leadOrder.push(turn.prompt); return { say: 'Ok.', actions: [{ type: 'finish' }] }; }
+        if (turn.handle === 'dev1') { dev1Order.push(turn.prompt); return { say: 'Ok.', actions: [{ type: 'done', evidence: ['ok'] }] }; }
+        if (turn.handle === 'direct') { directStarted.push(turn.prompt); return undefined; }
+        return undefined; // keep w1, w2, w3 occupying all 3 work slots
+      });
+      const subject = new TeamEngine(upgraded, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+      const upgradedTeam = upgraded.team('t1')!;
+
+      // Start w1, w2, w3 to fill all 3 work slots.
+      await subject.tick();
+      expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['w1', 'w2', 'w3']);
+
+      // Send chat message B to paused devDirect, then unpause devDirect: B must start IMMEDIATELY even with 3 work slots full!
+      const { taskId: chatTask } = subject.say(upgradedTeam, 'DIRECT_CHAT_B', { memberIds: ['m-direct'] });
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-direct' && taskId === chatTask)?.note)
+        .toBe('is paused and will read your message once resumed');
+      upgraded.updateMember('m-direct', { paused: false });
+      await subject.tick();
+      expect(directStarted).toHaveLength(1);
+      expect(directStarted[0]).toContain('DIRECT_CHAT_B');
+
+      // Send message B to paused lead: upgraded acceptance retry stays ahead of B with paused note, then runs before B!
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-lead' && taskId === 'task2')?.note)
+        .toBe('is paused and will read your message once resumed');
+      const { taskId: leadB } = subject.say(upgradedTeam, 'LEAD_MSG_B');
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-lead' && taskId === leadB)?.note)
+        .toBe('is paused (1 message ahead)');
+      upgraded.updateMember('m-lead', { paused: false });
+      for (let i = 0; i < 10; i++) {
+        await subject.tick(Date.now() + 60_000 * i);
+        if (!upgraded.deliveries('queued', 'sending', 'running').some(({ memberId }) => memberId === 'm-lead')) break;
+      }
+      expect(leadOrder.map((p) => p.includes('The acceptance check by @tester failed') ? 'ACC_RETRY' : 'LEAD_B'))
+        .toEqual(['ACC_RETRY', 'LEAD_B']);
+
+      // Free one work slot and send chat B to paused dev1: review retry stays ahead of B with paused note, then runs before B!
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-dev1' && taskId === 'task1')?.note)
+        .toBe('is paused and will read your message once resumed');
+      const { taskId: dev1B } = subject.say(upgradedTeam, 'DEV1_MSG_B', { memberIds: ['m-dev1'] });
+      expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-dev1' && taskId === dev1B)?.note)
+        .toBe('is paused (1 message ahead)');
+      const w1Session = [...transport.sessions.values()].find(({ handle }) => handle === 'w1')!;
+      w1Session.busy = false;
+      w1Session.items.push({ id: 'w1-done', kind: 'assistant', text: '```gate-team\n{"say":"Done","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
+      upgraded.updateMember('m-dev1', { paused: false });
+      for (let i = 0; i < 10; i++) {
+        await subject.tick(Date.now() + 60_000 * i);
+        if (dev1Order.length >= 2) break;
+      }
+      expect(dev1Order.map((p) => p.includes('@reviewer returned [fix]') ? 'REV_RETRY' : 'DEV1_B'))
+        .toEqual(['REV_RETRY', 'DEV1_B']);
+    } finally {
+      legacy.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('team images routes, storage, and DB upgrade', () => {
@@ -4035,13 +4514,16 @@ describe('team images routes, storage, and DB upgrade', () => {
         INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event)
           VALUES ('d1', 't1', 'task1', 'item1', 'm1', 'work', 'Continue');
       `);
-      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions', 'team_deliveries']
+      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions']
         .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = readExisting();
+      const beforeDeliveries = legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all() as Record<string, unknown>[];
       legacy.close();
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
-      expect(readExisting()).toMatchObject(before);
+      expect(readExisting()).toEqual(before);
+      expect(legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all()).toEqual(
+        beforeDeliveries.map((row) => ({ ...row, superseded: 0, priority: 0 })));
       expect(upgraded.delivery('d1')?.superseded).toBe(false);
       expect(upgraded.cleanupCandidates(Date.now())).toEqual([]);
       upgraded.cleanupComplete('task1', 123);
