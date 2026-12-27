@@ -871,7 +871,12 @@ describe('team engine', () => {
     });
 
     it('asks before changing branches in a dirty member worktree', async () => {
-      const transport = new GitTransport((turn) => turn.handle === 'lead' ? plan(assignment('a', 'dev'), assignment('b', 'dev', ['a'])) : undefined);
+      const transport = new GitTransport(turn => {
+        if (turn.handle !== 'lead') return;
+        if (turn.prompt.includes('The user answered:')) return plan(assignment('b', 'dev', ['a']));
+        if (turn.prompt.includes('has uncommitted changes')) return { actions: [{ type: 'ask_user', text: 'Please move the uncommitted changes.' }] };
+        return plan(assignment('a', 'dev'), assignment('b', 'dev', ['a']));
+      });
       const subject = engine(transport);
       subject.say(team, 'Reuse a worktree');
       await until(subject, () => store.deliveries('running').some(({ purpose }) => purpose === 'work'));
@@ -1165,8 +1170,49 @@ exec ${quote(nativeGit)} "$@"
       expect(readFileSync(join(work('b').directory, 'a'), 'utf8')).toBe('review this');
     });
 
-    it('leaves unexpected integration changes in place and waits for a user retry', async () => {
-      const transport = new GitTransport((turn) => turn.handle === 'lead' ? plan(assignment('a', 'dev')) : undefined);
+    it('integrates a disputed branch after one lead decision across pauses and restart', async () => {
+      let reviews = 0;
+      const transport = new GitTransport(turn => {
+        if (isAccept(turn)) return approve;
+        if (isReport(turn)) return report;
+        if (turn.handle === 'lead') return reviews === 3
+          ? { actions: [{ type: 'accept', key: 'a', text: 'Covered by the integration test' }] }
+          : plan(assignment('a', 'dev', [], true));
+        if (turn.handle === 'reviewer') return { actions: [{ type: 'reject', reasons: ['Issue ' + ++reviews, 'Check ' + reviews] }] };
+        return reviews ? { say: 'My explanation', actions: [{ type: 'done', summary: 'Already covered' }] } : undefined;
+      });
+      const subject = engine(transport);
+      const [lead, dev] = store.members(team.id);
+      subject.say(team, 'Check disputed work');
+      await until(subject, () => transport.turns.some(({ handle }) => handle === 'dev'));
+      file(work('a').directory, 'a', 'reviewed');
+      transport.finish('dev', done);
+      await until(subject, () => reviews === 3);
+      store.updateMember(lead.id, { paused: true });
+      store.updateMember(dev.id, { paused: true });
+      await subject.tick();
+      expect(store.openMessages(task().id, 'question')).toEqual([]);
+      expect(store.deliveries('queued')).toMatchObject([{ purpose: 'lead' }]);
+      store.updateTeam(team.id, { paused: true });
+      store.updateMember(lead.id, { paused: false });
+      const restarted = engine(transport);
+      await restarted.tick();
+      expect(store.deliveries('queued')).toHaveLength(1);
+      store.updateTeam(team.id, { paused: false });
+      store.updateMember(dev.id, { paused: false });
+      await settle(restarted);
+      const leaders = transport.turns.filter(t => t.handle === 'lead');
+      expect(leaders).toHaveLength(3);
+      expect(leaders[1].prompt).toMatch(/Already covered[\s\S]*Issue 1[\s\S]*Check 2[\s\S]*Issue 3/);
+      expect(readFileSync(join(summary().directory, 'a'), 'utf8')).toBe('reviewed');
+      expect(task().phase).toBe('done');
+      expect(store.taskMessages(task().id).at(-1)?.payload.unverified?.join(' ')).toContain('Covered by the integration test');
+    });
+
+    it('leaves unexpected integration changes in place and defers to the lead before asking for a retry', async () => {
+      const transport = new GitTransport((turn) => turn.handle === 'lead'
+        ? (turn.prompt.includes('Integration of [a] paused') || turn.prompt.includes('Nobody is working')
+          ? { say: 'I cannot fix that.' } : plan(assignment('a', 'dev'))) : undefined);
       const subject = engine(transport);
       subject.say(team, 'Build it');
       await until(subject, () => transport.turns.some(({ handle }) => handle === 'dev'));
@@ -1179,6 +1225,7 @@ exec ${quote(nativeGit)} "$@"
       await until(subject, () => store.openMessages(task().id, 'question').length);
       const [question] = store.openMessages(task().id, 'question');
       expect(question.text).toContain('unexpected changes');
+      expect(transport.turns.some(t => t.handle === 'lead' && t.prompt.includes('Integration of [a] paused'))).toBe(true);
       expect(readFileSync(unexpected, 'utf8')).toBe('preserve');
       expect(existsSync(join(summary().directory, 'a'))).toBe(false);
       renameSync(unexpected, join(scratch, 'saved-integration-local'));
@@ -1309,7 +1356,7 @@ exec ${quote(nativeGit)} "$@"
       mkdirSync(directory);
       for (const member of store.members(team.id)) store.updateMember(member.id, { cwd: directory });
       const transport = new GitTransport((turn) => turn.handle === 'lead'
-        ? (turn.prompt.includes('No files were changed') ? report : plan(assignment('a', 'dev'), assignment('b', 'tester')))
+        ? (isReport(turn) || turn.prompt.includes('No files were changed') ? report : plan(assignment('a', 'dev'), assignment('b', 'tester')))
         : isAccept(turn) ? approve : undefined);
       const subject = engine(transport);
       subject.say(team, 'Work in a plain directory');
@@ -1530,25 +1577,25 @@ exec ${quote(nativeGit)} "$@"
     expect(store.deliveries('queued', 'running').some(({ memberId }) => memberId === dev.id)).toBe(false);
   });
 
-  it('asks the user how to proceed when a final checker was removed', async () => {
+  it('asks the lead how to proceed when a final checker was removed', async () => {
     const [, , reviewer] = store.members(team.id);
-    const transport = new FakeTransport(() => ({ actions: [{ type: 'report', text: 'Reviewed what was available.' }] }));
+    const transport = new FakeTransport(() => ({ actions: [{ type: 'ask_user', text: 'Who can verify the result?' }] }));
     const subject = engine(transport);
     const { id: taskId } = store.createTask(team.id, 'Check the result', 40);
+    const item = store.addItem(taskId, { key: 'api', title: 'API', detail: '', after: [], review: false, files: true,
+      assigneeId: store.members(team.id)[1].id });
+    store.updateItem(item.id, { status: 'done' });
     store.updateTask(taskId, { phase: 'accepting' });
     const handoff = store.addMessage({ teamId: team.id, taskId, from: 'gate', to: reviewer.id, kind: 'handoff',
       text: 'Final check', payload: { acceptance: true, check: 1 } });
     store.addDelivery({ teamId: team.id, taskId, memberId: reviewer.id, purpose: 'accept', event: 'Final check', replyTo: handoff.id });
     store.updateMember(reviewer.id, { removed: true });
     await subject.tick();
-    const [question] = store.openMessages(taskId, 'question');
-    expect(question.payload.options).toEqual(['Let the lead decide']);
-    expect(store.task(taskId)?.phase).toBe('accepting');
-    expect(transport.turns).toEqual([]);
-    subject.answer(question.id, 'Let the lead decide');
+    expect(store.openMessages(taskId, 'question')).toEqual([]);
     await settle(subject);
-    const report = store.taskMessages(taskId).find(({ kind }) => kind === 'report');
-    expect(report?.payload.unverified).toContain('The final check did not pass.');
+    expect(transport.turns).toMatchObject([{ handle: 'lead', prompt: expect.stringContaining('removed from the team') }]);
+    expect(store.openMessages(taskId, 'question')).toMatchObject([{ from: store.members(team.id)[0].id, text: 'Who can verify the result?' }]);
+    expect(store.task(taskId)?.phase).toBe('working');
   });
 
   it('polls running turns while endpoint discovery is still pending', async () => {
@@ -1726,23 +1773,188 @@ exec ${quote(nativeGit)} "$@"
     expect(store.messages(team.id, 500).filter(({ text }) => text.includes('Your own checkout in /repo changed'))).toHaveLength(2);
   });
 
-  it('returns rejected work to the author and asks the user after three rounds', async () => {
-    const transport: FakeTransport = new FakeTransport((turn) => turn.handle === 'lead' ? plan({ key: 'api', to: 'dev', title: 'API' })
+  it('returns rejected work to the author and asks the user only after three lead decisions', async () => {
+    let plans = 0;
+    const transport: FakeTransport = new FakeTransport((turn) => turn.handle === 'lead' ? plan({ key: 'api', to: 'dev', title: 'Revision ' + plans++ })
       : turn.handle === 'dev' ? { say: 'Done.', actions: [{ type: 'done', summary: 'Mine is right' }] }
         : { say: 'No.', actions: [{ type: 'reject', reasons: ['Missing check'] }] });
     const subject = engine(transport);
     subject.say(team, 'Add export');
     await settle(subject);
-    expect(kinds().filter((kind) => kind === 'reject')).toHaveLength(3);
+    expect(kinds().filter((kind) => kind === 'reject')).toHaveLength(6);
     const question = store.openMessages(task().id, 'question')[0];
     expect(question.text).toContain('Mine is right');
     expect(question.text).toContain('Missing check');
-    expect(transport.turns.filter(({ handle }) => handle === 'dev')).toHaveLength(3);
+    expect(question.text).toMatch(/Revision 1[\s\S]*Revision 2[\s\S]*Revision 3/);
+    expect(transport.turns.filter(({ handle }) => handle === 'dev')).toHaveLength(6);
     // The reviewer keeps its context across rounds.
     expect(new Set(transport.turns.filter(({ handle }) => handle === 'reviewer').map(({ sessionId }) => sessionId)).size).toBe(1);
     subject.answer(question.id, 'Try again');
     await subject.tick();
-    expect(transport.turns.filter(({ handle }) => handle === 'dev')).toHaveLength(4);
+    expect(transport.turns.filter(({ handle }) => handle === 'dev')).toHaveLength(7);
+  });
+
+  it('lets the lead recruit a reviewer without repeating the completed work', async () => {
+    const [lead, , ...others] = store.members(team.id);
+    for (const member of others) store.updateMember(member.id, { removed: true });
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (turn.handle === 'lead') return isReport(turn) ? report : turn.prompt.includes('available to review')
+        ? { actions: [{ type: 'hire', role: 'reviewer', duty: 'Inspect' }] }
+        : plan({ key: 'api', to: 'dev', title: 'API' });
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Check API');
+    await subject.tick();
+    await subject.tick();
+    store.updateMember(lead.id, { paused: true });
+    for (let i = 0; i < 5; i++) await subject.tick();
+    expect(store.openMessages(task().id, 'question')).toEqual([]);
+    expect(store.deliveries('queued')).toMatchObject([{ purpose: 'lead' }]);
+    store.updateMember(lead.id, { paused: false });
+    await settle(engine(transport));
+    expect(task().phase).toBe('done');
+    expect(transport.turns.filter(t => t.handle === 'dev')).toHaveLength(1);
+    expect(transport.turns.some(t => t.handle.startsWith('reviewer') && t.prompt.includes('Review [api]'))).toBe(true);
+  });
+
+  it.each(['bad reply', 'quota', 'empty'])('routes a confirmed member failure to the lead: %s', async mode => {
+    const transport = new FakeTransport(turn => {
+      if (turn.handle === 'lead') return turn.prompt.includes('could not finish')
+        ? { actions: [{ type: 'assign', key: 'a', to: 'tester', title: 'Recover', files: false }] }
+        : turn.prompt.includes('No files were changed') ? report : plan({ key: 'a', to: 'dev', title: 'Read', files: false });
+      if (turn.handle === 'tester') return { actions: [{ type: 'done', summary: 'Recovered' }] };
+      return mode === 'bad reply' ? 'malformed' : '';
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Read');
+    for (let i = 0; i < 6 && !transport.turns.some(t => t.handle === 'dev'); i++) await subject.tick();
+    if (mode === 'quota') transport.sessions.get(transport.turns.at(-1)!.sessionId)!.items.push({ id: 'n', kind: 'notice', text: 'Out of quota' });
+    await settle(subject);
+    expect(store.openMessages(task().id, 'question')).toEqual([]);
+    expect(task().phase).toBe('done');
+    expect(transport.turns.filter(t => t.handle === 'dev')).toHaveLength(mode === 'bad reply' ? 2 : 1);
+    expect(transport.turns[mode === 'bad reply' ? 3 : 2].prompt).toContain(mode === 'quota' ? 'Out of quota' : 'could not finish');
+  });
+
+  it('asks the user directly for a member send with unknown outcome', async () => {
+    const transport = new FakeTransport(() => plan({ key: 'a', to: 'dev', title: 'Check', files: false }));
+    const subject = engine(transport);
+    subject.say(team, 'Check');
+    await subject.tick();
+    transport.failStart = 'Disconnected during send';
+    await settle(subject);
+    expect(store.openMessages(task().id, 'question')[0].text).toContain('Disconnected during send');
+    expect(transport.turns).toHaveLength(1);
+  });
+
+  it('routes the lead’s own disputed work to the user', async () => {
+    const transport = new FakeTransport(turn => {
+      if (turn.handle === 'reviewer') return { actions: [{ type: 'reject', reasons: ['Missing'] }] };
+      if (turn.fresh) return plan({ key: 'a', to: 'lead', title: 'Analysis', files: false, review: true });
+      return { actions: [{ type: 'done', summary: 'Ready' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Check');
+    await settle(subject);
+    expect(store.openMessages(task().id, 'question')[0].payload.options).toContain('Accept the change');
+    expect(store.items(task().id)[0].rounds).toBe(3);
+  });
+
+  it('refuses accept for ordinary work and never allows the lead to overrule a failed final check', async () => {
+    let started = false;
+    const transport = new FakeTransport(turn => {
+      if (isAccept(turn)) return { actions: [{ type: 'reject', reasons: ['Incomplete'] }] };
+      if (turn.handle === 'lead') {
+        if (started) return { actions: [{ type: 'accept', key: 'a', text: 'Skip the final check' }, { type: 'report', text: 'Passed' }] };
+        started = true;
+        return plan({ key: 'a', title: 'A', to: 'dev', review: true, files: false });
+      }
+      if (turn.handle === 'reviewer') return { actions: [{ type: 'approve' }] };
+      return { actions: [{ type: 'done', summary: 'Ready' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Test');
+    await settle(subject);
+    expect(task().acceptRounds).toBe(1);
+    expect(kinds()).not.toContain('report');
+    expect(store.openMessages(task().id, 'question')).toHaveLength(1);
+  });
+
+  it.each(['missing reason', 'not disputed', 'own work', 'reassigned', 'dropped', 'finished'])('does not accept an invalid dispute: %s', async mode => {
+    const [lead, dev] = store.members(team.id);
+    const { id: taskId } = store.createTask(team.id, 'Test', 40);
+    const item = store.addItem(taskId, { key: 'a', title: 'A', detail: '', after: [], review: true, files: false,
+      assigneeId: mode === 'own work' ? lead.id : dev.id });
+    store.updateTask(taskId, { phase: 'working' });
+    store.updateItem(item.id, { status: mode === 'finished' ? 'done' : mode === 'dropped' ? 'dropped' : 'working', rounds: 3 });
+    if (mode !== 'not disputed') store.addMessage({ teamId: team.id, taskId, itemId: item.id, from: 'gate', to: lead.id,
+      kind: 'message', text: 'Disputed review', payload: { open: mode !== 'reassigned', round: 3 } });
+    store.addDelivery({ teamId: team.id, taskId, memberId: lead.id, purpose: 'lead', event: 'Decide' });
+    const transport = new FakeTransport(() => ({ actions: [{ type: 'accept', key: 'a', text: mode === 'missing reason' ? '' : 'Skip' }] }));
+    await settle(engine(transport));
+    expect(store.item(item.id)?.unverified).toEqual([]);
+    expect(transport.turns).toHaveLength(2);
+    expect(store.openMessages(taskId, 'question')[0].text).toContain('accept requires');
+  });
+
+  it('queues the revised item for a paused author and resumes once', async () => {
+    const [, dev] = store.members(team.id);
+    let reviews = 0;
+    const transport = new FakeTransport(turn => {
+      if (isAccept(turn)) return { actions: [{ type: 'approve' }] };
+      if (isReport(turn)) return report;
+      if (turn.handle === 'lead') return plan({ key: 'x', to: 'dev', title: 'Read', files: false, review: true });
+      if (turn.handle === 'dev') return { actions: [{ type: 'done', summary: 'Reviewed' }] };
+      if (++reviews === 3) store.updateMember(dev.id, { paused: true });
+      return { actions: [reviews > 3 ? { type: 'approve' } : { type: 'reject', reasons: ['Fix'] }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Read');
+    for (let i = 0; i < 22; i++) await subject.tick();
+    expect(store.deliveries('queued')).toMatchObject([{ memberId: dev.id, purpose: 'work' }]);
+    store.updateMember(dev.id, { paused: false });
+    await settle(engine(transport));
+    expect(reviews).toBe(4);
+    expect(transport.turns.filter(t => t.handle === 'lead')).toHaveLength(3);
+    expect(task().phase).toBe('done');
+  });
+
+  it('keeps the lead’s own doubt with the user', async () => {
+    const transport = new FakeTransport(turn => turn.handle === 'lead'
+      ? { actions: [{ type: 'doubt', text: 'Unclear scope' }, { type: 'assign', key: 'a', to: 'dev', title: 'Read', files: false }] }
+      : { actions: [{ type: 'done', summary: 'Ready' }] });
+    const subject = engine(transport);
+    subject.say(team, 'Read');
+    await settle(subject);
+    expect(store.openMessages(task().id, 'question')[0].text).toContain('Unclear scope');
+    expect(transport.turns.filter(t => t.handle === 'lead')).toHaveLength(1);
+  });
+
+  it('escalates an idle lead after a reminder without silently waiving final checks', async () => {
+    let planning = true;
+    const transport = new FakeTransport(turn => {
+      if (turn.handle === 'lead') {
+        if (!planning) return { actions: [{ type: 'report', text: 'Skip' }] };
+        planning = false;
+        return plan({ key: 'x', to: 'dev', title: 'API', files: false, review: true });
+      }
+      if (isAccept(turn)) return 'Bad check reply';
+      return { actions: [{ type: turn.handle === 'dev' ? 'done' : 'approve' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Read');
+    await settle(subject);
+    expect(transport.turns.filter(t => t.handle === 'lead').map(t => t.prompt)).toMatchObject([
+      expect.any(String), expect.stringContaining('could not finish'), expect.stringContaining('Nobody is working')]);
+    expect(kinds()).not.toContain('report');
+    const [question] = store.openMessages(task().id, 'question');
+    expect(question.text).toMatch(/stopped moving[\s\S]*Bad check reply/);
+    expect(question.payload.options).toContain('Accept the result');
+    subject.answer(question.id, 'Accept the result');
+    await settle(subject);
+    expect(task().phase).toBe('done');
+    expect(store.taskMessages(task().id).at(-1)?.payload.unverified).toContain('The final check did not pass.');
   });
 
   it('passes a question to a teammate and continues with the answer', async () => {
@@ -1812,6 +2024,8 @@ exec ${quote(nativeGit)} "$@"
     expect(check.prompt).toContain('The long finding');
     expect(check.prompt).toMatch(/@reviewer to @dev: Ok\./);
     const [question] = store.openMessages(task().id, 'question');
+    expect(task().acceptRounds).toBe(6);
+    expect(question.text).toMatch(/look-1[\s\S]*look-5/);
     subject.answer(question.id, 'Accept the result');
     await settle(subject);
     expect(task().phase).toBe('done');
@@ -1928,16 +2142,17 @@ exec ${quote(nativeGit)} "$@"
     ['invalid action', JSON.stringify({ actions: [startWork, { type: 'finish' }] })],
     ['broken JSON', '{"actions":[{"type":"start",}]}'],
     ['missing closing fence', '{"actions":[{"type":"start"'],
-  ])('corrects a direct request with %s once, then asks the user', async (scenario, block) => {
+  ])('corrects a direct request with %s once, then asks the lead before the user', async (scenario, block) => {
     const [, dev] = store.members(team.id);
     const raw = 'Starting.\n```gate-team\n' + block + (scenario === 'missing closing fence' ? '' : '\n```');
     const transport = new FakeTransport(() => raw);
     const subject = engine(transport);
     const { taskId } = subject.say(team, 'Add CSV', { memberIds: [dev.id] });
     await settle(subject);
-    expect(transport.turns).toHaveLength(2);
+    expect(transport.turns.map(t => t.handle)).toEqual(['dev', 'dev', 'lead', 'lead']);
     expect(transport.turns[1].prompt).toContain('reply again');
-    expect(kinds()).toEqual(['message', 'question']);
+    expect(transport.turns[2].prompt).toContain('could not finish');
+    expect(kinds()).toEqual(['message', 'message', 'question']);
     expect(store.openMessages(taskId, 'question')[0].payload.options).toContain('Try again');
     expect(task().phase).toBe('planning');
     expect(store.items(taskId)).toEqual([]);
@@ -2130,7 +2345,7 @@ exec ${quote(nativeGit)} "$@"
     else store.updateMember(dev.id, action === 'pause' ? { paused: true } : { removed: true });
     await subject.tick();
     await subject.tick();
-    expect(transport.turns).toHaveLength(1);
+    expect(transport.turns.filter(t => t.handle === 'dev')).toHaveLength(1);
     if (action === 'pause') {
       expect(store.deliveries('queued')).toMatchObject([{ purpose: 'work' }]);
       store.updateMember(dev.id, { paused: false });
@@ -2138,7 +2353,10 @@ exec ${quote(nativeGit)} "$@"
       expect(store.items(taskId)).toMatchObject([{ status: 'done' }]);
     } else {
       expect(store.items(taskId)).toEqual([]);
-      if (action === 'remove') expect(store.openMessages(taskId, 'question')[0].text).toContain('removed');
+      if (action === 'remove') {
+        expect(transport.turns[1]).toMatchObject({ handle: 'lead', prompt: expect.stringContaining('removed') });
+        expect(store.openMessages(taskId, 'question')).toEqual([]);
+      }
       else expect(task().phase).toBe('cancelled');
     }
   });
@@ -2180,10 +2398,8 @@ exec ${quote(nativeGit)} "$@"
     const subject = engine(transport);
     subject.say(team, 'Introduce yourselves');
     await settle(subject);
-    const [question] = store.openMessages(task().id, 'question');
-    expect(transport.turns.filter(({ handle }) => handle === 'lead')).toHaveLength(1);
-    subject.answer(question.id, 'Let the lead decide');
-    await settle(subject);
+    expect(store.openMessages(task().id, 'question')).toEqual([]);
+    expect(transport.turns.filter(({ handle }) => handle === 'lead')).toHaveLength(2);
     expect(transport.turns.at(-1)!.prompt).toMatch(/@dev could not answer[\s\S]*@tester answered: I test\./);
     expect(task().phase).toBe('done');
   });
@@ -2692,9 +2908,8 @@ exec ${quote(nativeGit)} "$@"
     expect(store.task(taskId)?.acceptRounds).toBe(1);
   });
 
-  it('lets the lead report after an acceptance turn fails and the user lets the lead decide', async () => {
+  it('still answers a legacy acceptance failure question after upgrade', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => {
-      if (isAccept(turn)) return 'No block here.';
       if (turn.handle === 'lead') {
         if (turn.prompt.includes('could not finish')) return { say: '', actions: [{ type: 'report', text: 'Shipped without final check.' }] };
         return plan({ key: 'api', to: 'dev', title: 'API', review: false });
@@ -2702,10 +2917,15 @@ exec ${quote(nativeGit)} "$@"
       return happy(() => transport)(turn);
     });
     const subject = engine(transport);
-    subject.say(team, 'Add export');
-    await settle(subject);
-    const [question] = store.openMessages(task().id, 'question');
-    expect(question.payload.options).toEqual(['Try again', 'Let the lead decide']);
+    const { id: taskId } = store.createTask(team.id, 'Add export', 40);
+    store.updateTask(taskId, { phase: 'accepting' });
+    const tester = store.members(team.id)[3];
+    const handoff = store.addMessage({ teamId: team.id, taskId, from: 'gate', to: tester.id, kind: 'handoff',
+      text: 'Check', payload: { acceptance: true, check: 1 } });
+    const failed = store.addDelivery({ teamId: team.id, taskId, memberId: tester.id, purpose: 'accept', event: 'Check', replyTo: handoff.id });
+    store.updateDelivery(failed.id, { status: 'failed' });
+    const question = store.addMessage({ teamId: team.id, taskId, from: 'gate', to: 'user', kind: 'question', text: 'Missing block',
+      payload: { open: true, deliveryId: failed.id, options: ['Try again', 'Let the lead decide'] } });
     subject.answer(question.id, 'Let the lead decide');
     await settle(subject);
     expect(task().phase).toBe('done');
