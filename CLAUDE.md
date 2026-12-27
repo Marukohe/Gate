@@ -133,7 +133,9 @@ keep other project workflows out.
   Choose a final checker on each affected machine. Prefer uninvolved members before comparing workload.
   For automatic reviews and final checks, prefer an idle member with no queue, then the shortest backlog, then role.
   Only transfer an unsent automatic check to an idle member, once, updating the original handoff and delivery together.
-  Never transfer a named reviewer, a reserved start, a retry or a check awaiting user confirmation.
+  Re-evaluate automatic reviewers after each revision. Keep a named reviewer across rounds.
+  Never transfer a reserved start, a retry or a check awaiting user confirmation.
+  Record a user-waived final check and its reason in the report, even when no checker received a handoff.
   Claim a delivery before sending. Never replay an uncertain send. Ask the user when the outcome is unknown.
   Keep an incomplete final check in accepting when the user delegates the decision. A lead reply alone cannot
   retry an uncertain turn or waive the missing approval. Persist checkOutcome on failed check questions.

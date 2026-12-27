@@ -334,8 +334,81 @@ describe('team engine', () => {
       const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
       await engine(transport).tick();
       expect(store.items(taskId)[0].reviewerId).toBe(spare.id);
+      expect(store.autoReview(job.itemId!)).toBe(true);
       expect(store.delivery(job.id)).toMatchObject({ memberId: spare.id, status: 'running' });
       expect(store.taskMessages(taskId).filter(m => m.kind === 'done')).toMatchObject([{ to: spare.id }]);
+    });
+
+    it.each(['paused', 'offline', 'busy', 'named'])('reconsiders an automatic reviewer after rejection: %s', async mode => {
+      const [, , reviewer, tester] = store.members(team.id);
+      const reviews: string[] = [];
+      const transport = new FakeTransport(turn => {
+        if (isAccept(turn)) return undefined;
+        if (turn.prompt.includes('Review [a]')) {
+          reviews.push(turn.handle);
+          return reviews.length === 1 ? { actions: [{ type: 'reject', reasons: ['Fix tests'] }] } : undefined;
+        }
+        if (turn.handle === 'lead') return plan({ key: 'a', title: 'A', to: 'dev', files: false, review: true });
+        if (turn.handle === 'dev') return { actions: [{ type: 'done', summary: 'Ready' }] };
+        return undefined;
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build');
+      const item = () => store.items(taskId)[0];
+      for (let i = 0; i < 6 && !item(); i++) await subject.tick();
+      if (mode === 'named') store.updateItem(item().id, { reviewerId: reviewer.id });
+      for (let i = 0; i < 10 && !item().rounds; i++) await subject.tick();
+      expect(reviews).toEqual(['reviewer']);
+      if (mode === 'named' || mode === 'paused') {
+        // Upgrade between the original review and the revision. Only automatic
+        // reviews have a recorded handoff in the previous schema.
+        db.exec('ALTER TABLE team_items DROP COLUMN autoReview');
+        store = createTeamStore(db);
+        expect(store.autoReview(item().id)).toBe(mode !== 'named');
+      }
+      expect(item()).not.toHaveProperty('autoReview');
+      if (mode === 'offline') transport.list[1].state = 'error';
+      else if (mode === 'busy') subject.say(team, 'Stay busy', { memberIds: [reviewer.id] });
+      else store.updateMember(reviewer.id, { paused: true });
+      const restarted = engine(transport);
+      for (let i = 0; i < 12; i++) await restarted.tick();
+      if (mode === 'named') {
+        expect(reviews).toEqual(['reviewer']);
+        expect(store.deliveries('queued')).toMatchObject([{ memberId: reviewer.id, purpose: 'review' }]);
+      } else {
+        expect(reviews).toEqual(['reviewer', 'tester']);
+        expect(item().reviewerId).toBe(tester.id);
+        expect(store.deliveries('running').find(d => d.itemId === item().id)?.checkMessage).toBeDefined();
+      }
+    });
+
+    it('reports the reason when the user waives a final check with no local checker', async () => {
+      const dev = store.members(team.id)[1];
+      store.updateMember(dev.id, { serverId: 'solo' });
+      let planned = false;
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (turn.handle === 'lead') {
+          if (planned) return { actions: [{ type: 'report', text: 'Ready' }] };
+          planned = true;
+          return plan({ key: 'a', title: 'A', to: 'dev', review: false });
+        }
+        transport.head = 'b'.repeat(40);
+        return { actions: [{ type: 'done', summary: 'Built' }] };
+      });
+      transport.list.push(server('solo', 'claude', { host: 'solo' }));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Build');
+      await settle(subject);
+      const [question] = store.openQuestions(team.id);
+      expect(question.text).toContain('Nobody else is available to check');
+      expect(question.text).toContain(store.task(taskId)!.workspaces[0].directory);
+      expect(transport.turns.some(isAccept)).toBe(false);
+      subject.answer(question.id, 'Accept the result');
+      await settle(engine(transport));
+      expect(store.task(taskId)?.phase).toBe('done');
+      expect(store.taskMessages(taskId).at(-1)).toMatchObject({ kind: 'report', payload: {
+        evidence: [], unverified: expect.arrayContaining([expect.stringContaining(question.text)]),
+      } });
     });
 
     it('picks an idle reviewer for an automatic review and keeps a named reviewer', async () => {
@@ -5138,14 +5211,17 @@ describe('team images routes, storage, and DB upgrade', () => {
             VALUES ('check', 't1', 'task1', 'm1', 'accept', 'Old check', 'recheck', 1);
         `);
       }
-      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions']
+      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_messages', 'team_sessions']
         .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = readExisting();
+      const beforeItems = legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all() as Record<string, unknown>[];
       const beforeDeliveries = legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all() as Record<string, unknown>[];
       legacy.close();
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
       expect(readExisting()).toEqual(before);
+      expect(legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all()).toEqual(
+        beforeItems.map(row => ({ ...row, autoReview: 0 })));
       expect(legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all()).toEqual(
         beforeDeliveries.map((row) => ({ superseded: 0, ...row, priority: 0, checkMessage: null, checkEndpoint: null })));
       expect(upgraded.delivery('d1')?.superseded).toBe(false);

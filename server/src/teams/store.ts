@@ -52,7 +52,7 @@ const member = (row: Row): TeamMember => {
 };
 const task = (row: Row): TeamTask => ({ ...present(row), workspaces: json(row.workspaces, []) }) as unknown as TeamTask;
 const item = (row: Row): TeamItem => {
-  const { dependsOn, ...rest } = present(row);
+  const { dependsOn, autoReview: _autoReview, ...rest } = present(row);
   return { ...rest, review: !!row.review, files: !!row.files, after: json(dependsOn, []), evidence: json(row.evidence, []), unverified: json(row.unverified, []) } as unknown as TeamItem;
 };
 const message = (row: Row): TeamMessage => {
@@ -110,7 +110,7 @@ export function createTeamStore(db: GateSqlite) {
   CREATE TABLE IF NOT EXISTS team_items (
     id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE, key TEXT NOT NULL, title TEXT NOT NULL,
     detail TEXT NOT NULL, assigneeId TEXT NOT NULL, dependsOn TEXT NOT NULL DEFAULT '[]', review INTEGER NOT NULL DEFAULT 1,
-    files INTEGER NOT NULL DEFAULT 1,
+    files INTEGER NOT NULL DEFAULT 1, autoReview INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
     evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]', UNIQUE (taskId, key)
   );
@@ -194,6 +194,14 @@ export function createTeamStore(db: GateSqlite) {
       db.exec(`UPDATE team_deliveries SET checkMessage = replyTo
         WHERE purpose = 'accept' AND status = 'queued' AND NOT superseded AND NOT priority AND NOT nudged
           AND replyTo IN (SELECT id FROM team_messages WHERE kind = 'handoff' AND json_extract(payload, '$.acceptance'))`);
+    })();
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('team_items') WHERE name = 'autoReview'").get()) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE team_items ADD COLUMN autoReview INTEGER NOT NULL DEFAULT 0');
+      // Keep old named reviewers pinned. A recorded automatic handoff identifies a previous selection.
+      db.exec(`UPDATE team_items SET autoReview = 1 WHERE (id, reviewerId) IN
+        (SELECT itemId, memberId FROM team_deliveries WHERE purpose = 'review' AND checkMessage IS NOT NULL)`);
     })();
   }
   if (!db.prepare("SELECT 1 FROM team_migrations WHERE name = 'simple-chat-fields-v1'").get()) {
@@ -417,7 +425,10 @@ export function createTeamStore(db: GateSqlite) {
         id, taskId, value.key, value.title, value.detail, value.assigneeId, JSON.stringify(value.after), Number(value.review), Number(value.files));
       return store.item(id)!;
     },
-    updateItem(id: string, { after, ...values }: Partial<TeamItem>) { patch('team_items', id, { ...values, ...(after && { dependsOn: after }) }); },
+    updateItem(id: string, { after, autoReview = false, ...values }: Partial<TeamItem> & { autoReview?: boolean }) {
+      patch('team_items', id, { ...values, ...(after && { dependsOn: after }), ...('reviewerId' in values && { autoReview }) });
+    },
+    autoReview: (id: string) => !!db.prepare('SELECT 1 FROM team_items WHERE id = ? AND autoReview').get(id),
     itemWork: (itemId: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE itemId = ? AND active = 1', itemId),
     work: (id: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE id = ?', id),
     taskWork: (taskId: string) => all(memberWork, 'SELECT * FROM team_member_work WHERE taskId = ? ORDER BY rowid', taskId),

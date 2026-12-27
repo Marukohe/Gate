@@ -1346,7 +1346,11 @@ export class TeamEngine {
     const summary = action.summary || reply.say;
     this.closeBlocked(task.id, item.id);
     this.store.updateItem(item.id, { summary, base, commit, evidence: action.evidence, unverified });
-    const reviewer = item.review ? this.reviewer(task, item, member) : undefined;
+    // Keep a named reviewer across rounds. An automatic assignment only lasts for one review,
+    // even if the original handoff moved, or the reviewer paused to ask a question.
+    const pinned = item.review && item.reviewerId && !this.store.autoReview(item.id)
+      ? this.activeMembers(task.teamId, task.id).find(m => m.id === item.reviewerId && m.id !== member.id) : undefined;
+    const reviewer = item.review ? pinned ?? this.candidates(task, this.store.deliveries('queued', 'sending', 'running'), member)[0]?.member : undefined;
     const done = say('done', reply.say || summary, { to: reviewer?.id, payload: { evidence: action.evidence, unverified, commit, ...(reply.say && summary !== reply.say && { summary }) } });
     if (!reviewer) {
       if (item.review) {
@@ -1361,9 +1365,9 @@ export class TeamEngine {
       if (work && commit) this.store.updateWork(work.id, { merge: { commit } });
       return;
     }
-    this.store.updateItem(item.id, { status: 'review', reviewerId: reviewer.id });
+    this.store.updateItem(item.id, { status: 'review', reviewerId: reviewer.id, autoReview: !pinned });
     this.deliver(task, reviewer, 'review', this.reviewEvent(task, { ...item, base }, member, reviewer, summary, commit, action.evidence),
-      { itemId: item.id, checkMessage: item.reviewerId ? undefined : done.id });
+      { itemId: item.id, checkMessage: pinned ? undefined : done.id });
   }
   private reviewEvent(task: TeamTask, item: TeamItem, author: TeamMember, reviewer: TeamMember, summary: string, commit: string | undefined, evidence: string[]) {
     const workspace = this.store.itemWork(item.id) ?? this.workspaceOf(task, author);
@@ -1511,17 +1515,23 @@ export class TeamEngine {
 
   private report(task: TeamTask, lead: TeamMember, text: string, delivery: Delivery) {
     const items = this.store.items(task.id).filter(({ status }) => status === 'done');
-    const lastReport = this.store.taskMessages(task.id).findLast(({ kind }) => kind === 'report')?.id ?? 0;
+    const messages = this.store.taskMessages(task.id);
+    const lastReport = messages.findLast(({ kind }) => kind === 'report')?.id ?? 0;
     const sinceReport = (entry: TeamMessage) => entry.id > lastReport;
     const check = this.currentCheck(task);
     const handoffs = check ? this.checks(task, check, 'handoff').filter(sinceReport) : [];
     const approvals = check ? this.checks(task, check, 'approve').filter(sinceReport) : [];
-    const checks = handoffs.length && approvals.length >= handoffs.length ? approvals : [];
+    // No handoff exists when a machine has no eligible checker. The settled Gate
+    // question still records the authorization and why the check could not run.
+    const waiver = messages.findLast(m => m.id > (handoffs.at(-1)?.id ?? lastReport) && m.kind === 'question' &&
+      m.payload.answer === 'Accept the result' && this.disputed(m));
+    const checks = !waiver && handoffs.length && approvals.length >= handoffs.length ? approvals : [];
     const open = [...new Set(items.flatMap((entry) => entry.unverified))];
-    const overruled = !checks.length && (handoffs.length > 0 || this.store.taskMessages(task.id).some((entry) => sinceReport(entry) && entry.kind === 'reject' && entry.payload.acceptance));
+    const overruled = !checks.length && (handoffs.length > 0 || messages.some(entry => sinceReport(entry) && entry.kind === 'reject' && entry.payload.acceptance));
     const unverified = checks.length ? [...new Set([...checks.flatMap(({ payload }) => payload.unverified ?? []),
       ...open.filter(note => note.startsWith(LEAD_ACCEPTED))])]
-      : [...(overruled ? ['The final check did not pass.'] : []), ...open];
+      : [...(overruled ? ['The final check did not pass.'] : []),
+        ...(waiver ? [`The user accepted the result without a successful final check. ${waiver.text}`] : []), ...open];
     const earlier = open.filter((entry) => !unverified.includes(entry));
     this.post(task, lead.id, 'report', text || 'The task is finished.', { to: 'user', delivery,
       payload: { items: items.map(({ id }) => id), evidence: checks.flatMap(({ payload }) => payload.evidence ?? []), unverified, earlier, workspaces: task.workspaces } });
@@ -1733,7 +1743,7 @@ export class TeamEngine {
     this.store.transaction(() => {
       this.store.updateDelivery(delivery.id, { memberId: next.id, event, checkMessage: undefined });
       this.store.updateMessage(source.id, { recipient: next.id });
-      if (delivery.itemId) this.store.updateItem(delivery.itemId, { reviewerId: next.id });
+      if (delivery.itemId) this.store.updateItem(delivery.itemId, { reviewerId: next.id, autoReview: true });
       const label = delivery.purpose === 'accept' ? 'final check' : 'review';
       this.post(task, 'gate', 'system', `@${next.handle} will take over the queued ${label} from @${current.handle}.`);
     });
@@ -1798,11 +1808,6 @@ export class TeamEngine {
     return members.find(({ handle }) => handle.toLowerCase() === wanted) ?? members.find(({ id, role, paused }) => role === wanted && id !== self && !paused);
   }
   private handle(id: string) { return this.store.member(id)?.handle ?? 'former member'; }
-
-  private reviewer(task: TeamTask, item: TeamItem, author: TeamMember) {
-    const previous = this.activeMembers(task.teamId, task.id).find(m => m.id === item.reviewerId && m.id !== author.id);
-    return previous ?? this.candidates(task, this.store.deliveries('queued', 'sending', 'running'), author)[0]?.member;
-  }
 
   private applyHire(task: TeamTask, lead: TeamMember, action: TeamAction, say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
     const role = (['developer', 'reviewer', 'tester'] as const).find((value) => value === action.role);
