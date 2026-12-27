@@ -154,8 +154,9 @@ export class TeamEngine {
     const allQueued = this.store.deliveries('queued');
     const starting = allQueued.filter(({ id }) => this.inFlight.has(id));
     // A cancelled send still holds the member until its acknowledgement and interrupt settle.
-    const cancelling = [...this.inFlight.values()].filter(({ id, purpose }) =>
-      (purpose === 'accept' || purpose === 'work' || purpose === 'review' || purpose === 'report') && this.store.delivery(id)?.status === 'dropped');
+    // A recheck only refreshes machine information and never owns the member's session.
+    const cancelling = [...this.inFlight.values()].filter(({ id, purpose, status }) =>
+      status !== 'recheck' && (purpose === 'accept' || purpose === 'work' || purpose === 'review' || purpose === 'report') && this.store.delivery(id)?.status === 'dropped');
     const active = [...this.store.deliveries('sending', 'running'), ...starting, ...cancelling];
     const blockedUserMembers = new Set<string>();
     const chosen: Delivery[] = [];

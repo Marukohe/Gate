@@ -3861,6 +3861,61 @@ exec ${quote(nativeGit)} "$@"
     expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
   });
 
+  it('prioritizes messages while a superseded check awaits confirmation and then a user decision', async () => {
+    const [lead, dev, reviewer, tester] = store.members(team.id);
+    const transport = new FakeTransport(turn => {
+      if (isAccept(turn)) return { actions: [{ type: 'approve', evidence: ['Fresh check'] }] };
+      if (isReport(turn)) return report;
+      if (turn.handle === 'lead' || turn.handle === 'tester') return { say: 'Still investigating.' };
+      return undefined;
+    });
+    const subject = engine(transport);
+    const { id: taskId } = store.createTask(team.id, 'Check the changes', 40);
+    store.updateTask(taskId, { phase: 'working' });
+    const built = store.addItem(taskId, { key: 'a', title: 'Build', detail: '', assigneeId: dev.id, after: [], review: true, files: true });
+    store.updateItem(built.id, { status: 'done' });
+    const check = store.addDelivery({ teamId: team.id, taskId, memberId: tester.id, purpose: 'accept', event: 'Old check' });
+    store.updateDelivery(check.id, { status: 'sending', superseded: true });
+    // Two unrelated workers and the pending send occupy all three work slots.
+    const other = store.createTask(team.id, 'Other work', 40);
+    for (const member of [dev, reviewer]) {
+      const item = store.addItem(other.id, { key: member.handle, title: 'Work', detail: '', assigneeId: member.id, after: [], review: false, files: false });
+      store.addDelivery({ teamId: team.id, taskId: other.id, itemId: item.id, memberId: member.id, purpose: 'work', event: 'Work' });
+    }
+    await subject.tick();
+    expect(store.deliveries('sending', 'running')).toHaveLength(3);
+    subject.say(team, 'Why the delay?', { taskId });
+    subject.say(team, 'Any news?', { taskId, memberIds: [tester.id] });
+    expect(subject.activity(team.id).find(d => d.memberId === tester.id && d.state === 'queued')?.note)
+      .toBe('is finishing #1 and will read your message next');
+    await subject.tick();
+    expect(store.deliveries('running')).toContainEqual(expect.objectContaining({ memberId: lead.id, priority: 1 }));
+    expect(store.deliveries('queued')).toMatchObject([{ memberId: tester.id, purpose: 'chat', priority: 1 }]);
+
+    const restarted = engine(transport);
+    const [question] = store.openQuestions(team.id);
+    expect(question.payload).toMatchObject({ deliveryId: check.id, checkOutcome: 'uncertain' });
+    await restarted.tick();
+    await restarted.tick();
+    expect(transport.turns.filter(t => t.handle === 'tester')).toMatchObject([{ prompt: expect.stringContaining('Any news?') }]);
+    expect(store.openQuestions(team.id)).toEqual([question]);
+    expect(store.task(taskId)?.phase).toBe('working');
+    expect(transport.turns.some(isAccept)).toBe(false);
+
+    restarted.answer(question.id, 'Try again');
+    expect(store.deliveries('recheck')).toMatchObject([{ id: check.id, superseded: true, priority: 0 }]);
+    restarted.say(team, 'Before the fresh check', { taskId, memberIds: [tester.id] });
+    const resumed = engine(transport);
+    await resumed.tick();
+    expect(transport.turns.at(-1)?.prompt).toContain('Before the fresh check');
+    expect(transport.turns.some(isAccept)).toBe(false);
+    for (let i = 0; i < 10 && store.task(taskId)?.phase !== 'done'; i++) await resumed.tick();
+    expect(store.delivery(check.id)?.status).toBe('dropped');
+    expect(transport.turns.filter(isAccept)).toHaveLength(1);
+    expect(store.task(taskId)?.phase).toBe('done');
+    expect(store.taskMessages(taskId).at(-1)?.payload.evidence).toEqual(['Fresh check']);
+  });
+
   it('starts lead and chat turns even while three work turns occupy all team slots, while keeping a fourth work turn queued', async () => {
     const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Build 2', serverId: 'codex', cwd: '/repo2' });
     const dev3 = store.addMember(team.id, { handle: 'dev3', role: 'developer', duty: 'Build 3', serverId: 'codex', cwd: '/repo3' });
@@ -4469,7 +4524,7 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect(afterAnswer.questions.map((q: { id: number }) => q.id)).toEqual([gateOpen.id]);
   });
 
-  it('upgrades an existing database created before team_images existed', () => {
+  it.each([false, true])('upgrades an existing database created before team_images existed (superseded column: %s)', withSuperseded => {
     const scratch = mkdtempSync(join(tmpdir(), 'gate-team-upgrade-'));
     const path = join(scratch, 'legacy.sqlite');
     let legacy = openSqlite(path);
@@ -4514,6 +4569,13 @@ describe('team images routes, storage, and DB upgrade', () => {
         INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event)
           VALUES ('d1', 't1', 'task1', 'item1', 'm1', 'work', 'Continue');
       `);
+      if (withSuperseded) {
+        legacy.exec(`
+          ALTER TABLE team_deliveries ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+          INSERT INTO team_deliveries (id, teamId, taskId, memberId, purpose, event, status, superseded)
+            VALUES ('check', 't1', 'task1', 'm1', 'accept', 'Old check', 'recheck', 1);
+        `);
+      }
       const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions']
         .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = readExisting();
@@ -4523,8 +4585,9 @@ describe('team images routes, storage, and DB upgrade', () => {
       const upgraded = createTeamStore(legacy);
       expect(readExisting()).toEqual(before);
       expect(legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all()).toEqual(
-        beforeDeliveries.map((row) => ({ ...row, superseded: 0, priority: 0 })));
+        beforeDeliveries.map((row) => ({ superseded: 0, ...row, priority: 0 })));
       expect(upgraded.delivery('d1')?.superseded).toBe(false);
+      if (withSuperseded) expect(upgraded.delivery('check')).toMatchObject({ status: 'recheck', superseded: true, priority: 0 });
       expect(upgraded.cleanupCandidates(Date.now())).toEqual([]);
       upgraded.cleanupComplete('task1', 123);
       const workspace = { serverId: 'server', endpoint: 'local', root: '/repo', directory: '/repo-team-1', branch: 'team/1', base: 'a'.repeat(40) };

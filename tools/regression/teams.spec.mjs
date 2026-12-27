@@ -1972,6 +1972,8 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   // With 3 options AND an attached image, question text remains readable and Answer button is clickable across 320x640, 768x700 (default sidebar open), and 844x390 landscape.
   for (const [width, height, label] of [[320, 640, '320x640'], [768, 700, '768x700'], [844, 390, '844x390 landscape']]) {
     await page.setViewportSize({ width, height });
+    // The media query change updates React state asynchronously. Measure the resulting layout.
+    await expect(page.locator('textarea[aria-label="Message the team"]')).toBeVisible({ visible: height > 500 });
     const tight = await dock.evaluate((section) => {
       const dockRect = section.getBoundingClientRect();
       const body = section.querySelector('[aria-label="Question text"]');
