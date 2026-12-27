@@ -4,6 +4,7 @@ import { parseRoute } from '@/hooks/use-hash-route';
 import { useEvents } from '@/hooks/use-events';
 import { useViewport } from '@/hooks/use-viewport';
 import { ArrowLeft, CalendarClock, Gauge, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Server as ServerIcon, Settings } from 'lucide-react';
+import { GateMark } from '@/components/GateMark';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -310,7 +311,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         }
       }}>
       <div className="sidebar-header">
-        <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><span>Gate</span></div>
+        <div className="gate-brand"><GateMark /><span>Gate</span></div>
         <div className="flex items-center gap-1">
           {mobile && <SearchGateButton onClick={openSearch} />}
           <GateUpdate gateways={gateways} />
