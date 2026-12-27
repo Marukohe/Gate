@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { encodeImageDataUrl, type DecodedImage } from '../images.js';
 import type { GateSqlite } from '../sqlite.js';
-import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamTask, TeamWorkspace } from '../types.js';
+import { isDirectTeamMessage, ROUTINE_SYSTEM_TEXT } from '../team-visibility.js';
+import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWorkspace } from '../types.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | 'report';
@@ -144,7 +145,8 @@ export function createTeamStore(db: GateSqlite) {
     messageId INTEGER NOT NULL REFERENCES team_messages(id) ON DELETE CASCADE,
     mimeType TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL, createdAt INTEGER NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId)`);
+  CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId);
+  CREATE TABLE IF NOT EXISTS team_migrations (name TEXT PRIMARY KEY)`);
   const deliveryColumns = (db.prepare('PRAGMA table_info(team_deliveries)').all() as { name: string }[]).map((column) => column.name);
   if (!deliveryColumns.includes('superseded')) {
     db.exec('ALTER TABLE team_deliveries ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0');
@@ -180,6 +182,109 @@ export function createTeamStore(db: GateSqlite) {
               AND json_extract(q.payload, '$.answer') = 'Try again'
           )
         )`);
+    })();
+  }
+  if (!db.prepare("SELECT 1 FROM team_migrations WHERE name = 'simple-chat-fields-v1'").get()) {
+    db.transaction(() => {
+      // 1. Backfill blocked notifications from persisted lead deliveries without guessing from message text.
+      const blockedRows = db.prepare(`SELECT m.id, m.taskId, m.itemId, m.sender, m.payload, d.rowid AS deliveryRowId, d.itemId AS deliveryItemId
+        FROM team_messages m
+        JOIN team_deliveries d ON d.replyTo = m.id
+        WHERE m.kind = 'notify'
+          AND json_extract(m.payload, '$.blocked') IS NULL
+          AND d.purpose = 'lead'
+          AND d.event LIKE '% is blocked on [%'
+        ORDER BY m.id, d.rowid`).all() as Row[];
+      const seenBlocked = new Set<number>();
+      for (const row of blockedRows) {
+        const id = Number(row.id);
+        if (seenBlocked.has(id)) continue;
+        seenBlocked.add(id);
+        const taskId = row.taskId === null ? null : String(row.taskId);
+        const sender = String(row.sender);
+        const itemId = row.itemId !== null ? String(row.itemId) : row.deliveryItemId !== null ? String(row.deliveryItemId) : null;
+        const deliveryRowId = Number(row.deliveryRowId);
+        const taskRow = taskId ? db.prepare('SELECT phase FROM team_tasks WHERE id = ?').get(taskId) as { phase: string } | undefined : undefined;
+        let open = false;
+        if (taskRow && taskRow.phase !== 'done' && taskRow.phase !== 'cancelled') {
+          if (itemId) {
+            const itemRow = db.prepare('SELECT status FROM team_items WHERE id = ?').get(itemId) as { status: string } | undefined;
+            if (itemRow && itemRow.status !== 'done' && itemRow.status !== 'dropped') {
+              const resumed = !!db.prepare(`SELECT 1 FROM team_deliveries
+                WHERE taskId = ? AND itemId = ? AND purpose IN ('work', 'review') AND rowid > ? LIMIT 1`).get(taskId, itemId, deliveryRowId)
+                || !!db.prepare(`SELECT 1 FROM team_messages
+                  WHERE taskId = ? AND id > ? AND (
+                    (kind IN ('done', 'approve', 'reject') AND itemId = ?)
+                    OR (kind = 'plan' AND json_type(payload, '$.items') = 'array'
+                      AND EXISTS (SELECT 1 FROM json_each(payload, '$.items') WHERE value = ?))
+                  ) LIMIT 1`).get(taskId, id, itemId, itemId);
+              open = !resumed;
+            }
+          } else if (taskRow.phase === 'accepting') {
+            const checkRow = db.prepare(`SELECT json_extract(payload, '$.check') AS checkNum FROM team_messages
+              WHERE taskId = ? AND id < ? AND kind = 'handoff' AND json_extract(payload, '$.acceptance') = 1
+              ORDER BY (recipient = ?) DESC, id DESC LIMIT 1`).get(taskId, id, sender) as { checkNum: number | null } | undefined;
+            const blockedCheck = typeof checkRow?.checkNum === 'number' ? checkRow.checkNum : null;
+            const resumed = !!db.prepare(`SELECT 1 FROM team_deliveries
+              WHERE taskId = ? AND memberId = ? AND purpose = 'accept' AND rowid > ? LIMIT 1`).get(taskId, sender, deliveryRowId)
+              || !!db.prepare(`SELECT 1 FROM team_messages
+                WHERE taskId = ? AND id > ? AND json_extract(payload, '$.acceptance') = 1 AND (
+                  (kind = 'approve' AND sender = ?)
+                  OR kind = 'reject'
+                  OR (kind = 'handoff' AND (
+                    (? IS NOT NULL AND json_type(payload, '$.check') = 'integer' AND json_extract(payload, '$.check') > ?)
+                    OR (? IS NULL AND recipient = ?)
+                  ))
+                ) LIMIT 1`).get(taskId, id, sender, blockedCheck, blockedCheck, blockedCheck, sender);
+            open = !resumed;
+          }
+        }
+        const nextPayload: TeamMessagePayload = { ...json<TeamMessagePayload>(row.payload, {}), blocked: true, open };
+        if (row.itemId === null && itemId) {
+          db.prepare('UPDATE team_messages SET itemId = ?, payload = ? WHERE id = ?').run(itemId, JSON.stringify(nextPayload), id);
+        } else {
+          db.prepare('UPDATE team_messages SET payload = ? WHERE id = ?').run(JSON.stringify(nextPayload), id);
+        }
+      }
+
+      // 2. Backfill acceptance check totals per (taskId, check) round when handoffs are present.
+      const checkRows = db.prepare(`SELECT id, taskId, kind, payload
+        FROM team_messages
+        WHERE kind IN ('handoff', 'approve')
+          AND taskId IS NOT NULL
+          AND json_extract(payload, '$.acceptance') = 1
+          AND json_type(payload, '$.check') = 'integer'`).all() as Row[];
+      const groups = new Map<string, { id: number; kind: string; payload: TeamMessagePayload }[]>();
+      for (const row of checkRows) {
+        const parsed = json<TeamMessagePayload>(row.payload, {});
+        if (typeof parsed.check !== 'number') continue;
+        const key = `${String(row.taskId)}\0${parsed.check}`;
+        const list = groups.get(key) ?? [];
+        list.push({ id: Number(row.id), kind: String(row.kind), payload: parsed });
+        groups.set(key, list);
+      }
+      for (const group of groups.values()) {
+        const total = group.filter(({ kind }) => kind === 'handoff').length;
+        if (!total) continue;
+        for (const entry of group) {
+          if (entry.payload.checks !== undefined) continue;
+          db.prepare('UPDATE team_messages SET payload = ? WHERE id = ?')
+            .run(JSON.stringify({ ...entry.payload, checks: total }), entry.id);
+        }
+      }
+
+      // 3. Backfill routine flag on recognizable historical system records without changing text.
+      const systemRows = db.prepare(`SELECT id, sender, recipient, text, payload
+        FROM team_messages
+        WHERE kind = 'system' AND json_extract(payload, '$.routine') IS NULL`).all() as Row[];
+      for (const row of systemRows) {
+        if (row.sender === 'user' || row.recipient === 'user') continue;
+        if (!ROUTINE_SYSTEM_TEXT.test(String(row.text))) continue;
+        const nextPayload: TeamMessagePayload = { ...json<TeamMessagePayload>(row.payload, {}), routine: true };
+        db.prepare('UPDATE team_messages SET payload = ? WHERE id = ?').run(JSON.stringify(nextPayload), Number(row.id));
+      }
+
+      db.prepare("INSERT INTO team_migrations (name) VALUES ('simple-chat-fields-v1')").run();
     })();
   }
 
@@ -354,6 +459,31 @@ export function createTeamStore(db: GateSqlite) {
     messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
+    lastDirectMessage: (teamId: string): TeamSummary['last'] => {
+      let before = Number.MAX_SAFE_INTEGER;
+      const stmt = db.prepare(`SELECT id, sender, recipient, kind, substr(text, 1, 200) AS text, payload, createdAt
+        FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT 32`);
+      for (;;) {
+        const rows = stmt.all(teamId, before) as Row[];
+        if (!rows.length) return undefined;
+        for (const row of rows) {
+          const candidate = {
+            id: Number(row.id),
+            from: String(row.sender),
+            to: row.recipient === null ? undefined : String(row.recipient),
+            kind: String(row.kind) as TeamMessage['kind'],
+            text: String(row.text),
+            payload: json<TeamMessagePayload>(row.payload, {}),
+            createdAt: Number(row.createdAt),
+          };
+          if (isDirectTeamMessage(candidate)) {
+            return { id: candidate.id, from: candidate.from, kind: candidate.kind, text: candidate.text, createdAt: candidate.createdAt };
+          }
+        }
+        if (rows.length < 32) return undefined;
+        before = Number(rows[rows.length - 1].id);
+      }
+    },
     messagesAfter: (teamId: string, id: number, limit: number) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id > ? ORDER BY id DESC LIMIT ?', teamId, id, limit).reverse(),
     // Direct plans must reach the lead even when the normal group history window has rolled past them.
@@ -366,7 +496,7 @@ export function createTeamStore(db: GateSqlite) {
        WHERE p.teamId = ? AND p.taskId = ? AND p.itemId = ? AND p.sender = ? AND ${directPlanWhere} LIMIT 1`,
       task.teamId, task.id, item.id, item.assigneeId),
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
-    openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
+    openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask' | 'notify') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
     pendingCheckDecision: (memberId: string) => !!db.prepare(`SELECT 1 FROM team_deliveries d
       JOIN team_messages m ON m.taskId = d.taskId AND m.kind = 'question'
