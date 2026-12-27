@@ -1,7 +1,7 @@
 import { inputTurnId, type AgentService } from '../agents/service.js';
 import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
-import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult } from '../types.js';
+import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult, VisibilityOptions } from '../types.js';
 
 export interface TurnState {
   busy: boolean; asking: boolean; turnId: string | null; items: Item[]; nextCursor?: string | null; name?: string; cwd?: string;
@@ -9,6 +9,7 @@ export interface TurnState {
 }
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
+  unfilteredDirectories?(serverId: string): Promise<string[] | undefined>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
   send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string; images?: string[] }): Promise<{ turnId?: string } | void>;
   read(serverId: string, sessionId: string, cursor?: string): Promise<TurnState>;
@@ -30,7 +31,13 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
   return {
     async servers() {
       const remote = await gateways.monitor();
-      return [...agents.monitor().servers, ...remote.servers];
+      // Local backends return all sessions directly. Remote monitors can omit hidden and archived sessions.
+      return [...agents.monitor().servers.map(server => ({ hasFilters: false, ...server })), ...remote.servers];
+    },
+    async unfilteredDirectories(id) {
+      // Account Gates already expose paths from the raw backend snapshot for the directory picker.
+      // This needs neither a new account Gate build nor a detail read that could wake a session.
+      return (await gateways.call<VisibilityOptions>(id, '/visibility'))?.value.directories;
     },
     async start(id, cwd, prompt, options) {
       const body = { cwd, prompt, ...(options.model !== undefined && { model: options.model }), ...(options.effort !== undefined && { effort: options.effort }),

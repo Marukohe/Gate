@@ -128,6 +128,13 @@ keep other project workflows out.
   Restart review or integration for the amended work. Reassigning to a different member starts from the task branch.
   Gate integrates reviewed work into the task worktree before dependents start. Legacy shared work finishes in place,
   and non-Git work still takes turns. Reviewers on another machine receive the patch from Gate.
+  Check for retired worktrees every ten minutes. After one hour in done, require no pending turns, merges or open
+  questions. Check each recorded member worktree before the task worktree on its owning account. Verify its path,
+  branch, clean state, absence of active sessions and inclusion of HEAD in a local branch outside team/ and team-work/.
+  A filtered monitor cannot prove a directory is idle. Protect unfiltered session paths from the account's visibility
+  endpoint and skip cleanup if the inventory is unavailable. Questions alone never reopen stopped tasks.
+  Use git worktree remove without force. Ignored files go with the directory. Keep branches and restore the task
+  checkout from its retained branch on follow-up work, including tasks cleaned manually before this feature.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the
   user when their own checkout changed during a member's work. Members must not log in to other machines. Every machine with changes gets its own final
   check by somebody who did not build it, and the report lists what was not verified.
