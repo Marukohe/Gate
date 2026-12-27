@@ -95,16 +95,51 @@ function basename(token: string): string {
   return (slash >= 0 ? token.slice(slash + 1) : token).toLowerCase();
 }
 
-function unquote(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) return '';
-  const first = trimmed[0];
-  if (first !== "'" && first !== '"') return trimmed;
-  let end = trimmed.length;
-  // Strip matching closing quote if present (truncated commands from compact() may omit it).
-  if (trimmed.length > 1 && trimmed[trimmed.length - 1] === first) end = trimmed.length - 1;
-  const inner = trimmed.slice(1, end);
-  return first === '"' ? inner.replace(/\\(["\\$`])/g, '$1') : inner;
+// Parse one POSIX shell word starting at the beginning of `text`, concatenating adjacent
+// single-quoted, double-quoted, ANSI-C-quoted, backslash-escaped, and unquoted segments (e.g. `quote()` `'a'\''b'`).
+function readShellWord(text: string): { word: string; end: number } {
+  let i = 0;
+  const len = text.length;
+  let word = '';
+  while (i < len) {
+    const ch = text[i];
+    if (/\s/.test(ch) || ch === '>' || ch === '<' || ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')') {
+      break;
+    }
+    if (ch === '$' && text[i + 1] === "'") {
+      i += 2;
+      while (i < len && text[i] !== "'") {
+        if (text[i] === '\\' && i + 1 < len) { i++; word += text[i++]; }
+        else word += text[i++];
+      }
+      if (i < len && text[i] === "'") i++;
+    } else if (ch === "'") {
+      i++;
+      while (i < len && text[i] !== "'") word += text[i++];
+      if (i < len && text[i] === "'") i++;
+    } else if (ch === '"') {
+      i++;
+      while (i < len && text[i] !== '"') {
+        if (text[i] === '\\' && i + 1 < len && '"\\$`'.includes(text[i + 1])) {
+          i++;
+          word += text[i++];
+        } else {
+          word += text[i++];
+        }
+      }
+      if (i < len && text[i] === '"') i++;
+    } else if (ch === '\\') {
+      if (i + 1 < len) {
+        i++;
+        word += text[i++];
+      } else {
+        i++;
+      }
+    } else {
+      word += text[i++];
+    }
+  }
+  return { word, end: i };
 }
 
 // Unwrap outer shells such as `/bin/zsh -lc '...'`, `/bin/sh -c "..."`, or `/usr/bin/env bash -c '...'`.
@@ -112,20 +147,15 @@ function unwrapShell(raw: string): string {
   let current = raw.trim();
   if (current.startsWith('$ ')) current = current.slice(2).trim();
   for (let depth = 0; depth < 4; depth++) {
-    const match = /^(?:(?:\/usr\/bin\/)?env\s+(?:-\S+\s+)*)?(?:(?:\/[\w./-]+)?\/)?(?:ba|z|da|k|a)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c\s+([\s\S]+)$/.exec(current);
+    const match = /^(?:(?:\/usr\/bin\/)?env\s+(?:-\S+\s+)*)?(?:(?:\/[\w./-]+)?\/)?(?:"?\$SHELL"?|(?:ba|z|da|k|a)?sh)\s+(?:--?[A-Za-z-]+\s+)*-[A-Za-z]*c\s+([\s\S]+)$/.exec(current);
     if (!match) break;
-    let body = match[1].trim();
-    // Drop trailing redirections after a quoted -c argument (e.g. `sh -c 'npm test' 2>&1`).
-    if ((body[0] === "'" || body[0] === '"')) {
-      const q = body[0];
-      let close = -1;
-      for (let i = 1; i < body.length; i++) {
-        if (q === '"' && body[i] === '\\') { i++; continue; }
-        if (body[i] === q) { close = i; break; }
-      }
-      if (close > 0) body = body.slice(0, close + 1);
-    }
-    const next = unquote(body).trim();
+    const body = match[1].trim();
+    const { word, end } = readShellWord(body);
+    const rest = body.slice(end).trim();
+    // If another shell list/pipeline operator follows at the outer level (e.g. `sh -c 'echo ok' && npm test`),
+    // stop unwrapping here so splitSegments classifies every outer segment.
+    if (/^(?:&&|\|\||[;|\n])/.test(rest)) break;
+    const next = word.trim();
     if (!next || next === current) break;
     current = next;
   }
@@ -204,18 +234,25 @@ function tokenizeSegment(segment: string): { tokens: string[]; hasFileWriteRedir
     let out = '';
     while (i < len && !/\s/.test(segment[i])) {
       const ch = segment[i];
-      if (ch === "'" || ch === '"') {
+      if (ch === '$' && segment[i + 1] === "'") {
+        i += 2;
+        while (i < len && segment[i] !== "'") {
+          if (segment[i] === '\\' && i + 1 < len) { i++; out += segment[i++]; }
+          else out += segment[i++];
+        }
+        if (i < len && segment[i] === "'") i++;
+      } else if (ch === "'" || ch === '"') {
         const q = ch;
         i++;
         while (i < len && segment[i] !== q) {
-          if (q === '"' && segment[i] === '\\' && i + 1 < len) { i++; out += segment[i++]; }
+          if (q === '"' && segment[i] === '\\' && i + 1 < len && '"\\$`'.includes(segment[i + 1])) { i++; out += segment[i++]; }
           else out += segment[i++];
         }
         if (i < len && segment[i] === q) i++;
       } else if (ch === '\\' && i + 1 < len) {
         i++;
         out += segment[i++];
-      } else if (ch === '>' || ch === '<') {
+      } else if (ch === '>' || ch === '<' || ch === ')' || ch === '}') {
         break;
       } else {
         out += segment[i++];

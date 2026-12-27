@@ -14,6 +14,7 @@ import { acpToolActivity } from '../agents/acp/backend.js';
 import { itemFromCodex } from '../agents/codex/backend.js';
 import { PiTimeline } from '../agents/pi/timeline.js';
 import { Transcript } from '../agents/sdk/transcript.js';
+import { quote, shellCommand } from '../ssh.js';
 
 describe('classifyCommand', () => {
   it('recognizes testing commands including wrappers, env prefixes, and compound chains', () => {
@@ -81,6 +82,41 @@ describe('classifyCommand', () => {
   it('recognizes explicit browser commands', () => {
     expect(classifyCommand('terminal-browser action snapshot')).toBe('browsing');
     expect(classifyCommand('open https://example.com/docs')).toBe('browsing');
+  });
+
+  it('unwraps POSIX concatenated quoted shell arguments from quote() and shellCommand()', () => {
+    // Exact regressions with embedded single quotes inside /bin/zsh -lc '...'
+    const withExport = `/bin/zsh -lc ${quote("git status && export MODE='dev' && timeout 60 npm test")}`;
+    const withCd = `/bin/zsh -lc ${quote("cd '/work dir' && timeout 120 npm test")}`;
+    expect(classifyCommand(withExport)).toBe('testing');
+    expect(classifyCommand(withCd)).toBe('testing');
+    expect(itemFromCodex({ id: 'q1', type: 'commandExecution', command: withExport, status: 'inProgress' })?.activity).toBe('testing');
+    expect(itemFromCodex({ id: 'q2', type: 'commandExecution', command: withCd, status: 'inProgress' })?.activity).toBe('testing');
+    expect(classifyCommand(shellCommand('/work dir', "export MODE='dev' && npm test"))).toBe('testing');
+    expect(classifyCommand(`/bin/zsh -lc 'cd '"'"'/work dir'"'"' && npm test'`)).toBe('testing');
+    expect(classifyCommand(`/bin/sh -c 'echo ok' && npm test`)).toBe('testing');
+    expect(classifyCommand(`/bin/zsh -lc ${quote(`/bin/sh -c ${quote("cd '/work dir' && rg 'foo bar' src/")}`)}`)).toBe('searching');
+
+    // All 12 testing/searching/reading commands under quoted cd and export prefixes.
+    const cases: Array<[string, 'testing' | 'searching' | 'reading']> = [
+      ['npm test', 'testing'],
+      ['npm run test:core', 'testing'],
+      ['vitest run', 'testing'],
+      ['npx playwright test', 'testing'],
+      ['swift test --filter GateKitTests', 'testing'],
+      ['cargo test --all-targets', 'testing'],
+      ['pytest -q', 'testing'],
+      ['go test ./...', 'testing'],
+      ["rg 'TeamActivity' server/src/", 'searching'],
+      ["grep -rn 'doing' server/src/", 'searching'],
+      ["find server/src -name '*.ts'", 'searching'],
+      ['git status && git diff --stat', 'reading'],
+      ["cat 'README.md'", 'reading'],
+    ];
+    for (const [cmd, expected] of cases) {
+      expect(classifyCommand(`/bin/zsh -lc ${quote(`cd '/work dir' && ${cmd}`)}`), `cd + ${cmd}`).toBe(expected);
+      expect(classifyCommand(`/bin/zsh -lc ${quote(`export MODE='dev' && ${cmd}`)}`), `export + ${cmd}`).toBe(expected);
+    }
   });
 });
 
