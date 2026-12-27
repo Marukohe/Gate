@@ -37,7 +37,8 @@ function estimate(row: Row, width: number, simple: boolean) {
   // 15px text beside the avatar. Notes and lists are 14px, with a sign before them.
   const perLine = Math.max(20, (width - 40) * (from === 'user' ? 0.85 : 1) / 7.5), perNote = Math.max(20, (width - 62) / 7);
   const notes = (entries: string[] = []) => entries.length ? 28 + entries.reduce((sum, entry) => sum + 4 + linesOf(entry, perNote) * 20, 0) : 0;
-  const extra = (payload.images?.length ? 170 : 0) + (kind === 'question' && !payload.open ? 34 : 0);
+  // The bubble around the user's own words has a margin of its own.
+  const extra = (from === 'user' ? 16 : 0) + (payload.images?.length ? 170 : 0) + (kind === 'question' && !payload.open ? 34 : 0);
   if (simple) return (row.alert ? 42 : 44) + linesOf(text, perLine) * (row.alert ? 22 : 24) + extra
     + (payload.items?.length || payload.evidence?.length || payload.unverified?.length || payload.reasons?.length ? 30 : 0);
   if (kind === 'system' || kind === 'handoff') return 12 + linesOf(text, perLine * (kind === 'system' ? 1.25 : 1.07)) * 20;
@@ -180,11 +181,13 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
     if (atBottom.current && (!before || gap < 1 || Math.abs(scroller.scrollTop - before.scroll) < 1)) {
       // Details the user opens grow downwards. Only the other changes are followed.
       let opened = 0;
-      if (before) for (const [id, height] of completeHeights(rows)) {
+      // After a switch between the modes the end is simply the end.
+      const switched = !!before && before.simple !== simple;
+      if (before && !switched) for (const [id, height] of completeHeights(rows)) {
         const row = rows[rowIndex(list, id)];
         if (before.rows.has(id) && (touched.has(id) || row?.querySelector('details[open]'))) opened += height - before.rows.get(id)!;
       }
-      const change = gap - (before?.gap ?? 0) - opened;
+      const change = gap - (switched ? 0 : before?.gap ?? 0) - opened;
       if (Math.abs(change) >= 1) scroller.scrollTop += change;
       if (opened && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 60) onLeaveEnd();
     } else if (before && before.simple !== simple) {

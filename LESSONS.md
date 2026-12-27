@@ -227,3 +227,5 @@
   second; even a composited pulse kept other browser processes busy. React also holds a Suspense fallback for 300 ms, so load
   a page that must open quickly ahead of time and mount it without Suspense. WebKit scrolls by whole pixels: carry the
   remainder of scroll corrections, and never correct from a scroll position whose event has not arrived.
+- Changing type or spacing in the group chat also changes `estimate` in `TeamMessageList.tsx`. Compare it with real heights for each
+  message kind at 1440 and 390: 16px too little per row is enough to push the scroll position back while reading upwards.
