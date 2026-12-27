@@ -81,8 +81,10 @@ keep other project workflows out.
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
   neutral. Sidebar glyphs share one 16px line and names one 40px line. Every menu action must work by keyboard and touch.
   A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.
-  The Gate cat comes from the owner's artwork: crop and scale it, never redraw it. Use `GateMark` in the page, with only the
-  head below about 40px. Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
+  The Gate cat comes from the owner's artwork: crop and scale it, never redraw it. The head images only add the short chin
+  line that the drawing leaves open above the body. Use `GateMark` in the page, with only the head below about 40px, and keep
+  the whole head, chin included, inside its rounded or circular edge.
+  Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.

@@ -68,5 +68,5 @@ test('the Gate mark follows the theme on the login page, in the sidebar and in t
   // The full cat is only readable at login size; small marks use its head.
   expect(small[0]).not.toBe(light);
   const sizes = (await decode(page, [light, dark, small[0], smallDark])).map(({ size }) => size);
-  expect(sizes).toEqual(['128x128', '128x128', '64x64', '64x64']);
+  expect(sizes).toEqual(['128x128', '128x128', '96x96', '96x96']);
 });
