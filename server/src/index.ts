@@ -46,7 +46,7 @@ const access = gateAuth(token, db.instanceId);
 app.use('/api', access.router);
 app.use(express.json({ limit: INPUT_BODY_LIMIT }));
 const agents = createAgentService(db);
-const http = createServer(app);
+const http = createServer({ noDelay: true }, app);
 // Keep idle peer/browser HTTP connections alive well past the 5s session poll interval to avoid keep-alive close races.
 http.keepAliveTimeout = 65_000;
 http.headersTimeout = 70_000;
@@ -88,6 +88,7 @@ http.on('upgrade', (req, socket, head) => {
   if (!access.auth(req)) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); return; }
   if (hub === terminalWss && updates.draining) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); return; }
   const query = new URLSearchParams(search);
+  if ('setNoDelay' in socket && typeof socket.setNoDelay === 'function') socket.setNoDelay(true);
   hub.handleUpgrade(req, socket, head, (client) => {
     if (hub === wss && query.get('local') === '1') localOnly.add(client);
     hub.emit('connection', client, req);

@@ -174,10 +174,14 @@ export class PiBackend extends EventEmitter implements AgentBackend {
     this.rev++;
   }
 
-  private async usage(worker: Worker) {
-    const stats = await worker.rpc.request('get_session_stats');
+  private applyUsage(worker: Worker, stats: any) {
+    if (!stats) return;
     worker.usage = { totalTokens: stats?.tokens?.total, contextTokens: stats?.contextUsage?.tokens ?? undefined,
       contextWindow: stats?.contextUsage?.contextWindow };
+  }
+
+  private async usage(worker: Worker) {
+    this.applyUsage(worker, await worker.rpc.request('get_session_stats'));
   }
 
   private bind(entry: Entry, record: PiRecord, rpc: PiRpc) {
@@ -223,8 +227,9 @@ export class PiBackend extends EventEmitter implements AgentBackend {
       if (entry.connection !== connection || entry.controller.signal.aborted) { rpc.close(); throw new Error('Pi SSH connection changed'); }
       const worker = this.bind(entry, record, rpc);
       try {
-        const [state, history, stamp] = await Promise.all([
+        const [state, history, stamp, stats] = await Promise.all([
           rpc.request<State>('get_state'), rpc.request('get_messages'), connection.stamp(record.path),
+          rpc.request('get_session_stats').catch(() => null),
         ]);
         if (state.sessionFile !== record.path || entry.connection !== connection || record.worker !== worker) {
           throw new Error('Pi did not open the requested saved session.');
@@ -232,7 +237,7 @@ export class PiBackend extends EventEmitter implements AgentBackend {
         if (!stamp || stamp !== before) throw new Error('The Pi session changed while it was opening. Try again.');
         record.dirty = false;
         worker.stamp = stamp; worker.timeline.load(history.messages); this.setState(record, state);
-        await this.usage(worker).catch(() => {});
+        this.applyUsage(worker, stats);
         return worker;
       } catch (error) { rpc.close(); throw error; }
     })();

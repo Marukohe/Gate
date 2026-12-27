@@ -2,7 +2,7 @@
 // Unix socket through an SSH channel, so peer requests and event sockets work unchanged.
 import { createServer, type Server as NetServer, type Socket } from 'node:net';
 import type { Client } from 'ssh2';
-import { openSocket } from './remote.js';
+import { acknowledgeSshChannel, openSocket } from './remote.js';
 
 // OpenSSH allows 10 sessions per connection by default (MaxSessions). Stay below it and add connections instead,
 // so a busy panel never makes a channel open fail and an open failure means the account Gate is unreachable.
@@ -19,7 +19,7 @@ export class AccountTunnel {
 
   async listen() {
     if (this.listener) return this.url;
-    const listener = createServer((socket) => void this.forward(socket));
+    const listener = createServer({ noDelay: true }, (socket) => void this.forward(socket));
     this.listener = listener;
     await new Promise<void>((resolve, reject) => listener.once('error', reject).listen(0, '127.0.0.1', () => resolve()));
     const address = listener.address();
@@ -54,6 +54,7 @@ export class AccountTunnel {
   }
 
   private async forward(socket: Socket) {
+    socket.setNoDelay(true);
     this.sockets.add(socket);
     socket.once('close', () => this.sockets.delete(socket));
     socket.on('error', () => socket.destroy());
@@ -61,6 +62,8 @@ export class AccountTunnel {
     try {
       const channel = await openSocket(await slot.client, this.socketPath());
       if (socket.destroyed) { channel.close(); release(); return; }
+      const flushWindow = acknowledgeSshChannel(channel, () => socket.writableNeedDrain);
+      socket.on('drain', flushWindow);
       socket.pipe(channel).pipe(socket);
       channel.on('error', () => socket.destroy());
       channel.once('close', () => { release(); socket.destroy(); });
