@@ -184,6 +184,8 @@ export interface TeamMessagePayload {
   open?: boolean; answer?: string; commit?: string; acceptance?: boolean; round?: number;
   // Final checks of the same result, one for each machine with changes.
   check?: number;
+  // On a failed final check question, a missing outcome also means uncertain.
+  checkOutcome?: 'ended' | 'uncertain';
   deliveryId?: string; itemId?: string; mergeId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
   workspaces?: TeamWorkspace[]; replyTo?: number;
   // Questions one turn asked together. The member continues when all are answered.

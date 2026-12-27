@@ -22,7 +22,10 @@ export interface MemberSession { serverId: string; cwd: string; sessionId: strin
 export interface Delivery {
   id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
   event: string; replyTo?: number; nudged: boolean;
-  status: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'dropped';
+  // A superseded send still occupies its slot until its outcome is known.
+  superseded?: boolean;
+  // A superseded check with permission to retry waits for machine lookup, never for resending its old prompt.
+  status: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'dropped' | 'recheck';
   serverId?: string; sessionId?: string; startedAt?: number;
 }
 
@@ -47,7 +50,7 @@ const message = (row: Row): TeamMessage => {
   const { sender, recipient, ...rest } = present(row);
   return { ...rest, from: sender, to: recipient, payload: json(row.payload, {}) } as unknown as TeamMessage;
 };
-const delivery = (row: Row): Delivery => ({ ...present(row), nudged: !!row.nudged }) as unknown as Delivery;
+const delivery = (row: Row): Delivery => ({ ...present(row), nudged: !!row.nudged, superseded: !!row.superseded }) as unknown as Delivery;
 
 export type NewMessage = Omit<TeamMessage, 'id' | 'createdAt' | 'payload'> & { payload?: TeamMessagePayload };
 
@@ -111,7 +114,8 @@ export function createTeamStore(db: GateSqlite) {
   CREATE TABLE IF NOT EXISTS team_deliveries (
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT NOT NULL, itemId TEXT,
     memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
-    nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER
+    nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER,
+    superseded INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS team_deliveries_status ON team_deliveries(status);
   CREATE TABLE IF NOT EXISTS team_sessions (
@@ -135,6 +139,9 @@ export function createTeamStore(db: GateSqlite) {
     mimeType TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL, createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId)`);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('team_deliveries') WHERE name = 'superseded'").get()) {
+    db.exec('ALTER TABLE team_deliveries ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0');
+  }
 
   let txDepth = 0;
 
@@ -284,6 +291,11 @@ export function createTeamStore(db: GateSqlite) {
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
+    pendingCheckDecision: (memberId: string) => !!db.prepare(`SELECT 1 FROM team_deliveries d
+      JOIN team_messages m ON m.taskId = d.taskId AND m.kind = 'question'
+      WHERE d.memberId = ? AND d.purpose = 'accept' AND d.status IN ('failed', 'dropped')
+        AND json_extract(m.payload, '$.deliveryId') = d.id AND json_extract(m.payload, '$.open')
+        AND json_extract(m.payload, '$.checkOutcome') IS NOT 'ended' LIMIT 1`).get(memberId),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
       run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged)
