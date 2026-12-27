@@ -4425,6 +4425,99 @@ describe('team images routes, storage, and DB upgrade', () => {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
 
+  const readTeam = (version: string, team = teamA, base = origin) =>
+    fetch(`${base}/teams/${team.id}`, { headers: { 'X-Gate-Team-Version': version, 'Accept-Encoding': 'gzip' } });
+
+  it('compresses the unchanged legacy format and sends independent deltas to two team readers', async () => {
+    const teamId = teamA.id;
+    const { id: taskId } = store.createTask(teamId, 'Check', 40);
+    const [, dev] = store.members(teamId);
+    const item = store.addItem(taskId, { assigneeId: dev.id, key: 'a', title: 'A', after: [], detail: '', files: false, review: false });
+    const question = store.addMessage({ teamId, taskId, from: 'gate', to: 'user', kind: 'question', text: 'Go?', payload: { open: true } });
+    const add = (text: string) => store.addMessage({ teamId, taskId, from: 'user', kind: 'message', text });
+    for (let i = 0; i < 205; i++) add('x'.repeat(1400));
+    const legacy = await fetch(`${origin}/teams/${teamId}`, { headers: { 'Accept-Encoding': 'gzip' } });
+    expect(legacy.headers.get('content-encoding')).toBe('gzip');
+    const initial = await readTeam('0');
+    expect(initial.headers.get('content-encoding')).toBe('gzip');
+    const { version, ...body } = await initial.json();
+    expect(body).toEqual(await legacy.json());
+    expect(body.messages).toHaveLength(200);
+    expect(body.questions).toEqual([question]);
+    const page = await fetch(`${origin}/teams/${teamId}?before=${body.messages[0].id}`, { headers: { 'X-Gate-Team-Version': version } });
+    expect((await page.json()).messages[0]).toEqual(question);
+
+    expect(() => store.transaction(() => { add('rolled back'); throw new Error('Abort'); })).toThrow('Abort');
+    const idle = await (await readTeam(version)).text();
+    expect(Buffer.byteLength(idle)).toBeLessThan(1024);
+    expect(JSON.parse(idle)).toEqual({ delta: true, messages: [], version });
+    const added = add('Small follow-up');
+    const update = await (await readTeam(version)).text();
+    expect(Buffer.byteLength(update)).toBeLessThan(5 * 1024);
+    const first = JSON.parse(update);
+    expect(first).toEqual({ delta: true, version: expect.any(String), messages: [added] });
+
+    store.updateMessage(question.id, { payload: { open: false, answer: 'Yes' } });
+    store.updateItem(item.id, { status: 'working' });
+    store.updateItem(item.id, { status: 'done' });
+    store.updateTask(taskId, { phase: 'reporting' });
+    store.updateMember(dev.id, { removed: true });
+    store.updateTeam(teamId, { name: 'Updated' });
+    store.addMessage({ teamId: teamB.id, from: 'user', kind: 'message', text: 'Private to B' });
+    const a = await (await readTeam(first.version)).json();
+    const b = await (await readTeam(version)).json();
+    expect(a).toMatchObject({ delta: true, messages: [store.message(question.id)], members: [{ id: dev.id, removed: true }],
+      tasks: [{ id: taskId, phase: 'reporting' }], items: [{ id: item.id, status: 'done' }], team: { name: 'Updated' } });
+    expect(b).toEqual({ ...a, messages: [...a.messages, added] });
+    const activity = [{ memberId: dev.id, serverId: dev.serverId, state: 'running' as const, note: 'Checking' }];
+    vi.spyOn(eng, 'activity').mockReturnValueOnce(activity);
+    const progress = await (await readTeam(a.version)).json();
+    expect(progress).toEqual({ delta: true, version: expect.any(String), messages: [], activity });
+    expect((await (await readTeam(progress.version)).json()).activity).toEqual([]);
+  });
+
+  it('offers a compact plan and loads full assignments only within their team', async () => {
+    const path = origin + '/teams/' + teamA.id;
+    const plan = async (version: string) => (await fetch(path, {
+      headers: { 'X-Gate-Team-Version': version, 'X-Gate-Team-View': 'plan' },
+    })).json();
+    const task = store.createTask(teamA.id, 'Plan', 40);
+    const assigneeId = store.members(teamA.id)[1].id;
+    const item = store.addItem(task.id, { assigneeId, key: 'a', title: 'A', after: [], detail: 'a'.repeat(12000), files: false, review: false });
+    const initial = await plan('0');
+    expect(initial.items[0].title).toBe('A');
+    expect(initial.items[0]).not.toHaveProperty('detail');
+    store.updateItem(item.id, { status: 'done', summary: 'Long summary', unverified: ['Not checked'], evidence: ['Checked'] });
+    const patch = await plan(initial.version);
+    expect(patch.delta).toBe(true);
+    expect(patch.items[0].status).toBe('done');
+    for (const key of ['summary', 'detail', 'evidence', 'unverified']) expect(patch.items[0]).not.toHaveProperty(key);
+    const full = store.item(item.id);
+    expect(await (await fetch(path + '/items/' + item.id)).json()).toEqual(full);
+    expect((await fetch(origin + '/teams/' + teamB.id + '/items/' + item.id)).status).toBe(404);
+    expect((await (await readTeam(patch.version)).json()).items).toEqual([full]);
+    expect((await (await fetch(path, { headers: { 'X-Gate-Team-View': 'plan' } })).json()).items).toEqual([full]);
+  });
+
+  it('returns a complete team for invalid, foreign, expired and pre-restart versions', async () => {
+    const { version } = await (await readTeam('0')).json();
+    expect((await (await readTeam('bad')).json()).team).toEqual(teamA);
+    expect((await (await readTeam(version, teamB)).json()).team).toEqual(teamB);
+    const other = express().use(teamRoutes({ teams: store } as Database, eng, transport, () => {})).listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>(resolve => other.once('listening', resolve));
+      const addr = other.address();
+      const restarted = await (await readTeam(version, teamA, `http://127.0.0.1:${typeof addr === 'object' && addr?.port}`)).json();
+      expect(restarted.team).toEqual(teamA);
+      expect(restarted.version).not.toBe(version);
+    } finally { other.close(); }
+    for (let i = 0; i < 1025; i++) store.addMessage({ teamId: teamA.id, from: 'user', kind: 'message', text: String(i) });
+    const expired = await (await readTeam(version)).json();
+    expect(expired.team).toEqual(teamA);
+    expect(expired.messages).toHaveLength(200);
+    expect(expired.messages.at(-1).text).toBe('1024');
+  });
+
   it('advertises images: true, validates uploads, serves team-scoped images, omits bytes from detail, and cascades delete', async () => {
     const list = await (await fetch(`${origin}/teams`)).json();
     expect(list.images).toBe(true);

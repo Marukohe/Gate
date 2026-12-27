@@ -173,6 +173,15 @@ keep other project workflows out.
   Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
   Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
   question answers settle `payload.answer` to `""` so clients localize the label cleanly.
+  Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.
+  Send `X-Gate-Team-Version: 0` for a full snapshot with an opaque `version`, then echo it on each refresh.
+  With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment
+  `detail`, `summary`, `evidence` and `unverified`. Fetch a full assignment from `GET /teams/:id/items/:item` on demand.
+  A `delta: true` response includes the next version and `messages` (possibly empty). Upsert complete changed
+  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team` and `activity`
+  only when present. Update the full question list from changed question rows and `payload.open`, even outside
+  loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
+  yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
   `GET /teams/:id` includes `questions` with every open `kind=question` message in chronological order regardless of message
   pagination (older servers without `questions` fall back to open questions in loaded messages). The web team view pins open
   questions in a single-layout collapsible dock above the composer independent of the active task filter (capped at

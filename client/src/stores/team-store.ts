@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '@/lib/api';
 import type { ImageAttachment } from '@/lib/image-attachments';
-import type { ModelOption, Session, SessionDetail, TeamDetail, TeamMessage, TeamSummary } from '@shared/types';
+import type { ModelOption, Session, SessionDetail, TeamDelta, TeamDetail, TeamMessage, TeamRead, TeamSummary } from '@shared/types';
 import { sessionKey } from './session-view-store';
 
 export interface TeamDraft { text: string; taskId?: string; images: ImageAttachment[] }
@@ -14,6 +14,30 @@ const emptyDraft: TeamDraft = { text: '', images: [] };
 const emptyAnswerDraft: TeamAnswerDraft = { text: '', images: [] };
 const detailRequests = new Map<string, number>();
 const detailApplied = new Map<string, number>();
+const versions = new Map<string, string>();
+const planHeaders = (version = '0') => ({ 'X-Gate-Team-Version': version, 'X-Gate-Team-View': 'plan' });
+const history = new Map<string, Promise<boolean>>();
+const reads = new Map<string, { promise: Promise<void>; started: boolean }>();
+
+// Collapse a burst into a single read, plus at most one follow-up for events
+// arriving after the snapshot was requested. Post-write reads supersede stale polls.
+function schedule(key: string, read: () => Promise<void>, force = false) {
+  const previous = reads.get(key);
+  if (!force && previous && !previous.started) return previous.promise;
+  const wait = !force && previous ? previous.promise.catch(() => {}) : Promise.resolve();
+  const entry = {
+    started: false,
+    promise: wait.then(async () => {
+      if (reads.get(key) !== entry) return;
+      entry.started = true;
+      await read();
+    }).finally(() => {
+      if (reads.get(key) === entry) reads.delete(key);
+    }),
+  };
+  reads.set(key, entry);
+  return entry.promise;
+}
 const nextDetailRequest = (id: string) => {
   const seq = (detailRequests.get(id) ?? 0) + 1;
   detailRequests.set(id, seq);
@@ -40,6 +64,48 @@ function merge(previous: TeamDetail | undefined, next: TeamDetail): TeamDetail {
   const first = next.messages[0]?.id;
   const older = first === undefined ? [] : previous?.messages.filter(({ id }) => id < first) ?? [];
   return older.length ? { ...next, messages: [...syncOlderQuestions(older, next.messages, next.questions), ...next.messages], hasMore: previous!.hasMore } : next;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+function upsert<T extends { id: string | number }>(rows: T[], changes?: T[]) {
+  if (!changes?.length) return rows;
+  const updates = new Map(changes.map(row => [row.id, row]));
+  let changed = false;
+  const result = rows.map(row => {
+    const next = updates.get(row.id);
+    if (!next) return row;
+    updates.delete(row.id);
+    if (same(next, row)) return row;
+    changed = true;
+    return next;
+  });
+  if (!changed && !updates.size) return rows;
+  return result.concat([...updates.values()]);
+}
+
+function applyDelta(old: TeamDetail, patch: TeamDelta): TeamDetail {
+  const team = patch.team ?? old.team;
+  const activity = patch.activity ?? old.activity;
+  const members = upsert(old.members, patch.members);
+  const tasks = upsert(old.tasks, patch.tasks);
+  const items = upsert(old.items, patch.items);
+  if (items.length > old.items.length) {
+    const order = new Map(tasks.map(task => [task.id, task.number]));
+    items.sort((a, b) => order.get(a.taskId)! - order.get(b.taskId)!);
+  }
+  // A changed message can predate the loaded range. Update the question dock
+  // regardless, but never create a hole in the scrollback by inserting that row.
+  const first = old.messages[0]?.id ?? 0;
+  const messages = upsert(old.messages, patch.messages.filter(m => m.id >= first));
+  let questions = old.questions;
+  const edits = patch.messages.filter(m => m.kind === 'question');
+  if (questions && edits.length) {
+    const updated = upsert(questions, edits).filter(m => m.payload.open).sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
+    if (!same(questions, updated)) questions = updated;
+  }
+  if (old.team === team && old.activity === activity && old.members === members && old.tasks === tasks &&
+      old.items === items && old.messages === messages && old.questions === questions) return old;
+  return { ...old, team, members, tasks, items, messages, questions, activity };
 }
 
 export const useTeamStore = create<{
@@ -107,48 +173,94 @@ export const useTeamStore = create<{
     delete answerDrafts[key];
     return { answerDrafts };
   }),
-  refresh: async () => {
+  refresh: () => schedule('', async () => {
     try {
       const { teams, sessions, images } = await api<{ teams: TeamSummary[]; sessions: string[]; images?: boolean }>('/teams');
-      set({ teams, sessions: new Set(sessions), supportsImages: images === true });
+      const current = get();
+      const sameTeams = same(current.teams, teams);
+      const sameSessions = current.sessions.size === sessions.length && sessions.every(id => current.sessions.has(id));
+      if (!sameTeams || !sameSessions || current.supportsImages !== (images === true)) {
+        set({ teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true });
+      }
     } catch { /* Keep the last list; the monitor reports connection errors. */ }
-  },
-  load: async (id) => {
-    const seq = nextDetailRequest(id);
-    try {
-      const detail = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}`, { cache: 'no-store' });
-      if (seq <= (detailApplied.get(id) ?? 0)) return;
-      detailApplied.set(id, seq);
-      set((state) => ({ details: { ...state.details, [id]: merge(state.details[id], detail) }, errors: { ...state.errors, [id]: '' } }));
-    } catch (error) {
-      if (detailRequests.get(id) === seq) set((state) => ({ errors: { ...state.errors, [id]: (error as Error).message } }));
-    }
-  },
-  reload: async (id) => {
-    const seq = nextDetailRequest(id);
-    // Any detail request started before this post-write reload cannot overwrite newer state.
-    detailApplied.set(id, Math.max(detailApplied.get(id) ?? 0, seq - 1));
-    const detail = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}`, { cache: 'no-store' });
-    if (seq <= (detailApplied.get(id) ?? 0)) return;
-    detailApplied.set(id, seq);
-    set((state) => ({ details: { ...state.details, [id]: merge(state.details[id], detail) }, errors: { ...state.errors, [id]: '' } }));
-  },
-  loadOlder: async (id) => {
+  }),
+  load: id => schedule(id, () => readDetail(id, false)),
+  reload: id => schedule(id, () => readDetail(id, true), true),
+  loadOlder: id => {
+    const active = history.get(id);
+    if (active) return active;
     const current = get().details[id];
-    if (!current?.hasMore || !current.messages.length) return false;
-    const page = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}?before=${current.messages[0].id}`, { cache: 'no-store' });
-    let added = 0;
-    set((state) => {
-      const latest = state.details[id];
-      if (!latest) return state;
-      const first = latest.messages[0]?.id ?? Infinity;
-      const openQuestions = latest.questions ?? page.questions;
-      const older = syncOlderQuestions(page.messages.filter((message) => message.id < first), latest.messages, openQuestions);
-      added = older.length;
-      return { details: { ...state.details, [id]: { ...latest, hasMore: page.hasMore,
-        ...(latest.questions === undefined && page.questions !== undefined ? { questions: page.questions } : {}),
-        messages: [...older, ...latest.messages] } } };
-    });
-    return added > 0;
+    if (!current?.hasMore || !current.messages.length) return Promise.resolve(false);
+    const request = api<TeamDetail>(`/teams/${encodeURIComponent(id)}?before=${current.messages[0].id}`, { cache: 'no-store', headers: planHeaders() })
+      .then(page => {
+        const latest = get().details[id];
+        if (!latest) return false;
+        const first = latest.messages[0]?.id ?? Infinity;
+        const questions = latest.questions ?? page.questions;
+        const older = syncOlderQuestions(page.messages.filter(message => message.id < first), latest.messages, questions);
+        const detail = { ...latest, hasMore: page.hasMore, questions, messages: [...older, ...latest.messages] };
+        set(state => ({ details: { ...state.details, [id]: detail } }));
+        return older.length > 0;
+      }).finally(() => history.delete(id));
+    history.set(id, request);
+    return request;
   },
 }));
+
+async function readDetail(id: string, afterWrite: boolean) {
+  const seq = nextDetailRequest(id);
+  if (afterWrite) detailApplied.set(id, seq - 1);
+  const path = `/teams/${encodeURIComponent(id)}`;
+  const version = useTeamStore.getState().details[id] && versions.get(id);
+  try {
+    const data = await api<TeamRead>(path, { cache: 'no-store', headers: planHeaders(version) });
+    // An old page already in flight may contain a row edited by this delta.
+    // Attach it first so the authoritative edit wins.
+    await history.get(id)?.catch(() => {});
+    if (seq <= (detailApplied.get(id) ?? 0)) return;
+    let previous = useTeamStore.getState().details[id];
+    let detail: TeamDetail;
+    if ('delta' in data) {
+      detail = applyDelta(previous, data);
+    } else {
+      const { version: token, ...full } = data;
+      // A restart or expired cursor requires refreshing the whole loaded range,
+      // not just the newest 200 messages. Legacy servers retain the old merge.
+      if (token && previous) {
+        const oldest = previous.messages[0]?.id;
+        while (full.hasMore && oldest && full.messages[0]?.id > oldest) {
+          const before = full.messages[0].id;
+          const page = await api<TeamDetail>(`${path}?before=${before}`, { cache: 'no-store', headers: planHeaders() });
+          if (seq <= (detailApplied.get(id) ?? 0)) return;
+          if (!page.messages.length || page.messages[0].id >= before) break;
+          full.messages = [...page.messages, ...full.messages];
+          full.hasMore = page.hasMore;
+        }
+        // A manual history read may have extended the loaded range while we
+        // were rebuilding the pages above. Keep those extra rows too.
+        previous = useTeamStore.getState().details[id];
+      }
+      detail = merge(previous, full);
+      if (previous) {
+        const byId = new Map(previous.messages.map(m => [m.id, m]));
+        detail.messages = detail.messages.map(row => {
+          const existing = byId.get(row.id);
+          return existing && same(existing, row) ? existing : row;
+        });
+        if (same(previous, detail)) detail = previous;
+      }
+    }
+    detailApplied.set(id, seq);
+    if (data.version) versions.set(id, data.version);
+    else versions.delete(id);
+    if (previous === detail && !useTeamStore.getState().errors[id]) return;
+    useTeamStore.setState(state => ({
+      details: { ...state.details, [id]: detail }, errors: { ...state.errors, [id]: '' },
+    }));
+  } catch (error) {
+    if (afterWrite) throw error;
+    if (detailRequests.get(id) === seq) {
+      useTeamStore.setState(state => ({ errors: { ...state.errors, [id]: (error as Error).message } }));
+    }
+  }
+}

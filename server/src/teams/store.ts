@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { encodeImageDataUrl, type DecodedImage } from '../images.js';
 import type { GateSqlite } from '../sqlite.js';
-import type { Team, TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamTask, TeamWorkspace } from '../types.js';
+import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamTask, TeamWorkspace } from '../types.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | 'report';
@@ -36,7 +36,11 @@ const json = <T>(value: unknown, fallback: T): T => {
   try { return typeof value === 'string' ? JSON.parse(value) as T : fallback; } catch { return fallback; }
 };
 // SQLite returns null for unset columns; shared types leave those fields out.
-const present = (row: Row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+const present = (row: Row) => {
+  const fields: Row = {};
+  for (const key in row) if (row[key] !== null) fields[key] = row[key];
+  return fields;
+};
 
 const team = (row: Row): Team => ({ ...row, paused: !!row.paused }) as unknown as Team;
 const member = (row: Row): TeamMember => {
@@ -201,6 +205,36 @@ export function createTeamStore(db: GateSqlite) {
   const directPlanWhere = "p.kind = 'plan' AND m.role <> 'lead' AND json_type(p.payload, '$.replyTo') = 'integer'";
 
   const store = {
+    // The log contains IDs only. TEMP triggers share the write transaction, including
+    // its rollback, and vanish with this Gate connection. Team rows are never hard
+    // deleted individually: removed members and dropped items remain in the detail.
+    trackChanges() {
+      const limit = 1024;
+      db.exec(`CREATE TEMP TABLE IF NOT EXISTS team_changes (
+        seq INTEGER PRIMARY KEY, teamId TEXT NOT NULL, kind TEXT NOT NULL, record NOT NULL
+      )`);
+      for (const kind of ['messages', 'tasks', 'items']) {
+        const owner = kind === 'items' ? '(SELECT teamId FROM team_tasks WHERE id = NEW.taskId)' : 'NEW.teamId';
+        for (const op of ['INSERT', 'UPDATE']) {
+          db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS track_team_${kind}_${op} AFTER ${op} ON main.team_${kind}
+            BEGIN
+              INSERT INTO team_changes (teamId, kind, record) VALUES (${owner}, '${kind}', NEW.id);
+              DELETE FROM team_changes WHERE seq <= last_insert_rowid() - ${limit};
+            END`);
+        }
+      }
+      const latest = db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM team_changes');
+      const ids = (kind: string) => `SELECT record FROM team_changes WHERE seq > ? AND teamId = ? AND kind = '${kind}'`;
+      return {
+        limit,
+        sequence: () => (latest.get() as { seq: number }).seq,
+        since: (teamId: string, seq: number) => ({
+          messages: all(message, `SELECT * FROM team_messages WHERE id IN (${ids('messages')}) ORDER BY id`, seq, teamId),
+          tasks: all(task, `SELECT * FROM team_tasks WHERE id IN (${ids('tasks')}) ORDER BY number`, seq, teamId),
+          items: all(item, `SELECT * FROM team_items WHERE id IN (${ids('items')}) ORDER BY rowid`, seq, teamId),
+        }),
+      };
+    },
     transaction: <T>(work: () => T): T => {
       if (txDepth > 0) return work();
       return db.transaction(() => {
@@ -257,6 +291,8 @@ export function createTeamStore(db: GateSqlite) {
     },
     updateTask: (id: string, values: Partial<TeamTask>) => patch('team_tasks', id, values),
     items: (taskId: string) => all(item, 'SELECT * FROM team_items WHERE taskId = ? ORDER BY rowid', taskId),
+    teamItems: (teamId: string) => all(item, `SELECT i.* FROM team_tasks t JOIN team_items i ON i.taskId = t.id
+      WHERE t.teamId = ? ORDER BY t.number, i.rowid`, teamId),
     item: (id: string) => one(item, 'SELECT * FROM team_items WHERE id = ?', id),
     addItem(taskId: string, value: Pick<TeamItem, 'key' | 'title' | 'detail' | 'assigneeId' | 'after' | 'review' | 'files'>) {
       const id = randomUUID();
@@ -338,7 +374,8 @@ export function createTeamStore(db: GateSqlite) {
         AND json_extract(m.payload, '$.deliveryId') = d.id AND json_extract(m.payload, '$.open')
         AND json_extract(m.payload, '$.checkOutcome') IS NOT 'ended' LIMIT 1`).get(memberId),
     openQuestions: (teamId: string) =>
-      all(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind = 'question' ORDER BY createdAt, id", teamId).filter(({ payload }) => payload.open),
+      all(message, `SELECT * FROM team_messages WHERE teamId = ? AND kind = 'question'
+        AND json_extract(payload, '$.open') ORDER BY createdAt, id`, teamId),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
       run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged, priority)

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import compression from 'compression';
 import { Router } from 'express';
 import type { Database } from '../db.js';
 import { HttpError } from '../http-error.js';
@@ -5,11 +7,22 @@ import { decodeImageInputs } from '../images.js';
 import type { TeamEngine } from '../teams/engine.js';
 import { proposeTeam } from '../teams/propose.js';
 import type { TeamTransport } from '../teams/transport.js';
-import type { TeamDetail, TeamMemberInput, TeamRole, TeamSummary } from '../types.js';
-import { filePath, text } from './helpers.js';
+import type { FullTeamItem, TeamDelta, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary } from '../types.js';
+import { fastHash, filePath, sendCachedJson, text } from './helpers.js';
 
 const roles: TeamRole[] = ['lead', 'developer', 'reviewer', 'tester'];
 const PAGE = 200;
+const VERSION = 'X-Gate-Team-Version';
+// Keep small fingerprints only. The activity includes live progress that can
+// change without a database write, and members include their current sessions.
+interface TeamVersion {
+  id: string; plan: boolean; seq: number; team: string; members: Record<string, string>; activity: string;
+}
+const fingerprint = (value: unknown) => fastHash(JSON.stringify(value));
+
+function planItem({ detail: _detail, summary: _summary, evidence: _evidence, unverified: _unverified, ...row }: FullTeamItem): TeamItem {
+  return row;
+}
 
 function memberInput(value: unknown): TeamMemberInput {
   const source = (value ?? {}) as Record<string, unknown>;
@@ -39,6 +52,11 @@ function memberList(value: unknown) {
 export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTransport, changed: (teamId: string) => void) {
   const router = Router();
   const store = db.teams;
+  const changes = store.trackChanges();
+  const epoch = randomUUID();
+  const versions = new Map<string, TeamVersion>();
+  // A second browser opening the same team can reuse its encoded first page.
+  let firstPage: { version: string; json: string; etag: string; gzip?: Buffer } | undefined;
   const team = (id: string) => {
     const found = store.team(id);
     if (!found) throw new HttpError(404, 'Team not found.');
@@ -64,14 +82,56 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     changed(created.id);
     res.status(201).json(created);
   });
-  router.get('/teams/:id', (req, res) => {
-    const found = team(req.params.id);
+  router.get('/teams/:id', compression({ level: 1, threshold: '4kb' }), (req, res) => {
+    const found = team(String(req.params.id));
     const before = Number(req.query.before) || undefined;
+    const members = store.members(found.id, true);
+    const activity = engine.activity(found.id);
+    const cursor = req.get(VERSION);
+    const plan = !!cursor && req.get('X-Gate-Team-View') === 'plan';
+    const since = !before && cursor;
+    let version: string | undefined;
+    if (since) {
+      const previous = versions.get(since);
+      const current: TeamVersion = {
+        id: found.id, plan, seq: changes.sequence(), team: fingerprint(found), activity: fingerprint(activity),
+        members: Object.fromEntries(members.map(m => [m.id, fingerprint(m)])),
+      };
+      version = fingerprint([epoch, current]);
+      versions.delete(version);
+      versions.set(version, current);
+      if (versions.size > 512) versions.delete(versions.keys().next().value!);
+      if (previous?.id === found.id && previous.plan === plan && current.seq - previous.seq <= changes.limit) {
+        const rows = current.seq === previous.seq ? undefined : changes.since(found.id, previous.seq);
+        const delta: TeamDelta = { delta: true, version, messages: rows?.messages ?? [] };
+        if (rows?.tasks.length) delta.tasks = rows.tasks;
+        if (rows?.items.length) delta.items = plan ? rows.items.map(planItem) : rows.items;
+        if (current.team !== previous.team) delta.team = found;
+        if (current.activity !== previous.activity) delta.activity = activity;
+        const changedMembers = members.filter(m => current.members[m.id] !== previous.members[m.id]);
+        if (changedMembers.length) delta.members = changedMembers;
+        res.json(delta);
+        return;
+      }
+      if (firstPage?.version === version) return sendCachedJson(req, res, firstPage);
+    }
     const messages = store.messages(found.id, PAGE + 1, before);
     const hasMore = messages.length > PAGE;
     const tasks = store.tasks(found.id);
-    res.json({ team: found, members: store.members(found.id, true), tasks, items: tasks.flatMap(({ id }) => store.items(id)),
-      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id), activity: engine.activity(found.id), hasMore } satisfies TeamDetail);
+    const items = store.teamItems(found.id);
+    const detail = { team: found, members, tasks, items: plan ? items.map(planItem) : items,
+      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id), activity, hasMore,
+      ...(version && { version }) } satisfies TeamRead;
+    if (!version) { res.json(detail); return; }
+    const entry = { version, json: JSON.stringify(detail), etag: `W/"${version}"` };
+    if (entry.json.length <= 2_000_000) firstPage = entry;
+    sendCachedJson(req, res, entry);
+  });
+  router.get('/teams/:id/items/:item', compression({ level: 1, threshold: '4kb' }), (req, res) => {
+    const found = team(String(req.params.id));
+    const item = store.item(String(req.params.item));
+    if (!item || store.task(item.taskId)?.teamId !== found.id) throw new HttpError(404, 'Assignment not found.');
+    res.json(item);
   });
   router.put('/teams/:id', (req, res) => {
     const found = team(req.params.id);
