@@ -88,6 +88,10 @@ keep other project workflows out.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
+  Needs you, in the sidebar and in the conversation header, also counts each team with open questions once and lists it.
+  Take teams from the team store that TeamList refreshes while mounted, even when hidden. Running counts sessions only.
+  The header reads team details when its list opens and previews only a question that this read confirms as open, never one from cached older pages.
+  Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
 - App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.
   A native asynchronous Codex question also needs attention while work continues, until the next user message. Both respect visibility preferences and known connection state;
   transition notices use only known native status, exclude the current thread, and do not open additional conversations.
@@ -163,6 +167,13 @@ keep other project workflows out.
   Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
   Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
   question answers settle `payload.answer` to `""` so clients localize the label cleanly.
+  `GET /teams/:id` includes `questions` with every open `kind=question` message in chronological order regardless of message
+  pagination (older servers without `questions` fall back to open questions in loaded messages). The web team view pins open
+  questions in a single-layout collapsible dock above the composer independent of the active task filter (capped at
+  `max(40%, 20rem)` within available height, keeping at least `4.5rem` for long question text, hiding the lower composer at
+  `max-height: 500px` while expanded without losing its draft), keeps per-question answer drafts, resets dock/body scroll and
+  preserves pager focus when switching questions, preserves reading position and input focus, and links each docked question
+  to its in-chat message (loading older pages on demand).
   Mute completion notices for single team turns and announce questions and reports of the team instead.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all

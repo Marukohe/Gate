@@ -2247,6 +2247,73 @@ exec ${quote(nativeGit)} "$@"
     expect(kinds().at(-1)).toBe('report');
   });
 
+  it('tells a two-person team lead about a direct start only once without consuming chat during review', async () => {
+    const [lead, dev, ...others] = store.members(team.id);
+    for (const member of others) store.updateMember(member.id, { removed: true });
+    const transport: FakeTransport = new FakeTransport(turn => {
+      if (turn.prompt.includes('The user wrote to you directly')) return { actions: [startWork] };
+      if (turn.handle === 'lead') return isReport(turn) ? report : { actions: [{ type: 'approve' }] };
+      return happy(() => transport)(turn);
+    });
+    const subject = engine(transport);
+    const { taskId, message } = subject.say(team, 'Add export', { memberIds: [dev.id] });
+    const chat = store.addMessage({ teamId: team.id, taskId, from: dev.id, kind: 'message', text: 'Discuss the sample later.' });
+    for (let i = 0; i < 10 && !store.session(lead.id); i++) await subject.tick();
+    expect(store.deliveries('running')).toMatchObject([{ purpose: 'review', memberId: lead.id }]);
+    expect(store.session(lead.id)?.told.message).toBeLessThan(chat.id);
+    await settle(engine(transport));
+    expect(task().phase).toBe('done');
+    const turns = transport.turns.filter(turn => turn.handle === 'lead');
+    expect(turns).toHaveLength(3);
+    const [review, check, summary] = turns;
+    expect(isAccept(check)).toBe(true);
+    expect(isReport(summary)).toBe(true);
+    expect(review.prompt).not.toContain(chat.text);
+    expect(check.prompt).toContain(chat.text);
+    const notice = `@dev started [direct-${message.id}] Add export`;
+    expect(turns.map(turn => turn.prompt.includes(notice))).toEqual([true, false, false]);
+  });
+
+  it('reports a direct start once and ignores subsequent revisions by the lead', async () => {
+    const [lead, dev] = store.members(team.id);
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      if (handle === 'lead') return prompt.includes('is blocked on')
+        ? plan({ key: store.items(task().id)[0].key, to: 'dev', title: 'Check CSV only', files: false })
+        : report;
+      if (prompt.includes('The user wrote to you directly')) return { actions: [{ ...startWork, files: false }] };
+      if (prompt.includes('Check CSV only')) return { actions: [{ type: 'done', summary: 'Checked.' }] };
+      return { actions: [{ type: 'blocked', text: 'Which format?' }] };
+    });
+    const subject = engine(transport);
+    const { taskId, message } = subject.say(team, 'Check export', { memberIds: [dev.id] });
+    await settle(subject);
+    const [item] = store.items(taskId);
+    expect(task().phase).toBe('done');
+    expect(store.taskMessages(taskId).filter(m => m.kind === 'plan')).toMatchObject([
+      { from: dev.id, itemId: item.id, payload: { replyTo: message.id } },
+      { from: lead.id, itemId: item.id },
+    ]);
+    const prompts = transport.turns.filter(turn => turn.handle === 'lead').map(turn => turn.prompt);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain(`@dev started [${item.key}] Add export`);
+    expect(prompts[1]).not.toContain('Members started these assignments directly');
+  });
+
+  it('requires both a non-lead sender and a request link when reading stored direct plans', () => {
+    const [lead, dev] = store.members(team.id);
+    const current = store.createTask(team.id, 'Check export', 40);
+    const request = store.addMessage({ teamId: team.id, taskId: current.id, from: 'user', to: dev.id, kind: 'message', text: 'Check export' });
+    for (const member of [dev, lead]) {
+      const item = store.addItem(current.id, { key: member.handle, title: 'Check export', detail: '', assigneeId: member.id,
+        after: [], files: false, review: false });
+      store.addMessage({ teamId: team.id, taskId: current.id, from: member.id, itemId: item.id, kind: 'plan',
+        text: 'Revised plan', payload: { items: [item.id], ...(member === lead && { replyTo: request.id }) } });
+    }
+    const reopened = createTeamStore(db);
+    expect(reopened.directStarts(team.id, 0)).toEqual([]);
+    for (const item of reopened.items(current.id)) expect(reopened.directPlan(current, item)).toBeUndefined();
+  });
+
   it('rolls back a failed direct assignment and ignores a duplicate start for the same message', async () => {
     const [, dev] = store.members(team.id);
     const transport = new FakeTransport(({ handle, prompt }) => handle === 'lead' ? report :
@@ -3875,6 +3942,52 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect((await fetch(`${origin}/teams/${teamA.id}`, { method: 'DELETE' })).status).toBe(204);
     expect(store.image(teamA.id, imageId)).toBeUndefined();
     expect(db.prepare('SELECT COUNT(*) AS n FROM team_images').get()).toEqual({ n: 0 });
+  });
+
+  it('returns all open questions in chronological order on GET /teams/:id regardless of message pagination', async () => {
+    const [lead] = store.members(teamA.id);
+    const [otherLead] = store.members(teamB.id);
+    const task1 = store.createTask(teamA.id, 'First task', 40);
+    const task2 = store.createTask(teamA.id, 'Second task', 40);
+    const otherTask = store.createTask(teamB.id, 'Other team task', 40);
+
+    const oldOpen = store.addMessage({
+      teamId: teamA.id, taskId: task1.id, from: lead.id, to: 'user', kind: 'question',
+      text: 'Old buried question?', payload: { open: true, options: ['Yes', 'No'] },
+    });
+    const settled = store.addMessage({
+      teamId: teamA.id, taskId: task1.id, from: lead.id, to: 'user', kind: 'question',
+      text: 'Already answered?', payload: { open: false, answer: 'Done' },
+    });
+    store.addMessage({
+      teamId: teamB.id, taskId: otherTask.id, from: otherLead.id, to: 'user', kind: 'question',
+      text: 'Other team question?', payload: { open: true },
+    });
+
+    // Push oldOpen beyond the 200-message page window.
+    for (let i = 0; i < 210; i++) {
+      store.addMessage({ teamId: teamA.id, taskId: task2.id, from: lead.id, kind: 'message', text: `Chatter ${i}` });
+    }
+    const gateOpen = store.addMessage({
+      teamId: teamA.id, taskId: task2.id, from: 'gate', to: 'user', kind: 'question',
+      text: 'Could not finish this turn.', payload: { open: true, options: ['Try again', 'Skip this step'] },
+    });
+
+    const detail = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    expect(detail.hasMore).toBe(true);
+    expect(detail.messages.some((m: { id: number }) => m.id === oldOpen.id)).toBe(false);
+    expect(detail.questions.map((q: { id: number }) => q.id)).toEqual([oldOpen.id, gateOpen.id]);
+    expect(detail.questions.some((q: { id: number }) => q.id === settled.id)).toBe(false);
+
+    // Paginated requests with ?before= still include the full open questions list.
+    const older = await (await fetch(`${origin}/teams/${teamA.id}?before=${detail.messages[0].id}`)).json();
+    expect(older.messages.some((m: { id: number }) => m.id === oldOpen.id)).toBe(true);
+    expect(older.questions.map((q: { id: number }) => q.id)).toEqual([oldOpen.id, gateOpen.id]);
+
+    // Answering removes it from questions on the next read.
+    expect((await postJson(`/teams/${teamA.id}/messages/${oldOpen.id}/answer`, { text: 'Yes' })).status).toBe(204);
+    const afterAnswer = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    expect(afterAnswer.questions.map((q: { id: number }) => q.id)).toEqual([gateOpen.id]);
   });
 
   it('upgrades an existing database created before team_images existed', () => {

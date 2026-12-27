@@ -331,7 +331,7 @@
 .gate-sidebar :is(.sidebar-header, .sidebar-footer) [data-size="icon-sm"] { color: var(--muted-foreground); }
 .gate-sidebar :is(.sidebar-header, .sidebar-footer) [data-size="icon-sm"]:is(:hover, [data-state="open"]) { color: var(--foreground); }
 .session-monitor { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.sidebar-controls { padding: 0.75rem 0.5rem 0; }
+.sidebar-controls { padding: 0 0.5rem 0.5rem; }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 0.5rem 1.5rem; scrollbar-width: thin; contain: layout style; scroll-padding-top: 6.5rem; }
 .sidebar-list > [role="alert"] { padding: 0.5rem; }
 /* Shared sidebar pieces: section label, row, leading glyph and trailing action. */
@@ -584,4 +584,58 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 @media (pointer: coarse) {
   .gate-menu-item { min-height: 2.5rem; font-size: 0.875rem; }
   .task-trigger { height: 2.5rem; }
+}
+
+/* Team question dock: single vertical layout everywhere, capped at max(40%, 20rem) within available space. */
+.question-dock {
+  container-type: inline-size;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: max(40%, 20rem);
+  overflow-y: auto;
+}
+.question-dock-body {
+  min-height: 0;
+  flex: 0 0 auto;
+  overflow-y: auto;
+}
+.question-dock-body[data-long] {
+  flex: 0 1 auto;
+  min-height: 4.5rem;
+}
+@media (max-height: 500px) {
+  .question-dock {
+    padding-block: 0.375rem;
+  }
+  .question-dock .question-dock-options {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .question-dock .question-dock-options button {
+    height: 1.75rem;
+    min-height: 0;
+    padding: 0.25rem 0.625rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+  .question-dock [aria-label="Answer images"] {
+    padding-block: 0.125rem;
+  }
+  .question-dock [aria-label="Answer images"] > div {
+    padding: 0.125rem;
+  }
+  .question-dock [aria-label="Answer images"] img {
+    width: 2rem;
+    height: 2rem;
+  }
+  .question-dock input[aria-label="Your answer"],
+  .question-dock button[aria-label="Attach images to answer"],
+  .question-dock form button[type="submit"],
+  .question-dock form button:not([type]) {
+    height: 2rem;
+  }
+  .question-dock button[aria-label="Attach images to answer"] {
+    width: 2rem;
+  }
 }

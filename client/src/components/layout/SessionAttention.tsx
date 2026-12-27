@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from 'radix-ui';
 import { Activity, CheckCircle2, CircleAlert, X } from 'lucide-react';
+import { api } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
@@ -17,15 +18,44 @@ import {
   type SessionSnapshot,
 } from '@/lib/notifications';
 import { ToolTag } from '@/components/monitor/ToolTag';
+import type { TeamDetail, TeamMessage, TeamSummary } from '@shared/types';
+
+const questionState = ({ needsUser, latest }: TeamSummary) => `${needsUser}:${latest?.id ?? 0}`;
+
+// The start of each team's newest open question. The team list cannot tell which question is still open, since another
+// browser may have answered it, so read the teams while the list is open. Show nothing that is not confirmed.
+function useTeamQuestions(teams: TeamSummary[], active: boolean) {
+  const [previews, setPreviews] = useState<Record<string, { state: string; text: string }>>({});
+  const wanted = active ? JSON.stringify(teams.map((team) => [team.id, questionState(team)])) : '[]';
+  useEffect(() => {
+    const request = new AbortController();
+    for (const [id, state] of JSON.parse(wanted) as [string, string][]) {
+      // The team store also keeps older pages, whose questions may have been answered since.
+      void api<TeamDetail & { questions?: TeamMessage[] }>(`/teams/${encodeURIComponent(id)}`, { signal: request.signal, cache: 'no-store' })
+        .then(({ questions, messages }) => {
+          if (request.signal.aborted) return;
+          // An older Gate returns only its newest page of messages.
+          const question = (questions ?? messages).filter(({ kind, payload }) => kind === 'question' && payload.open).at(-1);
+          setPreviews((old) => ({ ...old, [id]: { state, text: question?.text.slice(0, 300).replace(/\*\*|`/g, '') ?? '' } }));
+        }).catch(() => { /* The row stays general without a confirmed question. */ });
+    }
+    return () => { request.abort(); setPreviews({}); };
+  }, [wanted]);
+  return (team: TeamSummary) => previews[team.id]?.state === questionState(team) ? previews[team.id].text : '';
+}
 
 const pairKey = (serverId: string, threadId: string) => `${serverId}\0${threadId}`;
 
-export const SessionAttention = memo(function SessionAttention({ current, onOpen }: {
+export const SessionAttention = memo(function SessionAttention({ current, onOpen, onOpenTeam }: {
   current: SessionTarget | null; onOpen: (serverId: string, threadId: string) => void;
+  onOpenTeam: (id: string) => void;
 }) {
   const servers = useMonitorStore((state) => state.servers);
   const error = useMonitorStore((state) => state.error);
+  const teams = useTeamStore((state) => state.teams);
+  const waitingTeams = useMemo(() => teams?.filter((team) => team.needsUser) ?? [], [teams]);
   const [panel, setPanel] = useState<'waiting' | 'running' | null>(null);
+  const teamQuestion = useTeamQuestions(waitingTeams, panel === 'waiting');
   const [notices, setNotices] = useState<SessionNotice[]>([]);
   const previous = useRef(new Map<string, SessionSnapshot>());
   const onOpenRef = useRef(onOpen);
@@ -146,20 +176,30 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
     <div className="ml-auto flex shrink-0 items-center gap-1" aria-label="Session status">
       {(['waiting', 'running'] as const).map((kind) => {
         const items = kind === 'waiting' ? waiting : running;
+        const groups = kind === 'waiting' ? waitingTeams : [];
         const label = kind === 'waiting' ? 'Needs you' : 'Running';
-        const listLabel = kind === 'waiting' ? 'Sessions needing you' : 'Running sessions';
+        const listLabel = kind === 'waiting' ? 'Sessions and teams needing you' : 'Running sessions';
         return <Popover.Root key={kind} open={panel === kind} onOpenChange={(value) => setPanel(value ? kind : null)}>
           <Popover.Trigger asChild><button ref={kind === 'waiting' ? waitingButton : undefined} type="button" aria-label={listLabel} title={listLabel}
             className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] font-semibold hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring sm:px-2 sm:text-xs monitor-${kind}`}>
             {kind === 'waiting' ? <CircleAlert className="size-3.5 sm:hidden" aria-hidden="true" /> : <Activity className="size-3.5 sm:hidden" aria-hidden="true" />}
-            <span className="sr-only sm:not-sr-only">{label}</span><span className="tabular-nums">{error || !servers ? '—' : items.length}</span>
+            <span className="sr-only sm:not-sr-only">{label}</span><span className="tabular-nums">{error || !servers ? '—' : items.length + groups.length}</span>
           </button></Popover.Trigger>
           <Popover.Portal><Popover.Content align="end" sideOffset={12} collisionPadding={16}
             aria-label={listLabel} className="z-50 w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg outline-none">
             <div className="flex items-center justify-between px-2 py-2"><h2 className="text-sm font-semibold">{kind === 'waiting' ? 'Needs you' : listLabel}</h2>
               <Popover.Close aria-label="Close session list" className="rounded p-1 hover:bg-accent"><X className="size-4" /></Popover.Close></div>
             {error ? <p role="status" className="break-words p-2 text-xs text-destructive">Updates paused. {error}</p>
-              : <div className="max-h-[50dvh] overflow-y-auto">{items.map((item) => <button key={sessionKey(item.serverId, item.threadId)}
+              : <div className="max-h-[50dvh] overflow-y-auto">
+              {groups.length > 0 && <h3 className="px-2 pt-1 text-xs font-medium text-muted-foreground">Teams</h3>}
+              {groups.map((team) => <button key={team.id} type="button" onClick={() => { setPanel(null); onOpenTeam(team.id); }}
+                className="block w-full rounded-lg px-2 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+                <span className="flex items-center gap-2 text-sm font-medium"><span className="min-w-0 flex-1 truncate">{team.name}</span>
+                  <span className="shrink-0 text-xs font-normal text-muted-foreground">{team.needsUser} question{team.needsUser === 1 ? '' : 's'}</span></span>
+                <span className="mt-1 block truncate text-xs text-muted-foreground">{teamQuestion(team) || 'Waiting for your answer'}</span>
+              </button>)}
+              {groups.length > 0 && items.length > 0 && <h3 className="px-2 pt-2 text-xs font-medium text-muted-foreground">Sessions</h3>}
+              {items.map((item) => <button key={sessionKey(item.serverId, item.threadId)}
                 type="button" onClick={() => open(item)} disabled={item.serverId === current.serverId && item.threadId === current.threadId}
                 className="block w-full rounded-lg px-2 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
                 <span className="flex items-center gap-2 text-sm font-medium"><span className="min-w-0 flex-1 truncate">{item.session.name}</span>
@@ -167,7 +207,7 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
                   {item.serverId === current.serverId && item.threadId === current.threadId && <span className="text-xs font-normal text-muted-foreground">Current</span>}</span>
                 <span className="mt-1 block truncate text-xs text-muted-foreground">{item.serverName} · {item.session.attentionReason || (kind === 'waiting' ? item.session.state === 'error' ? 'Session error' : 'Waiting for you' : 'Running')}</span>
               </button>)}
-              {!items.length && <p className="p-2 text-sm text-muted-foreground">{kind === 'waiting' ? 'No sessions need you.' : 'No sessions are running.'}</p>}
+              {!items.length && !groups.length && <p className="p-2 text-sm text-muted-foreground">{kind === 'waiting' ? 'Nothing needs you.' : 'No sessions are running.'}</p>}
             </div>}
             {anyDisconnected && <p className="border-t px-2 py-2 text-xs text-muted-foreground">Some tools are unavailable; their session status is unknown.</p>}
           </Popover.Content></Popover.Portal>
