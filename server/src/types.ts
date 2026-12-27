@@ -78,8 +78,11 @@ export interface MonitorServer {
   supportsImages?: boolean;
   gatewayId?: string; gatewayName?: string;
 }
+export type TeamActivityDoing = 'reading' | 'editing' | 'searching' | 'testing' | 'running' | 'browsing' | 'thinking';
+
 export interface Item {
   id: string; kind: 'user' | 'assistant' | 'tool' | 'notice'; text: string; title?: string; status?: string;
+  activity?: TeamActivityDoing;
   images?: string[];
 }
 export interface ShellResult {
@@ -207,7 +210,7 @@ export interface TeamMessage {
   payload: TeamMessagePayload; serverId?: string; sessionId?: string; createdAt: number;
 }
 export interface TeamActivity {
-  memberId: string; taskId?: string; itemId?: string; state: 'queued' | 'running'; note?: string; startedAt?: number;
+  memberId: string; taskId?: string; itemId?: string; state: 'queued' | 'running'; note?: string; doing?: TeamActivityDoing; startedAt?: number;
   serverId: string; sessionId?: string;
 }
 export interface TeamSummary extends Team {

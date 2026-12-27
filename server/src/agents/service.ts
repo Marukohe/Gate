@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { imageInputs } from '../images.js';
+import { classifyCommand } from './activity.js';
 import type { AgentAdapter, AgentBackend, ShellTarget } from './backend.js';
 import type { Item, Server, ServerEvent, ToolDefinition, UsageBucket } from '../types.js';
 
@@ -144,7 +145,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
       const command = text.trimStart().slice(1).trim();
       if (!command || command.length > 32_000 || command.includes('\0')) throw new Error('Invalid shell command');
       // Older open pages still post to /input. Classify here before any native turn RPC.
-      const item: Item = { id: `shell-${randomUUID()}`, kind: 'tool', title: `$ ${command}`, text: '', status: 'Running…' };
+      const item: Item = { id: `shell-${randomUUID()}`, kind: 'tool', title: `$ ${command}`, text: '', status: 'Running…', activity: classifyCommand(command) };
       const publish = () => this.emit('event', { serverId: id, threadId: session, type: 'item', item: { ...item } });
       publish();
       try {

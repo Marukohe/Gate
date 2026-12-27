@@ -1,7 +1,8 @@
 import { posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DecodedImage } from '../images.js';
-import type { Item, MonitorServer, Team, TeamActivity, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
+import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
+import { DOING_HOLD_MS, inferActivityDoing, stabilizeDoing } from '../agents/activity.js';
 import { imageCountLabel, planTurnImages } from './images.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
 import type { Delivery, MemberWork, TeamStore } from './store.js';
@@ -40,7 +41,10 @@ const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assis
 export class Unavailable extends Error {}
 
 interface Inspection { head: string | null; dirty: boolean; base?: string }
-interface Watch { next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; quiet?: boolean; asked?: boolean }
+interface Watch {
+  next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; quiet?: boolean; asked?: boolean;
+  doing?: TeamActivityDoing; pendingDoing?: TeamActivityDoing; pendingDoingSince?: number;
+}
 
 export class TeamEngine {
   private readonly inFlight = new Map<string, Delivery>();
@@ -58,7 +62,7 @@ export class TeamEngine {
   private sending = 0;
 
   constructor(private readonly store: TeamStore, private readonly transport: TeamTransport, private readonly publish: (teamId: string) => void,
-    private readonly options: { pollInterval?: number; settleTime?: number } = {}) {
+    private readonly options: { pollInterval?: number; settleTime?: number; doingHoldMs?: number } = {}) {
     this.cleanup = new TeamCleanup(store, transport, publish, id =>
       [...this.inFlight.values()].some(d => d.taskId === id));
     // A message in flight during a restart may or may not have reached its tool.
@@ -478,14 +482,19 @@ export class TeamEngine {
       queuedByMember.set(entry.memberId, list);
     }
     const activeSlotCount = active.filter(usesSlot).length;
-    return deliveries.map((delivery) => ({
-      memberId: delivery.memberId, taskId: delivery.taskId, itemId: delivery.itemId, state: delivery.status === 'queued' ? 'queued' : 'running',
-      note: delivery.status === 'queued'
-        ? this.waitingNote(delivery, team, activeByMember.get(delivery.memberId), queuedByMember.get(delivery.memberId) ?? [], active, activeSlotCount)
-        : this.watches.get(delivery.id)?.note,
-      startedAt: delivery.startedAt,
-      serverId: delivery.serverId ?? this.store.member(delivery.memberId)?.serverId ?? '', sessionId: delivery.sessionId,
-    }));
+    return deliveries.map((delivery) => {
+      const running = delivery.status !== 'queued';
+      const watch = this.watches.get(delivery.id);
+      return {
+        memberId: delivery.memberId, taskId: delivery.taskId, itemId: delivery.itemId, state: running ? 'running' : 'queued',
+        note: running
+          ? watch?.note
+          : this.waitingNote(delivery, team, activeByMember.get(delivery.memberId), queuedByMember.get(delivery.memberId) ?? [], active, activeSlotCount),
+        ...(running && { doing: watch?.doing ?? 'thinking' }),
+        startedAt: delivery.startedAt,
+        serverId: delivery.serverId ?? this.store.member(delivery.memberId)?.serverId ?? '', sessionId: delivery.sessionId,
+      };
+    });
   }
 
   private waitingNote(delivery: Delivery, team: Team | undefined, running: Delivery | undefined, memberQueue: Delivery[], active: Delivery[], activeSlotCount: number) {
@@ -757,14 +766,29 @@ export class TeamEngine {
   private observe(delivery: Delivery, watch: Watch, state: TurnState, items: Item[], now: number) {
     const last = items.findLast(({ kind }) => kind === 'tool' || kind === 'assistant');
     const note = last ? short((last.kind === 'tool' ? last.title || last.text : last.text).replace(/```gate-team[\s\S]*/, '').replace(/\s+/g, ' ').trim(), 140) : undefined;
-    const stamp = `${items.length}:${last?.id}:${last?.text.length}`;
-    if (stamp !== watch.stamp) {
-      const changed = note !== watch.note;
+    const stamp = `${items.length}:${last?.id}:${last?.status ?? ''}:${last?.text.length}`;
+    const progressed = stamp !== watch.stamp;
+    const rawDoing = inferActivityDoing(items, progressed);
+    const stabilized = stabilizeDoing(
+      { doing: watch.doing, pending: watch.pendingDoing, pendingSince: watch.pendingDoingSince },
+      rawDoing,
+      now,
+      this.options.doingHoldMs ?? DOING_HOLD_MS,
+    );
+    const doingChanged = stabilized.doing !== watch.doing;
+    watch.doing = stabilized.doing;
+    watch.pendingDoing = stabilized.pending;
+    watch.pendingDoingSince = stabilized.pendingSince;
+    if (progressed) {
+      const changed = note !== watch.note || doingChanged;
       Object.assign(watch, { stamp, note, changedAt: now, quiet: false });
       if (changed) this.publish(delivery.teamId);
-    } else if (state.busy && !watch.quiet && now - watch.changedAt > QUIET_NOTICE) {
-      watch.quiet = true;
-      this.gateNotice(delivery, `@${this.handle(delivery.memberId)} has shown no progress for ${Math.round(QUIET_NOTICE / 60_000)} minutes. Open the session to check.`);
+    } else {
+      if (doingChanged) this.publish(delivery.teamId);
+      if (state.busy && !watch.quiet && now - watch.changedAt > QUIET_NOTICE) {
+        watch.quiet = true;
+        this.gateNotice(delivery, `@${this.handle(delivery.memberId)} has shown no progress for ${Math.round(QUIET_NOTICE / 60_000)} minutes. Open the session to check.`);
+      }
     }
     if (state.asking && !watch.asked) {
       watch.asked = true;

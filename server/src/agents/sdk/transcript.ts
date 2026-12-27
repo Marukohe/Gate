@@ -1,6 +1,7 @@
 // Turns Agent SDK messages (saved history and live output share one shape) into Gate conversation items.
 // Item IDs come from native message UUIDs and tool use IDs, so live items match a later history reload.
 import type { Item, SessionUsage } from '../../types.js';
+import { classifyToolName } from '../activity.js';
 
 const compact = (value: unknown, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const limit = (text: string, max: number) => text.length > max ? text.slice(-max) : text;
@@ -90,6 +91,7 @@ export class Transcript {
           const id = `tool-${block.tool_use_id}`;
           const previous = this.get(id);
           this.set({ id, kind: 'tool', title: previous?.title ?? 'Tool', status: block.is_error ? 'failed' : 'completed',
+            ...(previous?.activity ? { activity: previous.activity } : {}),
             text: limit(resultText(block.content), 32_000) });
           changed = true;
         }
@@ -108,9 +110,12 @@ export class Transcript {
       } else if (block?.type === 'tool_use' && block.id) {
         const id = `tool-${block.id}`;
         const previous = this.get(id);
+        const name = String(block.name ?? 'Tool');
+        const input = block.input && typeof block.input === 'object' ? block.input as Record<string, unknown> : undefined;
         // A result can be applied before the call when history is read out of order; keep its output.
-        this.set({ id, kind: 'tool', title: toolTitle(String(block.name ?? 'Tool'), block.input),
-          status: previous?.status ?? 'in_progress', text: previous?.text || limit(JSON.stringify(block.input ?? {}, null, 2), 32_000) });
+        this.set({ id, kind: 'tool', title: toolTitle(name, block.input),
+          status: previous?.status ?? 'in_progress', activity: classifyToolName(name, input),
+          text: previous?.text || limit(JSON.stringify(block.input ?? {}, null, 2), 32_000) });
         changed = true;
       }
     });

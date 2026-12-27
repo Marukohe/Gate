@@ -1445,6 +1445,102 @@ exec ${quote(nativeGit)} "$@"
     expect(cursors).toEqual([]);
   });
 
+  it('tracks stabilized activity doing on running deliveries, omits doing on queued deliveries, and preserves quiet notices', async () => {
+    const transport = new FakeTransport(() => ({ say: 'Done.', actions: [{ type: 'finish' }] }));
+    let reads = 0;
+    const baseRead = transport.read.bind(transport);
+    transport.read = async (serverId, sessionId) => { reads++; return baseRead(serverId, sessionId); };
+    const published: string[] = [];
+    const subject = new TeamEngine(store, transport, (teamId) => published.push(teamId), { pollInterval: 3_000, settleTime: 0 });
+    const startedAt = 1_700_000_000_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    try {
+      const { taskId } = subject.say(team, 'Inspect and test');
+      // Queued delivery before tick must not include doing.
+      const beforeStart = subject.activity(team.id);
+      expect(beforeStart).toHaveLength(1);
+      expect(beforeStart[0].state).toBe('queued');
+      expect('doing' in beforeStart[0]).toBe(false);
+
+      await subject.tick(startedAt);
+      const session = transport.sessions.get(transport.turns[0].sessionId)!;
+      session.busy = true;
+      // Queue a second user message for the same busy member; queued entry omits doing while running entry has doing.
+      subject.say(team, 'Follow-up question', { taskId, memberIds: [store.members(team.id)[0].id] });
+      const activities = subject.activity(team.id);
+      const running = activities.find(({ state }) => state === 'running')!;
+      const queued = activities.find(({ state }) => state === 'queued')!;
+      expect(running.doing).toBe('thinking');
+      expect('doing' in queued).toBe(false);
+      expect(queued.note).toMatch(/is finishing #1/);
+
+      // First poll observes a reading tool -> immediately adopts reading.
+      const readCount0 = reads;
+      session.items = [{ id: 't1', kind: 'tool', title: 'Read server/src/types.ts', activity: 'reading', status: 'in_progress', text: '' }];
+      now.mockReturnValue(startedAt + 3_000);
+      await subject.tick(startedAt + 3_000);
+      expect(reads - readCount0).toBe(1);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')).toMatchObject({
+        doing: 'reading',
+        note: 'Read server/src/types.ts',
+      });
+
+      // Transient 1-poll searching blip does not flicker doing away from reading.
+      session.items = [
+        ...session.items,
+        { id: 't2', kind: 'tool', title: 'Grep TeamActivity', activity: 'searching', status: 'in_progress', text: '' },
+      ];
+      now.mockReturnValue(startedAt + 6_000);
+      await subject.tick(startedAt + 6_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('reading');
+
+      // Switching straight to testing starts a fresh pending window, then promotes after 3s without extra reads.
+      session.items = [
+        ...session.items,
+        { id: 't3', kind: 'tool', title: 'Bash cd /repo && npm test', activity: 'testing', status: 'in_progress', text: '' },
+      ];
+      now.mockReturnValue(startedAt + 9_000);
+      await subject.tick(startedAt + 9_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('reading');
+
+      const publishedBeforePromote = published.length;
+      now.mockReturnValue(startedAt + 12_000);
+      await subject.tick(startedAt + 12_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')).toMatchObject({
+        doing: 'testing',
+        note: 'Bash cd /repo && npm test',
+      });
+      expect(published.length).toBe(publishedBeforePromote + 1);
+
+      // Next unchanged poll with same doing and note does not publish spurious updates.
+      const publishedAfterPromote = published.length;
+      now.mockReturnValue(startedAt + 15_000);
+      await subject.tick(startedAt + 15_000);
+      expect(published.length).toBe(publishedAfterPromote);
+
+      // Completed tool settles back to thinking after unchanged polls, without resetting the 45-minute quiet notice timer.
+      session.items = [
+        ...session.items.slice(0, -1),
+        { id: 't3', kind: 'tool', title: 'Bash cd /repo && npm test', activity: 'testing', status: 'completed', text: 'ok' },
+      ];
+      now.mockReturnValue(startedAt + 18_000);
+      await subject.tick(startedAt + 18_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('testing');
+      now.mockReturnValue(startedAt + 21_000);
+      await subject.tick(startedAt + 21_000);
+      now.mockReturnValue(startedAt + 24_000);
+      await subject.tick(startedAt + 24_000);
+      expect(subject.activity(team.id).find(({ state }) => state === 'running')?.doing).toBe('thinking');
+
+      // 46 minutes after last stamp change (startedAt + 18_000) still fires the quiet notice!
+      now.mockReturnValue(startedAt + 18_000 + 46 * 60_000);
+      await subject.tick(startedAt + 18_000 + 46 * 60_000);
+      expect(store.taskMessages(taskId).filter(({ text }) => text.includes('shown no progress'))).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it.each([25, 45])('handles a reply with the prompt %s pages back', async (promptPage) => {
     const transport = new FakeTransport(() => ({ say: 'Checks done.', actions: [{ type: 'finish' }] }));
     const subject = engine(transport);
