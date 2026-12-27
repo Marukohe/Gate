@@ -25,6 +25,8 @@ export interface MemberSession { serverId: string; cwd: string; sessionId: strin
 export interface Delivery {
   id: string; teamId: string; taskId: string; itemId?: string; memberId: string; purpose: DeliveryPurpose;
   event: string; replyTo?: number; nudged: boolean; priority?: number;
+  // Only a first, automatically assigned check can move. Clear its pointer on transfer.
+  checkMessage?: number; checkEndpoint?: string;
   // A superseded send still occupies its slot until its outcome is known.
   superseded?: boolean;
   // A superseded check with permission to retry waits for machine lookup, never for resending its old prompt.
@@ -122,7 +124,7 @@ export function createTeamStore(db: GateSqlite) {
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT NOT NULL, itemId TEXT,
     memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
     nudged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', serverId TEXT, sessionId TEXT, startedAt INTEGER,
-    superseded INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0
+    superseded INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0, checkMessage INTEGER, checkEndpoint TEXT
   );
   CREATE INDEX IF NOT EXISTS team_deliveries_status ON team_deliveries(status);
   CREATE TABLE IF NOT EXISTS team_sessions (
@@ -182,6 +184,16 @@ export function createTeamStore(db: GateSqlite) {
               AND json_extract(q.payload, '$.answer') = 'Try again'
           )
         )`);
+    })();
+  }
+  if (!deliveryColumns.includes('checkMessage')) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE team_deliveries ADD COLUMN checkMessage INTEGER');
+      db.exec('ALTER TABLE team_deliveries ADD COLUMN checkEndpoint TEXT');
+      // Older reviews have no reliable marker for an explicitly chosen reviewer.
+      db.exec(`UPDATE team_deliveries SET checkMessage = replyTo
+        WHERE purpose = 'accept' AND status = 'queued' AND NOT superseded AND NOT priority AND NOT nudged
+          AND replyTo IN (SELECT id FROM team_messages WHERE kind = 'handoff' AND json_extract(payload, '$.acceptance'))`);
     })();
   }
   if (!db.prepare("SELECT 1 FROM team_migrations WHERE name = 'simple-chat-fields-v1'").get()) {
@@ -455,7 +467,7 @@ export function createTeamStore(db: GateSqlite) {
       return new Map(rows.map(({ id, mimeType, data }) => [id, encodeImageDataUrl(mimeType, data)]));
     },
     message: (id: number) => one(message, 'SELECT * FROM team_messages WHERE id = ?', id),
-    updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string }) => patch('team_messages', id, values),
+    updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string; recipient?: string }) => patch('team_messages', id, values),
     messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
@@ -498,6 +510,9 @@ export function createTeamStore(db: GateSqlite) {
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask' | 'notify') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
+    participants: (taskId: string) => all(row => ({ id: String(row.memberId), built: row.purpose === 'work' }),
+      `SELECT DISTINCT memberId, purpose FROM team_deliveries WHERE taskId = ? AND purpose IN ('work','review')
+        AND (startedAt IS NOT NULL OR status = 'done')`, taskId),
     pendingCheckDecision: (memberId: string) => !!db.prepare(`SELECT 1 FROM team_deliveries d
       JOIN team_messages m ON m.taskId = d.taskId AND m.kind = 'question'
       WHERE d.memberId = ? AND d.purpose = 'accept' AND d.status IN ('failed', 'dropped')
@@ -508,9 +523,9 @@ export function createTeamStore(db: GateSqlite) {
         AND json_extract(payload, '$.open') ORDER BY createdAt, id`, teamId),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
-      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged, priority)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
-      value.event, value.replyTo ?? null, Number(!!value.nudged), Number(value.priority ?? 0));
+      run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged, priority, checkMessage, checkEndpoint)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, value.teamId, value.taskId, value.itemId ?? null, value.memberId, value.purpose,
+      value.event, value.replyTo ?? null, Number(!!value.nudged), Number(value.priority ?? 0), value.checkMessage ?? null, value.checkEndpoint ?? null);
       return store.delivery(id)!;
     },
     turnsIn: (serverId: string, sessionId: string) => all(delivery, "SELECT * FROM team_deliveries WHERE serverId = ? AND sessionId = ? AND status != 'failed'", serverId, sessionId),
