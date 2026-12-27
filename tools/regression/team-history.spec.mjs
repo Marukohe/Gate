@@ -2,14 +2,18 @@ import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
 // A paused team with more messages than one page, of very different heights.
-async function longTeam(page, gate, count = 260) {
+async function longTeam(page, gate, count = 260, results = []) {
   // Every message waits for the paused lead. Those hundreds of waiting notes below the chat are not the subject here.
   await page.addInitScript(() => {
     const original = window.fetch;
     window.fetch = async (...args) => {
       const response = await original(...args);
       if (!/\/api\/teams\/[^/]+$/.test(new URL(response.url).pathname) || !response.ok) return response;
-      return new Response(JSON.stringify({ ...await response.json(), activity: [] }), { headers: { 'content-type': 'application/json' } });
+      const detail = await response.json();
+      // Entries that start with "Result" become a member's finished work with a long folded result.
+      const messages = detail.messages?.map((message) => message.text.startsWith('Result') ? { ...message, kind: 'done', from: 'former', payload: { ...message.payload,
+        summary: Array.from({ length: 80 }, (_, line) => `Detail line ${line + 1} of the full result.`).join('\n\n') } } : message);
+      return new Response(JSON.stringify({ ...detail, ...messages && { messages }, activity: [] }), { headers: { 'content-type': 'application/json' } });
     };
   });
   await gate.open(page);
@@ -19,7 +23,7 @@ async function longTeam(page, gate, count = 260) {
   const { id } = await created.json(), url = gate.origin + '/api/teams/' + id;
   expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true);
   const post = async (text) => expect((await page.request.post(url + '/messages', { headers, data: { text } })).status()).toBe(201);
-  for (let n = 1; n <= count; n++) await post(`Entry ${n}.` + (n % 7 ? ` ${'Words that wrap over lines. '.repeat(n % 5 * 6)}` : `\n${'one more line\n'.repeat(n % 4 * 8)}end`));
+  for (let n = 1; n <= count; n++) await post(results.includes(n) ? `Result ${n}.` : `Entry ${n}.` + (n % 7 ? ` ${'Words that wrap over lines. '.repeat(n % 5 * 6)}` : `\n${'one more line\n'.repeat(n % 4 * 8)}end`));
   return { url, post, headers };
 }
 const chat = (page) => page.getByRole('log', { name: 'Group messages' });
@@ -142,4 +146,86 @@ test('a new message leaves the other rows alone, and settings, selection and foc
   const after = await reading(page);
   expect(after.id).toBe(before.id);
   expect(Math.abs(after.at - before.at)).toBeLessThan(3);
+});
+
+test('details opened while heights are still being learned stay where they are and stay open after a jump', async ({ page, gate }) => {
+  test.setTimeout(90_000);
+  const { url } = await longTeam(page, gate, 200, [199, 200]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const summary = (n) => chat(page).locator('article').filter({ hasText: `Result ${n}.` }).locator('summary');
+  const teams = page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Long history/ });
+  // Open the result at different moments of the measuring that follows the first paint.
+  for (const delay of [0, 300, 500, 700, 850, 1000]) {
+    await page.goto(gate.origin);
+    await page.reload(); // Forget the heights.
+    await teams.click();
+    await expect(summary(200)).toBeInViewport();
+    await wait(page, delay);
+    const before = await summary(200).evaluate((el) => el.getBoundingClientRect().top);
+    await summary(200).click();
+    await expect(chat(page).locator('article').filter({ hasText: 'Result 200.' }).locator('details').first()).toHaveAttribute('open', '');
+    await wait(page, 1500);
+    expect(Math.abs(await summary(200).evaluate((el) => el.getBoundingClientRect().top) - before), `opened after ${delay} ms`).toBeLessThan(3);
+  }
+
+  // A jump far away and back keeps opened details. The question is the oldest message on the page.
+  await summary(199).evaluate((el) => el.click());
+  const details = (n) => chat(page).locator('article').filter({ hasText: `Result ${n}.` }).locator('details').first();
+  await expect(details(199)).toHaveAttribute('open', '');
+  const { messages } = await (await page.request.get(url)).json(), target = messages.find(({ text }) => text.startsWith('Entry 12.'));
+  await page.evaluate((question) => { window.askedQuestion = question; }, { ...target, kind: 'question', from: 'gate', payload: { open: true } });
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (!/\/api\/teams\/[^/]+$/.test(new URL(response.url || location.href, location.href).pathname) && !/\/teams\/[^/?]+$/.test(String(args[0]))) return response;
+      return new Response(JSON.stringify({ ...await response.json(), questions: [window.askedQuestion] }), { headers: { 'content-type': 'application/json' } });
+    };
+  });
+  const jump = page.getByRole('button', { name: 'View question in chat', exact: true });
+  await expect(jump).toBeVisible({ timeout: 20_000 });
+  await jump.click();
+  await expect(chat(page).getByText('Entry 12.')).toBeInViewport();
+  await chat(page).evaluate((log) => { log.parentElement.scrollTop = log.parentElement.scrollHeight; });
+  await expect(details(199)).toHaveAttribute('open', '');
+  await expect(details(200)).toHaveAttribute('open', '');
+
+  // The same after the chat is narrowed to the task of that message.
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#199 / }).click();
+  await expect(chat(page).locator('article')).toHaveCount(1);
+  await expect(details(199)).toHaveAttribute('open', '');
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'All tasks' }).click();
+  await expect(chat(page).locator('article')).toHaveCount(200);
+  await expect(details(199)).toHaveAttribute('open', '');
+});
+
+test('screen readers hear every new message once, also in a team that starts empty', async ({ page, gate }) => {
+  test.setTimeout(60_000);
+  await page.addInitScript(() => {
+    window.heard = [];
+    addEventListener('DOMContentLoaded', () => new MutationObserver((records) => records.forEach(({ addedNodes }) => addedNodes.forEach((node) => {
+      const element = node.nodeType === 1 ? node : node.parentElement;
+      if (element?.closest('[aria-live="polite"]') && element.closest('main[aria-label^="Team "]')) window.heard.push(node.textContent);
+    }))).observe(document.body, { subtree: true, childList: true }));
+  });
+  const { url, post } = await longTeam(page, gate, 0);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Long history/ }).click();
+  await expect(page.getByRole('heading', { name: 'Long history' })).toBeVisible();
+  const heard = () => page.evaluate(() => window.heard);
+  await post('First words.');
+  await expect.poll(heard).toEqual(['You: First words.']);
+  // Several messages in one refresh are all read out.
+  await Promise.all([post('Result one.'), post('Result two.')]);
+  await expect.poll(async () => (await heard()).slice(1).sort()).toEqual(['Gate: Result one.', 'Gate: Result two.']);
+  for (let n = 1; n <= 60; n++) await post(`Entry ${n}. ${'Many words here. '.repeat(20)}`);
+  await expect.poll(async () => (await heard()).at(-1), { timeout: 15_000 }).toContain('Entry 60.');
+  const count = (await heard()).length;
+  await chat(page).evaluate((log) => { log.parentElement.scrollTop = 0; });
+  await wait(page, 600);
+  await chat(page).evaluate((log) => { log.parentElement.scrollTop = log.parentElement.scrollHeight; });
+  await wait(page, 600);
+  expect((await heard()).length).toBe(count);
+  expect((await page.request.get(url)).ok()).toBe(true);
 });

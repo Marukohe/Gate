@@ -352,6 +352,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     }
   }, [dockCollapsed, openQuestions.length]);
 
+  const leaveEnd = useCallback(() => { atBottom.current = false; }, []);
   const lastId = messages.at(-1)?.id;
   const selectTask = useCallback((next?: string) => { atBottom.current = true; setDraft(id, { taskId: next }); }, [id, setDraft]);
   const selectQuestion = useCallback((messageId: number) => {
@@ -598,7 +599,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </div>
       </div>
     </div>
-    <NewMessageNotice key={taskId ?? ''} message={messages.at(-1)} name={context.members.get(messages.at(-1)?.from ?? '')?.handle ?? 'Gate'} />
+    <NewMessageNotice key={taskId ?? ''} messages={messages} members={context.members} />
     <div ref={scroller} className="team-scroller min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
       if (settings || element.clientHeight === 0) return;
       if (lastClientHeight.current && Math.abs(element.clientHeight - lastClientHeight.current) > 1) {
@@ -617,8 +618,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         {!messages.length && <div className="py-16 text-center"><h1 className="text-lg font-medium tracking-tight">{team.name}</h1>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
           <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
-        {messages.length > 0 && <TeamMessageList key={taskId ?? ''} messages={messages} context={context} showTask={!taskId && detail.tasks.length > 1}
-          atBottom={atBottom} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
+        {messages.length > 0 && <TeamMessageList filter={taskId} messages={messages} context={context} showTask={!taskId && detail.tasks.length > 1}
+          atBottom={atBottom} onLeaveEnd={leaveEnd} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
         {(live.length > 0 || waiting.length > 0) && <ul aria-label="Working now" className="mt-3 space-y-3">
           {[...live, ...waiting].map((entry, index) => {
             const member = context.members.get(entry.memberId);

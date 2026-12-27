@@ -39,6 +39,11 @@ function heightOf(message: TeamMessage, width: number) {
   heights.set(message.id, entry);
   return entry;
 }
+const completeHeights = (rows: HTMLCollection) => {
+  const result = new Map<number, number>();
+  for (const row of rows) if (row instanceof HTMLElement && !('light' in row.dataset)) result.set(Number(row.dataset.messageId), row.getBoundingClientRect().height);
+  return result;
+};
 const indexFrom = (messages: TeamMessage[], id: number) => {
   const index = messages.findIndex((message) => message.id >= id);
   return index < 0 ? messages.length : index;
@@ -57,8 +62,8 @@ const LightRow = memo(function LightRow({ id, kind, name, text, height }: { id: 
   return <article className="team-row-light" data-message-id={id} data-kind={kind} data-light="" style={{ height }}>{`${name}\n${text}`}</article>;
 });
 
-export const TeamMessageList = memo(function TeamMessageList({ messages, context, showTask, atBottom, focusId, highlightedId }: {
-  messages: TeamMessage[]; context: RowContext; showTask: boolean; atBottom: RefObject<boolean>;
+export const TeamMessageList = memo(function TeamMessageList({ messages, context, showTask, filter, atBottom, onLeaveEnd, focusId, highlightedId }: {
+  messages: TeamMessage[]; filter?: string; context: RowContext; showTask: boolean; atBottom: RefObject<boolean>; onLeaveEnd: () => void;
   // The message a jump is about to show, and the one it has just shown.
   focusId: number | null; highlightedId: number | null;
 }) {
@@ -66,6 +71,13 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
   const [width, setWidth] = useState(() => Math.min(720, window.innerWidth - (window.innerWidth < 768 ? 32 : 360)));
   const [range, setRange] = useState<Range>(() => rowsAround(messages, width));
   const [shownFocus, setShownFocus] = useState<number | null>(null);
+  // Rows the user clicked in stay complete: opened details or a chosen table view live in the row.
+  const [touched, setTouched] = useState<ReadonlySet<number>>(() => new Set());
+  const [shownFilter, setShownFilter] = useState(filter);
+  if (filter !== shownFilter) {
+    setShownFilter(filter);
+    setRange(rowsAround(messages, width));
+  }
   const focus = focusId !== null && messages.some(({ id }) => id === focusId) ? focusId : null;
   // The target of a jump is complete before the view measures and centres it.
   if (focus !== shownFocus) {
@@ -81,9 +93,7 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
   const latest = useRef({ messages, from, to, width });
   // Where the first visible row was, so that rows which change above it do not move it.
   // WebKit scrolls by whole pixels; `rest` carries what a correction left over, so that many small ones do not add up.
-  const anchor = useRef<{ id: number; position: number; scroll: number; rest: number; gap: number; oldest: number; width: number } | null>(null);
-  const touched = useRef(new Set<number>());
-  const touchedAt = useRef(0);
+  const anchor = useRef<{ id: number; position: number; scroll: number; rest: number; gap: number; oldest: number; width: number; rows: Map<number, number> } | null>(null);
 
   const remember = useCallback((scroller: HTMLElement, rows: HTMLCollection) => {
     const { messages, width } = latest.current;
@@ -95,7 +105,7 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
     };
     const index = find(0);
     anchor.current = { id: messages[index].id, position: rows[index].getBoundingClientRect().top - top + scroller.scrollTop, scroll: scroller.scrollTop, rest: anchor.current?.rest ?? 0,
-      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight, oldest: messages[0].id, width };
+      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight, oldest: messages[0].id, width, rows: completeHeights(rows) };
     return find;
   }, []);
 
@@ -125,8 +135,7 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
       const row = rows[index] as HTMLElement;
       if ('light' in row.dataset) continue;
       const { id } = messages[index];
-      // Opened details, a chosen table view or the keyboard focus would be lost.
-      if (touched.current.has(id) || row.contains(document.activeElement)) keep.push(id);
+      if (row.contains(document.activeElement)) keep.push(id);
     }
     setRange({ first: messages[first].id, last: last >= messages.length - 1 ? null : messages[last].id, keep });
   }, [measure, remember]);
@@ -140,8 +149,15 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     // A scroll whose event is still on its way already counts as leaving the end.
     if (atBottom.current && (!before || gap < 1 || Math.abs(scroller.scrollTop - before.scroll) < 1)) {
-      const change = gap - (before?.gap ?? 0);
+      // Details the user opens grow downwards. Only the other changes are followed.
+      let opened = 0;
+      if (before) for (const [id, height] of completeHeights(rows)) {
+        const row = rows[indexFrom(messages, id)];
+        if (before.rows.has(id) && (touched.has(id) || row?.querySelector('details[open]'))) opened += height - before.rows.get(id)!;
+      }
+      const change = gap - (before?.gap ?? 0) - opened;
       if (Math.abs(change) >= 1) scroller.scrollTop += change;
+      if (opened && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 60) onLeaveEnd();
     } else if (before) {
       const index = indexFrom(messages, before.id), row = rows[index];
       if (!row) return;
@@ -161,7 +177,7 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
       before.rest = Math.abs(rest) < 1 ? rest : 0;
     }
     remember(scroller, rows);
-  }, [atBottom, remember]);
+  }, [atBottom, onLeaveEnd, remember, touched]);
 
   useLayoutEffect(() => {
     latest.current = { messages, from, to, width };
@@ -180,13 +196,23 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
     const observer = new ResizeObserver(() => {
       if (!scroller.clientHeight) return;
       setWidth(Math.round(element.clientWidth));
-      // Details opened by the user grow downwards, also at the end of the chat.
-      if (performance.now() - touchedAt.current > 500) settle();
+      settle();
       update();
     });
     observer.observe(element); observer.observe(scroller);
     return () => { scroller.removeEventListener('scroll', scrolled); observer.disconnect(); };
   }, [settle, update]);
+
+  useEffect(() => {
+    const element = box.current;
+    const touch = ({ target }: Event) => {
+      const id = Number((target as Element).closest<HTMLElement>('[data-message-id]')?.dataset.messageId);
+      if (id) setTouched((current) => current.has(id) ? current : new Set(current).add(id));
+    };
+    // Find in page opens details without a click.
+    element?.addEventListener('click', touch, true); element?.addEventListener('toggle', touch, true);
+    return () => { element?.removeEventListener('click', touch, true); element?.removeEventListener('toggle', touch, true); };
+  }, []);
 
   // Real heights make later scrolling and jumps exact. Learn them a few rows at a time while nothing else happens.
   useEffect(() => {
@@ -206,26 +232,30 @@ export const TeamMessageList = memo(function TeamMessageList({ messages, context
     return () => clearTimeout(timer);
   }, [from, measure, messages, probe, small, to, width]);
 
-  const touch = (target: EventTarget) => {
-    const id = Number((target as Element).closest<HTMLElement>('[data-message-id]')?.dataset.messageId);
-    if (id) { touched.current.add(id); touchedAt.current = performance.now(); }
-  };
-  const complete = new Set([...range.keep, ...probe]);
-  return <div ref={box} onClickCapture={({ target }) => touch(target)}>{messages.map((message, index) => (index >= from && index <= to) || complete.has(message.id)
+  const complete = new Set([...range.keep, ...probe, ...touched]);
+  return <div ref={box}>{messages.map((message, index) => (index >= from && index <= to) || complete.has(message.id)
     ? <TeamMessageRow key={message.id} message={message} previous={messages[index - 1]} context={context} showTask={showTask} highlighted={message.id === highlightedId} />
     : <LightRow key={message.id} id={message.id} kind={message.kind} name={message.from === 'user' ? 'You' : context.members.get(message.from)?.handle ?? 'Gate'}
         text={message.text} height={heightOf(message, width).value} />)}</div>;
 });
 
-// Rows are exchanged while scrolling, so the log itself must stay quiet. This reads out only what is new.
-export function NewMessageNotice({ message, name }: { message?: TeamMessage; name: string }) {
-  const id = message?.id, said = message && message.from !== 'user' ? `${name}: ${message.text.slice(0, 300)}` : '';
-  const last = useRef(id);
-  const [notice, setNotice] = useState('');
+// Rows are exchanged while scrolling, so the log itself must stay quiet. This reads out every message that arrives, once.
+export function NewMessageNotice({ messages, members }: { messages: TeamMessage[]; members: RowContext['members'] }) {
+  const last = useRef(messages.at(-1)?.id ?? 0);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const [notices, setNotices] = useState<{ id: number; text: string }[]>([]);
   useEffect(() => {
-    if (id === undefined || id <= (last.current ?? Infinity)) return;
-    const timers = [setTimeout(() => { last.current = id; setNotice(said); }, 100), setTimeout(() => setNotice(''), 1600)];
-    return () => timers.forEach(clearTimeout);
-  }, [id, said]);
-  return <p aria-live="polite" className="sr-only">{notice}</p>;
+    const fresh = messages.filter(({ id }) => id > last.current).map(({ id, from, text }) => ({ id,
+      text: `${from === 'user' ? 'You' : members.get(from)?.handle ?? 'Gate'}: ${text.slice(0, 300)}` }));
+    if (!fresh.length) return;
+    last.current = fresh.at(-1)!.id;
+    const later = (work: () => void, delay: number) => {
+      const timer = setTimeout(() => { timers.current.delete(timer); work(); }, delay);
+      timers.current.add(timer);
+    };
+    later(() => setNotices((current) => [...current, ...fresh]), 50);
+    later(() => setNotices((current) => current.filter(({ id }) => !fresh.some((entry) => entry.id === id))), 2000);
+  }, [messages, members]);
+  useEffect(() => { const pending = timers.current; return () => pending.forEach(clearTimeout); }, []);
+  return <div aria-live="polite" className="sr-only">{notices.map(({ id, text }) => <p key={id}>{text}</p>)}</div>;
 }
