@@ -42,10 +42,12 @@ function MemberChip({ member, index, activity, lastMessageId, onPause, onMention
   const session = server?.sessions.find(({ id }) => id === member.sessionId);
   const mentioning = useRef(false);
   const running = activity.find(({ state }) => state === 'running');
+  // Returning to a team should not replay the pulse for work already underway.
+  const [initialStart] = useState(running?.startedAt);
   const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : server && server.state !== 'connected' ? 'Offline' : 'Idle';
   return <Popover.Root>
     <Popover.Trigger asChild><button type="button" aria-label={`${member.handle}, ${roleNames[member.role]}, ${state}`}
-      className="member-button" title={`${member.handle} · ${state}`}>
+      className="member-button" data-new-turn={running?.startedAt !== initialStart && running ? '' : undefined} title={`${member.handle} · ${state}`}>
       <MemberAvatar member={member} index={index} active={!!running} size="size-6" />
       {(running || member.paused || state === 'Offline') && <span className="hidden max-w-28 truncate @[780px]:block">{member.handle}{!running && <span className="text-muted-foreground"> {state}</span>}</span>}
     </button></Popover.Trigger>

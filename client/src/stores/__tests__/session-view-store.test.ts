@@ -84,6 +84,19 @@ describe('useSessionViewStore', () => {
     expect(state.views[newestKey].detail?.session.id).toBe(`t-${total - 1}`);
   });
 
+  it('bounds retained histories across repeated visits without losing per-session drafts', () => {
+    const { update } = useSessionViewStore.getState();
+    const keys = Array.from({ length: MAX_CACHED_DETAILS + 3 }, (_, n) => sessionKey('server', String(n)));
+    for (const key of keys) update(key, { text: key });
+    for (let round = 0; round < 5; round++) {
+      for (const key of keys) update(key, { detail: makeDetail(key) });
+      const { views, detailOrder } = useSessionViewStore.getState();
+      expect(detailOrder).toEqual(keys.slice(-MAX_CACHED_DETAILS));
+      expect(Object.values(views).filter(view => view.detail)).toHaveLength(MAX_CACHED_DETAILS);
+      expect(keys.map(key => views[key].text)).toEqual(keys);
+    }
+  });
+
   it('refreshes LRU recency when a cached session detail is updated again', () => {
     const store = useSessionViewStore.getState();
     for (let i = 0; i < MAX_CACHED_DETAILS; i++) {

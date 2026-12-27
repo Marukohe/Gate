@@ -712,7 +712,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         streaming={!offline && (detail?.session.state === 'running' || !!detail?.turnId)} fileEndpoint={`/api${base}/file`} />
       {showWorking &&
         <div role="status" aria-label="AI is working" className="my-3 flex items-center gap-2 px-4 text-xs text-muted-foreground">
-          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin motion-safe:[animation-timing-function:steps(8)]" />
           <span>Working…</span>
         </div>}
       {!detail && !pending.length && !bannerError && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
@@ -789,7 +789,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           </div>)}
         </div>}
         {isShell && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before running a shell command.</p>}
-        <div className="flex items-end gap-2 max-[359px]:gap-1.5">
+        {/* Revalidating a cached session briefly disables input. Don't animate that change on every switch. */}
+        <div className="flex items-end gap-2 max-[359px]:gap-1.5 [&>button]:transition-colors">
         <input ref={fileInput} type="file" aria-label="Attachment files" multiple hidden
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"

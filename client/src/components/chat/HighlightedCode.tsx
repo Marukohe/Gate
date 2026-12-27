@@ -7,22 +7,26 @@ type AstNode = Parameters<NonNullable<SyntaxHighlighterProps['renderer']>>[0]['r
 const EMPTY_STYLE = {};
 const STREAM_HIGHLIGHT_MS = 120;
 
-function renderNode(node: AstNode, key: number): ReactNode {
-  if (node.type === 'text') return node.value;
-  const classes = node.properties?.className;
-  const children = node.children?.map((child, index) => renderNode(child, index));
-  if (!Array.isArray(classes) || !classes.length) return children;
-  let className = '';
-  for (let i = 0; i < classes.length; i++) {
-    const token = String(classes[i]);
-    if (token === 'token') continue;
-    className += className ? ` hl-${token}` : `hl-${token}`;
+// Prism wraps every comma, parenthesis and semicolon. Punctuation inherits
+// its surrounding color, so keep it in the same text node as adjacent text.
+function renderNodes(nodes: AstNode[], out: ReactNode[] = []): ReactNode[] {
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      const last = out.at(-1);
+      if (typeof last === 'string') out[out.length - 1] = last + node.value;
+      else out.push(node.value);
+      continue;
+    }
+    const classes = node.properties?.className;
+    const names = Array.isArray(classes) ? classes.filter(name => name !== 'token' && name !== 'punctuation') : [];
+    if (names.length) {
+      out.push(<span key={out.length} className={`hl-${names.join(' hl-')}`}>{renderNodes(node.children ?? [])}</span>);
+    } else if (node.children) renderNodes(node.children, out);
   }
-  return className ? <span key={key} className={className}>{children}</span> : children;
+  return out;
 }
 
-const renderTokens: NonNullable<SyntaxHighlighterProps['renderer']> = ({ rows }) =>
-  rows.map((node, index) => renderNode(node, index));
+const renderTokens: NonNullable<SyntaxHighlighterProps['renderer']> = ({ rows }) => renderNodes(rows);
 
 function PassThrough({ children }: { children?: ReactNode }) {
   return children ?? null;

@@ -220,6 +220,8 @@ keep other project workflows out.
 - Image attachments use native Codex `image` data URLs, ACP image content blocks or SDK base64 image blocks; text is optional. Validate formats,
   count and decoded byte limits before any RPC. Draft images stay in per-session browser memory; tools own sent history.
   Preserve native `image` URLs and `localImage` paths when rendering user messages. Shell commands reject attachments.
+  Decode large inline PNG screenshots one at a time near the viewport. Release thumbnail URLs on unmount and
+  keep the original for full-size viewing. Animated PNGs keep native playback.
   Conversation-level paste accepts image clipboard items/files without duplicate attachments; preserve normal text paste
   and leave other editors/dialogs alone. Paste adds a draft and focuses the composer, never submits it.
 - Inputs prefixed with `!` run a non-interactive shell command over the existing SSH connection in native thread cwd.

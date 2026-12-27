@@ -168,6 +168,7 @@ export default function TerminalPane({ target, open, onHide, onEnd, onExit }: {
           } catch { /* Terminal data always arrives in binary frames. */ }
         };
         connection.onclose = ({ code, reason }) => {
+          connection.onmessage = connection.onclose = null;
           if (socket !== connection || stopped || closed) return;
           clearTimeout(handshakeTimer);
           if (code === 1000 && reason === 'Shell exited') exited();
@@ -184,8 +185,14 @@ export default function TerminalPane({ target, open, onHide, onEnd, onExit }: {
       detachInput?.();
       unsubscribeTheme?.();
       observer?.disconnect();
-      socket?.close(1000, 'Terminal ended');
+      if (socket) {
+        socket.onmessage = socket.onclose = null;
+        socket.close(1000, 'Terminal ended');
+      }
+      const canvas = element.querySelector('canvas');
       terminal?.dispose();
+      // Release the high-DPI drawing buffer now, even if WebKit defers GC.
+      if (canvas) canvas.width = canvas.height = 0;
       emulatorRef.current = null;
       terminalOutput.current = null;
     };

@@ -510,7 +510,7 @@
   content: ''; position: absolute; inset: -3px; border-radius: 9999px; border: 2px solid var(--status-running);
 }
 /* A ring that never stops keeps the browser drawing for as long as anybody works. It pulses once in the member strip when work starts. */
-@media (prefers-reduced-motion: no-preference) { .member-button .team-avatar[data-active]::after { animation: team-ring 0.9s ease-in-out 2; } }
+@media (prefers-reduced-motion: no-preference) { .member-button[data-new-turn] .team-avatar[data-active]::after { animation: team-ring 0.9s ease-in-out 2; } }
 @keyframes team-ring { 50% { opacity: 0.25; } }
 /* TeamMessageList keeps the reading position itself, also in WebKit. */
 .team-scroller { overflow-anchor: none; }
