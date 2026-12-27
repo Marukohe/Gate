@@ -115,6 +115,9 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
     // Every row in view, for the switch between the modes: the first one that both modes show stays in place.
     simple: boolean; view: { id: number; at: number }[] } | null>(null);
 
+  // The last switch: which row it kept where, and what was there before. Switching back without scrolling returns to that.
+  const pivot = useRef<{ row: number; at: number; back: { id: number; at: number } } | null>(null);
+
   const remember = useCallback((scroller: HTMLElement, rows: HTMLCollection) => {
     const { list, simple, width } = latest.current;
     const top = scroller.getBoundingClientRect().top;
@@ -184,11 +187,15 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: list, simpl
       if (Math.abs(change) >= 1) scroller.scrollTop += change;
       if (opened && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 60) onLeaveEnd();
     } else if (before && before.simple !== simple) {
-      const same = before.view.find(({ id }) => list[rowIndex(list, id)]?.id === id);
+      const undo = pivot.current && before.view.some(({ id, at }) => id === pivot.current!.row && Math.abs(at - pivot.current!.at) < 2) ? pivot.current.back : undefined;
+      const same = undo ?? before.view.find(({ id }) => list[rowIndex(list, id)]?.id === id);
       // Otherwise the line that now holds the message starts where the message was, or at the top edge.
       const { id, at } = same ?? { id: before.id, at: Math.max(8, before.view[0]?.at ?? 0) };
-      const row = rows[Math.min(rows.length - 1, rowIndex(list, id))];
-      if (row) scroller.scrollTop += Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - at);
+      const index = Math.min(rows.length - 1, rowIndex(list, id)), row = rows[index];
+      if (row) {
+        scroller.scrollTop += Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - at);
+        pivot.current = { row: list[index].id, at: row.getBoundingClientRect().top - scroller.getBoundingClientRect().top, back: same ?? before.view[0] ?? { id, at } };
+      }
     } else if (before) {
       const index = rowIndex(list, before.id), row = rows[index];
       if (!row) return;
