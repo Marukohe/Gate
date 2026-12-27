@@ -1617,6 +1617,46 @@ exec ${quote(nativeGit)} "$@"
     expect(kinds().at(-1)).toBe('report');
   });
 
+  it('reports a direct start once and ignores subsequent revisions by the lead', async () => {
+    const [lead, dev] = store.members(team.id);
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      if (handle === 'lead') return prompt.includes('is blocked on')
+        ? plan({ key: store.items(task().id)[0].key, to: 'dev', title: 'Check CSV only', files: false })
+        : report;
+      if (prompt.includes('The user wrote to you directly')) return { actions: [{ ...startWork, files: false }] };
+      if (prompt.includes('Check CSV only')) return { actions: [{ type: 'done', summary: 'Checked.' }] };
+      return { actions: [{ type: 'blocked', text: 'Which format?' }] };
+    });
+    const subject = engine(transport);
+    const { taskId, message } = subject.say(team, 'Check export', { memberIds: [dev.id] });
+    await settle(subject);
+    const [item] = store.items(taskId);
+    expect(task().phase).toBe('done');
+    expect(store.taskMessages(taskId).filter(m => m.kind === 'plan')).toMatchObject([
+      { from: dev.id, itemId: item.id, payload: { replyTo: message.id } },
+      { from: lead.id, itemId: item.id },
+    ]);
+    const prompts = transport.turns.filter(turn => turn.handle === 'lead').map(turn => turn.prompt);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain(`@dev started [${item.key}] Add export`);
+    expect(prompts[1]).not.toContain('Members started these assignments directly');
+  });
+
+  it('requires both a non-lead sender and a request link when reading stored direct plans', () => {
+    const [lead, dev] = store.members(team.id);
+    const current = store.createTask(team.id, 'Check export', 40);
+    const request = store.addMessage({ teamId: team.id, taskId: current.id, from: 'user', to: dev.id, kind: 'message', text: 'Check export' });
+    for (const member of [dev, lead]) {
+      const item = store.addItem(current.id, { key: member.handle, title: 'Check export', detail: '', assigneeId: member.id,
+        after: [], files: false, review: false });
+      store.addMessage({ teamId: team.id, taskId: current.id, from: member.id, itemId: item.id, kind: 'plan',
+        text: 'Revised plan', payload: { items: [item.id], ...(member === lead && { replyTo: request.id }) } });
+    }
+    const reopened = createTeamStore(db);
+    expect(reopened.directStarts(team.id, 0)).toEqual([]);
+    for (const item of reopened.items(current.id)) expect(reopened.directPlan(current, item)).toBeUndefined();
+  });
+
   it('rolls back a failed direct assignment and ignores a duplicate start for the same message', async () => {
     const [, dev] = store.members(team.id);
     const transport = new FakeTransport(({ handle, prompt }) => handle === 'lead' ? report :
