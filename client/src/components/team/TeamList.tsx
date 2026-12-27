@@ -15,7 +15,7 @@ function status(team: TeamSummary) {
   return { label: '', tone: 'saved' };
 }
 
-export function TeamList({ current, onOpen }: { current: string | null; onOpen: (id: string) => void }) {
+export function TeamList({ current, waitingOnly, onOpen }: { current: string | null; waitingOnly: boolean; onOpen: (id: string) => void }) {
   const teams = useTeamStore((state) => state.teams);
   const refresh = useTeamStore((state) => state.refresh);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -47,13 +47,16 @@ export function TeamList({ current, onOpen }: { current: string | null; onOpen: 
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void refresh(), 200);
   });
+  // Stay mounted while filtered out: this component also keeps the team counts and notices current.
+  const shown = waitingOnly ? teams?.filter((team) => team.needsUser) : teams;
+  if (waitingOnly && !shown?.length) return null;
   return <nav aria-label="Teams" className="sidebar-section shrink-0">
     <div className="sidebar-section-header">
       <h2>Teams</h2>
       <Button variant="ghost" size="icon-sm" className="sidebar-action" aria-label="New team" title="New team" onClick={() => onOpen('new')}><Plus /></Button>
     </div>
     <div className="max-h-44 overflow-y-auto">
-      {teams?.map((team) => {
+      {shown?.map((team) => {
         const { label, tone } = status(team);
         return <button key={team.id} type="button" aria-current={current === team.id ? 'page' : undefined} onClick={() => onOpen(team.id)}
           className="sidebar-row">

@@ -119,6 +119,8 @@ Searching names, paths, or previews reveals matching sessions without changing t
 Click Running or Needs you to filter this same panel by native session state. Matches expand automatically under
 their server and repository, and search further narrows them. The selected filter stays highlighted; click it again
 to restore all sessions. Summary counts stay global to the visible snapshot, respecting directory filters and archives.
+Needs you also covers agent teams: a team with open questions counts once and stays in the filtered list, while other
+teams are hidden. Running counts sessions only.
 Status changes update the results automatically. Switching conversations keeps the quick filter; reloading resets it.
 
 A conversation uses a single compact header: sidebar/attention navigation, session title/status dot, and session counts.
@@ -131,7 +133,8 @@ Neither conversation details nor return navigation adds a second toolbar above t
 
 The header shows other sessions that need attention (waiting or native session error), and all
 running sessions, including the current one, marked Current in the running list. Click a count for names, servers, and
-native waiting reasons, then choose a conversation. The same shared
+native waiting reasons, then choose a conversation. Needs you lists teams with open questions first, with the number of
+questions and the start of the newest one; choosing a team opens it. The same shared
 monitor snapshot respects directory filters and Gate archives. This does not subscribe to or resume other threads.
 Unavailable servers are excluded from known counts and identified in the list.
 
