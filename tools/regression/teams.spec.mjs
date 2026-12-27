@@ -2470,3 +2470,281 @@ test('question dock meets height, visibility, scroll-reset, and keyboard focus r
     await expect(dock).toHaveCount(0);
   }
 });
+
+test('short-viewport View in chat collapses dock, scrolls and highlights original message, and focuses expand button', async ({ page, gate }) => {
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: verify short-viewport View in chat reveals the original question message.`
+  ).join('\n\n');
+  let q = 0;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Ask short view') && q === 0) {
+      q = 1;
+      return { say: `Question ${q}`, actions: [{ type: 'ask_user', text: longText(`JumpQ${q}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Noted.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Short view', goal: 'Short viewport checks',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // Seed enough messages above and below the question so scrolling is genuinely required.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask short view' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+  for (let i = 1; i <= 14; i++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Later filler ${i}` } })).status()).toBe(201);
+  }
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(28);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Short view/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(dock).toBeVisible();
+
+  for (const [width, height] of [[768, 390], [844, 390]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    if (await expandBtn.count()) await expandBtn.click();
+    await expect(dock.getByRole('button', { name: 'View question in chat', exact: true })).toBeVisible();
+
+    await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+    await expect(expandBtn).toBeVisible();
+    expect(await expandBtn.evaluate((el) => document.activeElement === el), `${width}x${height}: focus moves to Expand button`).toBe(true);
+
+    const row = log.locator('article[data-kind="question"]').filter({ hasText: 'JumpQ1 1:' }).first();
+    await expect(row, `${width}x${height}: original question highlighted`).toHaveClass(/bg-muted\/70/);
+    const visibleInScroller = await row.evaluate((article) => {
+      const scroller = article.closest('[class*="overflow-y-auto"]');
+      const s = scroller.getBoundingClientRect();
+      const r = article.getBoundingClientRect();
+      return { scrollerH: s.height, inView: s.height > 80 && r.bottom > s.top + 10 && r.top < s.bottom - 10 };
+    });
+    expect(visibleInScroller.inView, `${width}x${height}: original question scrolled into visible chat area`).toBe(true);
+
+    // Clicking in-chat Answer button re-expands the dock and focuses the answer input.
+    await row.getByRole('button', { name: 'Answer', exact: true }).click();
+    const answerInput = dock.getByLabel('Your answer', { exact: true });
+    await expect(answerInput).toBeVisible();
+    expect(await answerInput.evaluate((el) => document.activeElement === el), `${width}x${height}: in-chat Answer focuses dock input`).toBe(true);
+  }
+});
+
+test('short-viewport typing or IME composing in team composer stays collapsed when new questions arrive or change', async ({ page, gate }) => {
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: check short-viewport composer protection while typing.`
+  ).join('\n\n');
+  const seenTriggers = new Set();
+  let seq = 0;
+  script(gate.native, (member, prompt) => {
+    const match = /Trigger Q (\S+)/.exec(prompt);
+    if (member === 'lead' && match && !seenTriggers.has(match[1])) {
+      seenTriggers.add(match[1]);
+      seq += 1;
+      return { say: `Asked ${seq}`, actions: [{ type: 'ask_user', text: longText(`TypingQ${seq}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Short typing', goal: 'Preserve composer typing',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Short typing/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+
+  for (const [width, height] of [[768, 390], [844, 390]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+
+    // Start typing in the composer before a question arrives -> dock must stay collapsed on arrival.
+    await composer.focus();
+    await composer.fill(`Drafting ${width}x${height}`);
+    const beforeCount = (await (await page.request.get(url)).json()).questions.length;
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Trigger Q ${width}a` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(beforeCount + 1);
+
+    const expandBtn = dock.getByRole('button', { name: 'Expand questions', exact: true });
+    await expect(expandBtn, `${width}x${height}: stays collapsed on first arrival while typing`).toBeVisible();
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveValue(`Drafting ${width}x${height}`);
+    expect(await composer.evaluate((el) => document.activeElement === el), `${width}x${height}: composer keeps focus`).toBe(true);
+
+    // While IME is composing in the composer, a second question arrives -> stays collapsed and updates count.
+    await composer.evaluate((el) => el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'zhong' })));
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Trigger Q ${width}b` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(beforeCount + 2);
+    await expect(expandBtn, `${width}x${height}: stays collapsed during IME composition`).toBeVisible();
+    await expect(expandBtn).toContainText(`${beforeCount + 2} questions`);
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveValue(`Drafting ${width}x${height}`);
+
+    // Answering the active question elsewhere updates the collapsed preview without expanding or stealing focus.
+    const openQs = (await (await page.request.get(url)).json()).questions;
+    expect((await page.request.post(`${url}/messages/${openQs[0].id}/answer`, { headers, data: { text: 'Web preview only' } })).status()).toBe(204);
+    await expect(expandBtn, `${width}x${height}: preview updates to next question while staying collapsed`).toContainText(`TypingQ${seq}`);
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveValue(`Drafting ${width}x${height}`);
+    await composer.evaluate((el) => el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中' })));
+
+    // Explicitly clicking Expand opens the dock normally.
+    await expandBtn.click();
+    await expect(dock.getByLabel('Your answer', { exact: true })).toBeVisible();
+    await dock.getByRole('button', { name: 'Web preview only', exact: true }).click();
+    await expect(dock).toHaveCount(0);
+  }
+});
+
+test('short-viewport paste, drop, and member mention handle hidden team composer cleanly', async ({ page, gate, browserName }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGP8z8DAwMDAxEAIAgAHzgEBBf7HrgAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
+    `${prefix} ${i + 1}: verify paste, drop, and mention when the team composer is hidden.`
+  ).join('\n\n');
+  const seenMedia = new Set();
+  let seq = 0;
+  script(gate.native, (member, prompt) => {
+    const match = /Need media (\d+)/.exec(prompt);
+    if (member === 'lead' && match && !seenMedia.has(match[1])) {
+      seenMedia.add(match[1]);
+      seq += 1;
+      return { say: `Media ${seq}`, actions: [{ type: 'ask_user', text: longText(`MediaQ${seq}`), options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
+    }
+    return { say: 'Ok.', actions: [{ type: 'finish' }] };
+  });
+
+  if (browserName === 'chromium') {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: gate.origin });
+  }
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Short media', goal: 'Paste drop mention',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Short media/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+
+  for (const [width, height] of [[768, 390], [844, 390]]) {
+    await page.evaluate(() => localStorage.setItem('gate-sidebar-open', 'true'));
+    await page.setViewportSize({ width, height });
+
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Need media ${width}` } })).status()).toBe(201);
+    await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+    await expect(dock).toBeVisible();
+    await expect(composer).toBeHidden();
+
+    // Focus the question body (NOT the answer input), then paste an image.
+    const questionBody = dock.getByRole('region', { name: 'Question text' });
+    await questionBody.focus();
+    if (browserName === 'chromium') {
+      await page.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 16;
+        canvas.height = 16;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#2563eb';
+        ctx.fillRect(0, 0, 16, 16);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      });
+      await page.keyboard.press('Control+v');
+    } else {
+      await questionBody.evaluate((target, bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(bytes)], 'pasted.png', { type: 'image/png' }));
+        const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+        target.dispatchEvent(event);
+      }, [...pngBytes]);
+    }
+    const answerImages = dock.getByLabel('Answer images', { exact: true });
+    await expect(answerImages.locator('img'), `${width}x${height}: pasted image attaches to active question`).toHaveCount(1);
+    const answerInput = dock.getByLabel('Your answer', { exact: true });
+    expect(await answerInput.evaluate((el) => document.activeElement === el), `${width}x${height}: paste focuses answer input, not hidden composer`).toBe(true);
+
+    // Drag and drop an image onto the question body (outside QuestionCard's form) -> attaches to active question too.
+    await questionBody.evaluate((target, bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(bytes)], 'dropped.png', { type: 'image/png' }));
+      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    }, [...pngBytes]);
+    await expect(answerImages.locator('img'), `${width}x${height}: dropped image attaches to active question`).toHaveCount(2);
+
+    // Mentioning a member from the toolbar while composer is hidden collapses the dock, inserts @dev, and focuses composer.
+    await page.getByRole('button', { name: /^dev,/ }).click();
+    await page.getByRole('button', { name: 'Mention', exact: true }).click();
+    await expect(dock.getByRole('button', { name: 'Expand questions', exact: true }), `${width}x${height}: Mention collapses dock`).toBeVisible();
+    await expect(composer, `${width}x${height}: Mention reveals composer`).toBeVisible();
+    await expect(composer).toHaveValue('@dev ');
+    expect(await composer.evaluate((el) => document.activeElement === el), `${width}x${height}: Mention focuses composer`).toBe(true);
+    // Neither pasted nor dropped image leaked into the team composer draft.
+    await expect(page.getByLabel('Attached images', { exact: true })).toHaveCount(0);
+
+    // Now that the composer IS visible, pasting goes to the team composer as before.
+    await composer.fill('');
+    await composer.blur();
+    if (browserName === 'chromium') {
+      await page.keyboard.press('Control+v');
+    } else {
+      await page.evaluate((bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(bytes)], 'team-paste.png', { type: 'image/png' }));
+        const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+        document.body.dispatchEvent(event);
+      }, [...pngBytes]);
+    }
+    await expect(page.getByLabel('Attached images', { exact: true }).locator('img'), `${width}x${height}: paste goes to team composer when visible`).toHaveCount(1);
+    expect(await composer.evaluate((el) => document.activeElement === el), `${width}x${height}: paste focuses visible team composer`).toBe(true);
+    await page.getByLabel('Attached images', { exact: true }).locator('button').first().click();
+
+    // Re-expand and answer to clear the dock for the next viewport.
+    await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+    await dock.getByRole('button', { name: 'Web preview only', exact: true }).click();
+    await expect(dock).toHaveCount(0);
+  }
+});

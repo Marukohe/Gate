@@ -79,9 +79,10 @@ function PlanCard({ ids, context }: { ids: string[]; context: RowContext }) {
   })}</ol>;
 }
 
-export function QuestionCard({ message, supportsImages, onAnswer, inputRef, className, compact }: {
+export function QuestionCard({ message, supportsImages, onAnswer, inputRef, attachRef, className, compact }: {
   message: TeamMessage; supportsImages: boolean; onAnswer: RowContext['onAnswer'];
-  inputRef?: RefObject<HTMLInputElement | null>; className?: string; compact?: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>; attachRef?: RefObject<((files: File[]) => Promise<void>) | null>;
+  className?: string; compact?: boolean;
 }) {
   const draftKey = `${message.teamId}:${message.id}`;
   const draft = useTeamStore((state) => state.answerDrafts[draftKey]);
@@ -96,14 +97,9 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, clas
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  if (!message.payload.open) {
-    if (message.payload.answer === undefined) return null;
-    return <p className="mt-2 text-sm text-muted-foreground">{message.payload.answer ? `Answered: ${message.payload.answer}` : 'Answered with images'}</p>;
-  }
-  const text = draft?.text ?? '';
-  const images = draft?.images ?? emptyImages;
+  const open = !!message.payload.open;
   const attach = async (files: File[]) => {
-    if (!supportsImages || !files.length || busy || attaching) return;
+    if (!open || !supportsImages || !files.length || busy || attaching) return;
     const current = useTeamStore.getState().answerDrafts[draftKey]?.images ?? emptyImages;
     setAttaching(true); setError('');
     try {
@@ -111,6 +107,17 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, clas
       if (alive.current) setAnswerDraft(draftKey, { images: [...current, ...added] });
     } catch (e) { if (alive.current) setError((e as Error).message); } finally { if (alive.current) setAttaching(false); }
   };
+  useEffect(() => {
+    if (!attachRef) return;
+    attachRef.current = attach;
+    return () => { attachRef.current = null; };
+  });
+  if (!open) {
+    if (message.payload.answer === undefined) return null;
+    return <p className="mt-2 text-sm text-muted-foreground">{message.payload.answer ? `Answered: ${message.payload.answer}` : 'Answered with images'}</p>;
+  }
+  const text = draft?.text ?? '';
+  const images = draft?.images ?? emptyImages;
   const send = async (answer: string, attachments = images) => {
     if (busy || attaching || (!answer && !attachments.length)) return;
     setBusy(true); setError('');

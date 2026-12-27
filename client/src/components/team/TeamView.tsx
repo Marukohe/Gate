@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, AtSign, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleStop, CornerLeftUp, ExternalLink, LoaderCircle, Paperclip, Pause, Play, RotateCcw, Settings2, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
+import { GateMark } from '@/components/GateMark';
 import { Markdown } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/components/ui/menu';
@@ -92,8 +93,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const [jumpError, setJumpError] = useState('');
   const [settledNotice, setSettledNotice] = useState('');
   const [pendingJumpId, setPendingJumpId] = useState<number | null>(null);
+  const [jumpLayoutTick, setJumpLayoutTick] = useState(0);
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
   const [longQuestionBody, setLongQuestionBody] = useState(false);
+  const [shortViewport, setShortViewport] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-height: 500px)').matches);
   const [clock, setClock] = useState(() => Date.now());
   const scroller = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLElement>(null);
@@ -101,6 +104,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const prevQuestionButton = useRef<HTMLButtonElement>(null);
   const nextQuestionButton = useRef<HTMLButtonElement>(null);
   const pagerFocus = useRef<'prev' | 'next' | null>(null);
+  const dockAttach = useRef<((files: File[]) => Promise<void>) | null>(null);
   const lastClientHeight = useRef(0);
   const atBottom = useRef(true);
   const savedScroll = useRef<number | null>(null);
@@ -115,8 +119,11 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const seenQuestionIds = useRef<Set<number> | null>(null);
   const previousActiveQuestion = useRef<TeamMessage | undefined>(undefined);
   const submittedQuestionIds = useRef(new Set<number>());
+  const pendingJumpRef = useRef<number | null>(null);
   const focusDockAfterSelect = useRef(false);
   const focusToggleAfterChange = useRef(false);
+  const focusComposerAfterMention = useRef(false);
+  const composingComposer = useRef(false);
   const mentioned = useRef(false);
   const focusAfterPaste = useRef(false);
   const alive = useRef(true);
@@ -128,11 +135,24 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const media = window.matchMedia('(max-height: 500px)');
+    const update = () => setShortViewport(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
     seenQuestionIds.current = null;
     previousActiveQuestion.current = undefined;
     submittedQuestionIds.current.clear();
+    pendingJumpRef.current = null;
     focusDockAfterSelect.current = false;
     focusToggleAfterChange.current = false;
+    focusComposerAfterMention.current = false;
+    composingComposer.current = false;
+    focusAfterPaste.current = false;
     lastQuestionIndex.current = 0;
     setActiveQuestionId(null);
     setDockCollapsed(false);
@@ -142,13 +162,36 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     setHighlightedMessageId(null);
   }, [id]);
 
+  const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
+  const taskId = detail?.tasks.some((task) => task.id === draft?.taskId) ? draft?.taskId : undefined;
+  const mentionable = useMemo(() => members.filter((member) => !member.taskId || member.taskId === taskId), [members, taskId]);
+  const task = detail?.tasks.find((entry) => entry.id === taskId);
+  const messages = useMemo(() => detail?.messages.filter((message) => !taskId || message.taskId === taskId) ?? [], [detail?.messages, taskId]);
+  const openQuestions = useMemo(() => {
+    if (!detail) return quietQuestions;
+    // Older Gate servers omit detail.questions; fall back to open questions present in loaded messages.
+    const list = detail.questions ?? detail.messages.filter((message) => message.kind === 'question' && message.payload.open);
+    return [...list].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
+  }, [detail]);
+  const foundQuestionIndex = activeQuestionId === null ? -1 : openQuestions.findIndex((entry) => entry.id === activeQuestionId);
+  const activeQuestionIndex = !openQuestions.length ? -1 : foundQuestionIndex >= 0 ? foundQuestionIndex : Math.min(lastQuestionIndex.current, openQuestions.length - 1);
+  const activeQuestion = activeQuestionIndex >= 0 ? openQuestions[activeQuestionIndex] : undefined;
+  const hasDetail = !!detail;
+  // Single source of truth matching @media (max-height: 500px) [data-dock-open] .team-composer.
+  const composerHidden = !!activeQuestion && !dockCollapsed && shortViewport;
+
   // Before the next key arrives, so that fast typing continues after the inserted name.
   useLayoutEffect(() => {
+    if (composerHidden) return;
+    if (focusComposerAfterMention.current) {
+      focusComposerAfterMention.current = false;
+      input.current?.focus({ preventScroll: true });
+    }
     if (!mentioned.current) return;
     mentioned.current = false;
     const end = input.current?.value.length ?? 0;
     input.current?.setSelectionRange(end, end);
-  }, [draft?.text]);
+  }, [composerHidden, draft?.text]);
 
   useEffect(() => {
     if (useTeamStore.getState().teams === null) void useTeamStore.getState().refresh();
@@ -176,18 +219,24 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     }
   }, [attaching, id, sending, setDraft, supportsImages]);
 
+  const attachToDock = useCallback((files: File[]) => {
+    if (!files.length || !dockAttach.current) return;
+    dockInput.current?.focus({ preventScroll: true });
+    void dockAttach.current(files);
+  }, []);
+
   useLayoutEffect(() => {
     if (visible && !sending && !attaching && focusAfterPaste.current) {
       focusAfterPaste.current = false;
-      if (!document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) {
+      if (!composerHidden && !document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) {
         input.current?.focus({ preventScroll: true });
       }
     }
-  }, [visible, sending, attaching]);
+  }, [visible, sending, attaching, composerHidden]);
 
   useEffect(() => {
     const paste = (event: ClipboardEvent) => {
-      if (!visible || !supportsImages || settings || event.defaultPrevented || !event.clipboardData || sending || attaching) return;
+      if (!visible || !supportsImages || settings || event.defaultPrevented || !event.clipboardData) return;
       const target = event.target instanceof Element ? event.target : null;
       // Leave other editors (including answer inputs) and dialogs alone; plain text keeps normal paste behavior.
       if (target?.closest('#session-sidebar, #session-tools, [role="dialog"], [role="alertdialog"]') || document.querySelector('[role="dialog"][data-state="open"]')) return;
@@ -195,28 +244,17 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       const files = clipboardImages(event.clipboardData);
       if (!files.length) return;
       event.preventDefault();
+      if (composerHidden) {
+        attachToDock(files);
+        return;
+      }
+      if (sending || attaching) return;
       focusAfterPaste.current = true;
       void attach(files);
     };
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
-  }, [attach, attaching, sending, settings, supportsImages, visible]);
-
-  const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
-  const taskId = detail?.tasks.some((task) => task.id === draft?.taskId) ? draft?.taskId : undefined;
-  const mentionable = useMemo(() => members.filter((member) => !member.taskId || member.taskId === taskId), [members, taskId]);
-  const task = detail?.tasks.find((entry) => entry.id === taskId);
-  const messages = useMemo(() => detail?.messages.filter((message) => !taskId || message.taskId === taskId) ?? [], [detail?.messages, taskId]);
-  const openQuestions = useMemo(() => {
-    if (!detail) return quietQuestions;
-    // Older Gate servers omit detail.questions; fall back to open questions present in loaded messages.
-    const list = detail.questions ?? detail.messages.filter((message) => message.kind === 'question' && message.payload.open);
-    return [...list].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
-  }, [detail]);
-  const foundQuestionIndex = activeQuestionId === null ? -1 : openQuestions.findIndex((entry) => entry.id === activeQuestionId);
-  const activeQuestionIndex = !openQuestions.length ? -1 : foundQuestionIndex >= 0 ? foundQuestionIndex : Math.min(lastQuestionIndex.current, openQuestions.length - 1);
-  const activeQuestion = activeQuestionIndex >= 0 ? openQuestions[activeQuestionIndex] : undefined;
-  const hasDetail = !!detail;
+  }, [attach, attachToDock, attaching, composerHidden, sending, settings, supportsImages, visible]);
 
   useEffect(() => {
     if (!openQuestions.length) return;
@@ -254,10 +292,17 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     const hasNew = openQuestions.some(({ id: qid }) => !seenQuestionIds.current!.has(qid));
     for (const { id: qid } of openQuestions) seenQuestionIds.current.add(qid);
     if (hasNew) {
-      const typingOnMobile = window.matchMedia('(max-width: 639px)').matches && document.activeElement === input.current;
-      setDockCollapsed(typingOnMobile);
+      const typingInComposer = document.activeElement === input.current || composingComposer.current;
+      const keepCollapsed = typingInComposer && (shortViewport || window.matchMedia('(max-width: 639px)').matches);
+      setDockCollapsed(keepCollapsed);
     }
-  }, [hasDetail, detail?.tasks, openQuestions, activeQuestion, activeQuestionId, activeQuestionIndex]);
+  }, [hasDetail, detail?.tasks, openQuestions, activeQuestion, activeQuestionId, activeQuestionIndex, shortViewport]);
+
+  useEffect(() => {
+    if (composerHidden && (document.activeElement === input.current || composingComposer.current)) {
+      setDockCollapsed(true);
+    }
+  }, [composerHidden]);
 
   const activeQuestionIdVal = activeQuestion?.id ?? null;
   const activeQuestionText = activeQuestion?.text ?? '';
@@ -360,8 +405,16 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       setJumpError('The original message could not be found in loaded history.');
       return;
     }
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const scrollerHeight = scroller.current?.getBoundingClientRect().height ?? 0;
+    if (!dockCollapsed && (composerHidden || scrollerHeight < 8 * rem)) {
+      focusDockAfterSelect.current = false;
+      focusToggleAfterChange.current = true;
+      setDockCollapsed(true);
+    }
+    pendingJumpRef.current = question.id;
     setPendingJumpId(question.id);
-  }, [id, setDraft, taskId]);
+  }, [composerHidden, dockCollapsed, id, setDraft, taskId]);
 
   const order = useMemo(() => new Map(detail?.members.map((member, index) => [member.id, index])), [detail?.members]);
   const names = useMemo(() => mentionPlugin(members, order), [members, order]);
@@ -387,6 +440,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   }, [settings, pendingJumpId, lastId, messages.length, taskId, detail?.activity.length, dockLayoutKey]);
 
   useLayoutEffect(() => {
+    pendingJumpRef.current = pendingJumpId;
     if (pendingJumpId === null || settings) return;
     const element = scroller.current;
     if (!element || element.clientHeight === 0) return;
@@ -397,11 +451,12 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     const targetRect = target.getBoundingClientRect();
     const offsetTop = targetRect.top - scrollerRect.top + element.scrollTop;
     element.scrollTop = Math.max(0, offsetTop - Math.max(16, (element.clientHeight - targetRect.height) / 2));
+    pendingJumpRef.current = null;
     setPendingJumpId(null);
     setHighlightedMessageId(pendingJumpId);
     clearTimeout(highlightTimer.current);
     highlightTimer.current = setTimeout(() => setHighlightedMessageId((current) => current === pendingJumpId ? null : current), 2200);
-  }, [pendingJumpId, messages.length, taskId, settings]);
+  }, [pendingJumpId, messages.length, taskId, settings, dockCollapsed, shortViewport, jumpLayoutTick]);
 
   useEffect(() => {
     const element = scroller.current;
@@ -409,6 +464,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     const observer = new ResizeObserver(() => {
       if (settings || element.clientHeight === 0) return;
       lastClientHeight.current = element.clientHeight;
+      if (pendingJumpRef.current !== null) {
+        setJumpLayoutTick((n) => n + 1);
+        return;
+      }
       if (atBottom.current) element.scrollTop = element.scrollHeight;
     });
     observer.observe(element);
@@ -453,7 +512,15 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const mentionMember = (name: string) => {
     if (!everyone.includes(name) && !mentionable.some(({ handle }) => handle === name)) return;
     const next = addressTo(text, name, mentionable);
-    input.current?.focus();
+    if (composerHidden) {
+      focusDockAfterSelect.current = false;
+      focusToggleAfterChange.current = false;
+      focusComposerAfterMention.current = true;
+      mentioned.current = true;
+      setDockCollapsed(true);
+    } else {
+      input.current?.focus();
+    }
     if (next === text) return;
     mentioned.current = true;
     setDraft(id, { text: next });
@@ -485,6 +552,14 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
       onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
     <main aria-label={`Team ${team.name}`} hidden={settings} data-dock-open={activeQuestion && !dockCollapsed ? '' : undefined}
+      onDragOver={(event) => { if (composerHidden && supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+      onDrop={(event) => {
+        if (!composerHidden || !supportsImages || event.defaultPrevented) return;
+        const files = Array.from(event.dataTransfer.files);
+        if (!files.length) return;
+        event.preventDefault();
+        attachToDock(files);
+      }}
       className={settings ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
     <div className="@container team-toolbar flex h-11 shrink-0 items-center gap-2 border-b px-4 @[640px]:gap-3 @[640px]:px-6">
       {detail.tasks.length > 0 && <Menu>
@@ -564,7 +639,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         return <section aria-label="Questions needing your answer" className="shrink-0 border-t bg-background px-4 py-2 sm:px-6">
           <div className="mx-auto flex w-full max-w-3xl min-w-0 items-center gap-2">
             <button ref={dockToggle} type="button" aria-expanded={false} aria-label="Expand questions"
-              onClick={() => { focusToggleAfterChange.current = true; setDockCollapsed(false); }}
+              onClick={() => { composingComposer.current = false; focusToggleAfterChange.current = true; setDockCollapsed(false); }}
               className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
               <CircleHelp aria-hidden="true" className="size-3.5 shrink-0 monitor-waiting" />
               <span className="shrink-0 font-medium monitor-waiting tabular-nums">
@@ -585,7 +660,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
             <span className="hidden shrink-0 font-medium monitor-waiting @[480px]:inline">Needs you</span>
             {questionSender
               ? <span className="hidden shrink-0 @[360px]:inline-flex"><MemberAvatar member={questionSender} index={context.order.get(activeQuestion.from)} size="size-5" /></span>
-              : <span aria-hidden="true" className="hidden size-5 shrink-0 items-center justify-center rounded-full bg-foreground text-[11px] font-bold text-background @[360px]:inline-flex">g</span>}
+              : <span className="hidden shrink-0 @[360px]:inline-flex [&>.gate-mark]:size-5!"><GateMark variant="avatar" /></span>}
             <span className="min-w-0 truncate font-semibold text-foreground">{questionSender?.handle ?? 'Gate'}</span>
             {questionTask && <button type="button" onClick={() => selectTask(questionTask.id)} title={questionTask.title}
               className="shrink-0 text-muted-foreground tabular-nums hover:text-foreground">#{questionTask.number}</button>}
@@ -622,7 +697,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         <div className="mx-auto w-full max-w-3xl shrink-0">
           {jumpError && <p role="alert" className="mb-1 text-xs text-destructive">{jumpError}</p>}
           <QuestionCard key={activeQuestion.id} message={activeQuestion} supportsImages={supportsImages}
-            onAnswer={answer} inputRef={dockInput} className="space-y-1.5 @[560px]:space-y-2" compact />
+            onAnswer={answer} inputRef={dockInput} attachRef={dockAttach} className="space-y-1.5 @[560px]:space-y-2" compact />
         </div>
       </section>;
     })()}
@@ -639,6 +714,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         {(error || loadError) && <p role="alert" className="break-words text-sm text-destructive">{error || loadError}</p>}
         <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void send(); }}
           onFocusCapture={collapseForMobileInput} onPointerDownCapture={collapseForMobileInput}
+          onCompositionStartCapture={() => { composingComposer.current = true; }}
+          onCompositionEndCapture={() => { composingComposer.current = false; }}
           onDragOver={(event) => { if (supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={(event) => { if (!supportsImages) return; event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
           {images.length > 0 && <div aria-label="Attached images" className="flex items-center gap-2 overflow-x-auto py-1">

@@ -59,11 +59,15 @@ test('the Gate mark follows the theme on the login page, in the sidebar and in t
   await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Core/ }).click();
   const avatar = page.getByRole('log', { name: 'Group messages' }).locator('.gate-mark').first();
   await expect(avatar).toBeVisible();
+  const dockAvatar = page.getByRole('region', { name: 'Questions needing your answer' }).locator('.gate-mark');
+  await expect(dockAvatar).toBeVisible();
   const sidebar = page.getByRole('complementary', { name: 'Sessions', exact: true }).locator('.gate-mark');
-  const small = [await markUrl(sidebar), await markUrl(avatar)];
+  const small = [await markUrl(sidebar), await markUrl(avatar), await markUrl(dockAvatar)];
   await page.evaluate(() => document.documentElement.classList.add('dark'));
   const smallDark = await markUrl(sidebar);
   expect(small[1]).toBe(small[0]);
+  expect(small[2]).toBe(small[0]);
+  expect(await dockAvatar.evaluate((node) => { const r = node.getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}`; })).toBe('20x20');
   expect(smallDark).not.toBe(small[0]);
   // The full cat is only readable at login size; small marks use its head.
   expect(small[0]).not.toBe(light);
