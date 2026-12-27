@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, FileText, LoaderCircle, Paperclip, Plus, X } from 'lucide-react';
+import { Check, CircleAlert, FileText, Paperclip, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
@@ -136,7 +136,7 @@ export function TodoDialog({ path, uploadPath, supportsImages = true, waiting, o
             )}>
               {done ? <Check aria-hidden="true" className="size-3.5" />
                 : review ? <CircleAlert aria-hidden="true" className="size-3.5" />
-                : active ? <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" /> : null}
+                : active ? <span aria-hidden="true" className="monitor-dot monitor-running" /> : null}
             </span>
             <div className="min-w-0 flex-1 pt-0.5">
               {todo.prompt && <p className={cn('whitespace-pre-wrap wrap-anywhere text-sm leading-5', done && 'text-muted-foreground line-through')}>{todo.prompt}</p>}
