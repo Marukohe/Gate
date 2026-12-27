@@ -1773,3 +1773,141 @@ test('pasting an image into team chat delivers it to Codex RPC and survives page
   await expect(reloadedThumb).toBeVisible();
   await expect.poll(() => reloadedThumb.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
 });
+
+test('user messages reply immediately while three workers run and show live waiting reasons when a member is busy or paused', async ({ page, gate }) => {
+  let holdLead = false;
+  let releaseLead = () => {};
+  const releaseWorkers = [];
+  const threads = new Map();
+  const original = gate.native.request.bind(gate.native);
+  gate.native.request = (method, params) => {
+    const thread = threads.get(params?.threadId);
+    if (method === 'thread/start') {
+      const created = { id: `qr-${threads.size + 1}`, name: '', cwd: params.cwd, updatedAt: 1700000000, status: { type: 'idle' }, canAcceptDirectInput: true };
+      threads.set(created.id, { thread: created, items: [], turns: [] });
+      return { thread: created };
+    }
+    if (!thread) return original(method, params);
+    if (method === 'thread/read' || method === 'thread/resume') return { thread: thread.thread };
+    if (method === 'thread/items/list') return { data: [...thread.items].reverse().map(item => ({ item })), nextCursor: null };
+    if (method === 'thread/turns/list') return { data: thread.turns.slice(-1), nextCursor: null };
+    if (method === 'thread/name/set') { thread.thread.name = params.name; return {}; }
+    if (method !== 'turn/start') throw new Error('Unexpected RPC: ' + method);
+    const prompt = params.input.find(({ type }) => type === 'text').text;
+    thread.member = /You are @(\S+),/.exec(prompt)?.[1] ?? thread.member;
+    const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (thread.member === 'lead' && prompt.includes('Kick off three workers')) {
+      const turn = { id: turnId, status: 'completed' };
+      thread.turns.push(turn);
+      const block = {
+        say: 'Starting three workers.',
+        actions: [
+          { type: 'plan', title: 'Three workers', understanding: 'Run three items in parallel' },
+          { type: 'assign', key: 'w1', to: 'dev1', title: 'Work 1', files: false, review: false },
+          { type: 'assign', key: 'w2', to: 'dev2', title: 'Work 2', files: false, review: false },
+          { type: 'assign', key: 'w3', to: 'dev3', title: 'Work 3', files: false, review: false },
+        ],
+      };
+      thread.items.push(
+        { id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] },
+        { id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n' + JSON.stringify(block) + '\n```' },
+      );
+      return { turn };
+    }
+    if (thread.member.startsWith('dev')) {
+      const turn = { id: turnId, status: 'inProgress' };
+      thread.thread.status = { type: 'active' };
+      thread.turns.push(turn);
+      thread.items.push({ id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] });
+      releaseWorkers.push(() => {
+        thread.thread.status = { type: 'idle' };
+        turn.status = 'completed';
+        thread.items.push({ id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n{"say":"Done","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
+      });
+      return { turn };
+    }
+    if (thread.member === 'lead' && holdLead) {
+      holdLead = false;
+      const turn = { id: turnId, status: 'inProgress' };
+      thread.thread.status = { type: 'active' };
+      thread.turns.push(turn);
+      thread.items.push({ id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] });
+      releaseLead = () => {
+        thread.thread.status = { type: 'idle' };
+        turn.status = 'completed';
+        thread.items.push({ id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n{"say":"Finished long lead turn.","actions":[{"type":"finish"}]}\n```' });
+      };
+      return { turn };
+    }
+    const turn = { id: turnId, status: 'completed' };
+    thread.turns.push(turn);
+    const replyText = prompt.includes('Ping while workers busy') ? 'Lead replied immediately.' : 'Handled follow-up.';
+    thread.items.push(
+      { id: `u-${turnId}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] },
+      { id: `a-${turnId}`, type: 'agentMessage', text: '```gate-team\n' + JSON.stringify({ say: replyText, actions: [{ type: 'finish' }] }) + '\n```' },
+    );
+    return { turn };
+  };
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Fast reply', goal: 'Respond fast',
+      members: [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'W1', serverId, cwd: '/repo1' },
+        { handle: 'dev2', role: 'developer', duty: 'W2', serverId, cwd: '/repo2' },
+        { handle: 'dev3', role: 'developer', duty: 'W3', serverId, cwd: '/repo3' },
+        { handle: 'helper', role: 'developer', duty: 'Helper', serverId, cwd: '/repo4' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const detail = await (await page.request.get(`${gate.origin}/api/teams/${id}`)).json();
+  const helper = detail.members.find(({ handle }) => handle === 'helper');
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Fast reply/ }).click();
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  const sendBtn = page.getByRole('button', { name: /^Send to/ });
+  const log = page.getByRole('log', { name: 'Group messages' });
+
+  // Start 3 concurrent worker turns to fill all 3 team work slots.
+  await input.fill('Kick off three workers');
+  await sendBtn.click();
+  const working = page.getByRole('list', { name: 'Working now' });
+  await expect(working.getByText(/dev1 is working/)).toBeVisible();
+  await expect(working.getByText(/dev2 is working/)).toBeVisible();
+  await expect(working.getByText(/dev3 is working/)).toBeVisible();
+
+  // While all 3 workers are busy, a user message to the idle lead starts and replies immediately.
+  await input.fill('Ping while workers busy');
+  await sendBtn.click();
+  await expect(log.getByText('Lead replied immediately.', { exact: true })).toBeVisible();
+
+  // When the lead IS busy finishing a turn, subsequent user messages immediately display waiting reasons in Working now.
+  holdLead = true;
+  await input.fill('Long lead task');
+  await sendBtn.click();
+  await expect(working.getByText(/lead is working/)).toBeVisible();
+  await input.fill('First waiting message');
+  await sendBtn.click();
+  await expect(working.getByText('lead is finishing #3 and will read your message next', { exact: false })).toBeVisible();
+  await input.fill('Second waiting message');
+  await sendBtn.click();
+  await expect(working.getByText('lead is finishing #3 (1 message ahead)', { exact: false })).toBeVisible();
+
+  // Pausing helper and messaging @helper immediately displays the paused note.
+  expect((await page.request.put(`${gate.origin}/api/teams/${id}/members/${helper.id}`, { headers, data: { paused: true } })).status()).toBe(204);
+  await input.fill('@helper Quick check');
+  await sendBtn.click();
+  await expect(working.getByText('helper is paused and will read your message once resumed', { exact: false })).toBeVisible();
+
+  // Release held turns cleanly.
+  releaseLead();
+  for (const done of releaseWorkers) done();
+  await expect(log.getByText('Finished long lead turn.', { exact: true })).toBeVisible();
+});

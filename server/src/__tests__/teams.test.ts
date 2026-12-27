@@ -2486,7 +2486,7 @@ exec ${quote(nativeGit)} "$@"
     let release!: () => void;
     const paused = new Promise<void>((resolve) => { release = resolve; });
     const all = store.members(team.id);
-    const transport = new FakeTransport(({ handle }) => ({ say: `Hi from ${handle}.`, actions: handle === 'lead' ? [{ type: 'finish' }] : [] }));
+    const transport = new FakeTransport(() => ({ say: 'Done.', actions: [{ type: 'done', evidence: ['ok'] }] }));
     const subject = engine(transport);
     for (const { id, cwd, serverId, handle } of all) {
       transport.sessions.set(handle, { cwd, serverId, items: [], busy: false, handle });
@@ -2498,7 +2498,11 @@ exec ${quote(nativeGit)} "$@"
       if (++blocked <= 3) await paused;
       return read(...args);
     };
-    subject.say(team, 'Hello everyone', { memberIds: all.map(({ id }) => id) });
+    const workTask = store.createTask(team.id, 'Concurrent work', 40);
+    for (const [index, member] of all.entries()) {
+      const item = store.addItem(workTask.id, { key: `k${index}`, title: `Task ${index}`, detail: '', assigneeId: member.id, after: [], review: false, files: false });
+      store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Do ${index}` });
+    }
     const t1 = subject.tick();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(blocked).toBe(3);
@@ -3222,6 +3226,120 @@ exec ${quote(nativeGit)} "$@"
     expect(transport.turns.at(-1)?.prompt).toContain('cannot view images');
     expect(store.taskMessages(taskId).filter(({ kind, text }) => kind === 'system' && text.includes('cannot view images'))).toHaveLength(1);
   });
+
+  it('starts lead and chat turns even while three work turns occupy all team slots, while keeping a fourth work turn queued', async () => {
+    const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Build 2', serverId: 'codex', cwd: '/repo2' });
+    const dev3 = store.addMember(team.id, { handle: 'dev3', role: 'developer', duty: 'Build 3', serverId: 'codex', cwd: '/repo3' });
+    const dev4 = store.addMember(team.id, { handle: 'dev4', role: 'developer', duty: 'Build 4', serverId: 'codex', cwd: '/repo4' });
+    const chatMember = store.addMember(team.id, { handle: 'helper', role: 'developer', duty: 'Help', serverId: 'codex', cwd: '/repo5' });
+    const transport = new FakeTransport(() => undefined);
+    const subject = engine(transport);
+    const [, dev] = store.members(team.id);
+    const workTask = store.createTask(team.id, 'Parallel work', 40);
+    for (const [key, member] of [['w1', dev], ['w2', dev2], ['w3', dev3], ['w4', dev4]] as const) {
+      const item = store.addItem(workTask.id, { key, title: key, detail: '', assigneeId: member.id, after: [], review: false, files: false });
+      store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Run ${key}` });
+    }
+    await subject.tick();
+    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2', 'dev3']);
+    // A fourth work turn stays queued while 3 work slots are busy.
+    expect(store.deliveries('queued').map(({ memberId }) => memberId)).toEqual([dev4.id]);
+
+    // User messages to an idle lead and an idle member start immediately without waiting for the 3 work slots.
+    subject.say(team, 'Quick question for lead');
+    subject.say(team, 'Quick question for helper', { memberIds: [chatMember.id] });
+    await subject.tick();
+    expect(transport.turns.map(({ handle }) => handle)).toContain('lead');
+    expect(transport.turns.map(({ handle }) => handle)).toContain('helper');
+    // The fourth work turn is still held by CONCURRENT_TURNS = 3.
+    expect(transport.turns.map(({ handle }) => handle)).not.toContain('dev4');
+    expect(store.deliveries('queued').map(({ memberId }) => memberId)).toEqual([dev4.id]);
+  });
+
+  it('prioritizes user messages and answers ahead of automatic turns for the same member, preserves FIFO among user turns, and keeps order across restart', async () => {
+    const order: string[] = [];
+    let holdFirst = true;
+    const transport = new FakeTransport((turn) => {
+      order.push(turn.prompt);
+      if (holdFirst) { holdFirst = false; return undefined; }
+      return { say: 'Replied.', actions: [{ type: 'finish' }] };
+    });
+    const subject = engine(transport);
+    const [lead] = store.members(team.id);
+    const { taskId: t1 } = subject.say(team, 'First task');
+    await subject.tick();
+    expect(store.deliveries('running')).toHaveLength(1);
+
+    // Queue an automatic lead turn, then two user messages, a user answer, and another automatic lead turn.
+    store.addDelivery({ teamId: team.id, taskId: t1, memberId: lead.id, purpose: 'lead', event: 'AUTO_ONE' });
+    subject.say(team, 'USER_ONE');
+    subject.say(team, 'USER_TWO');
+    const qMsg = store.addMessage({ teamId: team.id, taskId: t1, from: lead.id, to: 'user', kind: 'question', text: 'Pick color?', payload: { open: true } });
+    subject.answer(qMsg.id, 'USER_ANSWER');
+    store.addDelivery({ teamId: team.id, taskId: t1, memberId: lead.id, purpose: 'lead', event: 'AUTO_TWO' });
+
+    // Running turn is never interrupted.
+    await subject.tick();
+    expect(order).toHaveLength(1);
+
+    // Simulate a server restart: create a brand-new TeamEngine on the same store.
+    const restarted = engine(transport);
+    const runningSession = [...transport.sessions.values()][0];
+    runningSession.busy = false;
+    runningSession.items.push({ id: 'a-first', kind: 'assistant', text: '```gate-team\n{"say":"Done 1","actions":[{"type":"finish"}]}\n```' });
+
+    await settle(restarted);
+    const afterFirst = order.slice(1).map((prompt) =>
+      prompt.includes('AUTO_ONE') ? 'AUTO_ONE'
+        : prompt.includes('AUTO_TWO') ? 'AUTO_TWO'
+          : prompt.includes('The user answered: USER_ANSWER') ? 'USER_ANSWER'
+            : prompt.includes('"""\nUSER_ONE\n"""') ? 'USER_ONE'
+              : prompt.includes('"""\nUSER_TWO\n"""') ? 'USER_TWO' : 'OTHER');
+    expect(afterFirst).toEqual(['USER_ONE', 'USER_TWO', 'USER_ANSWER', 'AUTO_ONE', 'AUTO_TWO']);
+  });
+
+  it('reports immediate activity notes for waiting user messages without flashing when idle', async () => {
+    const transport = new FakeTransport(() => undefined);
+    const subject = engine(transport);
+    const [lead, dev] = store.members(team.id);
+
+    // Idle member: no queued note flashes before tick starts the turn.
+    const { taskId: t1 } = subject.say(team, 'Work on #1');
+    expect(subject.activity(team.id)).toEqual([expect.objectContaining({ memberId: lead.id, taskId: t1, state: 'queued', note: undefined })]);
+    await subject.tick();
+    expect(subject.activity(team.id)[0]).toMatchObject({ memberId: lead.id, state: 'running' });
+
+    // Busy lead: user messages immediately show finishing #1 and queue position before the next tick.
+    const { taskId: t2 } = subject.say(team, 'Second question');
+    const { taskId: t3 } = subject.say(team, 'Third question');
+    const { taskId: t4 } = subject.say(team, 'Fourth question');
+    const queued = subject.activity(team.id).filter(({ state }) => state === 'queued');
+    expect(queued.find(({ taskId }) => taskId === t2)?.note).toBe('is finishing #1 and will read your message next');
+    expect(queued.find(({ taskId }) => taskId === t3)?.note).toBe('is finishing #1 (1 message ahead)');
+    expect(queued.find(({ taskId }) => taskId === t4)?.note).toBe('is finishing #1 (2 messages ahead)');
+
+    // Paused member and paused team immediately show paused notes.
+    store.updateMember(dev.id, { paused: true });
+    const { taskId: tPaused } = subject.say(team, 'Ping paused dev', { memberIds: [dev.id] });
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toBe('is paused and will read your message once resumed');
+    store.updateTeam(team.id, { paused: true });
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toBe('is waiting because the team is paused');
+    store.updateTeam(team.id, { paused: false });
+    store.updateMember(dev.id, { paused: false });
+
+    // Offline server: shows offline note with machine name.
+    const devServer = transport.list.find(({ id }) => id === dev.serverId)!;
+    devServer.state = 'error';
+    await subject.tick();
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toMatch(/offline.*Linux/i);
+
+    // Session busy with the user: shows waiting for session to become idle.
+    devServer.state = 'connected';
+    store.saveSession(dev.id, { serverId: dev.serverId, cwd: dev.cwd, sessionId: 'user-busy', told: {} });
+    transport.sessions.set('user-busy', { cwd: dev.cwd, serverId: dev.serverId, handle: dev.handle, busy: true, items: [] });
+    await subject.tick();
+    expect(subject.activity(team.id).find(({ taskId }) => taskId === tPaused)?.note).toBe('is waiting for its session to become idle');
+  });
 });
 
 describe('team images routes, storage, and DB upgrade', () => {
@@ -3355,13 +3473,16 @@ describe('team images routes, storage, and DB upgrade', () => {
         INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event)
           VALUES ('d1', 't1', 'task1', 'item1', 'm1', 'work', 'Continue');
       `);
-      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions', 'team_deliveries']
+      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_items', 'team_messages', 'team_sessions']
         .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = readExisting();
+      const beforeDeliveries = legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all() as Record<string, unknown>[];
       legacy.close();
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
       expect(readExisting()).toEqual(before);
+      expect(legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all()).toEqual(
+        beforeDeliveries.map((row) => ({ ...row, priority: 0 })));
       expect(upgraded.cleanupCandidates(Date.now())).toEqual([]);
       upgraded.cleanupComplete('task1', 123);
       const workspace = { serverId: 'server', endpoint: 'local', root: '/repo', directory: '/repo-team-1', branch: 'team/1', base: 'a'.repeat(40) };

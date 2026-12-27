@@ -25,6 +25,8 @@ const ANSWER_HINT = 'Reply in "say"; the member continues with your answer. Chan
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const short = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+// Lead and chat turns answer people directly and do not wait for or consume the work/review/accept/report slots.
+const usesSlot = ({ purpose }: Pick<Delivery, 'purpose'>) => purpose !== 'lead' && purpose !== 'chat';
 const byUser = ({ kind, text }: Item) => kind === 'user' && !text.startsWith(COMPACT_PREFIX);
 const teamPrompt = ({ kind, text }: Item) => kind === 'user' && text.startsWith('[team message ');
 const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assistant' && text.trim()).map(({ text }) => text).join('\n\n');
@@ -41,6 +43,7 @@ export class TeamEngine {
   private readonly endpoints = new Map<string, string>();
   private readonly missingEndpoints = new Map<string, number>();
   private readonly machines = new Map<string, string>();
+  private readonly serverStates = new Map<string, Pick<MonitorServer, 'state' | 'name' | 'error'>>();
   private readonly imageSupport = new Map<string, boolean>();
   private readonly checkouts = new Map<string, { root: string; state: string }>();
   private readonly gitBusy = new Set<string>();
@@ -120,6 +123,7 @@ export class TeamEngine {
     this.endpoints.set(server.id, endpoint);
     this.missingEndpoints.delete(server.id);
     this.machines.set(server.id, server.name);
+    this.serverStates.set(server.id, { state: server.state, name: server.name, error: server.error });
     if (server.supportsImages !== undefined) this.imageSupport.set(server.id, server.supportsImages);
   }
 
@@ -146,7 +150,7 @@ export class TeamEngine {
       }
       if (this.reportHeld(delivery)) continue;
       const busy = [...active, ...chosen].filter(({ teamId }) => teamId === delivery.teamId);
-      if (busy.length >= CONCURRENT_TURNS) continue;
+      if (usesSlot(delivery) && busy.filter(usesSlot).length >= CONCURRENT_TURNS) continue;
       // A member has one session in the team, so turns wait for each other.
       if (busy.some((other) => other.memberId === member.id)) continue;
       // Turns that build or change files take turns in a shared workspace.
@@ -241,17 +245,17 @@ export class TeamEngine {
       const current = task ?? this.store.createTask(team.id, text, TURN_LIMIT, images.length ? imageCountLabel(images.length) : '');
       const message = this.post(current, 'user', 'message', text, several ? { payload: { asked: targets.map(({ id }) => ({ id })) } } : { to: targets[0].id }, images);
       for (const target of targets) if (target.id !== lead.id) {
-        this.deliver(current, target, 'chat', `The user wrote to ${several ? `${several}. Answer for yourself` : 'you directly'}:\n"""\n${display}\n"""`, { replyTo: message.id });
+        this.deliver(current, target, 'chat', `The user wrote to ${several ? `${several}. Answer for yourself` : 'you directly'}:\n"""\n${display}\n"""`, { replyTo: message.id, priority: 1 });
       }
       if (several) {
         this.deliver(current, lead, 'lead', `The user wrote to ${several}:\n"""\n${display}\n"""\nThe others got the message and answer for themselves; do not ask them again. ` +
           (targets.includes(lead) ? 'Answer for yourself and finish. Assign work only if the message asks for work.'
-            : 'Arrange any requested work. For a question, use finish with empty "say" and let the addressed members answer.'), { replyTo: message.id });
+            : 'Arrange any requested work. For a question, use finish with empty "say" and let the addressed members answer.'), { replyTo: message.id, priority: 1 });
       } else if (targets.includes(lead)) {
         const others = this.otherTasks(current);
         if (task) this.addToTask(current, lead, text, message.id, images.length);
         else this.deliver(current, lead, 'lead', `This is a new request.${others.length ? ' If it continues one of the other tasks, use merge_into with that task number and nothing else.' : ''} State your understanding and start.`,
-        { replyTo: message.id });
+        { replyTo: message.id, priority: 1 });
       }
       return { message, taskId: current.id };
     });
@@ -276,7 +280,7 @@ export class TeamEngine {
         notes.push('Assign what is still needed under new keys, or report the result and name what the check found.');
       }
     }
-    this.deliver(task, lead, 'lead', [`The user added to this task:\n"""\n${display}\n"""`, ...notes, 'Adjust the plan if needed.'].join('\n'), { replyTo });
+    this.deliver(task, lead, 'lead', [`The user added to this task:\n"""\n${display}\n"""`, ...notes, 'Adjust the plan if needed.'].join('\n'), { replyTo, priority: 1 });
   }
   // Repeatedly failed final checks keep the lead's next turn back until the user decides.
   private disputed({ payload }: TeamMessage) {
@@ -309,14 +313,14 @@ export class TeamEngine {
         if (chosen === 1) this.cancelTask(task); else this.store.updateTask(task.id, { turnLimit: task.turns + TURN_LIMIT });
       } else if (payload.hire) {
         if (chosen === 0) this.hire(task, payload.hire, true);
-        this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead', `The user answered your hiring proposal for @${payload.hire.handle}: ${display}`);
+        this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead', `The user answered your hiring proposal for @${payload.hire.handle}: ${display}`, { priority: 1 });
       } else if (payload.mergeId) {
         const work = this.store.work(payload.mergeId);
         if (work?.merge) {
           if (text === 'Try again') this.store.updateWork(work.id, { merge: { ...work.merge, paused: false } });
           else this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead',
             `Integration is waiting on [${this.store.item(work.itemId)?.key}]: ${message.text}\nThe user decided: ${display}\nReassign the item or drop it from the plan.`,
-            { replyTo: message.id });
+            { replyTo: message.id, priority: 1 });
         }
       } else if (payload.deliveryId) {
         const lead = this.lead(this.activeMembers(task.teamId, task.id));
@@ -326,7 +330,7 @@ export class TeamEngine {
         const asked = delivery?.purpose === 'chat' && source?.kind === 'ask' ? source : undefined;
         const retry = chosen === 0 && text === 'Try again';
         if (retry && delivery && member && !member.removed) {
-          this.deliver(task, member, delivery.purpose, delivery.event, { itemId: delivery.itemId, replyTo: delivery.replyTo });
+          this.deliver(task, member, delivery.purpose, delivery.event, { itemId: delivery.itemId, replyTo: delivery.replyTo, priority: 1 });
         } else if (retry && delivery?.purpose === 'accept' && member?.removed) {
           this.stuck(delivery, `@${member.handle} was removed from the team.`);
         } else if (chosen === 2 && item?.status === 'working') {
@@ -338,28 +342,28 @@ export class TeamEngine {
           // Only the user can overrule the final check, so the lead may report now.
           this.store.updateTask(task.id, { phase: 'reporting' });
           this.deliver(task, lead, 'lead', chosen === 2 ? 'The user accepted the result although the final check failed. Report it, and name what the check found.'
-            : `${message.text}\nThe user decided: ${display}\nAssign what is still needed under new keys, or report the result and name what the check found.`);
+            : `${message.text}\nThe user decided: ${display}\nAssign what is still needed under new keys, or report the result and name what the check found.`, { priority: 1 });
         } else if (delivery?.purpose === 'accept' && task.phase === 'accepting') {
           toInterrupt = this.dropFinalTurns(task.id, delivery.id);
           this.store.updateTask(task.id, { phase: 'reporting' });
-          this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish the acceptance check: ${message.text}\nThe user decided: ${display}\nAssign what is still needed under new keys, or report the result and name what was not checked.`);
+          this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish the acceptance check: ${message.text}\nThe user decided: ${display}\nAssign what is still needed under new keys, or report the result and name what was not checked.`, { priority: 1 });
         } else if (asked?.payload.open) {
           const reason = `@${member?.handle ?? 'A member'} could not answer: ${message.text}\nThe user decided: ${display}`;
-          if (asked.from === lead.id) this.resume(task, asked, delivery!.memberId, reason);
+          if (asked.from === lead.id) this.resume(task, asked, delivery!.memberId, reason, 1);
           else {
             // The lead answers in the member's place.
             this.store.updateMessage(asked.id, { payload: { ...asked.payload, asked: asked.payload.asked?.map((entry) => entry.id === delivery!.memberId ? { ...entry, id: lead.id } : entry) } });
-            this.deliver(task, lead, 'lead', `@${this.handle(asked.from)} asked: ${asked.text}\n${reason}\n${ANSWER_HINT}`, { replyTo: asked.id, itemId: asked.itemId });
+            this.deliver(task, lead, 'lead', `@${this.handle(asked.from)} asked: ${asked.text}\n${reason}\n${ANSWER_HINT}`, { replyTo: asked.id, itemId: asked.itemId, priority: 1 });
           }
         } else {
-          this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish a turn: ${message.text}\nThe user decided: ${display}\nAdjust the plan.`, { itemId: delivery?.itemId });
+          this.deliver(task, lead, 'lead', `@${member?.handle ?? 'A member'} could not finish a turn: ${message.text}\nThe user decided: ${display}\nAdjust the plan.`, { itemId: delivery?.itemId, priority: 1 });
         }
       } else {
         const asker = this.store.member(message.from) ?? this.lead(this.activeMembers(task.teamId, task.id));
         const item = message.itemId ? this.store.item(message.itemId) : undefined;
         const purpose = asker.role === 'lead' ? 'lead' : item && item.assigneeId === asker.id && ['working', 'conflict'].includes(item.status) ? 'work' : 'chat';
         this.deliver(task, asker, purpose, `You asked the user: ${message.text}\nThe user answered: ${display}`,
-          { itemId: message.itemId, replyTo: purpose === 'chat' ? payload.replyTo ?? answer.id : message.id });
+          { itemId: message.itemId, replyTo: purpose === 'chat' ? payload.replyTo ?? answer.id : message.id, priority: 1 });
       }
       this.advance(this.store.task(task.id)!);
     });
@@ -421,11 +425,61 @@ export class TeamEngine {
   }
 
   activity(teamId: string): TeamActivity[] {
-    return this.store.deliveries('queued', 'sending', 'running').filter((delivery) => delivery.teamId === teamId).map((delivery) => ({
+    const team = this.store.team(teamId);
+    const deliveries = this.store.deliveries('queued', 'sending', 'running').filter((delivery) => delivery.teamId === teamId);
+    const active = deliveries.filter(({ status }) => status !== 'queued');
+    const activeByMember = new Map<string, Delivery>();
+    for (const entry of active) activeByMember.set(entry.memberId, entry);
+    const queuedByMember = new Map<string, Delivery[]>();
+    for (const entry of deliveries) {
+      if (entry.status !== 'queued') continue;
+      const list = queuedByMember.get(entry.memberId) ?? [];
+      list.push(entry);
+      queuedByMember.set(entry.memberId, list);
+    }
+    const activeSlotCount = active.filter(usesSlot).length;
+    return deliveries.map((delivery) => ({
       memberId: delivery.memberId, taskId: delivery.taskId, itemId: delivery.itemId, state: delivery.status === 'queued' ? 'queued' : 'running',
-      note: this.watches.get(delivery.id)?.note, startedAt: delivery.startedAt,
+      note: delivery.status === 'queued'
+        ? this.waitingNote(delivery, team, activeByMember.get(delivery.memberId), queuedByMember.get(delivery.memberId) ?? [], active, activeSlotCount)
+        : this.watches.get(delivery.id)?.note,
+      startedAt: delivery.startedAt,
       serverId: delivery.serverId ?? this.store.member(delivery.memberId)?.serverId ?? '', sessionId: delivery.sessionId,
     }));
+  }
+
+  private waitingNote(delivery: Delivery, team: Team | undefined, running: Delivery | undefined, memberQueue: Delivery[], active: Delivery[], activeSlotCount: number) {
+    const watchNote = this.watches.get(delivery.id)?.note;
+    if (!delivery.priority) return watchNote;
+    const ahead = memberQueue.indexOf(delivery);
+    const aheadText = ahead > 0 ? `${ahead} ${ahead === 1 ? 'message' : 'messages'} ahead` : '';
+    const withAhead = (reason: string) => aheadText ? `${reason} (${aheadText})` : reason;
+    if (team?.paused) return aheadText ? `is paused with the team (${aheadText})` : 'is waiting because the team is paused';
+    const member = this.store.member(delivery.memberId);
+    if (member?.paused) return aheadText ? `is paused (${aheadText})` : 'is paused and will read your message once resumed';
+    if (running) {
+      const currentTask = this.store.task(running.taskId);
+      const label = currentTask ? `#${currentTask.number}` : 'another turn';
+      return aheadText ? `is finishing ${label} (${aheadText})` : `is finishing ${label} and will read your message next`;
+    }
+    const headWatch = watchNote ?? (memberQueue[0] ? this.watches.get(memberQueue[0].id)?.note : undefined);
+    if (headWatch) return withAhead(headWatch);
+    const server = member ? this.serverStates.get(member.serverId) : undefined;
+    if (server && server.state !== 'connected') return withAhead(this.offlineNote(server));
+    if (aheadText) return `has ${aheadText}`;
+    if (this.cleanup.removing === delivery.taskId) return 'is waiting for workspace cleanup to finish';
+    const task = this.store.task(delivery.taskId);
+    if (task && task.turns >= task.turnLimit) return 'is waiting for approval to continue past the turn limit';
+    if (usesSlot(delivery) && activeSlotCount >= CONCURRENT_TURNS) return 'is waiting for a team slot to open';
+    if (task && member && this.exclusiveUse(delivery) && active.some((other) => other.taskId === delivery.taskId &&
+      this.exclusiveUse(other) && this.sharesFiles(task, other, member) && !this.separateWork(task, delivery, other, member))) {
+      return 'is waiting for the shared workspace';
+    }
+    return undefined;
+  }
+
+  private offlineNote(server: Pick<MonitorServer, 'name' | 'error'>) {
+    return `is offline: waiting for ${server.name} to connect${server.error ? `: ${short(server.error, 200)}` : ''}`;
   }
 
   // --- Turns ------------------------------------------------------------------------------------------------------
@@ -441,7 +495,7 @@ export class TeamEngine {
       // The user may be talking to this session. Wait instead of steering their turn.
       const endpoint = await this.endpoint(member.serverId);
       const existingState = existing ? await this.transport.read(existing.serverId, existing.sessionId) : undefined;
-      if (existingState?.busy) throw new Unavailable('Waiting for its session to become idle');
+      if (existingState?.busy) throw new Unavailable('is waiting for its session to become idle');
       if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued') return;
       const place = await this.workspace(task, member, delivery, endpoint);
       task = this.store.task(task.id)!;
@@ -506,7 +560,8 @@ export class TeamEngine {
       if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status === 'dropped') return;
       if (error instanceof Unavailable) {
         const now = Date.now();
-        this.watches.set(delivery.id, { next: now + (this.options.pollInterval ?? POLL_INTERVAL) * 4, note: error.message, changedAt: now, stamp: '' });
+        const backoff = (this.options.pollInterval ?? POLL_INTERVAL) * (delivery.priority ? 1 : 4);
+        this.watches.set(delivery.id, { next: now + backoff, note: error.message, changedAt: now, stamp: '' });
         this.publish(team.id);
       } else this.stuck(this.store.delivery(delivery.id) ?? delivery, (error as Error).message);
     }
@@ -739,7 +794,7 @@ export class TeamEngine {
   private nudge(task: TeamTask, member: TeamMember, delivery: Delivery, problem: string, raw = '') {
     if (delivery.nudged) { this.stuck(delivery, `${problem}${raw ? ` It wrote: ${short(raw.replace(/\s+/g, ' '), 400)}` : ''}`); return; }
     this.deliver(task, member, delivery.purpose, `${problem} Your last turn is not complete yet. Continue if work is left, then reply again.`,
-      { itemId: delivery.itemId, replyTo: delivery.replyTo, nudged: true });
+      { itemId: delivery.itemId, replyTo: delivery.replyTo, nudged: true, priority: delivery.priority });
   }
 
   // --- Replies ----------------------------------------------------------------------------------------------------
@@ -875,7 +930,7 @@ export class TeamEngine {
     else this.deliver(task, target, 'chat', `@${asker.handle} asks ${targets.length > 1 ? `${targets.map(({ handle }) => `@${handle}`).join(', ')}. Answer for yourself` : 'you'}: ${question}`, { replyTo: message.id });
   }
   // Continue the turn that ended with a question.
-  private resume(task: TeamTask, source: TeamMessage, from: string, event: string) {
+  private resume(task: TeamTask, source: TeamMessage, from: string, event: string, priority = 0) {
     const asker = this.store.member(source.from);
     if (!asker || !['ask', 'notify'].includes(source.kind)) return;
     if (source.payload.turn) {
@@ -889,10 +944,10 @@ export class TeamEngine {
     }
     const item = source.itemId ? this.store.item(source.itemId) : undefined;
     if (asker.removed) return;
-    if (asker.role === 'lead') this.deliver(task, asker, 'lead', event);
-    else if (item && ['working', 'conflict'].includes(item.status) && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id });
-    else if (item?.status === 'review' && item.reviewerId === asker.id) this.deliver(task, asker, 'review', event, { itemId: item.id });
-    else if (task.phase === 'accepting') this.deliver(task, asker, 'accept', event);
+    if (asker.role === 'lead') this.deliver(task, asker, 'lead', event, { priority });
+    else if (item && ['working', 'conflict'].includes(item.status) && item.assigneeId === asker.id) this.deliver(task, asker, 'work', event, { itemId: item.id, priority });
+    else if (item?.status === 'review' && item.reviewerId === asker.id) this.deliver(task, asker, 'review', event, { itemId: item.id, priority });
+    else if (task.phase === 'accepting') this.deliver(task, asker, 'accept', event, { priority });
   }
 
   private applyLead(task: TeamTask, lead: TeamMember, delivery: Delivery, reply: TeamReply, members: TeamMember[],
@@ -1401,8 +1456,8 @@ export class TeamEngine {
   private inside(path: string, root: string) { return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`); }
   private async endpoint(serverId: string) {
     const server = (await this.lookupServers().catch(() => [])).find(({ id }) => id === serverId);
-    if (!server) throw new Unavailable('Waiting for its server or tool to connect');
-    if (server.state !== 'connected') throw new Unavailable(`Waiting for ${server.name} to connect${server.error ? `: ${short(server.error, 200)}` : ''}`);
+    if (!server) throw new Unavailable('is offline: waiting for its server or tool to connect');
+    if (server.state !== 'connected') throw new Unavailable(this.offlineNote(server));
     return endpointOf(server);
   }
   private workspaceOf(task: TeamTask, member: TeamMember, endpoint = this.endpoints.get(member.serverId)) {
@@ -1526,7 +1581,7 @@ export class TeamEngine {
 
   private async restore(task: TeamTask, workspace: TeamWorkspace, member: TeamMember) {
     const key = integrationKey(workspace);
-    if (this.gitBusy.has(key)) throw new Unavailable('Waiting for the integration worktree');
+    if (this.gitBusy.has(key)) throw new Unavailable('is waiting for the integration worktree');
     this.gitBusy.add(key);
     try {
       let serverId = member.serverId;
@@ -1620,7 +1675,7 @@ export class TeamEngine {
     if (!work?.ready) {
       if (this.gitBusy.has(key) || this.store.taskWork(item.taskId).some((entry) =>
         !entry.active && entry.merge?.target && integrationKey(entry.workspace) === key)) {
-        throw new Unavailable('Waiting for the integration worktree');
+        throw new Unavailable('is waiting for the integration worktree');
       }
       this.gitBusy.add(key);
       try {
@@ -1678,7 +1733,7 @@ export class TeamEngine {
         const occupied = error instanceof Error && /a branch named '([^']+)' already exists/i.exec(error.message)?.[1];
         if (!work || occupied !== work.branch) throw error;
         this.store.updateWork(work.id, { active: false });
-        throw new Unavailable('Choosing a different assignment branch name');
+        throw new Unavailable('is choosing a different assignment branch name');
       } finally {
         this.gitBusy.delete(key);
       }
@@ -1690,9 +1745,9 @@ export class TeamEngine {
   // --- Records ----------------------------------------------------------------------------------------------------
 
   private deliver(task: TeamTask, member: TeamMember, purpose: Delivery['purpose'], event: string,
-    options: { itemId?: string; replyTo?: number; nudged?: boolean } = {}) {
+    options: { itemId?: string; replyTo?: number; nudged?: boolean; priority?: number } = {}) {
     this.store.addDelivery({ teamId: task.teamId, taskId: task.id, memberId: member.id, purpose, event,
-      itemId: options.itemId, replyTo: options.replyTo, nudged: options.nudged });
+      itemId: options.itemId, replyTo: options.replyTo, nudged: options.nudged, priority: options.priority });
   }
   // Repeated checks of one task meet the same conditions. Say it once.
   private notice(task: TeamTask, text: string) {

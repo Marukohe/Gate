@@ -122,7 +122,13 @@ keep other project workflows out.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it.
   Claim a delivery before sending. After an uncertain send, a missing reply or a second invalid block, ask the user; never
   resend on its own. Wait for disconnected machines and busy sessions without failing the turn. Limit turns per task,
-  parallel turns per team and review rounds. Read older native history pages to correlate replies with their delivery tags.
+  parallel `work`/`review`/`accept`/`report` turns per team (3 at a time) and review rounds. `lead` and `chat` turns neither
+  count toward nor wait for those 3 team slots, while each member still runs one turn at a time and shared workspaces remain
+  serialized. Persisted delivery `priority` puts turns triggered by user messages or answers ahead of automatic turns for the
+  same member (preserving FIFO among user turns across restarts without interrupting a running turn). `GET /teams/:id`
+  immediately attaches a grammatical `note` to waiting user-triggered `activity` entries (finishing `#N`, messages ahead,
+  paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; team routes wake
+  `TeamEngine.tick()` immediately on user input or unpause. Read older native history pages to correlate replies with their delivery tags.
   Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.
   Members working on Git reuse a private worktree per task and repository and start each assignment on its own branch.
