@@ -80,6 +80,7 @@ keep other project workflows out.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
   neutral. Sidebar glyphs share one 16px line and names one 40px line. Every menu action must work by keyboard and touch.
+  A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
