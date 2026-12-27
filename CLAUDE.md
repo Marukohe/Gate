@@ -138,6 +138,10 @@ keep other project workflows out.
   Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
   Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
   question answers settle `payload.answer` to `""` so clients localize the label cleanly.
+  `GET /teams/:id` includes `questions` with every open `kind=question` message in chronological order regardless of message
+  pagination (older servers without `questions` fall back to open questions in loaded messages). The web team view pins open
+  questions in a collapsible dock above the composer independent of the active task filter, keeps per-question answer drafts,
+  preserves reading position and input focus, and links each docked question to its in-chat message (loading older pages on demand).
   Mute completion notices for single team turns and announce questions and reports of the team instead.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses
   `session/prompt`, updates, and `session/cancel`. Codex, Antigravity, OpenCode, Claude Code, Qoder CLI, and Pi all

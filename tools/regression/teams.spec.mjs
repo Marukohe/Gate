@@ -113,7 +113,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
   const log = page.getByRole('log', { name: 'Group messages' });
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('1 needs you')).toBeVisible();
-  await log.getByRole('button', { name: 'CSV', exact: true }).click();
+  await page.getByRole('region', { name: 'Questions needing your answer' }).getByRole('button', { name: 'CSV', exact: true }).click();
 
   // Interleave another task while reviewer is running so the approve message displays its #1 task tag.
   await reviewReady;
@@ -1772,4 +1772,392 @@ test('pasting an image into team chat delivers it to Codex RPC and survives page
   const reloadedThumb = page.getByRole('log', { name: 'Group messages' }).getByRole('img', { name: 'Attached image 1' });
   await expect(reloadedThumb).toBeVisible();
   await expect.poll(() => reloadedThumb.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+});
+
+test('question dock keeps buried open questions visible and answerable without scrolling', async ({ page, gate }) => {
+  let asked = false;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && !asked && prompt.includes('Need approval')) {
+      asked = true;
+      return { say: 'Waiting on your choice.', actions: [{ type: 'ask_user', text: 'Deploy to staging first?', options: ['Yes, staging', 'No, skip'] }] };
+    }
+    if (prompt.includes('Follow-up chatter')) return { say: 'Acknowledged chatter.', actions: [{ type: 'finish' }] };
+    return { say: 'Proceeding with staging.', actions: [{ type: 'finish' }] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Dock check', goal: 'Keep open questions reachable',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // Trigger an open question on task #1.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Need approval' } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.messages.filter((m) => m.kind === 'question' && m.payload.open).length;
+  }).toBe(1);
+
+  // Send 35 follow-up requests -> 70+ messages (user + lead reply each), burying the question far above the fold.
+  for (let i = 1; i <= 35; i++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Follow-up chatter ${i}` } })).status()).toBe(201);
+  }
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.messages.length;
+  }, { timeout: 20_000 }).toBeGreaterThanOrEqual(70);
+
+  // Open the team fresh at 768x700 — without scrolling, the buried question must be visible and answerable in the dock.
+  await page.setViewportSize({ width: 768, height: 700 });
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Dock check/ }).click();
+  await expect(page.getByRole('log', { name: 'Group messages' }).getByText('Acknowledged chatter.').last()).toBeVisible();
+
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('Deploy to staging first?');
+  await expect(dock).toContainText('lead');
+  await expect(dock).toContainText('#1');
+  // In-chat open question keeps an Answer button instead of duplicating the form.
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByLabel('Your answer', { exact: true })).toHaveCount(0);
+  await expect(log.getByRole('button', { name: 'Yes, staging', exact: true })).toHaveCount(0);
+
+  const option = dock.getByRole('button', { name: 'Yes, staging', exact: true });
+  await expect(option).toBeVisible();
+  const inView = await option.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight && r.height > 0;
+  });
+  expect(inView).toBe(true);
+
+  await option.click();
+  await expect(dock).toHaveCount(0);
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.messages.filter((m) => m.kind === 'question' && m.payload.open).length;
+  }).toBe(0);
+});
+
+test('question dock supports multiple questions, task filters, drafts, jump, collapse, focus, reading position, and responsive themes', async ({ page, gate }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const longPrompt = Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1}: detailed rollout check for staging, metrics, rollback steps, and permissions.`).join('\n\n');
+  let qCount = 0;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('Ask long one') && qCount === 0) {
+      qCount = 1;
+      return { say: 'Need rollout choice.', actions: [{ type: 'ask_user', text: longPrompt, options: ['Roll out now', 'Hold release'] }] };
+    }
+    if (member === 'lead' && prompt.includes('Ask second one') && qCount === 1) {
+      qCount = 2;
+      return { say: 'Need branch choice.', actions: [{ type: 'ask_user', text: 'Use release branch or main?', options: ['Release branch', 'Main branch'] }] };
+    }
+    if (member === 'lead' && prompt.includes('Ask third one') && qCount === 2) {
+      qCount = 3;
+      return { say: 'One more check.', actions: [{ type: 'ask_user', text: 'Notify QA channel too?', options: ['Notify QA', 'Skip notice'] }] };
+    }
+    return { say: 'Noted.', actions: [{ type: 'finish' }] };
+  });
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Multi dock', goal: 'Test full dock workflow',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // Create two open questions in two separate tasks, plus chatter so the log is scrollable.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask long one' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(1);
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask second one' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).questions.length).toBe(2);
+  for (let i = 1; i <= 15; i++) {
+    expect((await page.request.post(url + '/messages', { headers, data: { text: `Status update ${i}` } })).status()).toBe(201);
+  }
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(34);
+
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Multi dock/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock).toContainText('Paragraph 1:');
+  await expect(dock).toContainText('#1');
+
+  // Filtering to task #2 must still show task #1's open question in the dock.
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#2 / }).click();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock).toContainText('#1');
+
+  // Clicking "View in chat" on #1 while filtered to #2 clears the filter and scrolls #1 into view.
+  await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+  const firstQuestionRow = log.locator('article[data-kind="question"]').filter({ hasText: 'Paragraph 1:' }).first();
+  await expect(firstQuestionRow).toBeVisible();
+  await expect(firstQuestionRow.getByRole('button', { name: 'Answer', exact: true })).toBeVisible();
+  await expect(firstQuestionRow.getByLabel('Your answer', { exact: true })).toHaveCount(0);
+
+  // Check <= ~40% height cap, internal scrolling, visible options, and zero overflow across 320, 390, 768, 1440 in light and dark themes.
+  for (const [width, height, dark] of [[320, 640, false], [390, 844, true], [768, 700, false], [1440, 900, true]]) {
+    await page.evaluate((isDark) => {
+      document.documentElement.classList.toggle('dark', isDark);
+      localStorage.setItem('gate-dark-mode', String(isDark));
+    }, dark);
+    await page.setViewportSize({ width, height });
+    const check = await dock.evaluate((section) => {
+      const main = section.closest('main');
+      const body = section.children[1];
+      const option = section.querySelector('button[data-variant="outline"]');
+      const answerInput = section.querySelector('input[aria-label="Your answer"]');
+      const mainH = main.getBoundingClientRect().height;
+      const dockH = section.getBoundingClientRect().height;
+      return {
+        ratio: dockH / mainH,
+        bodyScrolls: body.scrollHeight > body.clientHeight,
+        optionInView: option.getBoundingClientRect().bottom <= window.innerHeight + 1,
+        inputInView: answerInput.getBoundingClientRect().bottom <= window.innerHeight + 1,
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    expect(check.ratio, `${width}x${height} dock height ratio`).toBeLessThanOrEqual(0.42);
+    expect(check.bodyScrolls, `${width}x${height} long question scrolls internally`).toBe(true);
+    expect(check.optionInView, `${width}x${height} option stays visible`).toBe(true);
+    expect(check.inputInView, `${width}x${height} input stays visible`).toBe(true);
+    expect(check.overflow, `${width}x${height} no horizontal overflow`).toBe(false);
+  }
+
+  // Restore desktop light theme for interactive draft, focus, and scroll checks.
+  await page.evaluate(() => {
+    document.documentElement.classList.remove('dark');
+    localStorage.setItem('gate-dark-mode', 'false');
+  });
+  await page.setViewportSize({ width: 1024, height: 768 });
+
+  // Draft text + attached image persist across switching questions, collapsing, new messages, and navigating away and back.
+  const answerInput = dock.getByLabel('Your answer', { exact: true });
+  await answerInput.fill('Draft for question one');
+  await answerInput.evaluate((target, bytes) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(bytes)], 'proof.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items: transfer.items, files: transfer.files } });
+    target.dispatchEvent(event);
+  }, [...pngBytes]);
+  await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+
+  await dock.getByRole('button', { name: 'Next question', exact: true }).click();
+  await expect(dock).toContainText('2 of 2');
+  await expect(dock).toContainText('Use release branch or main?');
+  await dock.getByLabel('Your answer', { exact: true }).fill('Draft for question two');
+
+  // Collapse dock, click in-chat Answer button on #1 -> expands and selects #1 with its draft intact.
+  await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
+  const collapsedToggle = dock.getByRole('button', { name: 'Expand questions', exact: true });
+  await expect(collapsedToggle).toContainText('2 questions');
+  await expect(collapsedToggle).toContainText('Use release branch or main?');
+  await firstQuestionRow.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock.getByLabel('Your answer', { exact: true })).toHaveValue('Draft for question one');
+  await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+
+  // Navigate away to another view and return -> both per-question drafts remain.
+  await page.getByRole('button', { name: 'New team', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Questions needing your answer' })).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Multi dock/ }).click();
+  await expect(dock.getByLabel('Your answer', { exact: true })).toHaveValue('Draft for question one');
+  await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+  await dock.getByRole('button', { name: 'Next question', exact: true }).click();
+  await expect(dock.getByLabel('Your answer', { exact: true })).toHaveValue('Draft for question two');
+  await dock.getByRole('button', { name: 'Previous question', exact: true }).click();
+
+  // Reading position stays pinned while scrolled up across collapse, expand, and answering.
+  const midRow = log.locator('article').filter({ hasText: 'Status update 6' }).first();
+  await midRow.scrollIntoViewIfNeeded();
+  const topBefore = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
+  const topAfterCollapse = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(topAfterCollapse - topBefore)).toBeLessThanOrEqual(2);
+
+  // Focusing composer while collapsed and receiving a 3rd question re-expands WITHOUT stealing focus.
+  const composer = page.getByRole('textbox', { name: 'Message the team' });
+  await composer.focus();
+  await composer.fill('Still typing in composer');
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Ask third one' } })).status()).toBe(201);
+  await expect(dock).toContainText('1 of 3');
+  await expect(dock.getByLabel('Your answer', { exact: true })).toBeVisible();
+  expect(await composer.evaluate((el) => document.activeElement === el)).toBe(true);
+  const topAfterReexpand = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(topAfterReexpand - topBefore)).toBeLessThanOrEqual(2);
+
+  // On mobile (390px), focusing the lower composer collapses the dock so it does not cover the input.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dock.getByRole('button', { name: 'Collapse questions', exact: true })).toBeVisible();
+  await composer.click();
+  await expect(dock.getByRole('button', { name: 'Expand questions', exact: true })).toBeVisible();
+  await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+  await page.setViewportSize({ width: 1024, height: 768 });
+
+  // Answer first two questions -> advances automatically to #3 (which sits below midRow).
+  await dock.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(dock).toContainText('1 of 2');
+  await expect(dock).toContainText('Use release branch or main?');
+  await dock.getByRole('button', { name: 'Release branch', exact: true }).click();
+  await expect(dock).toContainText('Notify QA channel too?');
+  await expect(dock.getByRole('button', { name: 'Next question', exact: true })).toHaveCount(0);
+
+  // Measure midRow right before answering the final (below-fold) question: dock disappearing must not shift reading position.
+  await midRow.scrollIntoViewIfNeeded();
+  const topBeforeDisappear = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  await dock.getByRole('button', { name: 'Notify QA', exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  const topAfterDone = await midRow.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(topAfterDone - topBeforeDisappear)).toBeLessThanOrEqual(2);
+});
+
+test('question dock handles Gate questions, failed/settled answers, unloaded-page jump, and legacy Gate without questions field', async ({ page, gate }) => {
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.__dockMock = { stripQuestions: false, failAnswerOnce: false, fakeUnloadedId: null, failOlder: false };
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      if (window.__dockMock.failAnswerOnce && method === 'POST' && /\/api\/teams\/[^/]+\/messages\/\d+\/answer$/.test(url)) {
+        window.__dockMock.failAnswerOnce = false;
+        return new Response(JSON.stringify({ error: 'Temporary network failure' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (window.__dockMock.failOlder && method === 'GET' && /\/api\/teams\/[^/]+\?before=/.test(url)) {
+        return new Response(JSON.stringify({ error: 'History page unavailable' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+      const res = await nativeFetch(input, init);
+      if (method === 'GET' && /\/api\/teams\/[^/?]+(\?before=\d+)?$/.test(url) && res.ok) {
+        const clone = res.clone();
+        const body = await clone.json();
+        const isOlder = url.includes('?before=');
+        if (window.__dockMock.stripQuestions) {
+          delete body.questions;
+        }
+        if (window.__dockMock.fakeUnloadedId !== null) {
+          const targetId = window.__dockMock.fakeUnloadedId;
+          if (!isOlder) {
+            body.messages = body.messages.filter((m) => m.id > targetId);
+            body.hasMore = true;
+          } else {
+            body.hasMore = false;
+          }
+        }
+        return new Response(JSON.stringify(body), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+      }
+      return res;
+    };
+  });
+
+  let leadTurns = 0;
+  script(gate.native, (member, prompt) => {
+    if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nLegacy check\n"""')) {
+      return { say: 'Legacy question.', actions: [{ type: 'ask_user', text: 'Continue on older Gate?', options: ['Proceed', 'Cancel'] }] };
+    }
+    if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nTrigger gate failure\n"""')) {
+      leadTurns++;
+      return { say: 'Ok.', actions: [{ type: 'finish' }] };
+    }
+    return { say: 'Done.', actions: [{ type: 'finish' }] };
+  });
+  // Force Gate's own "Could not finish this turn" question by rejecting the first turn/start with an error.
+  const baseReq = gate.native.request;
+  let failTurnOnce = true;
+  gate.native.request = (method, params) => {
+    if (method === 'turn/start' && failTurnOnce && params?.input?.some((p) => p.text?.includes('Trigger gate failure'))) {
+      failTurnOnce = false;
+      throw new Error('simulated transport drop');
+    }
+    return baseReq(method, params);
+  };
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Edge dock', goal: 'Test edge cases',
+      members: [
+        { handle: 'lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = `${gate.origin}/api/teams/${id}`;
+
+  // 1. Gate's own "Could not finish this turn" question appears in the dock and can be answered.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Trigger gate failure' } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(url)).json();
+    return detail.questions.find((q) => q.from === 'gate')?.id ?? null;
+  }).not.toBeNull();
+  const gateQuestionId = (await (await page.request.get(url)).json()).questions.find((q) => q.from === 'gate').id;
+  // Post a newer message so the newest page has a message after gateQuestionId while gateQuestionId is simulated on an older page.
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Newer ping' } })).status()).toBe(201);
+  await expect.poll(async () => (await (await page.request.get(url)).json()).messages.some((m) => m.id > gateQuestionId)).toBe(true);
+
+  // Test unloaded-page jump: hide messages <= gateQuestionId from newest page, verify error first then successful auto-load & scroll!
+  await page.evaluate((qid) => { window.__dockMock.fakeUnloadedId = qid; window.__dockMock.failOlder = true; }, gateQuestionId);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Edge dock/ }).click();
+  const dock = page.getByRole('region', { name: 'Questions needing your answer' });
+  await expect(dock).toContainText('Gate');
+  await expect(dock).toContainText(/could not finish this turn/i);
+  await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+  await expect(dock.getByRole('alert')).toContainText('History page unavailable');
+
+  await page.evaluate(() => { window.__dockMock.failOlder = false; });
+  await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
+  await expect(page.getByRole('log', { name: 'Group messages' }).locator(`[data-message-id="${gateQuestionId}"]`)).toBeVisible();
+  await page.evaluate(() => { window.__dockMock.fakeUnloadedId = null; });
+
+  // Answer Gate's question via its option button.
+  await dock.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  await expect.poll(() => leadTurns).toBeGreaterThanOrEqual(1);
+
+  // 2. Legacy Gate without `questions` field falls back to loaded messages; failed submit keeps draft; answered-elsewhere explains why.
+  await page.evaluate(() => { window.__dockMock.stripQuestions = true; });
+  expect((await page.request.post(url + '/messages', { headers, data: { text: 'Legacy check' } })).status()).toBe(201);
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('Continue on older Gate?');
+
+  const input = dock.getByLabel('Your answer', { exact: true });
+  await input.fill('My preserved answer');
+  await page.evaluate(() => { window.__dockMock.failAnswerOnce = true; });
+  await dock.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(dock.getByRole('alert')).toContainText('Temporary network failure');
+  await expect(input).toHaveValue('My preserved answer');
+
+  // Settle the question directly via API (simulating another client), then submit in dock -> clear notice.
+  const legacyQ = (await (await page.request.get(url)).json()).questions[0];
+  expect((await page.request.post(`${url}/messages/${legacyQ.id}/answer`, { headers, data: { text: 'Proceed' } })).status()).toBe(204);
+  await dock.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'That question was already answered elsewhere.' })).toBeVisible();
+  await expect(dock).toHaveCount(0);
 });

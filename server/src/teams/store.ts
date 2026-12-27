@@ -269,6 +269,8 @@ export function createTeamStore(db: GateSqlite) {
     taskMessages: (taskId: string) => all(message, 'SELECT * FROM team_messages WHERE taskId = ? ORDER BY id', taskId),
     openMessages: (taskId: string, kind: 'doubt' | 'question' | 'ask') =>
       all(message, 'SELECT * FROM team_messages WHERE taskId = ? AND kind = ? ORDER BY id', taskId, kind).filter(({ payload }) => payload.open),
+    openQuestions: (teamId: string) =>
+      all(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind = 'question' ORDER BY createdAt, id", teamId).filter(({ payload }) => payload.open),
     addDelivery(value: Omit<Delivery, 'id' | 'status' | 'nudged'> & { nudged?: boolean }) {
       const id = randomUUID();
       run(`INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, nudged)

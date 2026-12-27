@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Paperclip, Undo2, X } from 'lucide-react';
 import { ChatImage } from '@/components/chat/ChatImage';
 import { Markdown, type TextPlugin } from '@/components/Markdown';
@@ -18,7 +18,10 @@ export interface RowContext {
   members: Map<string, TeamMember>; order: Map<string, number>; items: Map<string, TeamItem>; tasks: Map<string, TeamTask>; working: Set<string>;
   // Members who can be addressed now, and the plugin that shows their names as tags.
   active: TeamMember[]; names: TextPlugin; supportsImages: boolean;
-  onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void; onAnswer: (id: number, text: string, images?: string[]) => Promise<void>;
+  highlightedMessageId?: number | null;
+  onOpenSession: (serverId: string, sessionId: string) => void; onTask: (id: string) => void;
+  onAnswer: (id: number, text: string, images?: string[]) => Promise<void>;
+  onSelectQuestion?: (id: number) => void;
 }
 
 // A click anywhere on data-mention starts a message to that member. The group view handles it.
@@ -75,7 +78,10 @@ function PlanCard({ ids, context }: { ids: string[]; context: RowContext }) {
   })}</ol>;
 }
 
-function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMessage; supportsImages: boolean; onAnswer: RowContext['onAnswer'] }) {
+export function QuestionCard({ message, supportsImages, onAnswer, inputRef, className }: {
+  message: TeamMessage; supportsImages: boolean; onAnswer: RowContext['onAnswer'];
+  inputRef?: RefObject<HTMLInputElement | null>; className?: string;
+}) {
   const draftKey = `${message.teamId}:${message.id}`;
   const draft = useTeamStore((state) => state.answerDrafts[draftKey]);
   const setAnswerDraft = useTeamStore((state) => state.setAnswerDraft);
@@ -84,6 +90,11 @@ function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMess
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   if (!message.payload.open) {
     if (message.payload.answer === undefined) return null;
     return <p className="mt-2 text-sm text-muted-foreground">{message.payload.answer ? `Answered: ${message.payload.answer}` : 'Answered with images'}</p>;
@@ -96,8 +107,8 @@ function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMess
     setAttaching(true); setError('');
     try {
       const added = await readImages(files, current);
-      setAnswerDraft(draftKey, { images: [...current, ...added] });
-    } catch (e) { setError((e as Error).message); } finally { setAttaching(false); }
+      if (alive.current) setAnswerDraft(draftKey, { images: [...current, ...added] });
+    } catch (e) { if (alive.current) setError((e as Error).message); } finally { if (alive.current) setAttaching(false); }
   };
   const send = async (answer: string, attachments = images) => {
     if (busy || attaching || (!answer && !attachments.length)) return;
@@ -105,10 +116,10 @@ function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMess
     try {
       await onAnswer(message.id, answer, attachments.length ? attachments.map((image) => image.url) : undefined);
       clearAnswerDraft(draftKey);
-    } catch (error) { setError((error as Error).message); setBusy(false); }
+    } catch (error) { if (alive.current) { setError((error as Error).message); setBusy(false); } }
   };
-  return <div className="mt-3 space-y-2">
-    {!!message.payload.options?.length && <div className="flex flex-wrap gap-2">{message.payload.options.map((option) =>
+  return <div className={className ?? 'mt-3 space-y-2'}>
+    {!!message.payload.options?.length && <div className="flex max-h-24 flex-wrap gap-2 overflow-y-auto">{message.payload.options.map((option) =>
       <Button key={option} type="button" size="sm" variant="outline" className="h-auto min-h-8 py-1.5 text-left whitespace-normal" disabled={busy || attaching} onClick={() => void send(option)}>{option}</Button>)}</div>}
     <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void send(text.trim()); }}
       onDragOver={(event) => { if (supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
@@ -128,7 +139,7 @@ function QuestionCard({ message, supportsImages, onAnswer }: { message: TeamMess
           <Button type="button" size="icon-sm" variant="outline" className="h-9 w-9 shrink-0" aria-label="Attach images to answer" title="Attach images (or paste / drop)"
             disabled={busy || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         </>}
-        <Input aria-label="Your answer" placeholder="Or write an answer" value={text} disabled={busy}
+        <Input ref={inputRef} aria-label="Your answer" placeholder="Or write an answer" value={text} disabled={busy}
           onChange={(event) => setAnswerDraft(draftKey, { text: event.target.value })}
           onPaste={(event) => {
             if (!supportsImages || busy || attaching) return;
@@ -158,18 +169,18 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
     className="message-action mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
     onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}><ExternalLink className="size-3.5" /></button>;
 
-  if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-11 text-sm text-muted-foreground" data-kind={kind}>
+  if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-11 text-sm text-muted-foreground" data-kind={kind} data-message-id={message.id}>
     {taskTag}<ArrowRight className="size-4 shrink-0" aria-hidden="true" />
     <p className="min-w-0 break-words">{sender ? `@${sender.handle} ` : ''}hands over to <strong className="font-medium text-foreground">@{recipient?.handle ?? 'former member'}</strong>. {message.text}</p>
   </article>;
-  if (kind === 'system') return <article className="flex min-w-0 items-start gap-2 py-1.5 pl-11 text-xs leading-relaxed text-muted-foreground" data-kind={kind}>
+  if (kind === 'system') return <article className="flex min-w-0 items-start gap-2 py-1.5 pl-11 text-xs leading-relaxed text-muted-foreground" data-kind={kind} data-message-id={message.id}>
     {taskTag}<p className="min-w-0 break-words">{sender ? `@${sender.handle}: ` : ''}{message.text}</p>{link}</article>;
 
   if (from === 'user') {
     const images = payload.images ?? [];
     const showRecipient = !!(recipient && recipient.role !== 'lead');
     const showHeader = !!(taskTag || showRecipient || showTime);
-    return <article className="flex justify-end py-2" data-kind={kind}>
+    return <article className="flex justify-end py-2" data-kind={kind} data-message-id={message.id}>
       <div className="max-w-[85%] min-w-0">
         {showHeader && <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{showRecipient && <span>to @{recipient.handle}</span>}
           {showTime && <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}</div>}
@@ -202,7 +213,9 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? []
     : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).filter((member): member is TeamMember => !!member);
 
-  return <article className="flex min-w-0 gap-3 py-2" data-kind={kind}>
+  const highlighted = context.highlightedMessageId === message.id;
+
+  return <article className={`flex min-w-0 gap-3 py-2 transition-colors ${highlighted ? '-mx-2 rounded-lg bg-muted/70 px-2' : ''}`} data-kind={kind} data-message-id={message.id}>
     {sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
       <MemberAvatar member={sender} index={context.order.get(from)} /></button> : <span aria-hidden="true" className="gate-mark size-8 shrink-0 justify-center rounded-full">g</span>}
     <div className="min-w-0 flex-1">
@@ -218,7 +231,11 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
       <div className={frame}>
         <div className="text-sm break-words"><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></div>
         {kind === 'plan' && <PlanCard ids={payload.items ?? []} context={context} />}
-        {kind === 'question' && <QuestionCard key={String(payload.open)} message={message} supportsImages={context.supportsImages} onAnswer={context.onAnswer} />}
+        {kind === 'question' && (payload.open
+          ? <div className="mt-2.5 flex items-center gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => context.onSelectQuestion?.(message.id)}>Answer</Button>
+            </div>
+          : <QuestionCard key={String(payload.open)} message={message} supportsImages={context.supportsImages} onAnswer={context.onAnswer} />)}
         <Notes title="Must be fixed" entries={payload.reasons} tone="bad" />
         {payload.summary && <Folded label="Full result"><div className="text-sm break-words"><Markdown text={payload.summary} fileEndpoint={fileEndpoint} words={context.names} /></div></Folded>}
         {payload.understanding && <Folded label="Understanding of the request"><p className="text-sm break-words whitespace-pre-wrap">{payload.understanding}</p></Folded>}

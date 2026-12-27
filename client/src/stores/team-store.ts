@@ -46,7 +46,7 @@ export const useTeamStore = create<{
   refresh: () => Promise<void>;
   load: (id: string) => Promise<void>;
   reload: (id: string) => Promise<void>;
-  loadOlder: (id: string) => Promise<void>;
+  loadOlder: (id: string) => Promise<boolean>;
 }>((set, get) => ({
   teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
   sessionSettings: {}, modelCatalogs: {},
@@ -120,13 +120,19 @@ export const useTeamStore = create<{
   },
   loadOlder: async (id) => {
     const current = get().details[id];
-    if (!current?.hasMore || !current.messages.length) return;
-    const page = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}?before=${current.messages[0].id}`);
+    if (!current?.hasMore || !current.messages.length) return false;
+    const page = await api<TeamDetail>(`/teams/${encodeURIComponent(id)}?before=${current.messages[0].id}`, { cache: 'no-store' });
+    let added = 0;
     set((state) => {
       const latest = state.details[id];
+      if (!latest) return state;
       const first = latest.messages[0]?.id ?? Infinity;
+      const older = page.messages.filter((message) => message.id < first);
+      added = older.length;
       return { details: { ...state.details, [id]: { ...latest, hasMore: page.hasMore,
-        messages: [...page.messages.filter((message) => message.id < first), ...latest.messages] } } };
+        ...(latest.questions === undefined && page.questions !== undefined ? { questions: page.questions } : {}),
+        messages: [...older, ...latest.messages] } } };
     });
+    return added > 0;
   },
 }));

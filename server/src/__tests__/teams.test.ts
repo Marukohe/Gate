@@ -2909,6 +2909,52 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM team_images').get()).toEqual({ n: 0 });
   });
 
+  it('returns all open questions in chronological order on GET /teams/:id regardless of message pagination', async () => {
+    const [lead] = store.members(teamA.id);
+    const [otherLead] = store.members(teamB.id);
+    const task1 = store.createTask(teamA.id, 'First task', 40);
+    const task2 = store.createTask(teamA.id, 'Second task', 40);
+    const otherTask = store.createTask(teamB.id, 'Other team task', 40);
+
+    const oldOpen = store.addMessage({
+      teamId: teamA.id, taskId: task1.id, from: lead.id, to: 'user', kind: 'question',
+      text: 'Old buried question?', payload: { open: true, options: ['Yes', 'No'] },
+    });
+    const settled = store.addMessage({
+      teamId: teamA.id, taskId: task1.id, from: lead.id, to: 'user', kind: 'question',
+      text: 'Already answered?', payload: { open: false, answer: 'Done' },
+    });
+    store.addMessage({
+      teamId: teamB.id, taskId: otherTask.id, from: otherLead.id, to: 'user', kind: 'question',
+      text: 'Other team question?', payload: { open: true },
+    });
+
+    // Push oldOpen beyond the 200-message page window.
+    for (let i = 0; i < 210; i++) {
+      store.addMessage({ teamId: teamA.id, taskId: task2.id, from: lead.id, kind: 'message', text: `Chatter ${i}` });
+    }
+    const gateOpen = store.addMessage({
+      teamId: teamA.id, taskId: task2.id, from: 'gate', to: 'user', kind: 'question',
+      text: 'Could not finish this turn.', payload: { open: true, options: ['Try again', 'Skip this step'] },
+    });
+
+    const detail = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    expect(detail.hasMore).toBe(true);
+    expect(detail.messages.some((m: { id: number }) => m.id === oldOpen.id)).toBe(false);
+    expect(detail.questions.map((q: { id: number }) => q.id)).toEqual([oldOpen.id, gateOpen.id]);
+    expect(detail.questions.some((q: { id: number }) => q.id === settled.id)).toBe(false);
+
+    // Paginated requests with ?before= still include the full open questions list.
+    const older = await (await fetch(`${origin}/teams/${teamA.id}?before=${detail.messages[0].id}`)).json();
+    expect(older.messages.some((m: { id: number }) => m.id === oldOpen.id)).toBe(true);
+    expect(older.questions.map((q: { id: number }) => q.id)).toEqual([oldOpen.id, gateOpen.id]);
+
+    // Answering removes it from questions on the next read.
+    expect((await postJson(`/teams/${teamA.id}/messages/${oldOpen.id}/answer`, { text: 'Yes' })).status).toBe(204);
+    const afterAnswer = await (await fetch(`${origin}/teams/${teamA.id}`)).json();
+    expect(afterAnswer.questions.map((q: { id: number }) => q.id)).toEqual([gateOpen.id]);
+  });
+
   it('upgrades an existing database created before team_images existed', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'gate-team-upgrade-'));
     const path = join(scratch, 'legacy.sqlite');
