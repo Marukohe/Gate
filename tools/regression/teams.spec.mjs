@@ -1858,7 +1858,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   script(gate.native, (member, prompt) => {
     if (member === 'lead' && prompt.includes('Ask long one') && qCount === 0) {
       qCount = 1;
-      return { say: 'Need rollout choice.', actions: [{ type: 'ask_user', text: longPrompt, options: ['Roll out now', 'Hold release'] }] };
+      return { say: 'Need rollout choice.', actions: [{ type: 'ask_user', text: longPrompt, options: ['Web preview only', 'Web + iOS OTA', 'Hold for sidebar'] }] };
     }
     if (member === 'lead' && prompt.includes('Ask second one') && qCount === 1) {
       qCount = 2;
@@ -1965,6 +1965,47 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
     target.dispatchEvent(event);
   }, [...pngBytes]);
   await expect(dock.getByLabel('Answer images', { exact: true }).getByRole('img', { name: 'proof.png' })).toBeVisible();
+
+  // At 320x640 with 3 options AND an attached image, question text remains readable and Answer button is clickable (never obscured by composer).
+  await page.setViewportSize({ width: 320, height: 640 });
+  const tight320 = await dock.evaluate((section) => {
+    const body = section.querySelector('[aria-label="Question text"]');
+    const answerBtn = section.querySelector('form button[type="submit"], form button:not([type])');
+    const answerInputEl = section.querySelector('input[aria-label="Your answer"]');
+    const composerEl = document.querySelector('textarea[aria-label="Message the team"]');
+    const btnRect = answerBtn.getBoundingClientRect();
+    const inputRect = answerInputEl.getBoundingClientRect();
+    const composerRect = composerEl.getBoundingClientRect();
+    const hit = document.elementFromPoint(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2);
+    return {
+      bodyH: body.getBoundingClientRect().height,
+      bodyScrolls: body.scrollHeight > body.clientHeight,
+      inputAboveComposer: inputRect.bottom <= composerRect.top + 1,
+      btnAboveComposer: btnRect.bottom <= composerRect.top + 1,
+      btnHit: hit === answerBtn || answerBtn.contains(hit),
+    };
+  });
+  expect(tight320.bodyH, '320x640 with 3 options + image keeps readable question body').toBeGreaterThanOrEqual(40);
+  expect(tight320.bodyScrolls, '320x640 question body scrolls').toBe(true);
+  expect(tight320.inputAboveComposer, '320x640 answer input not covered by composer').toBe(true);
+  expect(tight320.btnAboveComposer, '320x640 Answer button not covered by composer').toBe(true);
+  expect(tight320.btnHit, '320x640 Answer button center is clickable').toBe(true);
+  await page.setViewportSize({ width: 1024, height: 768 });
+
+  // Keyboard: Tab from Collapse button lands on Question text region and PageDown scrolls it (including WebKit).
+  const questionBody = dock.getByRole('region', { name: 'Question text' });
+  await dock.getByRole('button', { name: 'Collapse questions', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  expect(await questionBody.evaluate((el) => document.activeElement === el)).toBe(true);
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => questionBody.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+  // Activating the in-chat Answer button for the ALREADY-active expanded question moves focus immediately
+  // without leaving a stale focus flag that could later steal focus when a 3rd question arrives.
+  const firstInChatAnswer = firstQuestionRow.getByRole('button', { name: 'Answer', exact: true });
+  await firstInChatAnswer.focus();
+  await page.keyboard.press('Enter');
+  expect(await answerInput.evaluate((el) => document.activeElement === el)).toBe(true);
 
   await dock.getByRole('button', { name: 'Next question', exact: true }).click();
   await expect(dock).toContainText('2 of 2');
@@ -2133,18 +2174,32 @@ test('question dock handles Gate questions, failed/settled answers, unloaded-pag
 
   await page.evaluate(() => { window.__dockMock.failOlder = false; });
   await dock.getByRole('button', { name: 'View question in chat', exact: true }).click();
-  await expect(page.getByRole('log', { name: 'Group messages' }).locator(`[data-message-id="${gateQuestionId}"]`)).toBeVisible();
-  await page.evaluate(() => { window.__dockMock.fakeUnloadedId = null; });
+  const gateRow = page.getByRole('log', { name: 'Group messages' }).locator(`[data-message-id="${gateQuestionId}"]`);
+  await expect(gateRow).toBeVisible();
+  await expect(gateRow).toContainText('Needs you');
+  await expect(gateRow.getByRole('button', { name: 'Answer', exact: true })).toBeVisible();
 
-  // Answer Gate's question via its option button.
+  // Answer Gate's question while fakeUnloadedId keeps it on an older page outside newest messages:
+  // the already-loaded older row must immediately sync to Answered and remove its Answer button.
   await dock.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(dock).toHaveCount(0);
+  await expect(gateRow).toContainText('Answered');
+  await expect(gateRow.getByRole('button', { name: 'Answer', exact: true })).toHaveCount(0);
   await expect.poll(() => leadTurns).toBeGreaterThanOrEqual(1);
+  await page.evaluate(() => { window.__dockMock.fakeUnloadedId = null; });
 
-  // 2. Legacy Gate without `questions` field falls back to loaded messages; failed submit keeps draft; answered-elsewhere explains why.
+  // 2. On mobile (390px) with 0 open questions, typing in the composer when the 1st question arrives keeps it collapsed to one row.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileComposer = page.getByRole('textbox', { name: 'Message the team' });
+  await mobileComposer.click();
+  await mobileComposer.fill('Typing before first question');
   await page.evaluate(() => { window.__dockMock.stripQuestions = true; });
   expect((await page.request.post(url + '/messages', { headers, data: { text: 'Legacy check' } })).status()).toBe(201);
   await expect(dock).toBeVisible();
+  await expect(dock.getByRole('button', { name: 'Expand questions', exact: true })).toBeVisible();
+  expect(await mobileComposer.evaluate((el) => document.activeElement === el)).toBe(true);
+  await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
+  await page.setViewportSize({ width: 1024, height: 768 });
   await expect(dock).toContainText('Continue on older Gate?');
 
   const input = dock.getByLabel('Your answer', { exact: true });
@@ -2154,10 +2209,9 @@ test('question dock handles Gate questions, failed/settled answers, unloaded-pag
   await expect(dock.getByRole('alert')).toContainText('Temporary network failure');
   await expect(input).toHaveValue('My preserved answer');
 
-  // Settle the question directly via API (simulating another client), then submit in dock -> clear notice.
+  // 3. Another client answers while the user is drafting -> normal event refresh shows an explicit notice without needing another click.
   const legacyQ = (await (await page.request.get(url)).json()).questions[0];
   expect((await page.request.post(`${url}/messages/${legacyQ.id}/answer`, { headers, data: { text: 'Proceed' } })).status()).toBe(204);
-  await dock.getByRole('button', { name: 'Answer', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'That question was already answered elsewhere.' })).toBeVisible();
   await expect(dock).toHaveCount(0);
 });

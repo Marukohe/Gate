@@ -107,6 +107,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const dockToggle = useRef<HTMLButtonElement>(null);
   const lastQuestionIndex = useRef(0);
   const seenQuestionIds = useRef<Set<number> | null>(null);
+  const previousActiveQuestion = useRef<TeamMessage | undefined>(undefined);
+  const submittedQuestionIds = useRef(new Set<number>());
   const focusDockAfterSelect = useRef(false);
   const focusToggleAfterChange = useRef(false);
   const mentioned = useRef(false);
@@ -121,6 +123,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
 
   useEffect(() => {
     seenQuestionIds.current = null;
+    previousActiveQuestion.current = undefined;
+    submittedQuestionIds.current.clear();
+    focusDockAfterSelect.current = false;
+    focusToggleAfterChange.current = false;
     lastQuestionIndex.current = 0;
     setActiveQuestionId(null);
     setDockCollapsed(false);
@@ -215,6 +221,17 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
 
   useEffect(() => {
     if (!hasDetail) return;
+    const prev = previousActiveQuestion.current;
+    if (prev && !openQuestions.some(({ id: qid }) => qid === prev.id)) {
+      if (submittedQuestionIds.current.has(prev.id)) {
+        submittedQuestionIds.current.delete(prev.id);
+      } else {
+        const stopped = detail?.tasks.find((entry) => entry.id === prev.taskId)?.phase === 'cancelled';
+        setSettledNotice(stopped ? 'That task was stopped.' : 'That question was already answered elsewhere.');
+      }
+    }
+    previousActiveQuestion.current = activeQuestion;
+
     if (!openQuestions.length) {
       lastQuestionIndex.current = 0;
       setDockCollapsed(false);
@@ -230,37 +247,48 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     }
     const hasNew = openQuestions.some(({ id: qid }) => !seenQuestionIds.current!.has(qid));
     for (const { id: qid } of openQuestions) seenQuestionIds.current.add(qid);
-    if (hasNew && !(window.matchMedia('(max-width: 639px)').matches && document.activeElement === input.current)) {
-      setDockCollapsed(false);
+    if (hasNew) {
+      const typingOnMobile = window.matchMedia('(max-width: 639px)').matches && document.activeElement === input.current;
+      setDockCollapsed(typingOnMobile);
     }
-  }, [hasDetail, openQuestions, activeQuestion, activeQuestionId, activeQuestionIndex]);
+  }, [hasDetail, detail?.tasks, openQuestions, activeQuestion, activeQuestionId, activeQuestionIndex]);
 
   useLayoutEffect(() => {
     if (focusDockAfterSelect.current && !dockCollapsed && activeQuestion) {
       focusDockAfterSelect.current = false;
       dockInput.current?.focus({ preventScroll: true });
     }
+  }, [activeQuestion, dockCollapsed]);
+
+  useLayoutEffect(() => {
     if (focusToggleAfterChange.current && openQuestions.length > 0) {
       focusToggleAfterChange.current = false;
       dockToggle.current?.focus({ preventScroll: true });
     }
-  }, [activeQuestion, dockCollapsed, openQuestions.length]);
+  }, [dockCollapsed, openQuestions.length]);
 
   const lastId = messages.at(-1)?.id;
   const selectTask = useCallback((next?: string) => { atBottom.current = true; setDraft(id, { taskId: next }); }, [id, setDraft]);
   const selectQuestion = useCallback((messageId: number) => {
+    setJumpError('');
+    if (!dockCollapsed && activeQuestion?.id === messageId && dockInput.current) {
+      focusDockAfterSelect.current = false;
+      dockInput.current.focus({ preventScroll: true });
+      return;
+    }
+    focusDockAfterSelect.current = true;
     setActiveQuestionId(messageId);
     setDockCollapsed(false);
-    setJumpError('');
-    focusDockAfterSelect.current = true;
-  }, []);
+  }, [activeQuestion?.id, dockCollapsed]);
   const answer = useCallback(async (message: number, text: string, images?: string[]) => {
     try {
       await post(`${path}/messages/${message}/answer`, images?.length ? { text, images } : { text });
+      submittedQuestionIds.current.add(message);
       setSettledNotice('');
       await reload(id);
     } catch (err) {
       if (/already settled/i.test((err as Error).message)) {
+        submittedQuestionIds.current.add(message);
         setSettledNotice('That question was already answered elsewhere.');
         void reload(id);
       }
@@ -510,7 +538,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </section>;
       }
       return <section aria-label="Questions needing your answer"
-        className="@container flex max-h-[40%] shrink-0 flex-col border-t bg-muted/25 px-4 py-2.5 sm:px-6">
+        className="@container flex max-h-[40%] shrink-0 flex-col overflow-hidden border-t bg-muted/25 px-4 py-1.5 sm:px-6 sm:py-2.5">
         <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
             <CircleHelp aria-hidden="true" className="size-3.5 shrink-0 monitor-waiting" />
@@ -543,17 +571,18 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
             </Button>
             <Button ref={dockToggle} type="button" variant="ghost" size="icon-xs" className="size-7 text-muted-foreground hover:text-foreground"
               aria-label="Collapse questions" aria-expanded={true} title="Collapse"
-              onClick={() => { focusToggleAfterChange.current = true; setDockCollapsed(true); }}>
+              onClick={() => { focusDockAfterSelect.current = false; focusToggleAfterChange.current = true; setDockCollapsed(true); }}>
               <ChevronDown className="size-4" /></Button>
           </div>
         </div>
-        <div className="mx-auto mb-1.5 min-h-0 w-full max-w-3xl shrink overflow-y-auto pt-1.5 pb-0.5 text-sm break-words">
+        <div tabIndex={0} role="region" aria-label="Question text"
+          className="mx-auto mb-1 min-h-0 w-full max-w-3xl shrink overflow-y-auto rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring sm:mb-1.5 sm:pt-1.5">
           <Markdown text={activeQuestion.text} fileEndpoint={questionFileEndpoint} words={context.names} />
         </div>
         <div className="mx-auto w-full max-w-3xl shrink-0">
-          {jumpError && <p role="alert" className="mb-1.5 text-xs text-destructive">{jumpError}</p>}
+          {jumpError && <p role="alert" className="mb-1 text-xs text-destructive">{jumpError}</p>}
           <QuestionCard key={activeQuestion.id} message={activeQuestion} supportsImages={supportsImages}
-            onAnswer={answer} inputRef={dockInput} className="space-y-2" />
+            onAnswer={answer} inputRef={dockInput} className="space-y-1.5 sm:space-y-2" compact />
         </div>
       </section>;
     })()}

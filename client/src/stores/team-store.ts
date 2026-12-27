@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '@/lib/api';
 import type { ImageAttachment } from '@/lib/image-attachments';
-import type { ModelOption, Session, SessionDetail, TeamDetail, TeamSummary } from '@shared/types';
+import type { ModelOption, Session, SessionDetail, TeamDetail, TeamMessage, TeamSummary } from '@shared/types';
 import { sessionKey } from './session-view-store';
 
 export interface TeamDraft { text: string; taskId?: string; images: ImageAttachment[] }
@@ -21,10 +21,25 @@ const nextDetailRequest = (id: string) => {
 };
 
 // Older pages stay loaded while the newest page refreshes.
+// Sync open question flags on older pages against the authoritative open questions list.
+function syncOlderQuestions(older: TeamMessage[], newer: TeamMessage[], openQuestions?: TeamMessage[]): TeamMessage[] {
+  if (!openQuestions || !older.length) return older;
+  const openIds = new Set(openQuestions.map(({ id }) => id));
+  const answers = new Map<number, string>();
+  for (const entry of [...older, ...newer]) {
+    if (entry.kind === 'answer' && typeof entry.payload.replyTo === 'number') answers.set(entry.payload.replyTo, entry.text);
+  }
+  return older.map((entry) => {
+    if (entry.kind !== 'question' || !entry.payload.open || openIds.has(entry.id)) return entry;
+    const answer = entry.payload.answer ?? answers.get(entry.id);
+    return { ...entry, payload: { ...entry.payload, open: false, ...(answer !== undefined ? { answer } : {}) } };
+  });
+}
+
 function merge(previous: TeamDetail | undefined, next: TeamDetail): TeamDetail {
   const first = next.messages[0]?.id;
   const older = first === undefined ? [] : previous?.messages.filter(({ id }) => id < first) ?? [];
-  return older.length ? { ...next, messages: [...older, ...next.messages], hasMore: previous!.hasMore } : next;
+  return older.length ? { ...next, messages: [...syncOlderQuestions(older, next.messages, next.questions), ...next.messages], hasMore: previous!.hasMore } : next;
 }
 
 export const useTeamStore = create<{
@@ -127,7 +142,8 @@ export const useTeamStore = create<{
       const latest = state.details[id];
       if (!latest) return state;
       const first = latest.messages[0]?.id ?? Infinity;
-      const older = page.messages.filter((message) => message.id < first);
+      const openQuestions = latest.questions ?? page.questions;
+      const older = syncOlderQuestions(page.messages.filter((message) => message.id < first), latest.messages, openQuestions);
       added = older.length;
       return { details: { ...state.details, [id]: { ...latest, hasMore: page.hasMore,
         ...(latest.questions === undefined && page.questions !== undefined ? { questions: page.questions } : {}),
