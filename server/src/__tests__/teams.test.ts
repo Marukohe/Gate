@@ -165,13 +165,25 @@ describe('team engine', () => {
   const kinds = () => store.messages(team.id, 500).map(({ kind }) => kind);
   const task = () => store.tasks(team.id)[0];
 
+  // Match all three missing columns in 0b632ce. No handoff pointers survive this upgrade.
+  const upgradeLegacy = () => {
+    db.exec(`ALTER TABLE team_items DROP COLUMN autoReview;
+      ALTER TABLE team_deliveries DROP COLUMN checkMessage;
+      ALTER TABLE team_deliveries DROP COLUMN checkEndpoint`);
+    store = createTeamStore(db);
+  };
+
   describe('checker selection', () => {
-    const setup = () => {
-      const transport = new FakeTransport(turn => {
+
+    const setup = (files = false) => {
+      const transport: FakeTransport = new FakeTransport(turn => {
         if (isAccept(turn)) return undefined;
         if (turn.prompt.includes('Review [a]')) return { actions: [{ type: 'approve' }] };
-        if (turn.handle === 'lead') return plan({ key: 'a', title: 'A', to: 'dev', files: false, review: true });
-        if (turn.handle === 'dev') return { actions: [{ type: 'done', summary: 'Ready' }] };
+        if (turn.handle === 'lead') return plan({ key: 'a', title: 'A', to: 'dev', files, review: true });
+        if (turn.handle === 'dev') {
+          if (files) transport.head = 'b'.repeat(40);
+          return { actions: [{ type: 'done', summary: 'Ready' }] };
+        }
         return undefined;
       });
       const subject = engine(transport);
@@ -312,15 +324,38 @@ describe('team engine', () => {
       busy(tester.id);
       const id = await build();
       const [job] = store.deliveries('queued');
-      db.exec('ALTER TABLE team_deliveries DROP COLUMN checkMessage; ALTER TABLE team_deliveries DROP COLUMN checkEndpoint');
-      store = createTeamStore(db);
+      upgradeLegacy();
       const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
       await engine(transport).tick();
       expect(store.taskMessages(id).filter(m => m.payload.acceptance)).toMatchObject([{ id: job.replyTo, to: spare.id }]);
       expect(store.delivery(job.id)).toMatchObject({ memberId: spare.id, status: 'running' });
     });
 
-    it('updates the original done recipient and reviewer when an automatic review moves', async () => {
+    it.each(['move', 'no spare', 'unrecognizable scope'])('keeps a legacy final check on the original machine: %s', async mode => {
+      const tester = store.members(team.id)[3];
+      const { transport, busy, build } = setup(true);
+      busy(tester.id);
+      const id = await build();
+      const [job] = store.deliveries('queued');
+      expect(job).toMatchObject({ purpose: 'accept', memberId: tester.id });
+      const [workspace] = store.task(id)!.workspaces;
+      if (mode === 'unrecognizable scope') store.updateDelivery(job.id, { event: 'Old unknown check' });
+      upgradeLegacy();
+      transport.list.push(server('mac', 'claude', { host: 'mac' }));
+      store.updateMember(tester.id, { serverId: 'mac' });
+      store.addMember(team.id, { ...members[1], handle: 'macSpare', serverId: 'mac' });
+      if (mode !== 'no spare') store.addMember(team.id, { ...members[1], handle: 'linuxSpare' });
+      // Let the old checker become available on the wrong machine.
+      const [active] = store.deliveries('running');
+      store.updateDelivery(active.id, { status: 'done' });
+      const restarted = engine(transport);
+      await restarted.tick();
+      expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(mode === 'move' ? ['linuxSpare'] : []);
+      expect(store.delivery(job.id)?.checkEndpoint).toBe(mode === 'unrecognizable scope' ? undefined : workspace.endpoint);
+      expect(store.task(id)?.phase).not.toBe('done');
+    });
+
+    it.each([false, true])('updates the original done recipient and reviewer when an automatic review moves (upgrade: %s)', async upgrade => {
       const [lead, , reviewer, tester] = store.members(team.id);
       const { transport, busy, subject } = setup();
       busy(reviewer.id);
@@ -331,6 +366,7 @@ describe('team engine', () => {
       for (let i = 0; i < 5; i++) await subject.tick();
       const [job] = store.deliveries('queued');
       expect(job).toMatchObject({ memberId: reviewer.id, purpose: 'review' });
+      if (upgrade) upgradeLegacy();
       const spare = store.addMember(team.id, { ...members[1], handle: 'spare' });
       await engine(transport).tick();
       expect(store.items(taskId)[0].reviewerId).toBe(spare.id);
@@ -339,7 +375,7 @@ describe('team engine', () => {
       expect(store.taskMessages(taskId).filter(m => m.kind === 'done')).toMatchObject([{ to: spare.id }]);
     });
 
-    it.each(['paused', 'offline', 'busy', 'named'])('reconsiders an automatic reviewer after rejection: %s', async mode => {
+    it.each(['paused', 'offline', 'busy', 'named', 'hired', 'intermediate'])('reconsiders an automatic reviewer after rejection: %s', async mode => {
       const [, , reviewer, tester] = store.members(team.id);
       const reviews: string[] = [];
       const transport = new FakeTransport(turn => {
@@ -359,20 +395,23 @@ describe('team engine', () => {
       if (mode === 'named') store.updateItem(item().id, { reviewerId: reviewer.id });
       for (let i = 0; i < 10 && !item().rounds; i++) await subject.tick();
       expect(reviews).toEqual(['reviewer']);
-      if (mode === 'named' || mode === 'paused') {
-        // Upgrade between the original review and the revision. Only automatic
-        // reviews have a recorded handoff in the previous schema.
+      const pinned = mode === 'named' || mode === 'hired';
+      if (mode === 'named' || mode === 'intermediate') {
         db.exec('ALTER TABLE team_items DROP COLUMN autoReview');
         store = createTeamStore(db);
-        expect(store.autoReview(item().id)).toBe(mode !== 'named');
+      } else {
+        // Hiring a reviewer after completion left the original done message unaddressed.
+        if (mode === 'hired') db.exec("UPDATE team_messages SET recipient = NULL WHERE kind = 'done'");
+        upgradeLegacy();
       }
+      expect(store.autoReview(item().id)).toBe(!pinned);
       expect(item()).not.toHaveProperty('autoReview');
       if (mode === 'offline') transport.list[1].state = 'error';
       else if (mode === 'busy') subject.say(team, 'Stay busy', { memberIds: [reviewer.id] });
       else store.updateMember(reviewer.id, { paused: true });
       const restarted = engine(transport);
       for (let i = 0; i < 12; i++) await restarted.tick();
-      if (mode === 'named') {
+      if (pinned) {
         expect(reviews).toEqual(['reviewer']);
         expect(store.deliveries('queued')).toMatchObject([{ memberId: reviewer.id, purpose: 'review' }]);
       } else {
@@ -3106,7 +3145,7 @@ exec ${quote(nativeGit)} "$@"
     expect(transport.turns.filter(({ handle }) => handle.startsWith('dev')).map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2']);
   });
 
-  it('checker selection keeps a waiting check on its machine and leaves the other running check alone', async () => {
+  it.each([false, true])('checker selection keeps a waiting check on its machine and leaves the other running check alone (upgrade: %s)', async upgrade => {
     const transport: FakeTransport = new FakeTransport(turn => {
       if (isAccept(turn) || turn.handle === 'mac-tester') return undefined;
       if (turn.handle === 'lead') return plan({ key: 'a', to: 'dev', title: 'A' }, { key: 'b', to: 'mac', title: 'B', review: false });
@@ -3122,8 +3161,16 @@ exec ${quote(nativeGit)} "$@"
     for (let i = 0; i < 15; i++) await subject.tick();
     expect(store.deliveries('queued')).toMatchObject([{ memberId: tester.id, purpose: 'accept' }]);
     expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester']);
+    if (upgrade) {
+      // Both machines have the same directory and branch. Only the handoff order disambiguates them.
+      const places = store.task(taskId)!.workspaces;
+      expect(places[0].directory).toBe(places[1].directory);
+      upgradeLegacy();
+      expect(store.deliveries('queued')[0].checkEndpoint).toBe(places.find(w => w.serverId === 'mac')?.endpoint);
+      store.updateMember(tester.id, { serverId: 'claude' });
+    }
     store.addMember(team.id, { ...members[1], serverId: 'mac', handle: 'idle-mac' });
-    await subject.tick();
+    await (upgrade ? engine(transport) : subject).tick();
     expect(transport.turns.filter(isAccept).map(t => t.handle)).toEqual(['tester', 'idle-mac']);
     expect(store.taskMessages(taskId).filter(m => m.payload.acceptance)).toHaveLength(2);
   });

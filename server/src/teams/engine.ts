@@ -5,7 +5,7 @@ import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTe
 import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from '../agents/activity.js';
 import { imageCountLabel, planTurnImages } from './images.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
-import type { Delivery, MemberWork, TeamStore } from './store.js';
+import { checkScope, type Delivery, type MemberWork, type TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
 import { endpointOf, type TeamTransport, type TurnState } from './transport.js';
 import { IntegrationGit, integrationKey } from './integration.js';
@@ -555,8 +555,16 @@ export class TeamEngine {
       const existing = saved?.serverId === member.serverId && saved.cwd === member.cwd ? saved : undefined;
       // The user may be talking to this session. Wait instead of steering their turn.
       const endpoint = await this.endpoint(member.serverId);
-      if (delivery.checkEndpoint && endpoint !== delivery.checkEndpoint) {
-        throw new Error('The assigned checker is no longer on the machine that needs checking.');
+      if (delivery.purpose === 'accept' && task.workspaces.length) {
+        // A continuation after a clarification has no replyTo. Follow its original
+        // handoff, never the member's current connection, to recover the target.
+        const handoff = !delivery.checkEndpoint && !delivery.replyTo
+          ? this.checks(task, this.currentCheck(task), 'handoff').find(m => m.to === member.id) : undefined;
+        const target = delivery.checkEndpoint ?? (handoff && this.store.checkEndpoint(handoff.id));
+        if (!target || !task.workspaces.some(w => w.endpoint === target)) {
+          throw new Error('Cannot determine the original machine for this final check.');
+        }
+        if (endpoint !== target) throw new Error('The assigned checker is no longer on the machine that needs checking.');
       }
       const existingState = existing ? await this.transport.read(existing.serverId, existing.sessionId) : undefined;
       if (existingState?.busy && existing) {
@@ -1726,7 +1734,7 @@ export class TeamEngine {
     let event = delivery.event;
     if (delivery.purpose === 'accept') {
       if (!source.payload.acceptance || this.obsoleteFinalTurn(task, delivery)) return;
-      const endpoint = delivery.checkEndpoint ?? this.endpoints.get(current.serverId);
+      const endpoint = delivery.checkEndpoint;
       const candidates = this.finalCandidates(task, this.store.items(task.id).filter(i => i.status !== 'dropped'), turns);
       next = candidates.find(({ member, independent, load }) => independent && !load && member.id !== current.id &&
         (!task.workspaces.length || (endpoint && this.endpoints.get(member.serverId) === endpoint)))?.member;
@@ -1764,22 +1772,20 @@ export class TeamEngine {
         else this.deliver(task, lead, 'lead', reason + ' Arrange a checker on that machine. The final check is still required.', { nudged: true });
         return;
       }
-      checks.push({ acceptor: candidate.member, independent: candidate.independent, places, endpoint });
+      checks.push({ acceptor: candidate.member, independent: candidate.independent, endpoint });
     }
     this.closeBlocked(task.id, undefined, true);
     this.store.updateTask(task.id, { phase: 'accepting' });
     const check = this.currentCheck(task) + 1;
     const total = checks.length;
-    for (const { acceptor, independent, places, endpoint } of checks) {
-      const elsewhere = task.workspaces.filter((entry) => !places.includes(entry));
+    for (const { acceptor, independent, endpoint } of checks) {
       if (!independent) {
         this.notice(task, `No uninvolved member is available here, so @${acceptor.handle} checks the result after taking part in it.`);
       }
       const handoff = this.post(task, 'gate', 'handoff', 'All items are finished. Check the result against the original request.', { to: acceptor.id, payload: { acceptance: true, check, checks: total } });
       this.deliver(task, acceptor, 'accept', [
         `The team says the task is finished. Check it against the user's words above.`, `Finished work:\n${this.results(items)}`,
-        places.length ? `On your machine:\n${places.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}` : '',
-        elsewhere.length ? `Another member checks the part on other machines (${elsewhere.map(({ directory }) => directory).join(', ')}). Judge your part, and list under unverified what only works together.` : '',
+        checkScope(task.workspaces, endpoint),
       ].filter(Boolean).join('\n\n'), { replyTo: handoff.id, checkMessage: handoff.id, checkEndpoint: endpoint });
     }
   }
