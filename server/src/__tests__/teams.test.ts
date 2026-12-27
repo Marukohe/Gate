@@ -15,7 +15,7 @@ import { decodeImageInputs, INPUT_BODY_LIMIT } from '../images.js';
 import { connectLocal } from '../local.js';
 import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
-import { TeamEngine } from '../teams/engine.js';
+import { TeamEngine, Unavailable } from '../teams/engine.js';
 import { deliveryTag, parseReply } from '../teams/protocol.js';
 import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
@@ -2930,7 +2930,10 @@ exec ${quote(nativeGit)} "$@"
     expect(() => restarted.answer(failed.id, 'Try again')).toThrow('already settled');
   });
 
-  it.each(['recheck', 'restart', 'new work', 'delegate'])('preserves an uncertain parallel check after another machine rejects: %s', async mode => {
+  const parallelFailures = ['recheck', 'restart', 'new work', 'delegate', 'late disconnect', 'late acknowledgement', 'late new work'];
+  it.each(parallelFailures)('handles a parallel check when another machine rejects: %s', async mode => {
+    const late = mode.startsWith('late ');
+    const addWork = mode.endsWith('new work');
     let linux = 0, mac = 0;
     const transport: FakeTransport = new FakeTransport(turn => {
       if (isAccept(turn)) {
@@ -2945,7 +2948,7 @@ exec ${quote(nativeGit)} "$@"
       if (turn.handle === 'lead') {
         if (isReport(turn)) return report;
         if (turn.prompt.includes('The user decided') || turn.prompt.includes('Nobody is working')) return { say: 'Investigating.' };
-        if (turn.prompt.includes('The acceptance check by')) return mode === 'new work'
+        if (turn.prompt.includes('The acceptance check by')) return addWork
           ? plan({ key: 'fix', to: 'dev', title: 'Fix Linux', review: false })
           : { say: 'Please check again.' };
         return plan({ key: 'a', to: 'dev', title: 'Linux', review: false }, { key: 'b', to: 'mac', title: 'Mac', review: false });
@@ -2956,26 +2959,63 @@ exec ${quote(nativeGit)} "$@"
     transport.list.push(server('mac', 'claude', { host: 'mac' }));
     store.addMember(team.id, { handle: 'mac', role: 'developer', duty: 'Mac', serverId: 'mac', cwd: '/repo' });
     store.addMember(team.id, { handle: 'mac-tester', role: 'tester', duty: 'Test', serverId: 'mac', cwd: '/repo' });
+    let entered!: () => void, release!: () => void;
+    const sent = new Promise<void>(resolve => { entered = resolve; });
+    const awaitingAck = new Promise<void>(resolve => { release = resolve; });
     const start = transport.start.bind(transport);
     transport.start = async (...args) => {
       const started = await start(...args);
-      if (args[0] === 'mac' && mac === 1) throw new Error('Missing Mac acknowledgement');
+      if (args[0] === 'mac' && mac === 1) {
+        entered();
+        if (late) await awaitingAck;
+        if (mode === 'late acknowledgement') return started;
+        throw new Error('Missing Mac acknowledgement');
+      }
       return started;
     };
     let subject = engine(transport);
     const { taskId } = subject.say(team, 'Build both');
-    for (let i = 0; i < 20 && !mac; i++) await subject.tick();
+    if (late) {
+      for (let i = 0; i < 20 && !store.deliveries('queued').some(d => d.purpose === 'accept'); i++) await subject.tick();
+      const starting = subject.tick();
+      try {
+        await sent;
+        // Let the lead respond (or finish additional work) before the Mac send settles.
+        for (let i = 0; i < 12; i++) await subject.tick(Date.now() + 60_000 * i);
+        expect(task().acceptRounds).toBe(1);
+        expect(task().phase).toBe('working');
+        expect(store.deliveries('sending')).toMatchObject([{ purpose: 'accept', superseded: true }]);
+        expect(store.deliveries('queued', 'running')).toHaveLength(0);
+        expect(store.openMessages(taskId, 'question')).toHaveLength(0);
+        expect([linux, mac]).toEqual([1, 1]);
+        if (addWork) expect(store.items(taskId).find(item => item.key === 'fix')?.status).toBe('done');
+      } finally {
+        release();
+        await starting;
+      }
+    } else {
+      for (let i = 0; i < 20 && !mac; i++) await subject.tick();
+    }
+    if (mode === 'late acknowledgement') {
+      expect(transport.interrupted).toHaveLength(1);
+      await settle(subject);
+      expect(store.openMessages(taskId, 'question')).toHaveLength(0);
+      expect([linux, mac]).toEqual([2, 2]);
+      expect(task().phase).toBe('done');
+      return;
+    }
+    expect(store.openMessages(taskId, 'question')).toHaveLength(1);
     const [question] = store.openMessages(taskId, 'question');
     expect(question.text).toContain('Missing Mac acknowledgement');
     expect(question.payload.checkOutcome).toBe('uncertain');
-    expect(task().phase).toBe('accepting');
+    if (!late) expect(task().phase).toBe('accepting');
     if (mode === 'restart') subject = engine(transport);
     await subject.tick();
     expect(task().acceptRounds).toBe(1);
     expect(store.message(question.id)?.payload.open).toBe(true);
     await settle(subject);
     expect(transport.turns.some(turn => turn.handle === 'lead' && turn.prompt.includes('The acceptance check by'))).toBe(true);
-    if (mode === 'new work') expect(store.items(taskId).find(item => item.key === 'fix')?.status).toBe('done');
+    if (addWork) expect(store.items(taskId).find(item => item.key === 'fix')?.status).toBe('done');
     expect(store.openMessages(taskId, 'question')).toEqual([question]);
     expect([linux, mac]).toEqual([1, 1]);
     expect(task().phase).not.toBe('done');
@@ -3040,8 +3080,9 @@ exec ${quote(nativeGit)} "$@"
     expect(store.messages(team.id, 500).at(-1)!.payload.evidence?.sort()).toEqual(['linux ok', 'mac ok']);
   });
 
-  const acknowledgementCases = ['new session', 'reused session', 'legacy peer', 'legacy peer with newer input'];
-  it.each(acknowledgementCases)('handles a cancelled acceptance after acknowledgement: %s', async (mode) => {
+  const acknowledgementCases = ['new session', 'reused session', 'legacy peer', 'legacy peer with newer input',
+    'queued', 'unavailable', 'restart', 'restart with session'];
+  it.each(acknowledgementCases)('retires a superseded acceptance safely: %s', async (mode) => {
     const transport = new FakeTransport(() => undefined);
     const interrupt = vi.spyOn(transport, 'interrupt');
     transport.list.push(server('mac', 'claude', { host: 'mac' }));
@@ -3049,7 +3090,8 @@ exec ${quote(nativeGit)} "$@"
     const [, , , linux] = store.members(team.id);
     const mac = store.addMember(team.id, { handle: 'mac-tester', role: 'tester', duty: '', serverId: 'mac', cwd: '/repo' });
     const acknowledgedTurnId = mode.startsWith('legacy') ? undefined : 'accepted-turn';
-    if (mode === 'reused session') {
+    const restart = mode.startsWith('restart');
+    if (mode === 'reused session' || mode === 'restart with session') {
       transport.sessions.set('existing', { cwd: mac.cwd, serverId: mac.serverId, handle: mac.handle, busy: false, items: [] });
       await subject.adopt(mac.id, 'existing');
     }
@@ -3066,11 +3108,25 @@ exec ${quote(nativeGit)} "$@"
     ] };
     transport.sessions.set('linux', linuxSession);
     store.updateDelivery(first.id, { status: 'running', serverId: linux.serverId, sessionId: 'linux' });
+    if (mode === 'queued') {
+      store.updateMember(mac.id, { paused: true });
+      linuxSession.busy = false;
+      await subject.tick();
+      expect(store.delivery(second.id)?.status).toBe('dropped');
+      expect(transport.turns.some(turn => turn.handle === mac.handle)).toBe(false);
+      expect(store.openMessages(taskId, 'question')).toHaveLength(0);
+      return;
+    }
     let entered!: () => void, release!: () => void;
     const sent = new Promise<void>((resolve) => { entered = resolve; });
     const awaitingAck = new Promise<void>((resolve) => { release = resolve; });
     const start = transport.start.bind(transport), send = transport.send.bind(transport);
     transport.start = async (...args) => {
+      if (args[0] === mac.serverId && mode === 'unavailable') {
+        entered();
+        await awaitingAck;
+        throw new Unavailable('Offline before sending');
+      }
       const result = await start(...args);
       if (args[0] === mac.serverId) {
         entered();
@@ -3093,20 +3149,40 @@ exec ${quote(nativeGit)} "$@"
       expect(store.delivery(second.id)?.status).toBe('sending');
       linuxSession.busy = false;
       await subject.tick();
-      expect(store.delivery(second.id)?.status).toBe('dropped');
+      expect(store.delivery(second.id)).toMatchObject({ status: 'sending', superseded: true });
       expect(transport.interrupted).toEqual([]);
       expect(() => subject.renew(mac.id)).toThrow('Wait until the member has finished its turn.');
-      const macTurn = transport.turns.find(({ handle }) => handle === mac.handle)!;
-      const macSession = transport.sessions.get(macTurn.sessionId)!;
-      macSession.items.push({ id: 'late-rejection', kind: 'assistant', text: linuxSession.items[1].text });
-      if (mode === 'reused session' || mode === 'legacy peer with newer input') {
-        macSession.items.push({ id: 'new-user', kind: 'user', text: 'A later user turn' });
+      if (restart) {
+        store = createTeamStore(db);
+        const restarted = engine(transport);
+        await restarted.tick();
+        expect(store.delivery(second.id)?.status).toBe('failed');
+        expect(store.openMessages(taskId, 'question')).toMatchObject([
+          { payload: { deliveryId: second.id, checkOutcome: 'uncertain' } },
+        ]);
+      }
+      if (mode !== 'unavailable') {
+        const macTurn = transport.turns.find(({ handle }) => handle === mac.handle)!;
+        const macSession = transport.sessions.get(macTurn.sessionId)!;
+        macSession.items.push({ id: 'late-approval', kind: 'assistant', text: '```gate-team\n{"actions":[{"type":"approve"}]}\n```' });
+        if (mode === 'reused session' || mode === 'legacy peer with newer input') {
+          macSession.items.push({ id: 'new-user', kind: 'user', text: 'A later user turn' });
+        }
       }
     } finally {
       release();
       await starting;
     }
-    if (mode === 'legacy peer with newer input') expect(interrupt).not.toHaveBeenCalled();
+    expect(kinds()).not.toContain('approve');
+    if (restart) {
+      await engine(transport).tick();
+      expect(store.openMessages(taskId, 'question')).toHaveLength(1);
+      expect(store.delivery(second.id)?.status).toBe('failed');
+      expect(task().phase).not.toBe('done');
+      return;
+    }
+    expect(store.openMessages(taskId, 'question')).toHaveLength(0);
+    if (mode === 'unavailable' || mode === 'legacy peer with newer input') expect(interrupt).not.toHaveBeenCalled();
     else expect(interrupt).toHaveBeenCalledExactlyOnceWith(mac.serverId, store.delivery(second.id)?.sessionId, acknowledgedTurnId ?? 't');
     await subject.tick();
     expect(store.delivery(second.id)?.status).toBe('dropped');
@@ -3852,7 +3928,8 @@ describe('team images routes, storage, and DB upgrade', () => {
       legacy.close();
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
-      expect(readExisting()).toEqual(before);
+      expect(readExisting()).toMatchObject(before);
+      expect(upgraded.delivery('d1')?.superseded).toBe(false);
       expect(upgraded.cleanupCandidates(Date.now())).toEqual([]);
       upgraded.cleanupComplete('task1', 123);
       const workspace = { serverId: 'server', endpoint: 'local', root: '/repo', directory: '/repo-team-1', branch: 'team/1', base: 'a'.repeat(40) };

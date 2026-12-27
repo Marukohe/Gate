@@ -221,9 +221,11 @@ If Gate cannot confirm that a final check started, **Let the lead decide** asks 
 Gate waits for **Try again** before retrying the same check. Only **Accept the result** on the question lets the
 team finish without a passing check. Sending a group message leaves that decision open.
 
-If another machine rejects the result or more changes come in, the question about the unconfirmed check stays
-open. Until you answer, the task cannot finish and that member receives no new final checks. **Try again**
-checks the current work on all involved machines when the previous round has been superseded.
+If another machine rejects the result or more changes come in while a check is starting, Gate waits for
+confirmation and then interrupts the outdated check. If the connection drops or Gate restarts before
+confirmation, Gate asks you what to do. The question stays open until you answer. While waiting, the lead
+can assign fixes, but Gate cannot start another round of checks or finish the task. **Try again** checks
+the latest work on all involved machines.
 
 Members are told to ask before publishing, pushing, merging, or deleting data, and to stay on their own machine. Gate cannot block those commands inside a tool, so give a team only the access you would give an agent working on its own.
 

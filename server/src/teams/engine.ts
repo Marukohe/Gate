@@ -35,7 +35,7 @@ const teamPrompt = ({ kind, text }: Item) => kind === 'user' && text.startsWith(
 const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assistant' && text.trim()).map(({ text }) => text).join('\n\n');
 
 // The member's machine or tool is away. The turn has not started, so it can wait.
-class Unavailable extends Error {}
+export class Unavailable extends Error {}
 
 interface Inspection { head: string | null; dirty: boolean; base?: string }
 interface Watch { next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; quiet?: boolean; asked?: boolean }
@@ -60,7 +60,8 @@ export class TeamEngine {
       [...this.inFlight.values()].some(d => d.taskId === id));
     // A message in flight during a restart may or may not have reached its tool.
     for (const delivery of store.deliveries('sending')) {
-      if (delivery.sessionId) store.updateDelivery(delivery.id, { status: 'running' });
+      if (delivery.superseded) this.stuck(delivery, 'Gate restarted before the superseded final check was acknowledged.', 'uncertain');
+      else if (delivery.sessionId) store.updateDelivery(delivery.id, { status: 'running' });
       else this.stuck(delivery, 'Gate restarted while it was starting this turn.');
     }
   }
@@ -205,7 +206,7 @@ export class TeamEngine {
   private reportHeld(delivery: Delivery) {
     if (delivery.purpose !== 'report') return false;
     return this.store.deliveries('queued', 'sending', 'running').some((other) =>
-      other.taskId === delivery.taskId && other.purpose === 'chat') ||
+      other.taskId === delivery.taskId && (other.purpose === 'chat' || other.superseded)) ||
       this.store.openMessages(delivery.taskId, 'question').length > 0;
   }
 
@@ -508,21 +509,24 @@ export class TeamEngine {
           const options = { ...(told.settings === settings ? {} : { model: member.model, effort: member.effort }), ...(attachedImages.length ? { images: attachedImages } : {}) };
           const result = await this.transport.send(serverId, sessionId, prompt, options);
           turnId = result?.turnId;
-          if (this.store.delivery(delivery.id)?.status !== 'dropped') {
+          const current = this.store.delivery(delivery.id);
+          if (current?.status === 'sending' && !current.superseded) {
             this.store.saveSession(member.id, { ...existing, told: { ...next, ...(told.adopted && { adopted: true }) } });
           }
         } else {
           const result = await this.transport.start(member.serverId, member.cwd, prompt, { model: member.model, effort: member.effort, ...(attachedImages.length ? { images: attachedImages } : {}) });
           const { sessionId, error } = result;
-          const dropped = this.store.delivery(delivery.id)?.status === 'dropped';
+          const current = this.store.delivery(delivery.id);
+          const dropped = current?.status !== 'sending' || current.superseded;
           this.store.saveSession(member.id, { serverId: member.serverId, cwd: member.cwd, sessionId, told: error || dropped ? {} : next });
           this.store.updateDelivery(delivery.id, { serverId: member.serverId, sessionId, startedAt: Date.now() });
           if (error) throw new Error(error);
           turnId = result.turnId;
         }
         const submitted = this.store.delivery(delivery.id);
-        if (submitted?.status === 'dropped') {
+        if (submitted?.status === 'dropped' || submitted?.superseded) {
           await this.interruptCancelledSend(submitted, turnId).catch(() => {});
+          if (submitted.superseded) this.finishSupersededCheck(submitted);
           this.publish(team.id);
           return;
         }
@@ -535,13 +539,30 @@ export class TeamEngine {
       if (this.store.delivery(delivery.id)?.status === 'sending') this.store.updateDelivery(delivery.id, { status: 'running' });
       this.publish(team.id);
     } catch (error) {
-      if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status === 'dropped') return;
+      const current = this.store.delivery(delivery.id);
+      if (this.dropRemovedTurn(delivery) || !current || current.status === 'dropped' ||
+          (current.superseded && current.status !== 'sending')) return;
       if (error instanceof Unavailable) {
+        if (current.superseded) {
+          this.finishSupersededCheck(current);
+          this.publish(team.id);
+          return;
+        }
         const now = Date.now();
         this.watches.set(delivery.id, { next: now + (this.options.pollInterval ?? POLL_INTERVAL) * 4, note: error.message, changedAt: now, stamp: '' });
         this.publish(team.id);
-      } else this.stuck(this.store.delivery(delivery.id) ?? delivery, (error as Error).message);
+      } else this.stuck(current, (error as Error).message);
     }
+  }
+
+  // The lead may already have requested a fresh check while this send was in flight.
+  private finishSupersededCheck({ id, taskId }: Delivery) {
+    if (this.store.delivery(id)?.status !== 'sending') return;
+    this.store.transaction(() => {
+      this.store.updateDelivery(id, { status: 'dropped' });
+      const task = this.store.task(taskId);
+      if (task) this.advance(task);
+    });
   }
 
   private async interruptCancelledSend({ id, serverId, sessionId }: Delivery, turnId?: string) {
@@ -704,7 +725,7 @@ export class TeamEngine {
   private failTurn(delivery: Delivery, reason: string, outcome: 'ended' | 'uncertain' | 'inspect') {
     this.watches.delete(delivery.id);
     const task = this.store.task(delivery.taskId);
-    if (task && this.obsoleteFinalTurn(task, delivery)) {
+    if (task && this.obsoleteFinalTurn(task, delivery) && !(delivery.superseded && delivery.status === 'sending')) {
       this.store.updateDelivery(delivery.id, { status: 'dropped' });
       return;
     }
@@ -1089,7 +1110,8 @@ export class TeamEngine {
     }
     const answersMember = source && this.store.member(source.from) && ['ask', 'notify'].includes(source.kind);
     const reported = reply.actions.find(({ type }) => type === 'report');
-    const pending = asks.length || reply.actions.some(({ type }) => type === 'ask_user') || problems.length || this.store.openMessages(task.id, 'question').length;
+    const pending = asks.length || reply.actions.some(({ type }) => type === 'ask_user') || problems.length ||
+      this.store.openMessages(task.id, 'question').length || this.pending(task).some(d => d.superseded);
     const report = !assigned.items.length && !pending && (
       (task.phase === 'reporting' && (!!reported || !this.pending(task).length)) ||
       (task.phase === 'planning' && !hasItems && !!reported)
@@ -1274,7 +1296,7 @@ export class TeamEngine {
   }
   private obsoleteFinalTurn(task: TeamTask, delivery: Delivery) {
     if (delivery.purpose === 'report') return delivery.status === 'dropped' || task.phase !== 'reporting';
-    return delivery.purpose === 'accept' && (delivery.status === 'dropped' || task.phase !== 'accepting' ||
+    return delivery.purpose === 'accept' && (delivery.superseded || delivery.status === 'dropped' || task.phase !== 'accepting' ||
       this.checkOf(task, delivery) !== this.currentCheck(task));
   }
   private uncertainCheck(question: TeamMessage, delivery: Delivery) {
@@ -1288,6 +1310,11 @@ export class TeamEngine {
     const running: Delivery[] = [];
     for (const other of this.store.deliveries('queued', 'sending', 'running')) {
       if (other.taskId !== taskId || (other.purpose !== 'accept' && other.purpose !== 'report') || other.id === excludeId) continue;
+      if (other.purpose === 'accept' && other.status === 'sending') {
+        // A session ID is not an acknowledgement. Keep the send pending even across a restart.
+        this.store.updateDelivery(other.id, { superseded: true });
+        continue;
+      }
       if (other.status === 'running') running.push(other);
       this.store.updateDelivery(other.id, { status: 'dropped' });
       this.watches.delete(other.id);

@@ -125,9 +125,11 @@ keep other project workflows out.
   Claim a delivery before sending. Never replay an uncertain send. Ask the user when the outcome is unknown.
   Keep an incomplete final check in accepting when the user delegates the decision. A lead reply alone cannot
   retry an uncertain turn or waive the missing approval. Persist checkOutcome on failed check questions.
-  Treat missing outcomes as uncertain. Keep these questions open until the user answers, even across peer
-  rejections or new work. Hold further checks for that member. Retry superseded checks against the current
-  plan on all machines after restoring their endpoints.
+  When a peer rejects or new work supersedes a check, mark any pending send as superseded and keep it
+  in sending. Interrupt it on acknowledgement, drop a known unsent check, and ask the user on disconnect
+  or restart. Treat missing outcomes as uncertain. Keep these questions open until the user answers.
+  Hold new checks and completion while a send or decision is pending, but allow the lead to assign fixes.
+  Retry superseded checks against the current plan on all machines after restoring their endpoints.
   Route confirmed member failures, unavailable reviewers, paused integrations and rejected checks to the lead first.
   After three rejected reviews the lead can revise, reassign, drop or accept another member's disputed work with a
   reason. Preserve the exception in the report. Ask the user if the lead is stuck, the lead authored the disputed
