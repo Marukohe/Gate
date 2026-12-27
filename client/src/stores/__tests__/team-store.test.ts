@@ -108,6 +108,39 @@ describe('incremental team reads', () => {
     expect(detail().messages).toBe(before.messages);
   });
 
+  it.each(['during', 'after'])('revalidates a page arriving %s a full refresh on cursor expiry', async order => {
+    const doubt = { ...row(1), kind: 'doubt', payload: { open: true } };
+    const closed = { ...doubt, payload: { open: false, answer: 'Verified' } };
+    let releaseHistory!: (response: Response) => void;
+    let releaseRebuild!: (response: Response) => void;
+    fetchTeam.mockImplementationOnce(() => new Promise(resolve => { releaseHistory = resolve; }));
+    const history = state().loadOlder('t');
+    respond({ ...full, version: 'reset', messages: [row(4), row(5)], questions: [] });
+    fetchTeam.mockImplementationOnce(() => new Promise(resolve => { releaseRebuild = resolve; }));
+    respond({ ...full, messages: [closed], questions: [], hasMore: false });
+    const refresh = state().load('t');
+    await vi.waitFor(() => expect(fetchTeam).toHaveBeenCalledTimes(4));
+    const stale = Response.json({ ...full, messages: [doubt, row(2)], questions: [], hasMore: false });
+    if (order === 'during') {
+      releaseHistory(stale);
+      await history;
+    }
+    releaseRebuild(Response.json({ ...full, messages: [row(2), row(3)], questions: [] }));
+    await refresh;
+    expect(detail().messages.at(-1)?.id).toBe(5);
+    if (order === 'after') {
+      releaseHistory(stale);
+      await history;
+    }
+    expect(detail().messages[0]).toEqual(closed);
+    expect(detail().messages.map(m => m.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(detail().hasMore).toBe(false);
+    respond({ delta: true, version: 'reset', messages: [] });
+    await state().load('t');
+    expect(token(5)).toBe('reset');
+    expect(detail().messages[0]).toEqual(closed);
+  });
+
   it('restores the loaded range on a full reset and handles a legacy Gate without versions', async () => {
     respond({ ...full, messages: [question, row(2)], hasMore: false });
     await state().loadOlder('t');

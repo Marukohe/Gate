@@ -81,3 +81,56 @@ test('a slow history page does not block new team messages or the next draft', a
   await expect(log.getByText('History row 0', { exact: true })).toBeInViewport();
   await expect(input).toHaveValue('Next draft');
 });
+
+test('an expired team version cannot restore an open doubt from delayed history', async ({ page, gate }) => {
+  const store = gate.teamStore;
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const members = ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' }));
+  const { id } = store.createTeam('History reset', 'Revalidate old messages', members);
+  const other = store.createTeam('Other team', 'Expire versions', members);
+  const doubt = store.addMessage({ teamId: id, from: 'gate', kind: 'doubt', text: 'Is it ready?', payload: { open: true } });
+  for (let i = 1; i < 400; i++) store.addMessage({ teamId: id, from: 'user', kind: 'message', text: 'Row ' + i });
+  await gate.open(page);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^History reset/ }).click();
+  const log = page.getByRole('log', { name: 'Group messages' });
+  await expect(log.getByText('Row 399', { exact: true })).toBeVisible();
+
+  // Hold the already serialized page, not the request to read it from SQLite.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let captured = false;
+  gate.native.beforeApi = (req, res, next) => {
+    if (!captured && req.path === '/teams/' + id && req.query.before === '201') {
+      const send = res.send.bind(res);
+      res.send = body => {
+        captured = true;
+        return held.then(() => send(body));
+      };
+    }
+    next();
+  };
+  const earlier = page.getByRole('button', { name: 'Show earlier messages' });
+  const url = gate.origin + '/api/teams/' + id;
+  try {
+    await earlier.click();
+    await expect.poll(() => captured).toBe(true);
+    // Expire the reader immediately before the edit so a connection refresh
+    // cannot pick up a fresh cursor between those two operations.
+    for (let i = 0; i < 1025; i++) store.addMessage({ teamId: other.id, from: 'user', kind: 'message', text: 'Other ' + i });
+    store.updateMessage(doubt.id, { payload: { open: false, answer: 'Verified' } });
+    const resolved = store.addMessage({ teamId: id, from: 'gate', kind: 'resolved', text: 'Verified' });
+    const reset = page.waitForResponse(async res => res.url() === url && res.request().method() === 'GET' &&
+      (await res.json()).messages.at(-1)?.id === resolved.id);
+    expect((await page.request.put(url, { headers: { Origin: gate.origin }, data: { paused: true } })).ok()).toBe(true);
+    expect((await (await reset).json()).delta).toBeUndefined();
+    await expect(log.locator('[data-message-id="' + resolved.id + '"]')).toBeAttached();
+  } finally {
+    release();
+  }
+  await expect(earlier).toHaveCount(0);
+  await log.evaluate(el => { el.parentElement.scrollTop = 0; });
+  const first = log.locator('[data-message-id="' + doubt.id + '"]');
+  await expect(first).toContainText('Doubt settled');
+  await expect(first).toContainText('Settled: Verified');
+  await expect(log.locator('[data-message-id]')).toHaveCount(401);
+});

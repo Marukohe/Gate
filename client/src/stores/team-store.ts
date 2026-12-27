@@ -16,7 +16,7 @@ const detailRequests = new Map<string, number>();
 const detailApplied = new Map<string, number>();
 const versions = new Map<string, string>();
 const planHeaders = (version = '0') => ({ 'X-Gate-Team-Version': version, 'X-Gate-Team-View': 'plan' });
-const history = new Map<string, { request: Promise<boolean>; edits: Map<number, TeamMessage> }>();
+const history = new Map<string, { request: Promise<boolean>; edits: Map<number, TeamMessage>; invalidate: () => void }>();
 const reads = new Map<string, { promise: Promise<void>; started: boolean }>();
 
 // Collapse a burst into a single read, plus at most one follow-up for events
@@ -192,21 +192,31 @@ export const useTeamStore = create<{
     const current = get().details[id];
     if (!current?.hasMore || !current.messages.length) return Promise.resolve(false);
     const edits = new Map<number, TeamMessage>();
-    const request = api<TeamDetail>(`/teams/${encodeURIComponent(id)}?before=${current.messages[0].id}`, { cache: 'no-store', headers: planHeaders() })
-      .then(page => {
-        const latest = get().details[id];
-        if (!latest) return false;
-        const first = latest.messages[0]?.id ?? Infinity;
-        const questions = latest.questions ?? page.questions;
-        // Apply only edits to rows actually on this page. Other changes may
-        // belong to even older history, which must remain paginated.
-        const rows = page.messages.filter(m => m.id < first).map(m => edits.get(m.id) ?? m);
-        const older = syncOlderQuestions(rows, latest.messages, questions);
-        const detail = { ...latest, hasMore: page.hasMore, questions, messages: [...older, ...latest.messages] };
-        set(state => ({ details: { ...state.details, [id]: detail } }));
-        return older.length > 0;
-      }).finally(() => history.delete(id));
-    history.set(id, { request, edits });
+    const path = `/teams/${encodeURIComponent(id)}?before=${current.messages[0].id}`;
+    let invalidated = false;
+    const read = async () => {
+      // A full reset has no edit list for unloaded messages. Re-read the
+      // requested range if its response predates the new snapshot.
+      let page: TeamDetail;
+      do {
+        invalidated = false;
+        edits.clear();
+        page = await api<TeamDetail>(path, { cache: 'no-store', headers: planHeaders() });
+      } while (invalidated);
+      const latest = get().details[id];
+      if (!latest) return false;
+      const first = latest.messages[0]?.id ?? Infinity;
+      const questions = latest.questions ?? page.questions;
+      // Apply only edits to rows actually on this page. Other changes may
+      // belong to even older history, which must remain paginated.
+      const rows = page.messages.filter(m => m.id < first).map(m => edits.get(m.id) ?? m);
+      const older = syncOlderQuestions(rows, latest.messages, questions);
+      const detail = { ...latest, hasMore: page.hasMore, questions, messages: [...older, ...latest.messages] };
+      set(state => ({ details: { ...state.details, [id]: detail } }));
+      return older.length > 0;
+    };
+    const request = read().finally(() => history.delete(id));
+    history.set(id, { request, edits, invalidate: () => { invalidated = true; } });
     return request;
   },
 }));
@@ -235,18 +245,19 @@ async function readDetail(id: string, afterWrite: boolean) {
       // A restart or expired cursor requires refreshing the whole loaded range,
       // not just the newest 200 messages. Legacy servers retain the old merge.
       if (token && previous) {
-        const oldest = previous.messages[0]?.id;
-        while (full.hasMore && oldest && full.messages[0]?.id > oldest) {
-          const before = full.messages[0].id;
+        while (full.hasMore) {
+          const oldest = previous.messages[0]?.id;
+          const before = full.messages[0]?.id;
+          if (!oldest || !before || before <= oldest) break;
           const page = await api<TeamDetail>(`${path}?before=${before}`, { cache: 'no-store', headers: planHeaders() });
           if (seq <= (detailApplied.get(id) ?? 0)) return;
           if (!page.messages.length || page.messages[0].id >= before) break;
           full.messages = [...page.messages, ...full.messages];
           full.hasMore = page.hasMore;
+          // A manual page may have extended the range during this await.
+          previous = useTeamStore.getState().details[id];
         }
-        // A manual history read may have extended the loaded range while we
-        // were rebuilding the pages above. Keep those extra rows too.
-        previous = useTeamStore.getState().details[id];
+        history.get(id)?.invalidate();
       }
       detail = merge(previous, full);
       if (previous) {
