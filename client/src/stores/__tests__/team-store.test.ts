@@ -62,19 +62,30 @@ describe('incremental team reads', () => {
     expect(detail().hasMore).toBe(false);
   });
 
-  it('applies a delta after an overlapping older page, even if the older response arrives last', async () => {
+  it('publishes live changes immediately and overlays edits when a delayed history page arrives', async () => {
     let release!: (response: Response) => void;
     fetchTeam.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const older = state().loadOlder('t');
     const duplicate = state().loadOlder('t');
-    respond({ delta: true, version: 'closed', messages: [{ ...question, payload: { open: false, answer: 'No' } }] });
+    respond({ delta: true, version: 'closed', messages: [
+      { ...question, payload: { open: false, answer: 'No' } }, { ...row(2), taskId: 'a' }, row(5),
+    ] });
     const refresh = state().load('t');
-    await vi.waitFor(() => expect(fetchTeam).toHaveBeenCalledTimes(3));
-    release(Response.json({ ...full, messages: [question, row(2)], hasMore: false }));
-    await Promise.all([refresh, older, duplicate]);
+    try {
+      await vi.waitFor(() => expect(detail().messages.map(m => m.id)).toEqual([3, 4, 5]));
+      expect(detail().questions).toEqual([]);
+      respond({ delta: true, version: 'edited', messages: [{ ...row(2), taskId: 'b' }] });
+      await state().load('t');
+      expect(token(3)).toBe('closed');
+    } finally {
+      release(Response.json({ ...full, messages: [question, row(2)], hasMore: false }));
+      await Promise.all([refresh, older, duplicate]);
+    }
+    expect(fetchTeam).toHaveBeenCalledTimes(4);
     expect(detail().questions).toEqual([]);
     expect(detail().messages[0].payload.answer).toBe('No');
-    expect(detail().messages.map(m => m.id)).toEqual([1, 2, 3, 4]);
+    expect(detail().messages[1].taskId).toBe('b');
+    expect(detail().messages.map(m => m.id)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('replaces changed rows, keeps task order and removes stale member fields', async () => {

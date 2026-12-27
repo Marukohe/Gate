@@ -34,3 +34,50 @@ test('two independent browsers receive the same team message as an incremental u
   }
   for (const p of readers) await expect(log(p)).toContainText('Next note');
 });
+
+test('a slow history page does not block new team messages or the next draft', async ({ page, gate }) => {
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const { id } = gate.teamStore.createTeam('Slow history', 'Check paging',
+    ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })));
+  gate.teamStore.updateTeam(id, { paused: true });
+  for (let i = 0; i < 201; i++) {
+    gate.teamStore.addMessage({ teamId: id, from: 'user', kind: 'message', text: 'History row ' + i });
+  }
+  await gate.open(page);
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Slow history/ }).click();
+  const earlier = page.getByRole('button', { name: 'Show earlier messages' });
+  const log = page.getByRole('log', { name: 'Group messages' });
+  const input = page.getByRole('textbox', { name: 'Message the team' });
+  const send = page.getByRole('button', { name: 'Send to the team' });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let pending = false;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.path === '/teams/' + id && req.query.before) {
+      pending = true;
+      await held;
+    }
+    next();
+  };
+  try {
+    await earlier.click();
+    await expect.poll(() => pending).toBe(true);
+    await input.fill('New while paging');
+    const update = page.waitForResponse(async res => res.url() === gate.origin + '/api/teams/' + id &&
+      res.request().method() === 'GET' && (await res.json()).messages.some(m => m.text === 'New while paging'));
+    await send.click();
+    expect((await (await update).json()).delta).toBe(true);
+    await expect(log.getByText('New while paging', { exact: true })).toBeVisible();
+    await expect(input).toBeEnabled();
+    await input.fill('Next draft');
+    await expect(send).toBeEnabled();
+    await expect(earlier).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(earlier).toHaveCount(0);
+  await expect(log.getByText('New while paging', { exact: true })).toHaveCount(1);
+  await log.evaluate(el => { el.parentElement.scrollTop = 0; });
+  await expect(log.getByText('History row 0', { exact: true })).toBeInViewport();
+  await expect(input).toHaveValue('Next draft');
+});

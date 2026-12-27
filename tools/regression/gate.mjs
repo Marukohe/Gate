@@ -198,7 +198,7 @@ export const test = base.extend({
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
         await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
       }
-      await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview, claudeId: claude?.id, secondary });
+      await use({ native, open, origin, serverUrl, sessionUrl, sockets, htmlPreview, teamStore: db.teams, claudeId: claude?.id, secondary });
     } finally {
       clearInterval(teamTimer);
       htmlPreview.close();

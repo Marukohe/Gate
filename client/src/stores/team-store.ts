@@ -16,7 +16,7 @@ const detailRequests = new Map<string, number>();
 const detailApplied = new Map<string, number>();
 const versions = new Map<string, string>();
 const planHeaders = (version = '0') => ({ 'X-Gate-Team-Version': version, 'X-Gate-Team-View': 'plan' });
-const history = new Map<string, Promise<boolean>>();
+const history = new Map<string, { request: Promise<boolean>; edits: Map<number, TeamMessage> }>();
 const reads = new Map<string, { promise: Promise<void>; started: boolean }>();
 
 // Collapse a burst into a single read, plus at most one follow-up for events
@@ -188,21 +188,25 @@ export const useTeamStore = create<{
   reload: id => schedule(id, () => readDetail(id, true), true),
   loadOlder: id => {
     const active = history.get(id);
-    if (active) return active;
+    if (active) return active.request;
     const current = get().details[id];
     if (!current?.hasMore || !current.messages.length) return Promise.resolve(false);
+    const edits = new Map<number, TeamMessage>();
     const request = api<TeamDetail>(`/teams/${encodeURIComponent(id)}?before=${current.messages[0].id}`, { cache: 'no-store', headers: planHeaders() })
       .then(page => {
         const latest = get().details[id];
         if (!latest) return false;
         const first = latest.messages[0]?.id ?? Infinity;
         const questions = latest.questions ?? page.questions;
-        const older = syncOlderQuestions(page.messages.filter(message => message.id < first), latest.messages, questions);
+        // Apply only edits to rows actually on this page. Other changes may
+        // belong to even older history, which must remain paginated.
+        const rows = page.messages.filter(m => m.id < first).map(m => edits.get(m.id) ?? m);
+        const older = syncOlderQuestions(rows, latest.messages, questions);
         const detail = { ...latest, hasMore: page.hasMore, questions, messages: [...older, ...latest.messages] };
         set(state => ({ details: { ...state.details, [id]: detail } }));
         return older.length > 0;
       }).finally(() => history.delete(id));
-    history.set(id, request);
+    history.set(id, { request, edits });
     return request;
   },
 }));
@@ -214,14 +218,18 @@ async function readDetail(id: string, afterWrite: boolean) {
   const version = useTeamStore.getState().details[id] && versions.get(id);
   try {
     const data = await api<TeamRead>(path, { cache: 'no-store', headers: planHeaders(version) });
-    // An old page already in flight may contain a row edited by this delta.
-    // Attach it first so the authoritative edit wins.
-    await history.get(id)?.catch(() => {});
     if (seq <= (detailApplied.get(id) ?? 0)) return;
     let previous = useTeamStore.getState().details[id];
     let detail: TeamDetail;
     if ('delta' in data) {
       detail = applyDelta(previous, data);
+      // Never hold up live messages behind a history download. Remember the
+      // latest edits for unloaded rows only until that request settles.
+      const pending = history.get(id);
+      if (pending) {
+        const first = previous.messages[0]?.id ?? 0;
+        for (const row of data.messages) if (row.id < first) pending.edits.set(row.id, row);
+      }
     } else {
       const { version: token, ...full } = data;
       // A restart or expired cursor requires refreshing the whole loaded range,
