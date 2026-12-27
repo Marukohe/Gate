@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { File, MessageSquare, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -17,8 +17,17 @@ type Result =
   | { kind: 'session'; id: string; title: string; detail: string; target: SessionTarget }
   | { kind: 'file'; id: string; title: string; detail?: string; match: WorkspaceMatch };
 
-function sessionResults(servers: MonitorServer[] | null, query: string): Result[] {
-  const terms = query.toLowerCase().split(/\s+/);
+interface IndexedSession {
+  id: string;
+  title: string;
+  detail: string;
+  target: SessionTarget;
+  updatedAt: number;
+  name: string;
+  haystack: string;
+}
+
+function indexSessions(servers: MonitorServer[] | null): IndexedSession[] {
   const connections = new Map(servers?.map((server) => [server.id, server]));
   return otherSessions(servers, null)
     .map(({ serverId, threadId, serverName, toolName, session }) => {
@@ -27,15 +36,26 @@ function sessionResults(servers: MonitorServer[] | null, query: string): Result[
       const name = title.toLowerCase();
       const connection = connections.get(serverId);
       const haystack = [name, detail, connection?.host, connection?.username, session.projectPath, session.preview].join('\n').toLowerCase();
-      return {
-        title, detail, target: { serverId, threadId }, updatedAt: session.updatedAt,
-        rank: terms.every((term) => name.includes(term)) ? 2 : terms.every((term) => haystack.includes(term)) ? 1 : 0,
-      };
+      const target = { serverId, threadId };
+      return { id: JSON.stringify(target), title, detail, target, updatedAt: session.updatedAt, name, haystack };
     })
-    .filter((entry) => entry.rank)
-    .sort((a, b) => b.rank - a.rank || b.updatedAt - a.updatedAt)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function sessionResults(indexed: IndexedSession[], query: string): Result[] {
+  if (!query) {
+    return indexed.slice(0, 60).map(({ id, title, detail, target }) => ({ kind: 'session', id, title, detail, target }));
+  }
+  const terms = query.toLowerCase().split(/\s+/);
+  const nameMatches: IndexedSession[] = [];
+  const otherMatches: IndexedSession[] = [];
+  for (const entry of indexed) {
+    if (terms.every((term) => entry.name.includes(term))) nameMatches.push(entry);
+    else if (terms.every((term) => entry.haystack.includes(term))) otherMatches.push(entry);
+  }
+  return [...nameMatches, ...otherMatches]
     .slice(0, 60)
-    .map(({ title, detail, target }) => ({ kind: 'session', id: JSON.stringify(target), title, detail, target }));
+    .map(({ id, title, detail, target }) => ({ kind: 'session', id, title, detail, target }));
 }
 
 export function GlobalSearch({ servers, scope, cwd, onClose, onRestoreFocus, onSession, onFile }: {
@@ -69,11 +89,12 @@ export function GlobalSearch({ servers, scope, cwd, onClose, onRestoreFocus, onS
     return () => { clearTimeout(timer); controller.abort(); };
   }, [url]);
 
-  const results: Result[] = !mode.prefix ? sessionResults(servers, query) : data?.matches.map((match) => ({
-    kind: 'file', match, id: JSON.stringify([match.path, match.line]),
+  const indexed = useMemo(() => indexSessions(servers), [servers]);
+  const results: Result[] = useMemo(() => !mode.prefix ? sessionResults(indexed, query) : data?.matches.map((match) => ({
+    kind: 'file' as const, match, id: JSON.stringify([match.path, match.line]),
     title: match.line ? `${match.relativePath}:${match.line}` : match.relativePath,
     detail: match.text,
-  })) ?? [];
+  })) ?? [], [mode.prefix, indexed, query, data]);
   const active = results.length ? Math.min(activeIndex, results.length - 1) : -1;
   const optionId = (index: number) => `${listId}-${index}`;
   const activeId = active >= 0 ? optionId(active) : undefined;

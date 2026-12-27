@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { createPortal } from 'react-dom';
 import { Popover } from 'radix-ui';
 import { ChevronDown, FileInput, GitFork, ListTodo, LoaderCircle, Pencil } from 'lucide-react';
@@ -6,10 +7,7 @@ import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { labels } from '@/lib/session';
 import type { SessionDetail } from '@shared/types';
 
-export function SessionHeader({
-  target, open, onOpenChange, detail, offline, serverName, sessionKeyValue,
-  canRename, savingName, handoff, onFork, onContinue, onOpenTodos, onOpenRename,
-}: {
+interface SessionHeaderProps {
   target: HTMLElement | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -24,7 +22,12 @@ export function SessionHeader({
   onContinue: () => void;
   onOpenTodos: () => void;
   onOpenRename: () => void;
-}) {
+}
+
+export const SessionHeader = memo(function SessionHeader({
+  target, open, onOpenChange, detail, offline, serverName, sessionKeyValue,
+  canRename, savingName, handoff, onFork, onContinue, onOpenTodos, onOpenRename,
+}: SessionHeaderProps) {
   if (!target) return null;
   const capabilities = detail?.capabilities;
   return createPortal(<Popover.Root open={open} onOpenChange={onOpenChange}>
@@ -82,4 +85,27 @@ export function SessionHeader({
       </div>
     </Popover.Content></Popover.Portal>
   </Popover.Root>, target);
-}
+}, (prev, next) =>
+  prev.target === next.target &&
+  prev.open === next.open &&
+  prev.offline === next.offline &&
+  prev.serverName === next.serverName &&
+  prev.sessionKeyValue === next.sessionKeyValue &&
+  prev.canRename === next.canRename &&
+  prev.savingName === next.savingName &&
+  prev.handoff.busy === next.handoff.busy &&
+  prev.handoff.error === next.handoff.error &&
+  prev.onOpenChange === next.onOpenChange &&
+  prev.onFork === next.onFork &&
+  prev.onContinue === next.onContinue &&
+  prev.onOpenTodos === next.onOpenTodos &&
+  prev.onOpenRename === next.onOpenRename &&
+  Boolean(prev.detail) === Boolean(next.detail) &&
+  prev.detail?.session.name === next.detail?.session.name &&
+  prev.detail?.session.cwd === next.detail?.session.cwd &&
+  prev.detail?.session.state === next.detail?.session.state &&
+  prev.detail?.turnId === next.detail?.turnId &&
+  prev.detail?.toolName === next.detail?.toolName &&
+  prev.detail?.statusNote === next.detail?.statusNote &&
+  prev.detail?.capabilities?.fork === next.detail?.capabilities?.fork &&
+  prev.detail?.capabilities?.todos === next.detail?.capabilities?.todos);

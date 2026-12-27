@@ -10,6 +10,7 @@ import { SelectMenu } from '@/components/ui/select-menu';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { GateUpdate } from '@/components/layout/GateUpdate';
 import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
+import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { SearchGateButton, SessionTools } from '@/components/layout/SessionTools';
 import { SessionMonitor, type MonitorFilter } from '@/components/monitor/SessionMonitor';
 import { SessionView } from '@/components/chat/SessionView';
@@ -38,7 +39,6 @@ import type { Session } from '@shared/types';
 const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 const FileBrowser = lazy(() => import('@/components/files/FileBrowser').then((m) => ({ default: m.FileBrowser })));
 const GitPanel = lazy(() => import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel })));
-const GlobalSearch = lazy(() => import('@/components/layout/GlobalSearch').then((m) => ({ default: m.GlobalSearch })));
 const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').then((m) => ({ default: m.SchedulesDialog })));
 const UsageDialog = lazy(() => import('@/components/layout/UsageDialog').then((m) => ({ default: m.UsageDialog })));
 const GatewayDialog = lazy(() => import('@/components/server/GatewayDialog').then((m) => ({ default: m.GatewayDialog })));
@@ -478,7 +478,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         </Suspense>)}
       </div>
     </div>
-    {showSearch && <Suspense fallback={null}><GlobalSearch servers={snapshot} scope={selected} cwd={cwd} onClose={() => setShowSearch(false)}
+    {showSearch && <GlobalSearch servers={snapshot} scope={selected} cwd={cwd} onClose={() => setShowSearch(false)}
       onRestoreFocus={() => {
         const target = searchReturnFocus.current;
         searchReturnFocus.current = null;
@@ -496,7 +496,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         });
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
-      }} /></Suspense>}
+      }} />}
     {showUsage && <Suspense fallback={null}><UsageDialog groups={groups} onClose={() => setShowUsage(false)} /></Suspense>}
     {showGateways && <Suspense fallback={null}><GatewayDialog gateways={gateways}
       onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} /></Suspense>}
