@@ -233,6 +233,56 @@ test('switching the mode inside a long log keeps the log in view and comes back 
   }
 });
 
+for (const [width, count, scroll] of [[1440, 39, 1000], [1440, 38, 1000], [390, 70, 1000], [390, 70, 2200]]) {
+  test(`a long log next to the end stays in view when the mode changes, ${width}px, ${count} before it, ${scroll}px down`, async ({ page, gate }) => {
+    await gate.open(page);
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(gate.origin);
+    const { say, open, refresh } = await team(page, gate);
+    for (let n = 0; n < count; n++) say('user', 'message', `Before ${n}.`, { to: 'mira' });
+    const long = say('mira', 'message', `Results:\n\n\`\`\`text\n${Array.from({ length: 150 }, (_, n) => `log line ${n}`).join('\n')}\n\`\`\``);
+    say('user', 'message', 'Thanks.', { to: 'mira' });
+    await open();
+    await expect(chat(page).getByText('Thanks.')).toBeInViewport();
+    const at = () => row(page, long).evaluate((element) => element.getBoundingClientRect().top - element.closest('.team-scroller').getBoundingClientRect().top);
+    await expect(row(page, long)).not.toHaveAttribute('data-light');
+    const move = await at() + scroll;
+    await chat(page).evaluate((log, move) => { log.parentElement.scrollTop += move; }, move);
+    await page.waitForTimeout(600);
+    const before = await at(), folded = row(page, long).locator('summary', { hasText: 'Log, 150 lines' });
+    expect(Math.abs(before + scroll)).toBeLessThan(2);
+    for (let round = 0; round < 2; round++) {
+      await mode(page).click();
+      await expect(folded).toBeInViewport({ ratio: 1 });
+      await page.waitForTimeout(1200); // Every height near the view is known by now.
+      await expect(folded).toBeInViewport({ ratio: 1 });
+      await mode(page).click();
+      await expect(mode(page)).toHaveAttribute('aria-pressed', 'false');
+      await page.waitForTimeout(1200);
+      expect(Math.abs(await at() - before), `round ${round}`).toBeLessThan(2);
+    }
+    // A new message at the end is followed, and switching back still finds the place in the log.
+    await mode(page).click();
+    await expect(folded).toBeInViewport({ ratio: 1 });
+    await page.waitForTimeout(600);
+    say('mira', 'message', 'One more thing.');
+    await refresh();
+    await expect(chat(page).getByText('One more thing.')).toBeInViewport();
+    await mode(page).click();
+    await page.waitForTimeout(600);
+    expect(Math.abs(await at() - before)).toBeLessThan(2);
+    // Opening the log in simple mode does not move its heading.
+    await mode(page).click();
+    await expect(folded).toBeInViewport({ ratio: 1 });
+    await page.waitForTimeout(600);
+    const heading = await at();
+    await folded.click();
+    await expect(row(page, long).getByText('log line 3', { exact: false }).first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(Math.abs(await at() - heading)).toBeLessThan(2);
+  });
+}
+
 test('an opened line stays open in its place when newer work arrives', async ({ page, gate }) => {
   await gate.open(page);
   await startSimple(page, gate);

@@ -134,10 +134,11 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
   // WebKit scrolls by whole pixels; `rest` carries what a correction left over, so that many small ones do not add up.
   const anchor = useRef<{ id: number; position: number; scroll: number; rest: number; gap: number; oldest: number; width: number; rows: Map<number, number>;
     // Every row in view, for the switch between the modes: the first one that both modes show stays in place.
-    simple: boolean; view: Spot[] } | null>(null);
+    newest: number; simple: boolean; view: Spot[] } | null>(null);
 
-  // The last switch: which row it kept where, and what was there before. Switching back without scrolling returns to that.
-  const pivot = useRef<{ row: number; at: number; back: Spot } | null>(null);
+  // The last switch of the mode, until the user scrolls: what it holds in place while rows around it get their real heights,
+  // and what was there before. Switching back returns to that.
+  const pivot = useRef<{ hold: Spot | null; back: Spot } | null>(null);
 
   const remember = useCallback((scroller: HTMLElement, rows: HTMLCollection) => {
     const { list, simple, width } = latest.current;
@@ -160,7 +161,7 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
       view.push(...at < 0 ? [...inner, own] : [own, ...inner]);
     }
     anchor.current = { id: list[index].id, simple, view, position: rows[index].getBoundingClientRect().top - top + scroller.scrollTop, scroll: scroller.scrollTop, rest: anchor.current?.rest ?? 0,
-      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight, oldest: list[0].id, width, rows: completeHeights(rows) };
+      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight, oldest: list[0].id, newest: list[list.length - 1].id, width, rows: completeHeights(rows) };
     return find;
   }, []);
 
@@ -203,12 +204,23 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
     const rows = element.children;
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     const moved = !!before && before.simple !== simple;
-    const undo = moved && pivot.current && before.view.some(({ id, at }) => id === pivot.current!.row && Math.abs(at - pivot.current!.at) < 2) ? pivot.current.back : undefined;
-    if (moved) pivot.current = null;
-    // Folding a long message may have brought the end into view. That is not where the reader was.
-    if (undo) onLeaveEnd();
+    // Only a scroll moves the view while nobody corrects it, except that shorter content pulls it up to the new end.
+    if (before && Math.abs(scroller.scrollTop - before.scroll) >= 1 && !(gap < 1 && scroller.scrollTop < before.scroll)) pivot.current = null;
+    const newest = list[list.length - 1];
+    if (moved) {
+      const undo = pivot.current?.back;
+      // Folding a long message may have brought the end into view. That is not where the reader was.
+      if (undo) onLeaveEnd();
+      // Without a row that both modes show, the line that now holds the message starts where the message was, or at the top edge.
+      const hold = undo ?? before.view.find(({ id }) => list[rowIndex(list, id)]?.id === id) ?? { id: before.id, at: Math.max(8, before.view[0]?.at ?? 0), left: VISIBLE };
+      pivot.current = undo || !atBottom.current ? { hold, back: before.view[0] ?? hold } : null;
+    } else if (pivot.current && before && newest.id > before.newest && atBottom.current) {
+      // At the end new messages are followed. Switching back still finds the old place, unless the user has written something.
+      pivot.current = newest.message?.from === 'user' ? null : { ...pivot.current, hold: null };
+    }
+    const hold = pivot.current?.hold;
     // A scroll whose event is still on its way already counts as leaving the end.
-    if (atBottom.current && (!before || gap < 1 || Math.abs(scroller.scrollTop - before.scroll) < 1)) {
+    if (!hold && atBottom.current && (!before || gap < 1 || Math.abs(scroller.scrollTop - before.scroll) < 1)) {
       // Details the user opens grow downwards. Only the other changes are followed.
       let opened = 0;
       // After a switch between the modes the end is simply the end.
@@ -219,22 +231,14 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
       const change = gap - (moved ? 0 : before?.gap ?? 0) - opened;
       if (Math.abs(change) >= 1) scroller.scrollTop += change;
       if (opened && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 60) onLeaveEnd();
-    } else if (before && moved) {
-      const same = undo ?? before.view.find(({ id }) => list[rowIndex(list, id)]?.id === id);
-      // Otherwise the line that now holds the message starts where the message was, or at the top edge.
-      const spot: Spot = same ?? { id: before.id, at: Math.max(8, before.view[0]?.at ?? 0), left: VISIBLE };
-      const index = Math.min(rows.length - 1, rowIndex(list, spot.id)), row = rows[index];
-      if (row) {
-        const top = scroller.getBoundingClientRect().top;
-        const message = spot.nested && row.querySelector(`article[data-message-id="${spot.id}"]`) || row;
-        const block = spot.block && message.querySelector('.markdown-prose')?.children[spot.block.index];
-        const { top: start, height } = (block || message).getBoundingClientRect();
-        // What was long before may be a single line now: keep that line in view.
-        const was = block ? spot.block! : spot;
-        const at = Math.max(was.at, Math.min(8, Math.min(VISIBLE, was.left) - height));
-        scroller.scrollTop += Math.round(start - top - at);
-        pivot.current = { row: list[index].id, at: row.getBoundingClientRect().top - top, back: before.view[0] ?? spot };
-      }
+    } else if (hold) {
+      const row = rows[Math.min(rows.length - 1, rowIndex(list, hold.id))], top = scroller.getBoundingClientRect().top;
+      const message = hold.nested && row.querySelector(`article[data-message-id="${hold.id}"]`) || row;
+      const block = hold.block && message.querySelector('.markdown-prose')?.children[hold.block.index];
+      const { top: start, height } = (block || message).getBoundingClientRect(), was = block ? hold.block! : hold;
+      // What was long before may be a single line now: keep that line in view.
+      const at = Math.max(was.at, Math.min(8, Math.min(VISIBLE, was.left) - height)), change = Math.round(start - top - at);
+      if (change) scroller.scrollTop += change;
     } else if (before) {
       const index = rowIndex(list, before.id), row = rows[index];
       if (!row) return;
@@ -269,7 +273,7 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
     if (!element || !scroller) return;
     const scrolled = () => {
       // Corrections made here also send this event.
-      if (Math.abs(scroller.scrollTop - (anchor.current?.scroll ?? -1)) >= 1) scrolledAt.current = performance.now();
+      if (Math.abs(scroller.scrollTop - (anchor.current?.scroll ?? -1)) >= 1) { scrolledAt.current = performance.now(); pivot.current = null; }
       update();
     };
     scroller.addEventListener('scroll', scrolled, { passive: true });
@@ -285,10 +289,13 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
 
   useEffect(() => {
     const element = box.current;
-    const touch = ({ target }: Event) => {
+    const touch = ({ target, type }: Event) => {
       let row = target as HTMLElement | null;
       while (row && row.parentElement !== element) row = row.parentElement;
       const id = Number(row?.dataset.messageId);
+      // What the user opens or closes grows and shrinks from where it is now.
+      const scroller = element?.closest('.team-scroller');
+      if (row && id && scroller && type === 'click' && pivot.current?.hold) pivot.current.hold = spotOf(row, id, scroller.getBoundingClientRect().top);
       if (id) setTouched((current) => current.has(id) ? current : new Set(current).add(id));
     };
     // Find in page opens details without a click.
