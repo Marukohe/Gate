@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react';
+import { GateMark } from '@/components/GateMark';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -85,7 +86,7 @@ export function GateAccess() {
   return <main className="grid h-full place-items-center p-6">
     {state === 'checking' ? <p role="status" className="text-sm text-muted-foreground">Connecting to Gate…</p>
       : <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-2xl border bg-card p-6 shadow-sm">
-        <div className="gate-brand"><span className="gate-mark" aria-hidden="true">g</span><h1>Sign in to Gate</h1></div>
+        <div className="gate-brand"><GateMark variant="full" /><h1>Sign in to Gate</h1></div>
         {tokenField}
       </form>}
   </main>;

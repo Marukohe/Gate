@@ -295,9 +295,14 @@
 }
 .gate-brand { display: flex; align-items: center; gap: 0.65rem; font-size: 1.05rem; font-weight: 650; letter-spacing: -0.04em; }
 .gate-mark {
-  display: grid; place-items: center; width: 1.65rem; height: 1.65rem; border-radius: 0.5rem;
-  background: var(--foreground); color: var(--background); font-size: 1.15rem; line-height: 1; padding-bottom: 0.2rem;
+  --mark-head: url('./assets/cat-head-light.png'); --mark-full: url('./assets/cat-light.png'); --mark-edge: #e2edfe;
+  flex: none; width: 1.375rem; height: 1.375rem; border-radius: 0.375rem;
+  background: var(--mark-edge) var(--mark-head) center bottom / cover no-repeat;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent);
 }
+.dark .gate-mark { --mark-head: url('./assets/cat-head-dark.png'); --mark-full: url('./assets/cat-dark.png'); --mark-edge: #1d2330; }
+.gate-mark[data-variant="full"] { width: 3.5rem; height: 3.5rem; border-radius: 0.875rem; background-image: var(--mark-full); }
+.gate-mark[data-variant="avatar"] { width: 2rem; height: 2rem; border-radius: 9999px; }
 .form-field { display: flex; min-width: 0; flex-direction: column; gap: 0.5rem; font-size: 0.875rem; line-height: 1.25rem; }
 
 /* One persistent navigation pane; hiding it never unmounts the conversation or monitor. */
@@ -334,7 +339,6 @@
 .sidebar-note { padding: 0.25rem 0.5rem 0.5rem 2rem; font-size: 0.75rem; overflow-wrap: anywhere; }
 .glyph-slot { display: grid; place-items: center; flex: 0 0 1rem; width: 1rem; }
 .sidebar-header .gate-brand { gap: 0.5rem; font-size: 0.9375rem; font-weight: 600; letter-spacing: -0.02em; }
-.sidebar-header .gate-mark { width: 1.375rem; height: 1.375rem; border-radius: 0.375rem; font-size: 0.9375rem; padding-bottom: 0.15rem; }
 .sidebar-section { padding: 0 0.5rem; }
 .sidebar-section-header { display: flex; align-items: center; height: 2rem; padding: 0 0.125rem 0 0.5rem; font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); }
 .sidebar-section-header > h2 { flex: 1; }
