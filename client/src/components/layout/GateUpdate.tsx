@@ -312,7 +312,7 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
               <span className="mt-0.5 block text-xs text-muted-foreground">
                 {item.serverName}{item.gatewayName ? ` · ${item.gatewayName}` : ''}
                 {phase ? <span className="ml-2 inline-flex items-center gap-1" role="status">
-                  <LoaderCircle className="size-3 animate-spin" />{phase}
+                  <LoaderCircle className="size-3 motion-safe:animate-spin" />{phase}
                 </span> : item.busy ? ' · Busy (waiting for active session)'
                   : item.skipped ? ' · Skipped' : ''}
               </span>
@@ -332,7 +332,7 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
     {checkError && <p role="alert" className="break-words text-xs text-destructive">{checkError}</p>}
     <div className="flex flex-wrap justify-end gap-2">
       <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkTools()}>
-        {checking ? <><LoaderCircle className="size-3.5 animate-spin" />Checking…</> : 'Check tools'}
+        {checking ? <><LoaderCircle className="size-3.5 motion-safe:animate-spin" />Checking…</> : 'Check tools'}
       </Button>
       {updates.length > 0 && <Button size="sm" disabled={!chosen.length} onClick={updateSelected}>
         Update selected{chosen.length ? ` (${chosen.length})` : ''}

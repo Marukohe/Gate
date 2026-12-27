@@ -199,9 +199,9 @@ export function UsageDialog({ groups, onClose }: { groups: ServerGroup[]; onClos
                   <div className="space-y-2.5" aria-label={`Loading ${name} usage`}>
                     {[0, 1].map((index) => (
                       <div key={index} className="flex items-center gap-3">
-                        <div className="h-3.5 w-16 animate-pulse rounded bg-muted" />
-                        <div className="ml-auto h-1.5 w-20 animate-pulse rounded-full bg-muted sm:w-24" />
-                        <div className="h-3.5 w-9 animate-pulse rounded bg-muted" />
+                        <div className="h-3.5 w-16 motion-safe:animate-pulse rounded bg-muted" />
+                        <div className="ml-auto h-1.5 w-20 motion-safe:animate-pulse rounded-full bg-muted sm:w-24" />
+                        <div className="h-3.5 w-9 motion-safe:animate-pulse rounded bg-muted" />
                       </div>
                     ))}
                   </div>

@@ -72,8 +72,8 @@ function asAccount<T extends { name: string; host: string; port?: number; userna
 export class Gateways {
   private links = new Map<string, Link>();
   private rev = 1;
-  private readonly httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
-  private readonly httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
+  private readonly httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16, noDelay: true });
+  private readonly httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16, noDelay: true });
   // local marks events from account Gates, which serve this Gate's own connections and reach peers like local data.
   constructor(private db: Database, private publish: (event: ServerEvent, local?: boolean) => void) {
     for (const peer of db.listGateways()) this.connect(peer);
@@ -441,6 +441,7 @@ export class Gateways {
       const sendUpstream = (usePool: boolean) => new Promise<http.IncomingMessage>((resolve, reject) => {
         // Use a fresh connection for writes so a half-closed keep-alive socket cannot interrupt a non-idempotent request.
         const upstreamReq = transport.request(target, { method: req.method, headers, agent: usePool ? pooledAgent : false });
+        upstreamReq.setNoDelay(true);
         activeReq = upstreamReq;
         upstreamReq.once('response', resolve);
         upstreamReq.once('error', reject);
@@ -465,7 +466,7 @@ export class Gateways {
           throw new Error('Unexpected redirect');
         }
         // Keep proxy credentials and cookies out of the browser. File navigations remain inert on this origin.
-        for (const header of ['allow', 'content-type', 'content-disposition', 'etag', 'content-encoding', 'vary']) {
+        for (const header of ['allow', 'content-type', 'content-length', 'content-disposition', 'etag', 'content-encoding', 'vary']) {
           const value = upstream.headers[header];
           if (typeof value === 'string' && value) res.set(header, value);
         }
