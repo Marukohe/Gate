@@ -9,11 +9,11 @@ async function longTeam(page, gate, count = 260, results = []) {
     window.fetch = async (...args) => {
       const response = await original(...args);
       if (!/\/api\/teams\/[^/]+$/.test(new URL(response.url).pathname) || !response.ok) return response;
-      const detail = await response.json();
+      const detail = await response.json(), asked = sessionStorage.getItem('asked-question');
       // Entries that start with "Result" become a member's finished work with a long folded result.
       const messages = detail.messages?.map((message) => message.text.startsWith('Result') ? { ...message, kind: 'done', from: 'former', payload: { ...message.payload,
         summary: Array.from({ length: 80 }, (_, line) => `Detail line ${line + 1} of the full result.`).join('\n\n') } } : message);
-      return new Response(JSON.stringify({ ...detail, ...messages && { messages }, activity: [] }), { headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ ...detail, ...messages && { messages }, activity: [], ...asked && messages && { questions: [JSON.parse(asked)] } }), { headers: { 'content-type': 'application/json' } });
     };
   });
   await gate.open(page);
@@ -170,21 +170,18 @@ test('details opened while heights are still being learned stay where they are a
   }
 
   // A jump far away and back keeps opened details. The question is the oldest message on the page.
+  const { messages } = await (await page.request.get(url)).json(), target = messages.find(({ text }) => text.startsWith('Entry 12.'));
+  await page.evaluate((question) => sessionStorage.setItem('asked-question', JSON.stringify(question)), { ...target, kind: 'question', from: 'gate', payload: { open: true } });
+  await page.goto(gate.origin);
+  await page.reload();
+  await teams.click();
+  await expect(summary(200)).toBeInViewport();
+  await summary(200).evaluate((el) => el.click());
   await summary(199).evaluate((el) => el.click());
   const details = (n) => chat(page).locator('article').filter({ hasText: `Result ${n}.` }).locator('details').first();
   await expect(details(199)).toHaveAttribute('open', '');
-  const { messages } = await (await page.request.get(url)).json(), target = messages.find(({ text }) => text.startsWith('Entry 12.'));
-  await page.evaluate((question) => { window.askedQuestion = question; }, { ...target, kind: 'question', from: 'gate', payload: { open: true } });
-  await page.evaluate(() => {
-    const original = window.fetch;
-    window.fetch = async (...args) => {
-      const response = await original(...args);
-      if (!/\/api\/teams\/[^/]+$/.test(new URL(response.url || location.href, location.href).pathname) && !/\/teams\/[^/?]+$/.test(String(args[0]))) return response;
-      return new Response(JSON.stringify({ ...await response.json(), questions: [window.askedQuestion] }), { headers: { 'content-type': 'application/json' } });
-    };
-  });
   const jump = page.getByRole('button', { name: 'View question in chat', exact: true });
-  await expect(jump).toBeVisible({ timeout: 20_000 });
+  await expect(jump).toBeVisible();
   await jump.click();
   await expect(chat(page).getByText('Entry 12.')).toBeInViewport();
   await chat(page).evaluate((log) => { log.parentElement.scrollTop = log.parentElement.scrollHeight; });
