@@ -14,7 +14,8 @@ import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
 import type { TeamActivity, TeamMember, TeamMessage } from '@shared/types';
 import { MemberSessionSummary, TeamSettings, type MemberTurnState } from './TeamEditor';
-import { QuestionCard, TeamMessageRow, type RowContext } from './TeamMessageRow';
+import { QuestionCard, type RowContext } from './TeamMessageRow';
+import { NewMessageNotice, TeamMessageList } from './TeamMessageList';
 import { isOpen, itemStatusNames, phaseNames, roleNames } from './labels';
 import { MentionInput } from './MentionInput';
 import { addressTo, everyone, mentionPlugin, recipients } from './mentions';
@@ -108,7 +109,6 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const lastClientHeight = useRef(0);
   const atBottom = useRef(true);
   const savedScroll = useRef<number | null>(null);
-  const anchor = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -419,13 +419,19 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
 
   const order = useMemo(() => new Map(detail?.members.map((member, index) => [member.id, index])), [detail?.members]);
   const names = useMemo(() => mentionPlugin(members, order), [members, order]);
+  // Rows keep these handlers while the handlers themselves change with every question or draft.
+  const handlers = useRef({ onOpenSession, onTask: selectTask, onAnswer: answer, onSelectQuestion: selectQuestion });
+  useLayoutEffect(() => { handlers.current = { onOpenSession, onTask: selectTask, onAnswer: answer, onSelectQuestion: selectQuestion }; });
+  const [rowHandlers] = useState<Pick<RowContext, 'onOpenSession' | 'onTask' | 'onAnswer' | 'onSelectQuestion'>>(() => ({
+    onOpenSession: (...args) => handlers.current.onOpenSession(...args), onTask: (task) => handlers.current.onTask(task),
+    onAnswer: (...args) => handlers.current.onAnswer(...args), onSelectQuestion: (question) => handlers.current.onSelectQuestion(question),
+  }));
   const context = useMemo<RowContext>(() => ({
-    active: members, names, order, supportsImages, highlightedMessageId,
+    active: members, names, order, supportsImages, ...rowHandlers,
     members: new Map(detail?.members.map((member) => [member.id, member])), items: new Map(detail?.items.map((item) => [item.id, item])),
     tasks: new Map(detail?.tasks.map((entry) => [entry.id, entry])),
     working: new Set(detail?.activity.flatMap(({ state, itemId }) => state === 'running' && itemId ? [itemId] : [])),
-    onOpenSession, onTask: selectTask, onAnswer: answer, onSelectQuestion: selectQuestion,
-  }), [detail, members, names, order, supportsImages, highlightedMessageId, onOpenSession, selectTask, answer, selectQuestion]);
+  }), [detail?.members, detail?.items, detail?.tasks, detail?.activity, members, names, order, supportsImages, rowHandlers]);
 
   const dockLayoutKey = `${openQuestions.length > 0 ? (dockCollapsed ? 'collapsed' : 'open') : 'none'}:${activeQuestion?.id ?? ''}:${settledNotice ? 1 : 0}`;
 
@@ -434,8 +440,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     const element = scroller.current;
     if (!element || element.clientHeight === 0) return;
     lastClientHeight.current = element.clientHeight;
-    if (anchor.current !== null) { element.scrollTop = element.scrollHeight - anchor.current; anchor.current = null; }
-    else if (atBottom.current) element.scrollTop = element.scrollHeight;
+    if (atBottom.current) element.scrollTop = element.scrollHeight;
     else if (savedScroll.current !== null) element.scrollTop = savedScroll.current;
     savedScroll.current = null;
   }, [settings, pendingJumpId, lastId, messages.length, taskId, detail?.activity.length, dockLayoutKey]);
@@ -593,7 +598,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </div>
       </div>
     </div>
-    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
+    <NewMessageNotice key={taskId ?? ''} message={messages.at(-1)} name={context.members.get(messages.at(-1)?.from ?? '')?.handle ?? 'Gate'} />
+    <div ref={scroller} className="team-scroller min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
       if (settings || element.clientHeight === 0) return;
       if (lastClientHeight.current && Math.abs(element.clientHeight - lastClientHeight.current) > 1) {
         lastClientHeight.current = element.clientHeight;
@@ -601,16 +607,18 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       }
       atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
     }}>
-      <div role="log" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6" onClick={handleMentionClick}>
+      <div role="log" aria-live="off" aria-label="Group messages" className="mx-auto max-w-3xl px-4 py-4 sm:px-6" onClick={handleMentionClick}>
         {detail.hasMore && <div className="pb-3 text-center"><Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => {
           setLoadingOlder(true);
-          anchor.current = scroller.current ? scroller.current.scrollHeight - scroller.current.scrollTop : null;
-          void useTeamStore.getState().loadOlder(id).catch((error: Error) => { anchor.current = null; setError(error.message); }).finally(() => setLoadingOlder(false));
+          // The list keeps the first visible message in place, so the older ones must not pull the view to the end.
+          atBottom.current = false;
+          void useTeamStore.getState().loadOlder(id).catch((error: Error) => setError(error.message)).finally(() => setLoadingOlder(false));
         }}>Show earlier messages</Button></div>}
         {!messages.length && <div className="py-16 text-center"><h1 className="text-lg font-medium tracking-tight">{team.name}</h1>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
           <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
-        {messages.map((message, index) => <TeamMessageRow key={message.id} message={message} previous={messages[index - 1]} context={context} showTask={!taskId && detail.tasks.length > 1} />)}
+        {messages.length > 0 && <TeamMessageList key={taskId ?? ''} messages={messages} context={context} showTask={!taskId && detail.tasks.length > 1}
+          atBottom={atBottom} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
         {(live.length > 0 || waiting.length > 0) && <ul aria-label="Working now" className="mt-3 space-y-3">
           {[...live, ...waiting].map((entry, index) => {
             const member = context.members.get(entry.memberId);

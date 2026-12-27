@@ -223,3 +223,7 @@
   A compressed Claude session adds a summary that looks like a user message. Do not take it for the end of a reply.
   Give it full results too, not only titles. Handle every action in a reply, or report the ones Gate cannot carry out.
   Fold evidence in the group chat. Long check lists bury the conversation.
+- Measure an idle page as well as opening it. A rotating ring inside a scrolling area made Chromium lay out and paint 60 times a
+  second; even a composited pulse kept other browser processes busy. React also holds a Suspense fallback for 300 ms, so load
+  a page that must open quickly ahead of time and mount it without Suspense. WebKit scrolls by whole pixels: carry the
+  remainder of scroll corrections, and never correct from a scroll position whose event has not arrived.
