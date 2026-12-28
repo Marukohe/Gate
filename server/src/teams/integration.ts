@@ -84,6 +84,14 @@ printf '%s\\n' "$head"`);
     return oid(result.stdout.trim());
   }
 
+  // A normal integration commit has a different ID even when its entire tree is identical.
+  async matchesReview(commit: string) {
+    const result = await this.run(this.work.workspace.directory, `${this.clean()}
+git_here rev-parse "$head^{tree}" ${quote(oid(commit) + '^{tree}')}`);
+    const [current, reviewed] = result.stdout.trim().split('\n');
+    return oid(current) === oid(reviewed);
+  }
+
   async prepare(before: string, source: string, title: string) {
     const path = this.work.workspace.directory;
     const ancestor = await this.run(path, `git_here merge-base --is-ancestor ${quote(oid(source))} ${quote(oid(before))}`, true);
