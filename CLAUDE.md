@@ -83,6 +83,7 @@ keep other project workflows out.
   neutral. Tool tags are the one exception: each tool keeps its own colour (`ToolTag.tsx`), and an unknown tool is neutral. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams and pins
   have one white frame each, 10px from both edges. A server is a heading over a line, without a frame. Below it each repository is a name on
   the grey ground with one white frame around its sessions, and space separates repositories. Folded repositories in a row keep the session row height. Lines between sessions start at the name.
+  A hovered or selected session has no line above or below, because its fill reaches both edges.
   Glyphs share one line and names another; team names line up on their own. The space above a repository name belongs to its sticky heading.
   Rows are 34px (session), 32px (repository), 38px (server) and 56px (team); on touch 46, 44, 48 and 64px with 44px buttons.
   Tool tags keep their earlier type everywhere: 10px, medium, line height 1.

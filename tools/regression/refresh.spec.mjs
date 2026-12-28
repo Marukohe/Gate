@@ -180,6 +180,9 @@ test('an unsupported schedule probe does not reflow a mobile draft', async ({ pa
 
 test('a team list recovering from an initial 503 leaves visible sessions in place', async ({ page, gate }) => {
   await gate.open(page);
+  // Leave the page first, or one of its own late requests may take the only 503.
+  const url = page.url();
+  await page.goto('about:blank');
   let failed = false;
   let recover;
   const ready = new Promise(resolve => { recover = resolve; });
@@ -194,7 +197,7 @@ test('a team list recovering from an initial 503 leaves visible sessions in plac
   });
   await recordPositions(page, ['.monitor-session']);
   const unavailable = page.waitForResponse(response => response.url().endsWith('/api/teams') && response.status() === 503);
-  await page.reload();
+  await page.goto(url);
   await unavailable;
   try {
     await expect(page.locator('.monitor-session').first()).toBeVisible({ timeout: 2500 });

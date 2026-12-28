@@ -312,7 +312,7 @@
   /* Flat: headings on the grey ground, their rows in white boxes with thin lines, no shadows. Names share one line, 46px from the edge. */
   --sidebar-bg: oklch(0.972 0 0);
   --box-bg: var(--background); --box-line: oklch(0.875 0 0); --box-divider: oklch(0.905 0 0);
-  --box-selected: oklch(0.93 0 0); --box-hover: oklch(0 0 0 / 2.5%); --action-hover: oklch(0 0 0 / 7%);
+  --box-selected: oklch(0.93 0 0); --box-hover: oklch(0 0 0 / 4%); --action-hover: oklch(0 0 0 / 7%);
   --destructive: var(--status-error);
   --row-height: 2.125rem; --server-height: 2.375rem; --team-height: 3.5rem; --action-size: 1.625rem;
   display: flex; flex-direction: column; flex-shrink: 0; width: var(--sessions-width, 20rem); min-height: 0;
@@ -320,7 +320,7 @@
 }
 .dark .gate-sidebar {
   --sidebar-bg: oklch(0.165 0 0); --box-bg: oklch(0.215 0 0); --box-line: oklch(0.36 0 0); --box-divider: oklch(0.325 0 0);
-  --box-selected: oklch(0.3 0 0); --box-hover: oklch(1 0 0 / 3.5%); --action-hover: oklch(1 0 0 / 10%);
+  --box-selected: oklch(0.3 0 0); --box-hover: oklch(1 0 0 / 5%); --action-hover: oklch(1 0 0 / 10%);
 }
 .gate-sidebar[hidden] { display: none; }
 .gate-sidebar svg { stroke-width: 1.75; }
@@ -437,6 +437,15 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
 /* Lines start at the name and end at the frame. They lie over the row, so every row is equally high. WebKit drops 1px inset shadows at 1.5x. */
 :is(.project-sessions > .session-row ~ .session-row, .project-group + .project-group > .project-sessions:first-child > .session-row, .pinned-shortcuts > li + li > .session-row)::after {
   content: ''; position: absolute; top: 0; right: 0; left: 2.1875rem; border-top: 1px solid var(--box-divider); pointer-events: none;
+}
+/* A fill reaches both edges, so a line that starts at the name would cut a notch into it. A filled row has no line above or below. */
+:is(.session-row[data-selected="true"], .session-row[data-selected="true"] + .session-row,
+  .project-group:has(> .project-sessions > .session-row[data-selected="true"]:last-child) + .project-group > .project-sessions:first-child > .session-row:first-child,
+  .pinned-shortcuts > li:has(> .session-row[data-selected="true"]:last-child) + li > .session-row)::after { visibility: hidden; }
+@media (hover: hover) {
+  :is(.session-row:hover, .session-row:hover + .session-row,
+    .project-group:has(> .project-sessions > .session-row:hover:last-child) + .project-group > .project-sessions:first-child > .session-row:first-child,
+    .pinned-shortcuts > li:has(> .session-row:hover:last-child) + li > .session-row)::after { visibility: hidden; }
 }
 .session-tool { display: flex; flex-shrink: 0; justify-content: flex-end; min-width: 3rem; }
 .tool-tag { max-width: 6rem; flex-shrink: 0; overflow: hidden; padding: 0.125rem 0.375rem; border-width: 1px; border-radius: 0.25rem; font-size: 0.625rem; font-weight: 500; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }

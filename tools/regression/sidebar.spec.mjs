@@ -422,6 +422,63 @@ test('a status filter is only filled while it is selected, even under the pointe
   expect(await background(heading)).not.toBe(clear);
 });
 
+// Which rows of a list show the line above them.
+const lines = (rows) => rows.evaluateAll((nodes) => nodes.map((node) => {
+  const line = getComputedStyle(node, '::after');
+  return line.content !== 'none' && line.visibility === 'visible';
+}));
+
+test('a row under the pointer and the selected row have no line above or below their fill', async ({ page, gate }) => {
+  // High enough that hovering never scrolls the list.
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await withBusyServer(page, ({ snapshot, first }) => {
+    // Without headings, the status filter shows each repository's sessions as one list.
+    first.sessions = first.sessions.slice(0, 6).map((session, i) => ({ ...session, state: 'running', cwd: `/srv/repo-${i < 4 ? 0 : 1}`, projectPath: `/srv/repo-${i < 4 ? 0 : 1}` }));
+    snapshot.pinnedSessions = first.sessions.slice(0, 5).map(({ id }) => JSON.stringify([first.id, id]));
+  });
+  await gate.open(page);
+  const places = (rows) => rows.evaluateAll((nodes) => nodes.map((node) => {
+    const row = node.getBoundingClientRect(), name = node.querySelector('.monitor-session > .truncate').getBoundingClientRect();
+    return [row.y, row.height, name.x];
+  }));
+  const pins = page.locator('.pinned-shortcuts .session-row'), sessions = page.locator('.project-group .session-row');
+  const check = async (rows, groupStarts) => {
+    await page.mouse.move(700, 5);
+    const count = await rows.count(), rest = await lines(rows), before = await places(rows);
+    expect(rest).toEqual(Array.from({ length: count }, (_, i) => !groupStarts.includes(i)));
+    for (let i = 0; i < count; i++) {
+      await rows.nth(i).hover();
+      expect(await background(rows.nth(i))).not.toBe(clear);
+      expect(await lines(rows)).toEqual(rest.map((line, row) => line && row !== i && row !== i + 1));
+      expect(await places(rows)).toEqual(before);
+    }
+    await page.mouse.move(700, 5);
+    expect(await lines(rows)).toEqual(rest);
+  };
+  await expect(pins).toHaveCount(5);
+  await expect(sessions).toHaveCount(6);
+  await check(pins, [0]);
+  await check(sessions, [0, 4]);
+  const running = page.getByRole('button', { name: 'Running', exact: true });
+  await running.click();
+  await expect(pins).toHaveCount(0);
+  await check(sessions, [0]);
+  await running.click();
+
+  await pins.nth(1).locator('.monitor-session').click();
+  await expect(pins.nth(1)).toHaveAttribute('data-selected', 'true');
+  await page.mouse.move(700, 5);
+  expect(await lines(pins)).toEqual([false, false, false, true, true]);
+  expect(await lines(sessions)).toEqual([false, false, false, true, false, true]);
+  // Next to the selected row, and with one row between.
+  const selected = await background(pins.nth(1));
+  await pins.nth(2).hover();
+  expect(await lines(pins)).toEqual([false, false, false, false, true]);
+  expect(await background(pins.nth(2))).not.toBe(selected);
+  await pins.nth(3).hover();
+  expect(await lines(pins)).toEqual([false, false, false, false, false]);
+});
+
 const opacity = (locator) => locator.evaluate((node) => getComputedStyle(node).opacity);
 
 test('row buttons appear under the pointer and the keyboard focus without moving the row', async ({ page, gate }) => {
