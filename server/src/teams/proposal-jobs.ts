@@ -9,6 +9,7 @@ function promptFor(goal: string, projects: TeamProposal['projects'], tools: Moni
 Return ONLY this JSON shape:
 {"name":"short outcome-oriented team name","reason":"why no repository fits, if none","projects":[{"id":1,"reason":"why"}],"members":[{"preset":"lead","title":"optional custom title","handle":"lead","duty":"specific task","reason":"why this person","project":1,"tool":"claude"}]}
 Write the name, duties and reasons in the language of the goal. Do not copy a repository name as the team name.
+In all reasons, refer to repositories by name. Use numeric repository IDs only in the id and project fields.
 Select only clearly relevant repositories. Do not guess from order, generic words or unrelated names. If a named product is missing or a goal needs no repository, return projects: [] and null project for every member.
 Use 2 to 6 people including kept members, exactly one lead. Use the smallest suitable team. No filler roles. Give each selected project an owner. Choose preset IDs below, optionally specializing with a custom title. Use different handles (letters, numbers, - or _, not gate or user). Keep existing members by handle. Use a tool ID available on that project, preferably a different tool for review than development. No extra fields.
 ${JSON.stringify({
@@ -24,6 +25,15 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const field = (value: unknown, limit: number) => typeof value === 'string' && value.length <= limit &&
   !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value) ? value.trim() : '';
 
+function proposalReason(value: unknown, projects: TeamProject[]): string {
+  // Drop ID annotations, but resolve standalone references so the sentence still names the repository.
+  const text = field(value, 500)
+    .replace(/ *[(（【[] *(?:(?:repo(?:sitory)?|project|仓库|项目) *)?(?:id|编号) *[:：=#]? *\d+ *[)）\]】]/gi, '')
+    .replace(/(?<![\w-])(?:(?:repo(?:sitory)?|project|仓库|项目) *)?id(?: +| *[:：=#] *)(\d+)(?![\w-]|\.\d)/gi,
+      (_, id) => projects[Number(id) - 1]?.name ?? '');
+  return field(text, 500);
+}
+
 function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorServer[]): TeamProposal | undefined {
   if (raw.length > 32_000) return;
   let data: unknown;
@@ -34,7 +44,7 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
   for (const row of data.projects) {
     if (!object(row)) return;
     const project = projectAt(row.id);
-    const reason = field(row.reason, 500);
+    const reason = proposalReason(row.reason, projects);
     if (!project || !reason) return;
     Object.assign(project, { suggested: true, reason });
   }
@@ -44,7 +54,7 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
   for (const row of data.members) {
     if (!object(row)) continue;
     const preset = TEAM_ROLE_PRESETS.find(p => p.id === row.preset);
-    const duty = field(row.duty, 500), reason = field(row.reason, 500);
+    const duty = field(row.duty, 500), reason = proposalReason(row.reason, projects);
     if (!preset || !duty || !reason) continue;
     const project = projectAt(row.project);
     if (selected.length ? !project?.suggested : row.project != null) continue;
@@ -69,7 +79,7 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
   const name = field(data.name, 80);
   return { source: 'ai', projects, members,
     name: !name || projects.some(p => p.name.toLowerCase() === name.toLowerCase()) ? goalName(goal) : name,
-    ...(!selected.length && { reason: field(data.reason, 500) || noProject(goal) }) };
+    ...(!selected.length && { reason: proposalReason(data.reason, projects) || noProject(goal) }) };
 }
 
 function preserve(proposal: TeamProposal, keep: ProposedMember[], goal: string): TeamProposal {

@@ -43,6 +43,7 @@ describe('team suggestions', () => {
     expect(job.tool?.serverId).toBe('codex');
     const prompt = suggest.mock.calls[1][1];
     for (const term of [goal, '/host', 'machine', 'codex', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
+    expect(prompt).toContain('refer to repositories by name');
     expect(prompt).not.toMatch(/private|secret|hidden transcript/);
     expect(job.proposal).toMatchObject({ source: 'ai', name: valid.name, members: [
       { role: 'lead' }, { role: 'developer', title: 'UX designer', duty: '实现界面', reason: '负责界面设计' },
@@ -51,6 +52,29 @@ describe('team suggestions', () => {
     expect(job.proposal!.projects[0]).toMatchObject({ suggested: true, reason: '服务端代码' });
     expect(new ProposalJobs({ servers, suggest }).get(job.id)).toBeUndefined();
     expect(suggest).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps repository names and meaningful numbers and parentheses in user-facing reasons', async () => {
+    const p = await proposal({ ...valid, projects: [{ id: 1, reason: 'host (id 1) contains V8 (12.2) and shop-app (2).' }],
+      members: [
+        { ...member('lead'), reason: '协调 host（ID：1） 与 other [id 2]，支持 iOS 17（含 iPad）。' },
+        { ...member('developer'), reason: 'Works on host (repo ID: 1), Android 2 and build-id-2.' },
+        { ...member('reviewer'), reason: 'Checks repository ID 1 (2 rounds).' },
+      ] });
+    expect(p.source).toBe('ai');
+    expect(p.projects[0]).toMatchObject({ name: 'host', suggested: true, reason: 'host contains V8 (12.2) and shop-app (2).' });
+    expect(p.members.map(m => m.reason)).toEqual([
+      '协调 host 与 other，支持 iOS 17（含 iPad）。',
+      'Works on host, Android 2 and build-id-2.',
+      'Checks host (2 rounds).',
+    ]);
+  });
+
+  it('removes candidate IDs from no-match explanations and falls back if nothing remains', async () => {
+    const none = { ...valid, projects: [], members: valid.members.map(m => ({ ...m, project: null })) };
+    const p = await proposal({ ...none, reason: 'host (ID 1) 和 other（编号 2） 均不包含 V8（引擎）。' });
+    expect(p).toMatchObject({ source: 'ai', reason: 'host 和 other 均不包含 V8（引擎）。' });
+    expect((await proposal({ ...none, reason: '(id 2)' })).reason).toBe((await proposal(none)).reason);
   });
 
   it('resolves candidate paths and tools locally, repairs handles, and ignores injected fields', async () => {
