@@ -17,7 +17,7 @@ export const AppHeader = memo(function AppHeader({ current, onOpen, onOpenTeam, 
     {!sidebarOpen && <Button size="icon-sm" variant="ghost" aria-label="Open sidebar" title="Open sidebar"
       aria-controls="session-sidebar" aria-expanded={false} onClick={onShowSidebar}><PanelLeft /></Button>}
     {back && <Button size="icon-sm" variant="ghost" aria-label={back.label} title={back.label} onClick={back.run}><ArrowLeft /></Button>}
-    <div ref={sessionTitleRef} className="min-w-0 flex-1">{!current && <span className="block truncate px-2 text-sm font-medium text-muted-foreground">{draftServer ?? 'Gate'}</span>}</div>
+    <div ref={sessionTitleRef} className="@container/title min-w-0 flex-1">{!current && <span className="block truncate px-2 text-sm font-medium text-muted-foreground">{draftServer ?? 'Gate'}</span>}</div>
     {next && <Button size="icon-sm" variant="ghost" aria-label={`Next needs you · ${next.count}`} title={`Next needs you · ${next.count}`} onClick={next.run}><ArrowRight /></Button>}
     <SessionAttention current={current} onOpen={onOpen} onOpenTeam={onOpenTeam} />
     {current ? <SessionTools {...tools} hideSearchWhenNarrow={Boolean(back || next)} /> : <SearchGateButton onClick={tools.onSearch} />}

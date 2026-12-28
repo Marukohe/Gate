@@ -23,13 +23,14 @@ const loadSdk = async (): Promise<SdkModule> => {
 const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
   tool,
   compact: true,
-  legacyExecutables: ['claude-agent-acp'],
-  load,
+  supportsSideQuestion: true,
   suggestionOptions: {
     tools: [], strictMcpConfig: true, mcpServers: {}, settingSources: [], settings: { disableAllHooks: true },
     permissionMode: 'dontAsk', plugins: [], extraArgs: { 'disable-slash-commands': null },
     persistSession: false, maxTurns: 1, effort: 'low', systemPrompt: 'Return only the requested team proposal as JSON.',
   },
+  legacyExecutables: ['claude-agent-acp'],
+  load,
   options: (_sdk, executable, env) => ({ pathToClaudeCodeExecutable: executable.file, env }),
   permission: (_toolName, input) => allowOnce(input),
   accountUsage: ({ run }) => readClaudeUsage({ runTool: (args, _timeout, options) => run(args, options?.stdin ?? '') }),

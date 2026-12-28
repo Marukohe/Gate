@@ -7,7 +7,7 @@ import type { Database } from '../db.js';
 import { imageInputs } from '../images.js';
 import { classifyCommand } from './activity.js';
 import type { AgentAdapter, AgentBackend, ShellTarget } from './backend.js';
-import type { Item, Server, ServerEvent, ToolDefinition, UsageBucket } from '../types.js';
+import type { Item, Server, ServerEvent, SideQuestionTurn, ToolDefinition, UsageBucket } from '../types.js';
 
 export function inputTurnId(result: unknown): string | undefined {
   const response = result as { turnId?: unknown; turn?: { id?: unknown } } | null | undefined;
@@ -26,6 +26,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
   private readonly usageCache = new Map<string, { buckets: UsageBucket[]; fetchedAt: number }>();
   private readonly usageInFlight = new Map<string, Promise<UsageBucket[]>>();
   private runningShells = 0;
+  private runningSideQuestions = 0;
   private rev = 1;
 
   constructor(readonly adapters: readonly AgentAdapter[], readonly defaultToolId: string,
@@ -110,7 +111,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
     return total;
   }
   get busy() {
-    return this.pendingInput.size > 0 || this.automaticSubmissions.size > 0 || this.runningShells > 0 ||
+    return this.pendingInput.size > 0 || this.automaticSubmissions.size > 0 || this.runningShells > 0 || this.runningSideQuestions > 0 ||
       [...this.registrations.values()].some(({ backend }) => backend.hasActiveWork?.());
   }
   detail(id: string, session: string, cursor?: string) { return this.backend(id).detail(id, session, cursor); }
@@ -275,6 +276,13 @@ export class AgentService extends EventEmitter implements AgentBackend {
     this.runningShells++;
     try { return await this.backend(id).shell(id, target, command); }
     finally { this.runningShells--; }
+  }
+  async sideQuestion(id: string, session: string, question: string, history?: SideQuestionTurn[], signal?: AbortSignal) {
+    const backend = this.backend(id);
+    if (!backend.sideQuestion) throw new Error('This tool does not support side questions.');
+    this.runningSideQuestions++;
+    try { return await backend.sideQuestion(id, session, question, history, signal); }
+    finally { this.runningSideQuestions--; }
   }
   close() {
     this.owners.clear();

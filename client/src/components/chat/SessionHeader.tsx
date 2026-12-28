@@ -31,9 +31,9 @@ export const SessionHeader = memo(function SessionHeader({
   if (!target || !detail) return null;
   const capabilities = detail?.capabilities;
   return createPortal(<Popover.Root open={open} onOpenChange={onOpenChange}>
-    <div className="relative flex min-w-0 items-center gap-1.5 rounded-md px-1 py-1.5">
+    <div className="relative flex min-w-0 items-center gap-1.5 rounded-md px-1 py-1.5 @max-[55px]/title:gap-0.5 @max-[55px]/title:px-0">
       <span aria-hidden="true" className={`monitor-dot monitor-${offline ? 'unknown' : detail?.session.state ?? 'unknown'}`} />
-      <h1 className="min-w-0 truncate text-sm font-semibold">{detail?.session.name ?? 'Session'}</h1>
+      <h1 className="min-w-0 truncate text-sm font-semibold @max-[42px]/title:sr-only">{detail?.session.name ?? 'Session'}</h1>
       <ChevronDown aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
       <Popover.Trigger asChild><button type="button" aria-label="Session details" title={`${serverName} · ${detail?.session.cwd ?? ''}`}
         className="absolute inset-0 rounded-md hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring" /></Popover.Trigger>

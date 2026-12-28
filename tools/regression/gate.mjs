@@ -123,12 +123,14 @@ function idleBackend(tool, state) {
       if (read) await read();
       const session = state.sessions.get(id);
       if (!session) throw new Error('Session not found');
-      return { session, items: [], requests: [] };
+      return { session, items: state.items?.get(id) ?? [], requests: [],
+        ...(state.sideQuestion && { capabilities: { sideQuestion: true } }) };
     },
     async models(_serverId, sessionId) {
       state.modelRequests.push(sessionId);
       return state.models.get(sessionId) ?? [];
     },
+    sideQuestion: (...args) => state.sideQuestion(...args),
     async suggest() {},
     close() {},
   });

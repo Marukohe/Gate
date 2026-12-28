@@ -10,8 +10,8 @@ import { imageInputs } from '../../images.js';
 import { toolEnvironment } from '../../local.js';
 import { listRemoteDirectory, listRemoteFolders, readRemoteFile, sessionFilePath } from '../../session-files.js';
 import { connectSsh, connectionKey, execRemote, projectPathsCommand, quote, runShell } from '../../ssh.js';
-import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, ToolDefinition, UsageBucket } from '../../types.js';
-import { Transcript } from './transcript.js';
+import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, SideQuestionResult, SideQuestionTurn, ToolDefinition, UsageBucket } from '../../types.js';
+import { isTaskNotificationMessage, Transcript } from './transcript.js';
 import type { SessionSettingsStore } from './settings-store.js';
 
 export interface SdkModule {
@@ -30,6 +30,10 @@ export interface SdkQuery extends AsyncIterable<any> {
   getAvailableModels?(options?: { fetchStrategy?: 'live' | 'cache' }): Promise<any[]>;
   getUsageInfo?(): Promise<any>;
   getContextUsage?(): Promise<any>;
+  askSideQuestion?(question: string, options?: {
+    signal?: AbortSignal;
+    history?: readonly { question: string; response: string; fallback_notice?: string }[];
+  }): Promise<{ response: string; synthetic?: boolean; refusalFallback?: { originalModel: string; fallbackModel: string; content: string } } | null>;
   close(): void | Promise<void>;
 }
 export type PermissionResult = { behavior: 'allow'; updatedInput: Record<string, unknown>; permissionScope?: string } | { behavior: 'deny'; message: string };
@@ -38,10 +42,11 @@ export interface SdkFlavor {
   tool: ToolDefinition;
   // Tools supporting native in-place compaction (Claude Code /compact).
   compact?: boolean;
+  supportsSideQuestion?: boolean;
+  suggestionOptions?: Record<string, unknown>;
   // Executable names saved by earlier adapters for this tool; they resolve to the native CLI instead.
   legacyExecutables?: string[];
   load(): Promise<SdkModule>;
-  suggestionOptions?: Record<string, unknown>;
   // Launch settings for the installed native CLI. The SDK's bundled CLI is never used.
   options(sdk: SdkModule, executable: Executable, env: NodeJS.ProcessEnv): Record<string, unknown>;
   // Returns the choices to show, or a result to apply without asking.
@@ -80,16 +85,27 @@ class Inbox implements AsyncIterable<unknown> {
   }
 }
 
+const hasToolResult = (message: any) =>
+  message?.type === 'user' && Array.isArray(message.message?.content) &&
+  message.message.content.some((block: any) => block?.type === 'tool_result');
+
 type Pending = { request: Request; choices: Map<string, PermissionChoice>; input: Record<string, unknown>; resolve: (result: PermissionResult) => void };
 type Live = { query: SdkQuery; inbox: Inbox; model?: string; effort?: string; idle?: NodeJS.Timeout; closed: boolean };
 type CompactWaiter = { turnId: string; sawBoundary: boolean; failed?: string; resolve: () => void; reject: (error: Error) => void };
-type Cache = { transcript: Transcript; version: string; loadedAt: number; lastAccessedAt: number; turnId: string | null; contextWindow?: number; resultTokens?: number; live?: { at: number; usage?: Partial<SessionUsage> }; dirty: boolean; unsent?: boolean };
+type Cache = {
+  transcript: Transcript; version: string; loadedAt: number; lastAccessedAt: number; turnId: string | null;
+  // A timeout can release the waiter before the native turn actually stops.
+  compacting?: boolean;
+  userTurn?: boolean; sawAssistant?: boolean; pendingTaskNotification?: boolean;
+  contextWindow?: number; resultTokens?: number; live?: { at: number; usage?: Partial<SessionUsage> }; dirty: boolean; unsent?: boolean;
+};
 type Entry = {
   settings: Server; signature: string; executable?: Promise<Executable>; sessions: Session[]; cache: Map<string, Cache>;
   loading: Map<string, Promise<Cache>>; live: Map<string, Live>; requests: Map<string, Pending>;
   compacting: Map<string, CompactWaiter>;
   finished: Map<string, { sessionId: string; progress: TurnProgress }>; projects: Map<string, string>;
   models?: { at: number; list: Promise<ModelOption[]> }; aliases: Map<string, string>; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string; listed: boolean;
+  sideQuestions: number; sideQuestionSupported?: boolean;
 };
 
 const COMPACT_TIMEOUT_MS = 80_000;
@@ -179,14 +195,14 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       if (old) this.closeEntry(old);
       this.entries.set(settings.id, { settings, signature, sessions: [], cache: new Map(), loading: new Map(), live: new Map(),
-        requests: new Map(), compacting: new Map(), finished: new Map(), projects: new Map(), aliases: new Map(), checkedAt: 0, hasMore: false, listed: false });
+        requests: new Map(), compacting: new Map(), finished: new Map(), projects: new Map(), aliases: new Map(), checkedAt: 0, hasMore: false, listed: false, sideQuestions: 0 });
     }
   }
   private closeEntry(entry: Entry) {
-    for (const pending of entry.requests.values()) pending.resolve(deny('Gate closed this connection.'));
-    entry.requests.clear();
     for (const waiter of entry.compacting.values()) waiter.reject(new Error('Gate closed this connection.'));
     entry.compacting.clear();
+    for (const pending of entry.requests.values()) pending.resolve(deny('Gate closed this connection.'));
+    entry.requests.clear();
     for (const live of entry.live.values()) this.closeLive(live);
     entry.live.clear();
   }
@@ -199,7 +215,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   }
   hasActiveWork(id?: string) {
     const entries = id ? [this.entry(id)] : [...this.entries.values()];
-    return entries.some((entry) => entry.requests.size > 0 || [...entry.cache.values()].some((cache) => cache.turnId));
+    return entries.some((entry) => entry.requests.size > 0 || entry.sideQuestions > 0 || [...entry.cache.values()].some((cache) => cache.turnId));
   }
   signedIn(id: string) {
     const entry = this.entries.get(id);
@@ -209,6 +225,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     entry.live.clear();
     entry.executable = undefined;
     entry.models = undefined;
+    entry.sideQuestionSupported = undefined;
   }
 
   async refresh(id: string) {
@@ -265,7 +282,9 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const { id, name, host, username, port, createdAt } = entry.settings;
       return { id, name, host, username, port, createdAt, tool: this.flavor.tool.id, toolName: this.flavor.tool.name, statusNote,
         state: entry.error ? 'error' : entry.listed ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
-        sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
+        ...([...entry.cache.values()].some(cache => cache.compacting) && { compacting: true }),
+        sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state,
+          ...(entry.cache.get(session.id)?.compacting && { compacting: true }) })) };
     }) };
   }
 
@@ -295,11 +314,13 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       if (!entry.sessions.some((session) => session.id === id)) await this.refresh(entry.settings.id);
       const session = this.session(entry, id);
       const messages = await (await this.module()).getSessionMessages(id, session.cwd ? { dir: session.cwd } : {});
+      const current = entry.cache.get(id);
+      if (current?.turnId) { current.lastAccessedAt = Date.now(); return current; }
       const transcript = new Transcript();
       for (const message of messages) transcript.apply(message);
       if (transcript.model && !session.model) session.model = transcript.model;
       const now = Date.now();
-      const cache: Cache = { transcript, version: randomUUID(), loadedAt: now, lastAccessedAt: now, turnId: null, dirty: false, contextWindow: cached?.contextWindow };
+      const cache: Cache = { transcript, version: randomUUID(), loadedAt: now, lastAccessedAt: now, turnId: null, dirty: false, contextWindow: current?.contextWindow ?? cached?.contextWindow };
       transcript.onItem = (item: Item) => this.publish(entry, id, item);
       entry.cache.set(id, cache);
       this.pruneCache(entry);
@@ -324,11 +345,13 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const saved = this.settings?.get(serverId, id);
     const model = saved?.model ?? (session.model && entry.aliases.get(session.model));
     const effort = saved?.effort ?? entry.live.get(id)?.effort;
-    return { session: { ...session, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
+    return { session: { ...session, ...(cache.compacting && { compacting: true }), ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
       turnId: cache.turnId, requests: [...entry.requests.values()].map((pending) => pending.request).filter((request) => request.threadId === id),
       historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: this.usage(cache),
       capabilities: { rename: !!(await this.module()).renameSession, images: true, steer: false, models: true, effort: true,
-        selectModel: false, interrupt: true, usage: !!this.flavor.accountUsage, todos: true, fork: true, ...(this.flavor.compact && { compact: true }) } };
+        selectModel: false, interrupt: true, usage: !!this.flavor.accountUsage, todos: true, fork: true,
+        ...(this.flavor.compact ? { compact: true } : {}),
+        sideQuestion: Boolean(this.flavor.supportsSideQuestion && entry.sideQuestionSupported !== false) } };
   }
 
   private usage(cache: Cache): SessionUsage | undefined {
@@ -416,6 +439,8 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
 
   private request(entry: Entry, id: string, toolName: string, input: Record<string, unknown>, options: any): Promise<PermissionResult> {
     const cache = entry.cache.get(id);
+    const live = entry.live.get(id);
+    if (cache && live && !cache.turnId) this.ensureRunningTurn(entry, id, cache, live);
     const questions = toolName === 'AskUserQuestion' && Array.isArray(input.questions) ? input.questions as any[] : undefined;
     let choices: PermissionChoice[] = [];
     if (!questions) {
@@ -469,34 +494,88 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     return live;
   }
 
+  private ensureRunningTurn(entry: Entry, id: string, cache: Cache, live: Live) {
+    if (cache.turnId || live.closed) return;
+    clearTimeout(live.idle);
+    live.idle = undefined;
+    cache.turnId = randomUUID();
+    cache.userTurn = false;
+    cache.sawAssistant = false;
+    cache.pendingTaskNotification = false;
+    cache.dirty = false;
+    cache.lastAccessedAt = Date.now();
+    const session = entry.sessions.find((item) => item.id === id);
+    const waiting = [...entry.requests.values()].some((pending) => pending.request.threadId === id);
+    if (session) {
+      session.state = waiting ? 'waiting' : 'running';
+      session.updatedAt = Date.now();
+    }
+    this.publish(entry, id);
+  }
+
+  private recordResultUsage(cache: Cache, result: any) {
+    // Token counts come from the assistant messages themselves; the result adds the model's context window.
+    const window = Object.values(result.modelUsage ?? {}).map((usage: any) => Number(usage?.contextWindow)).find((value) => value > 0);
+    if (window) cache.contextWindow = window;
+    // Tools whose messages carry no usage (Qoder) still report per-turn totals on the result.
+    const total = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+      .reduce((sum, key) => sum + (Number(result.usage?.[key]) || 0), 0);
+    if (total) cache.resultTokens = (cache.resultTokens ?? 0) + total;
+  }
+
   private async consume(entry: Entry, id: string, live: Live) {
     let failure: string | undefined;
     try {
       for await (const message of live.query) {
         const cache = entry.cache.get(id);
         if (!cache || live.closed) continue;
-        if (message?.type === 'system' && message.subtype === 'init' && typeof message.model === 'string') {
-          const session = entry.sessions.find((item) => item.id === id);
-          if (session) session.model = message.model;
-          continue;
-        }
-        if (message?.type === 'system' && message.subtype === 'status' && message.compact_result === 'failed') {
-          const waiter = entry.compacting.get(id);
-          if (waiter) waiter.failed = typeof message.compact_error === 'string' && message.compact_error ? message.compact_error : 'Compaction failed.';
-          continue;
-        }
-        if (message?.type === 'system' && message.subtype === 'compact_boundary') {
-          const waiter = entry.compacting.get(id);
-          if (waiter) {
-            const postTokens = Number(message.compact_metadata?.post_tokens);
-            if (Number.isFinite(postTokens) && postTokens > 0) cache.transcript.setContextTokens(postTokens);
-            waiter.sawBoundary = true;
-            this.publish(entry, id);
+        if (message?.type === 'system') {
+          if (message.subtype === 'init' && typeof message.model === 'string') {
+            const session = entry.sessions.find((item) => item.id === id);
+            if (session) session.model = message.model;
+          } else if (message.subtype === 'session_state_changed' && message.state === 'running') {
+            this.ensureRunningTurn(entry, id, cache, live);
+          } else if (message.subtype === 'status' && message.compact_result === 'failed') {
+            const waiter = entry.compacting.get(id);
+            if (waiter) waiter.failed = typeof message.compact_error === 'string' && message.compact_error ? message.compact_error : 'Compaction failed.';
+          } else if (message.subtype === 'compact_boundary') {
+            // The actual /compact result can itself report zero turns.
+            if (cache.compacting) cache.pendingTaskNotification = false;
+            const waiter = entry.compacting.get(id);
+            if (waiter) {
+              const postTokens = Number(message.compact_metadata?.post_tokens);
+              if (Number.isFinite(postTokens) && postTokens > 0) cache.transcript.setContextTokens(postTokens);
+              waiter.sawBoundary = true;
+              this.publish(entry, id);
+            }
           }
           continue;
         }
+        if (message?.type === 'assistant' || message?.type === 'stream_event' || message?.type === 'tool_progress' || message?.type === 'tool_use_summary') {
+          this.ensureRunningTurn(entry, id, cache, live);
+          if (message.type === 'assistant') cache.sawAssistant = true;
+          cache.transcript.apply(message);
+          continue;
+        }
+        if (message?.type === 'user') {
+          if ((cache.userTurn || cache.compacting) && !cache.sawAssistant && isTaskNotificationMessage(message)) cache.pendingTaskNotification = true;
+          if (hasToolResult(message)) this.ensureRunningTurn(entry, id, cache, live);
+          cache.transcript.apply(message);
+          continue;
+        }
         if (cache.transcript.apply(message)) continue;
-        if (message?.type === 'result') this.finishTurn(entry, id, cache, message);
+        if (message?.type === 'result') {
+          // On resume Claude can flush a prior background result before the queued prompt or /compact.
+          // Keep maintenance marked until its own result, even while waiting for an interrupt to settle.
+          const isTaskNotificationResult = message.origin?.kind === 'task-notification'
+            || (Boolean(cache.pendingTaskNotification) && !cache.sawAssistant && message.subtype === 'success' && !message.is_error && message.num_turns === 0);
+          if (isTaskNotificationResult && (cache.compacting || (cache.userTurn && !interrupted.has(cache.turnId ?? '')))) {
+            cache.pendingTaskNotification = false;
+            this.recordResultUsage(cache, message);
+            continue;
+          }
+          this.finishTurn(entry, id, cache, message);
+        }
       }
     } catch (error) { failure = (error as Error).message; }
     if (entry.live.get(id) === live) entry.live.delete(id);
@@ -511,13 +590,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   private finishTurn(entry: Entry, id: string, cache: Cache, result: any) {
     const turnId = cache.turnId;
     if (!turnId) return;
-    // Token counts come from the assistant messages themselves; the result adds the model's context window.
-    const window = Object.values(result.modelUsage ?? {}).map((usage: any) => Number(usage?.contextWindow)).find((value) => value > 0);
-    if (window) cache.contextWindow = window;
-    // Tools whose messages carry no usage (Qoder) still report per-turn totals on the result.
-    const total = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
-      .reduce((sum, key) => sum + (Number(result.usage?.[key]) || 0), 0);
-    if (total) cache.resultTokens = (cache.resultTokens ?? 0) + total;
+    this.recordResultUsage(cache, result);
     const session = entry.sessions.find((item) => item.id === id);
     const waiter = entry.compacting.get(id);
     const isCompact = waiter?.turnId === turnId;
@@ -534,15 +607,79 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     }
     recordBounded(entry.finished, turnId, { sessionId: id, progress });
     cache.turnId = null;
+    delete cache.compacting;
+    cache.userTurn = false;
+    cache.sawAssistant = false;
+    cache.pendingTaskNotification = false;
     cache.loadedAt = Date.now();
     for (const pending of entry.requests.values()) if (pending.request.threadId === id) pending.resolve(deny('The turn ended.'));
     if (session) { session.state = progress.status === 'done' || stopped || isCompact ? 'idle' : 'error'; session.updatedAt = Date.now(); }
     const live = entry.live.get(id);
-    if (live) { clearTimeout(live.idle); live.idle = setTimeout(() => { if (!entry.cache.get(id)?.turnId) { this.closeLive(live); entry.live.delete(id); this.pruneCache(entry); } }, idleClose); live.idle.unref?.(); }
+    if (live) { clearTimeout(live.idle); live.idle = setTimeout(() => { if (!entry.cache.get(id)?.turnId && entry.sideQuestions === 0) { this.closeLive(live); entry.live.delete(id); this.pruneCache(entry); } }, idleClose); live.idle.unref?.(); }
     this.publish(entry, id);
     if (isCompact) {
       if (progress.status === 'done' && !waiter.failed && waiter.sawBoundary) waiter.resolve();
       else waiter.reject(new Error(waiter.failed || progress.error || 'Compaction did not complete.'));
+    }
+  }
+
+  async sideQuestion(serverId: string, id: string, question: string, history?: SideQuestionTurn[], signal?: AbortSignal): Promise<SideQuestionResult> {
+    if (!this.flavor.supportsSideQuestion) throw new Error(`${this.flavor.tool.name} does not support side questions.`);
+    const prompt = question.trim();
+    if (!prompt) throw new Error('Enter a side question.');
+    const entry = this.entry(serverId);
+    const cache = await this.load(entry, id);
+    cache.lastAccessedAt = Date.now();
+    if (cache.compacting) throw new Error('Wait for compaction to finish before asking a side question.');
+    const existing = entry.live.get(id);
+    const saved = this.settings?.get(serverId, id);
+    // Reuse an already-open live process without changing model/effort so an active turn is never disrupted.
+    const live = existing && !existing.closed
+      ? existing
+      : await this.live(entry, id, saved?.model, saved?.effort);
+    if (typeof live.query.askSideQuestion !== 'function') {
+      entry.sideQuestionSupported = false;
+      throw new Error(`${this.flavor.tool.name} does not support side questions.`);
+    }
+    clearTimeout(live.idle);
+    live.idle = undefined;
+    entry.sideQuestions++;
+    try {
+      const result = await live.query.askSideQuestion(prompt, {
+        ...(signal ? { signal } : {}),
+        ...(history?.length ? { history } : {}),
+      });
+      if (!result) throw new Error(`${this.flavor.tool.name} returned no answer for this side question.`);
+      const fallbackNotice = result.refusalFallback
+        ? `Answered by fallback model ${result.refusalFallback.fallbackModel}.`
+        : undefined;
+      return {
+        response: result.response,
+        ...(result.synthetic ? { synthetic: true } : {}),
+        ...(fallbackNotice ? { fallbackNotice } : {}),
+      };
+    } catch (error) {
+      const name = (error as { name?: string })?.name;
+      const message = (error as Error)?.message ?? String(error);
+      if (name === 'UnsupportedCliCapabilityError' || (/side_question/i.test(message) && /unsupported|not supported|capability/i.test(message))) {
+        entry.sideQuestionSupported = false;
+        throw new Error(`This ${this.flavor.tool.name} version does not support side questions. Update the CLI and try again.`);
+      }
+      const mapped = this.flavor.promptError?.(message);
+      throw mapped ? new Error(mapped) : error;
+    } finally {
+      entry.sideQuestions = Math.max(0, entry.sideQuestions - 1);
+      if (!live.closed && entry.live.get(id) === live && !entry.cache.get(id)?.turnId && entry.sideQuestions === 0) {
+        clearTimeout(live.idle);
+        live.idle = setTimeout(() => {
+          if (!entry.cache.get(id)?.turnId && entry.sideQuestions === 0) {
+            this.closeLive(live);
+            entry.live.delete(id);
+            this.pruneCache(entry);
+          }
+        }, idleClose);
+        live.idle.unref?.();
+      }
     }
   }
 
@@ -554,6 +691,9 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     if (turnId || cache.turnId) throw new Error(`${this.flavor.tool.name} cannot accept updates during a running turn. Wait for it to finish or stop it first.`);
     const active = randomUUID();
     cache.turnId = active;
+    cache.userTurn = true;
+    cache.sawAssistant = false;
+    cache.pendingTaskNotification = false;
     cache.lastAccessedAt = Date.now();
     cache.unsent = false;
     const session = this.session(entry, id);
@@ -563,8 +703,9 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     this.settings?.save(serverId, id, { model, effort });
     const saved = this.settings?.get(serverId, id);
     try { live = await this.live(entry, id, model ?? saved?.model, effort ?? saved?.effort); }
-    catch (error) { cache.turnId = null; session.state = 'idle'; this.publish(entry, id); throw error; }
+    catch (error) { cache.turnId = null; cache.userTurn = false; session.state = 'idle'; this.publish(entry, id); throw error; }
     clearTimeout(live.idle);
+    live.idle = undefined;
     const uuid = randomUUID();
     const content = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => ({ type: 'image',
       source: { type: 'base64', media_type: url.slice(5, url.indexOf(';')), data: url.slice(url.indexOf(',') + 1) } }))];
@@ -583,20 +724,28 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     if (cache.turnId || entry.compacting.has(id)) throw new Error('Wait until the current turn finishes before compacting.');
     const active = randomUUID();
     cache.turnId = active;
+    cache.compacting = true;
+    cache.userTurn = false;
+    cache.sawAssistant = false;
+    cache.pendingTaskNotification = false;
     cache.lastAccessedAt = Date.now();
     const session = this.session(entry, id);
     session.state = 'running';
     let live: Live;
     const saved = this.settings?.get(serverId, id);
-    try { live = await this.live(entry, id, saved?.model, saved?.effort); }
-    catch (error) { cache.turnId = null; session.state = 'idle'; this.publish(entry, id); throw error; }
-    if (signal?.aborted) {
+    this.publish(entry, id);
+    try {
+      live = await this.live(entry, id, saved?.model, saved?.effort);
+      if (signal?.aborted) throw new Error('Compaction was interrupted.');
+    } catch (error) {
       cache.turnId = null;
-      session.state = 'idle';
+      delete cache.compacting;
+      this.session(entry, id).state = 'idle';
       this.publish(entry, id);
-      throw new Error('Compaction was interrupted.');
+      throw error;
     }
     clearTimeout(live.idle);
+    live.idle = undefined;
     let timer: NodeJS.Timeout | undefined;
     let abortTimer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
@@ -628,7 +777,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
           };
           signal.addEventListener('abort', onAbort, { once: true });
         }
-        session.updatedAt = Date.now();
+        this.session(entry, id).updatedAt = Date.now();
         live.inbox.push({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: [{ type: 'text', text: '/compact' }] }, parent_tool_use_id: null });
         this.publish(entry, id);
       });

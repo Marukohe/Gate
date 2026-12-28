@@ -389,6 +389,8 @@ export class ApnsPushService {
         const toolName = server.toolName || server.tool || 'Codex';
 
         for (const session of server.sessions) {
+          // Omit maintenance from live activities and from the next completion baseline.
+          if (session.compacting) continue;
           const needs = session.state === 'waiting' || session.state === 'error' || Boolean(session.attentionReason);
           const isRunning = session.state === 'running';
           const snapKey = `${server.id}\0${session.id}`;

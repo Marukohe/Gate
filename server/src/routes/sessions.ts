@@ -1,6 +1,6 @@
 import type { Router } from 'express';
 import { inputTurnId } from '../agents/service.js';
-import type { Item, ServerEvent, Session, SessionDetail } from '../types.js';
+import type { Item, ServerEvent, Session, SessionDetail, SideQuestionTurn } from '../types.js';
 import { fastEtag, fastHash, filePath, sendCachedJson, text, type RouteContext } from './helpers.js';
 
 const DETAIL_CACHE_MAX = 12;
@@ -75,7 +75,7 @@ function sameSnap(a: DetailSnap, b: DetailSnap): boolean {
   const sa = a.session, sb = b.session;
   if (sa.id !== sb.id || sa.name !== sb.name || sa.cwd !== sb.cwd || sa.projectPath !== sb.projectPath ||
       sa.preview !== sb.preview || sa.state !== sb.state || sa.updatedAt !== sb.updatedAt ||
-      sa.canInput !== sb.canInput || sa.model !== sb.model || sa.effort !== sb.effort ||
+      sa.canInput !== sb.canInput || sa.compacting !== sb.compacting || sa.model !== sb.model || sa.effort !== sb.effort ||
       sa.serviceTier !== sb.serviceTier || sa.attentionReason !== sb.attentionReason) return false;
   if (a.items.length !== b.items.length) return false;
   for (let i = 0; i < a.items.length; i++) {
@@ -200,6 +200,30 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     const command = text(req.body.command, 'shell command', 32_000);
     res.json(await agents.shell(req.params.id, req.params.thread, command));
   });
+  router.post('/servers/:id/sessions/:thread/side-question', async (req, res) => {
+    const question = text(req.body.question, 'side question', 32_000);
+    let history: SideQuestionTurn[] | undefined;
+    if (req.body.history !== undefined) {
+      if (!Array.isArray(req.body.history) || req.body.history.length > 20) throw new Error('Invalid side chat history');
+      history = req.body.history.map((entry: unknown) => {
+        if (!entry || typeof entry !== 'object') throw new Error('Invalid side chat history');
+        const pair = entry as Record<string, unknown>;
+        return {
+          question: text(pair.question, 'side question', 32_000),
+          response: text(pair.response, 'side response', 64_000),
+        };
+      });
+    }
+    const controller = new AbortController();
+    const cancel = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', cancel);
+    try {
+      const result = await agents.sideQuestion(req.params.id, req.params.thread, question, history, controller.signal);
+      if (!res.writableEnded) res.json(result);
+    } finally {
+      res.off('close', cancel);
+    }
+  });
   router.post('/servers/:id/sessions/:thread/rename', async (req, res) => {
     const { id, thread } = req.params;
     if (agents.supportsNativeRename(id)) {
@@ -227,9 +251,14 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
   });
   router.post('/servers/:id/sessions/:thread/compact', async (req, res) => {
     const controller = new AbortController();
-    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-    await agents.compact(req.params.id, req.params.thread, controller.signal);
-    res.json({ compacted: true });
+    const cancel = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', cancel);
+    try {
+      await agents.compact(req.params.id, req.params.thread, controller.signal);
+      if (!res.writableEnded) res.json({ compacted: true });
+    } finally {
+      res.off('close', cancel);
+    }
   });
   router.post('/servers/:id/sessions/:thread/interrupt', async (req, res) => {
     res.json(await agents.interrupt(req.params.id, req.params.thread, text(req.body.turnId, 'turn ID', 200)));

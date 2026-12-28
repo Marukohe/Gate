@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, FileText, LoaderCircle, Paperclip, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, FileText, LoaderCircle, MessageCircleQuestion, Paperclip, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
@@ -85,22 +85,31 @@ function restoreModeAnchor(node: HTMLElement, anchor: ScrollAnchor, items: { id:
   node.scrollTop += rect.top - node.getBoundingClientRect().top - (offset <= -rect.height ? 0 : offset);
 }
 
-export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
+function parseSideCommand(raw: string): { isSide: boolean; question: string } {
+  const trimmed = raw.trimStart();
+  if (!/^\/btw(?:\s|$)/i.test(trimmed)) return { isSide: false, question: '' };
+  return { isSide: true, question: trimmed.slice(4).trim() };
+}
+export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onOpenSideChat, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
   onSchedule: (target: ScheduleTarget) => void;
+  onOpenSideChat: (question?: string) => void;
   // Both resolve after navigating away; a rejection keeps this conversation open with the error.
   onFork: () => Promise<void>;
   onContinue: (cwd: string) => Promise<void>;
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const { model, effort, serviceTier, busy, shellRuns, pending, images, attachedFiles, isShell, hasInput } = useSessionViewStore(useShallow(state => {
+  const { model, effort, serviceTier, busy, shellRuns, sideChatAsking, pending, images, attachedFiles, isShell, isBtwCommand, hasInput } = useSessionViewStore(useShallow(state => {
     const view = state.views[key] ?? emptyView;
     const text = view.text.trim();
     const isShell = text.startsWith('!');
-    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns, pending: view.pending, images: view.images, attachedFiles: view.attachedFiles,
-      isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
+    const isBtwCommand = parseSideCommand(view.text).isSide;
+    return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns,
+      sideChatAsking: view.sideChatAsking,
+      pending: view.pending, images: view.images, attachedFiles: view.attachedFiles,
+      isShell, isBtwCommand, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const hasAttachments = images.length > 0 || attachedFiles.length > 0;
   const waitForMode = useMonitorStore(state => !state.modeReady && !state.hasRememberedMode);
@@ -112,9 +121,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const setBusy = (busy: boolean) => update(key, { busy });
   const [detail, setDetail] = useState<SessionDetail | null>(() => saved.detail ? { ...saved.detail, requests: [] } : null);
   const capabilities = detail?.capabilities;
+  const supportsSideQuestion = !!capabilities?.sideQuestion;
+  const isSide = supportsSideQuestion && isBtwCommand;
   const displayRename = detail?.renameScope === 'display';
   const canRename = capabilities?.rename !== false || displayRename;
-  const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
+  const runningInputBlocked = !!detail?.session.compacting || (!!detail?.turnId && capabilities?.steer === false);
   const [error, setError] = useState(initialError);
   const [refreshError, setRefreshError] = useState('');
   const bannerError = error || refreshError;
@@ -199,6 +210,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const latestDetail = useRef(detail);
   const snapshot = useRef<Snapshot<SessionDetail> | undefined>(undefined);
   useEffect(() => { latestDetail.current = detail; }, [detail]);
+  const sideChatDisabled = offline || !detail?.session.canInput || !!detail.session.compacting;
+  useEffect(() => {
+    update(key, { sideChatAvailable: supportsSideQuestion, sideChatDisabled });
+  }, [key, sideChatDisabled, supportsSideQuestion, update]);
   useLayoutEffect(() => {
     const node = viewport.current;
     const cached = useSessionViewStore.getState().views[key];
@@ -571,6 +586,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     const text = draftText();
     const isShell = text.trimStart().startsWith('!');
     const command = isShell ? text.trimStart().slice(1).trim() : '';
+    const side = supportsSideQuestion ? parseSideCommand(text) : { isSide: false, question: '' };
+    if (side.isSide) {
+      if (hasAttachments || sideChatDisabled || sideChatAsking) return;
+      update(key, { text: '' });
+      onOpenSideChat(side.question || undefined);
+      return;
+    }
     if ((!text.trim() && !hasAttachments) || (isShell && (!command || hasAttachments)) ||
       (!isShell && runningInputBlocked) || useSessionViewStore.getState().views[key]?.busy || offline || !detail?.session.canInput) return;
     setBusy(true); setError('');
@@ -780,6 +802,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       {detail && !detail.session.canInput && <p className="text-sm text-muted-foreground">Continue this child session through its parent conversation.</p>}
       {directoryError ? null : isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
+        : isSide ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><MessageCircleQuestion className="size-3.5 shrink-0" />
+          <span className="truncate">Side question (/btw) · Uses session context without interrupting or changing history</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <div className={`flex min-w-0 max-w-full items-center gap-2 ${!detail || waitForModels ? 'invisible' : ''}`}>
           {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
@@ -812,7 +836,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
         </div>
         {modelsReady && modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
-          : runningInputBlocked ? <span>Wait for this turn to finish, or stop it to send another message.</span>
+          : detail?.session.compacting ? <span>Wait for context compaction to finish.</span>
+          : runningInputBlocked ? <span>{supportsSideQuestion ? 'Wait for this turn to finish, stop it, or type /btw for a side question.' : 'Wait for this turn to finish, or stop it to send another message.'}</span>
             : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort || speedOverride ? <span>Applies to your next message</span> : null}
       </div>}
       <form onSubmit={send} className={`space-y-2 ${!detail && !bannerError ? 'invisible' : ''}`}
@@ -837,22 +862,23 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           </div>)}
         </div>}
         {isShell && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before running a shell command.</p>}
+        {isSide && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before asking a side question.</p>}
         {/* Revalidating a cached session briefly disables input. Don't animate that change on every switch. */}
         <div className="flex items-end gap-2 max-[359px]:gap-1.5 [&>button]:transition-colors">
         <input ref={fileInput} type="file" aria-label="Attachment files" multiple hidden
           onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"
-          disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
+          disabled={busy || offline || !detail?.session.canInput || isShell || isSide} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         <SessionMessageInput viewKey={key} ref={messageInput} disabled={busy || !detail?.session.canInput || offline} />
         {/* Keep the slot even if an older server declines after typing begins. */}
         {!supportsSchedules && <span aria-hidden="true" className="size-10 shrink-0" />}
         {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
-          disabled={busy || offline || !detail?.session.canInput || isShell || hasAttachments} onClick={() => {
+          disabled={busy || offline || !detail?.session.canInput || isShell || isSide || hasAttachments} onClick={() => {
             if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });
           }}><CalendarClock /></Button>}
-        {!isShell && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
-        <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : detail?.turnId ? 'Send update' : 'Send message'}
-          disabled={busy || offline || !detail?.session.canInput || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments)}>{isShell ? <Terminal /> : <ArrowUp />}</Button>
+        {!isShell && !isSide && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
+        <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : isSide ? 'Ask side question' : detail?.turnId ? 'Send update' : 'Send message'}
+          disabled={offline || !detail?.session.canInput || (isSide ? hasAttachments || sideChatDisabled || sideChatAsking : busy || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments))}>{isShell ? <Terminal /> : isSide ? <MessageCircleQuestion /> : <ArrowUp />}</Button>
         </div>
       </form>
     </div></div>
