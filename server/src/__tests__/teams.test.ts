@@ -3249,6 +3249,52 @@ exec ${quote(nativeGit)} "$@"
       expect(transport.turns.at(-1)!.prompt).toContain('Lead still sees B');
     });
 
+    it('delivers user updates before a full batch of mentions and keeps overflow across turns', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport = new FakeTransport(turn => turn.handle === 'lead' ? { actions: [{ type: 'finish' }] } : { say: 'OK' });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Export', { memberIds: [dev.id] });
+      await settle(subject);
+      const other = store.createTask(team.id, 'Another project', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const post = (id: string, text: string) => store.addMessage({ teamId: team.id, taskId: id, from: reviewer.id, kind: 'message', text });
+      for (let i = 0; i < 15; i++) post(other.id, `@dev pending-${i}.`);
+      for (let i = 0; i < 16; i++) post(taskId, `local-${i}.`);
+      const request = 'Only export public fields';
+      subject.say(team, request, { taskId });
+      await settle(subject);
+      const prompts: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const restarted = engine(transport);
+        restarted.say(team, 'Status?', { taskId, memberIds: [dev.id] });
+        await settle(restarted);
+        prompts.push(transport.turns.at(-1)!.prompt);
+      }
+      expect(prompts[0]).toContain(request);
+      expect(prompts.slice(1).join('')).not.toContain(request);
+      for (const [prefix, count] of [['@dev pending', 15], ['local', 16]] as const) {
+        for (let i = 0; i < count; i++) expect(prompts.join('').split(`${prefix}-${i}.`)).toHaveLength(2);
+      }
+    });
+
+    it('does not repeat an update already included in the full request while catching up on earlier messages', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport = new FakeTransport(() => ({ say: 'OK' }));
+      const subject = engine(transport);
+      const other = store.createTask(team.id, 'Another project', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      for (let i = 0; i < 15; i++) store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'message', text: `@dev wait-${i}` });
+      const { taskId } = subject.say(team, 'Export', { memberIds: [dev.id] });
+      store.addMessage({ teamId: team.id, taskId, from: reviewer.id, kind: 'message', text: 'Use the fixture' });
+      store.addMessage({ teamId: team.id, taskId, from: 'user', kind: 'message', text: 'Please include totals' });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).toContain('Please include totals');
+      subject.say(team, 'Status?', { taskId, memberIds: [dev.id] });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).toContain('Use the fixture');
+      expect(transport.turns.at(-1)!.prompt).not.toContain('Please include totals');
+    });
+
     it('does not mark cross-task mentions read during a final check', async () => {
       const [, , reviewer, tester] = store.members(team.id);
       const other = store.createTask(team.id, 'API', 40);
@@ -3297,6 +3343,44 @@ exec ${quote(nativeGit)} "$@"
         seen.push(...prompt.match(/@tester note-\d+\./g) ?? []);
       }
       expect(seen).toEqual(notes);
+    });
+
+    it.each(['follow-up', 'lead answer', 'missing lead answer'])('keeps waiting for all peer answers when a %s adds requirements', async scenario => {
+      const transport = new FakeTransport(turn => {
+        if (turn.handle === 'lead') {
+          if (turn.fresh) return plan({ key: 'api', title: 'Export', to: 'dev', files: false });
+          if (turn.prompt.includes('All items are finished')) return { actions: [{ type: 'report', text: 'Ready' }] };
+          if (turn.prompt.includes('Answer the teammate')) return { say: 'Include a header' };
+          return { say: scenario === 'missing lead answer' ? '' : 'Include a header',
+            actions: [{ type: 'assign', key: 'api', add: 'Check small screens' }] };
+        }
+        if (turn.handle === 'dev') return turn.fresh
+          ? { actions: [{ type: 'ask', to: ['tester', scenario === 'follow-up' ? 'reviewer' : 'lead'], text: 'Format and header?' }] }
+          : { actions: [{ type: 'done', summary: 'Built' }] };
+        if (turn.handle === 'reviewer') return { say: 'Include a header' };
+        return turn.fresh ? { actions: [{ type: 'ask_user', text: 'Which format?' }] } : { say: 'Use CSV only' };
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Add export');
+      await settle(subject);
+      const question = store.openMessages(taskId, 'question')[0];
+      if (scenario === 'follow-up') {
+        subject.say(team, 'Also check mobile', { taskId });
+        await settle(subject);
+      }
+      const work = () => transport.turns.filter(t => t.handle === 'dev');
+      expect(store.items(taskId)[0].detail).toContain('Check small screens');
+      expect(work()).toHaveLength(1);
+      expect(store.openMessages(taskId, 'ask')).toHaveLength(1);
+      const restarted = engine(transport);
+      restarted.answer(question.id, 'CSV');
+      await settle(restarted);
+      expect(store.openMessages(taskId, 'ask')).toHaveLength(0);
+      expect(work()).toHaveLength(2);
+      expect(work()[1].prompt).toContain('@tester answered: Use CSV only');
+      expect(work()[1].prompt).toContain('answered: Include a header');
+      expect(work()[1].prompt).toContain('Check small screens');
+      expect(store.task(taskId)?.phase).toBe('done');
     });
 
     it.each(['answer', 'rejection'])('adds requirements to a queued %s without replacing it', async scenario => {

@@ -256,8 +256,10 @@ unverified points into the report. The team does not receive a duplicate check r
 The lead follows the whole group. Other members get discussion for the current task and messages addressed
 to them. Switching tasks leaves unseen discussion in the original task. Reviews omit group discussion.
 Final checks include only the current task’s discussion. Both leave mentions from other tasks for the next ordinary turn.
-A long notice from a different task includes the first 300 Unicode characters, the task number and the group
-message number. The full notice stays in chat. A notice by itself starts no turn.
+Updates from the user on the current task take priority over mentions from other tasks. Discussion that
+did not fit stays unread until a later turn. A long notice from a different task includes the first 300
+Unicode characters, the task number and the group message number. The full notice stays in chat.
+A notice by itself starts no turn.
 
 After the introduction, Gate lists only members who joined, changed or became unavailable. The lead can
 append requirements to an unfinished item without restating the original instructions.
@@ -267,10 +269,11 @@ append requirements to an unfinished item without restating the original instruc
 ```
 
 Use the existing key and a nonempty addition of at most 8,000 characters. This keeps the owner, dependencies,
-workspace and review settings. Use a complete assignment to change those settings. Supplements leave user
-questions open and travel with any queued answer or review feedback. A running work turn can
-finish before the update arrives. Gate combines outstanding additions in order and only omits requirements
-already sent to that session. Review and final checks receive the complete requirements.
+workspace and review settings. Use a complete assignment to change those settings. Supplements leave questions
+open. The member resumes once all requested replies arrive and gets the additions with those answers or
+queued review feedback. A lead who adds requirements while answering a member still answers in `say`.
+A running work turn can finish before the update arrives. Gate combines outstanding additions in order
+and only omits requirements already sent to that session. Review and final checks receive the complete requirements.
 
 New sessions, periodic introductions and a visible Claude compaction summary after the last team prompt
 restore the full team profile, handbook and current request. When work resumes, Gate also restores the complete

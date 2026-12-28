@@ -254,7 +254,7 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
   const describeImages = (count?: number) => count ? `[${count} image${count === 1 ? '' : 's'}]` : '';
   const entryText = (entry: TeamMessage) => {
-    const body = entry.text.replace(/\s+/g, ' ').trim().slice(0, 400);
+    const body = entry.from === 'user' && entry.taskId === task.id ? entry.text : entry.text.replace(/\s+/g, ' ').trim().slice(0, 400);
     const images = describeImages(entry.payload.images?.length);
     return [body, images].filter(Boolean).join(' ');
   };
@@ -297,7 +297,8 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
 - State only what you did or observed. List what you did not verify.`);
   }
   // The final check always gets all of the user's words, because it judges the result against them.
-  if (newTask || purpose === 'accept' || context.smallReview) {
+  const fullRequest = newTask || purpose === 'accept' || context.smallReview;
+  if (fullRequest) {
     // A request merged into the task can predate its original message.
     const firstUser = taskMessages.find(({ from, text }) => from === 'user' && (!context.smallReview || text === task.request));
     const later = taskMessages.filter((entry) => entry.from === 'user' && (firstUser ? entry.id !== firstUser.id : entry.text !== task.request));
@@ -344,39 +345,64 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   // Keep a task's discussion unread while the member works elsewhere. Direct mentions
   // and notifications follow the member across tasks and have their own high-water marks.
   const discussion = introduce ? {} : { ...told.discussion };
+  const discussionAhead = introduce ? {} : { ...told.discussionAhead };
+  const seen = new Set(discussionAhead[task.id]);
   const since = discussion[task.id] ?? (!introduce && !told.discussion ? told.message ?? 0 : 0);
   let message = told.message ?? 0;
   // A check can include individual mentions before we read that part of the group stream.
   const readAhead = new Set(introduce ? [] : told.readAhead);
-  if (delivery.replyTo) readAhead.add(delivery.replyTo);
-  if (purpose !== 'review') discussion[task.id] = taskMessages.at(-1)?.id ?? since;
+  if (delivery.replyTo) { readAhead.add(delivery.replyTo); seen.add(delivery.replyTo); }
   // The event already brings the message that started this turn, and answers to the member's questions.
   const news = (entries: TeamMessage[]) => entries.filter((entry) => entry.from !== member.id && entry.id !== delivery.replyTo && entry.kind !== 'handoff' &&
     !(entry.kind === 'system' && isHandbookRecord(entry.text)) &&
-    !(newTask && entry.from === 'user' && entry.taskId === task.id) && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(entry.kind)) &&
+    !(fullRequest && entry.from === 'user' && entry.taskId === task.id) && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(entry.kind)) &&
     (purpose === 'lead' || entry.from !== 'gate'));
+  // A current-task user update takes precedence even if it also mentions this member.
+  // Its ID then skips the copy in the cross-task stream, which may be several batches behind.
+  if (fullRequest) for (const entry of taskMessages) {
+    if (entry.from !== 'user') continue;
+    seen.add(entry.id);
+    if (entry.id > message && mentions(entry, member, members)) readAhead.add(entry.id);
+  }
+  const local = member.role === 'lead' ? [] : news(taskMessages.filter(entry =>
+    entry.id > since && !seen.has(entry.id) && (!mentions(entry, member, members) ||
+      (entry.from === 'user' && entry.id > message && !readAhead.has(entry.id)))));
   if (purpose === 'accept') {
     const claims = news(taskMessages).slice(-30);
-    for (const entry of claims) if (mentions(entry, member, members)) readAhead.add(entry.id);
+    for (const entry of claims) {
+      seen.add(entry.id);
+      if (mentions(entry, member, members)) readAhead.add(entry.id);
+    }
     if (claims.length) parts.push(`What members said in the group. These are claims, not proof:\n${log(claims)}`);
   } else if (purpose !== 'review') {
     // Only ordinary turns read the cross-task stream. Reviews omit it and final checks
     // show just this task's claims, even if newer messages exist in this task.
-    const unread = news(messages).filter(entry => !readAhead.has(entry.id));
+    const unread = news(messages);
     let heard: TeamMessage[];
     if (member.role === 'lead') {
-      heard = unread.slice(purpose === 'lead' ? -30 : -15);
+      heard = unread.filter(entry => !readAhead.has(entry.id)).slice(purpose === 'lead' ? -30 : -15);
       message = messages.at(-1)?.id ?? message;
     } else {
-      // A mention always travels through the same stream, even when switching into
-      // its task mid-batch. Ordinary discussion can then advance independently.
-      const direct = unread.filter(entry => mentions(entry, member, members));
-      const batch = direct.slice(0, 15);
-      const local = news(taskMessages.filter(entry => entry.id > since && !mentions(entry, member, members)));
-      heard = [...local.slice(Math.max(0, local.length + batch.length - 15)), ...batch].sort((a, b) => a.id - b.id);
-      message = direct.length > batch.length ? batch.at(-1)!.id : messages.at(-1)?.id ?? message;
+      const updates = local.filter(entry => entry.from === 'user');
+      for (const entry of updates) if (mentions(entry, member, members)) readAhead.add(entry.id);
+      const direct = unread.filter(entry => !readAhead.has(entry.id) && mentions(entry, member, members));
+      const remaining = Math.max(0, 15 - updates.length);
+      const batch = direct.slice(0, remaining);
+      const ordinary = local.filter(entry => entry.from !== 'user');
+      const recent = ordinary.slice(Math.max(0, ordinary.length - (remaining - batch.length)));
+      for (const entry of [...updates, ...recent]) seen.add(entry.id);
+      heard = [...updates, ...recent, ...batch].sort((a, b) => a.id - b.id);
+      message = direct.length > batch.length ? batch.at(-1)?.id ?? message : messages.at(-1)?.id ?? message;
     }
     if (heard.length) parts.push(`In the group since your last turn, for your information:\n${log(heard)}`);
+  }
+  if (member.role !== 'lead') {
+    // Keep the cursor before the first omitted message. Only remember out-of-order
+    // IDs until the gap closes, so the next prompt neither skips nor repeats them.
+    const gap = local.find(entry => !seen.has(entry.id));
+    discussion[task.id] = gap ? gap.id - 1 : taskMessages.at(-1)?.id ?? since;
+    if (gap) discussionAhead[task.id] = [...seen].filter(id => id > gap.id);
+    else delete discussionAhead[task.id];
   }
   const notices = messages.filter(({ id, kind, to }) => id > (told.lastNotice ?? 0) &&
     id !== delivery.replyTo && kind === 'notify' && to === member.id);
@@ -433,7 +459,7 @@ If a decision is essential, use {"type":"ask_user","text":"..."} before starting
   return { prompt: parts.join('\n\n'), told: {
     turns: introduce ? 1 : told.turns! + 1, team: about, handbook: team.handbook, suggestions: context.handbook.pending,
     guides: [...new Set([...explained, guide])],
-    assignments, discussion, lastNotice: notices.at(-1)?.id ?? told.lastNotice,
+    assignments, discussion, discussionAhead, lastNotice: notices.at(-1)?.id ?? told.lastNotice,
     tasks: [...new Set([...(introduce ? [] : told.tasks ?? []), task.id])].slice(-50), directory, settings: context.settings,
     ...(nextImages.length ? { images: nextImages } : {}),
     ...(nextNoted.length ? { notedImages: nextNoted } : {}),

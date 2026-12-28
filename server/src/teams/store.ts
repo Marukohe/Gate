@@ -15,6 +15,8 @@ export interface Told {
   // Bound these snapshots to the current introduction. Advance only after a successful send.
   assignments?: Record<string, { length: number; hash: string }>;
   discussion?: Record<string, number>;
+  // Task updates read ahead of older messages that did not fit in the same prompt.
+  discussionAhead?: Record<string, number[]>;
   readAhead?: number[];
   lastNotice?: number;
   tasks: string[]; directory: string; message: number; settings: string;

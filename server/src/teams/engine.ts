@@ -1251,6 +1251,12 @@ export class TeamEngine {
     for (const { recipients, text } of asks) questions.set(text!, [...questions.get(text!) ?? [], ...recipients]);
     const addressed = [...questions].map(([text, names]) => ({ text, names, ...this.recipients(members, names, lead) }));
     const problems = [...assigned.problems, ...addressed.flatMap(({ names, unknown }) => names.length ? unknown.map((name) => `There is no available member "${name}" to ask.`) : ['Every question needs "to".'])];
+    // A supplement keeps the original question alive. When the lead is one of
+    // the recipients, require their answer too, even if they updated the plan.
+    const askedItem = source?.kind === 'ask' && source.payload.open && source.itemId ? this.store.item(source.itemId) : undefined;
+    const supplementedAsk = askedItem && assigned.items.includes(askedItem.id) && askedItem.assigneeId === source?.from &&
+      ['working', 'conflict'].includes(askedItem.status);
+    if (source && supplementedAsk && !reply.say) problems.push(`Answer the teammate's question in "say": ${source.text}`);
     if (problems.length) {
       // The valid part of a plan stays; the lead repairs the rest.
       retry(problems.join(' '));
@@ -1280,7 +1286,9 @@ export class TeamEngine {
       else say('message', reply.say);
     } else if (reply.say && answersMember) {
       const item = source.itemId ? this.store.item(source.itemId) : undefined;
-      if (item && !assigned.items.includes(item.id)) this.resume(task, source, lead.id, `@${lead.handle} answered: ${reply.say}`);
+      if (item && (!assigned.items.includes(item.id) || supplementedAsk)) {
+        this.resume(task, source, lead.id, `@${lead.handle} answered: ${reply.say}`);
+      }
     }
     for (const { targets, text } of addressed) if (targets.length) this.ask(task, lead, targets, text, delivery, say);
     if (problems.length) return assigned.interrupted;
@@ -1322,7 +1330,8 @@ export class TeamEngine {
         const detail = existing.detail + '\n\n' + action.add;
         const continuing = ['working', 'conflict'].includes(existing.status) && (
           this.store.deliveries('queued').some(d => d.itemId === existing.id && d.purpose === 'work' && d.memberId === existing.assigneeId) ||
-          this.store.openMessages(task.id, 'question').some(q => q.itemId === existing.id)
+          this.store.openMessages(task.id, 'question').some(q => q.itemId === existing.id) ||
+          this.store.openMessages(task.id, 'ask').some(q => q.itemId === existing.id && q.from === existing.assigneeId)
         );
         if (continuing) this.store.updateItem(existing.id, { detail });
         else {
