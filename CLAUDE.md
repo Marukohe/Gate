@@ -233,6 +233,11 @@ keep other project workflows out.
   advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
   `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
   finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
+  The web shows the backlog behind a neutral toolbar button with the open count, and no button without `backlog` in the detail.
+  The panel replaces the members beside the chat when they are open and is a sheet otherwise, so the chat never changes width.
+  `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
+  panel closes. One request per entry at a time; a failure restores the row with the reason.
+  Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
   `GET /teams` includes active permanent members as `members?: { id, handle, role, order }[]`. Avatar colors use the
   zero-based position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible

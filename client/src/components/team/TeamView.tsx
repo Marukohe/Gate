@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { AlignLeft, ArrowUp, Check, Text as LinesIcon, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleStop, CornerLeftUp, LoaderCircle, Paperclip, Pause, Play, Settings2, X } from 'lucide-react';
+import { AlignLeft, ArrowUp, Check, Text as LinesIcon, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleStop, CornerLeftUp, ListTodo, LoaderCircle, Paperclip, Pause, Play, Settings2, X } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { Markdown } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
@@ -8,9 +8,11 @@ import { useEvents } from '@/hooks/use-events';
 import { api, post } from '@/lib/api';
 import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { backlogRows, useBacklogStore } from '@/stores/team-backlog-store';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
 import type { TeamMember, TeamMessage } from '@shared/types';
+import { BacklogPanel } from './BacklogPanel';
 import { MembersPanel } from './MembersPanel';
 import { useMembersPanel } from './use-members-panel';
 import { TeamSettings, type MemberTurnState } from './TeamEditor';
@@ -63,6 +65,9 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const [clock, setClock] = useState(() => Date.now());
   const [pane, setPane] = useState(0);
   const panel = useMembersPanel(pane);
+  const [backlogOpen, setBacklogOpen] = useState(false);
+  const backlogButton = useRef<HTMLButtonElement>(null);
+  const backlogChanges = useBacklogStore((state) => state.changes[id]);
   const scroller = useRef<HTMLDivElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLElement>(null);
@@ -132,6 +137,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     setSettledNotice('');
     setPendingJumpId(null);
     setHighlightedMessageId(null);
+    setBacklogOpen(false);
   }, [id]);
 
   const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
@@ -154,6 +160,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const hasDetail = !!detail;
   // Single source of truth controlling whether the lower team composer is hidden.
   const composerHidden = !!activeQuestion && !dockCollapsed && shortViewport;
+  // Older Gate servers have no backlog.
+  const backlog = detail?.backlog;
+  const noted = useMemo(() => backlog && backlogRows(backlog, backlogChanges), [backlog, backlogChanges]);
+  const undecided = noted?.filter(({ state, decidable }) => decidable && (state === 'open' || state === 'starting')).length ?? 0;
 
   // Before the next key arrives, so that fast typing continues after the inserted name.
   useLayoutEffect(() => {
@@ -537,6 +547,14 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     if (name) mentionMember(name);
   };
 
+  const showBacklog = !!noted && backlogOpen;
+  // It takes the place of the members beside the chat, otherwise it lies above. Neither changes the width of the chat.
+  const backlogDocked = panel.docked && panel.open;
+  const closeBacklog = () => {
+    setBacklogOpen(false);
+    if (backlogDocked) backlogButton.current?.focus({ preventScroll: true });
+  };
+
   const working = new Set(activity.filter(({ state }) => state === 'running').map(({ memberId }) => memberId));
   const faces = [...members].sort((a, b) => Number(working.has(b.id)) - Number(working.has(a.id))).slice(0, 3);
 
@@ -569,9 +587,11 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           </div>)}
         </MenuContent></Menu>}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 @[640px]:gap-1">
-          <button type="button" className="team-tool" aria-expanded={panel.open} aria-label={`Members${working.size ? `, ${working.size} working` : ''}`} title="Members" onClick={() => panel.setOpen(!panel.open)}>
+          <button type="button" className="team-tool" aria-expanded={panel.open && !showBacklog} aria-label={`Members${working.size ? `, ${working.size} working` : ''}`} title="Members" onClick={() => { if (showBacklog) setBacklogOpen(false); else panel.setOpen(!panel.open); }}>
             <span className="team-faces">{faces.map((member) => <MemberAvatar key={member.id} member={member} index={context.order.get(member.id)} size="size-5" />)}</span>
             {working.size > 0 && <span className="hidden tabular-nums @[560px]:inline">{working.size} working</span>}</button>
+          {noted && <button ref={backlogButton} type="button" className="team-tool text-muted-foreground" aria-expanded={showBacklog} aria-label={`Backlog${undecided ? `, ${undecided} open` : ''}`} title="Backlog" onClick={() => setBacklogOpen(!backlogOpen)}>
+            <ListTodo aria-hidden="true" className="size-4" />{undecided > 0 && <span className="tabular-nums">{undecided}</span>}</button>}
           <span aria-hidden="true" className="mx-1 hidden h-4.5 border-l @[560px]:block" />
           <button type="button" className="team-tool team-simple" aria-pressed={simple} aria-label="Simple mode" title={simple ? 'Show work details' : 'Hide work details'} disabled={savingSimpleMode}
             onClick={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}>
@@ -579,7 +599,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
             <span className="hidden items-center gap-2 @[560px]:inline-flex">Simple<span aria-hidden="true" className="team-switch" /></span>
             {simple ? <AlignLeft aria-hidden="true" className="size-4 @[560px]:hidden" /> : <LinesIcon aria-hidden="true" className="size-4 @[560px]:hidden" />}</button>
           <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
-            className={team.paused ? '' : 'text-muted-foreground'} onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
+            className={`transition-none ${team.paused ? '' : 'text-muted-foreground'}`} onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play /><span className="hidden @[480px]:inline">Resume</span></> : <Pause />}</Button>
           <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="Team settings" title="Team settings" onClick={openSettings}><Settings2 /></Button>
       </div>
     </div>
@@ -729,7 +749,9 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       </div>
     </div>
   </main>
-  {panel.open && !settings && visible && <MembersPanel docked={panel.docked} onClose={() => panel.setOpen(false)} members={members} activity={activity} context={context} turns={memberTurns} simple={simple}
+  {showBacklog && !settings && visible && <BacklogPanel team={id} rows={noted} docked={backlogDocked} context={context} returnTo={backlogButton} onClose={closeBacklog}
+    onView={(next) => { selectTask(next); closeBacklog(); }} />}
+  {panel.open && !settings && visible && !(showBacklog && backlogDocked) && <MembersPanel docked={panel.docked} onClose={() => panel.setOpen(false)} members={members} activity={activity} context={context} turns={memberTurns} simple={simple}
     canMention={(member) => mentionable.includes(member)} onMention={mentionMember}
     onPause={(member, paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
     onRenew={(member) => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />}

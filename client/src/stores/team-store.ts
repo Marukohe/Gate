@@ -44,6 +44,13 @@ const nextDetailRequest = (id: string) => {
   return seq;
 };
 
+/** The number of the latest detail read. Only a later one is sure to show what Gate did before this call. */
+export const lastDetailRead = (id: string) => detailRequests.get(id) ?? 0;
+type DetailReader = (id: string, detail: TeamDetail, read: number) => void;
+const detailReaders = new Set<DetailReader>();
+/** Reports every applied read, also one that changed nothing. */
+export const onDetailRead = (reader: DetailReader) => { detailReaders.add(reader); };
+
 // Older pages stay loaded while the newest page refreshes.
 // Sync open question flags on older pages against the authoritative open questions list.
 function syncOlderQuestions(older: TeamMessage[], newer: TeamMessage[], openQuestions?: TeamMessage[]): TeamMessage[] {
@@ -277,6 +284,7 @@ async function readDetail(id: string, afterWrite: boolean) {
     detailApplied.set(id, seq);
     if (data.version) versions.set(id, data.version);
     else versions.delete(id);
+    for (const reader of detailReaders) reader(id, detail, seq);
     if (previous === detail && !useTeamStore.getState().errors[id]) return;
     useTeamStore.setState(state => ({
       details: { ...state.details, [id]: detail }, errors: { ...state.errors, [id]: '' },
