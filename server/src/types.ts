@@ -76,6 +76,7 @@ export interface MonitorServer {
   port?: number; createdAt?: number;
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;
   tool?: string; toolName?: string; statusNote?: string;
+  supportsSuggestions?: boolean;
   supportsUsage?: boolean;
   gatewayId?: string; gatewayName?: string;
 }

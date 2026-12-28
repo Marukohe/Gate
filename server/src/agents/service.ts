@@ -1,5 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Database } from '../db.js';
 import { imageInputs } from '../images.js';
 import type { AgentAdapter, AgentBackend, ShellTarget } from './backend.js';
 import type { Item, Server, ServerEvent, SideQuestionTurn, ToolDefinition, UsageBucket } from '../types.js';
@@ -18,7 +22,8 @@ export class AgentService extends EventEmitter implements AgentBackend {
   private runningSideQuestions = 0;
   private rev = 1;
 
-  constructor(readonly adapters: readonly AgentAdapter[], readonly defaultToolId: string) {
+  constructor(readonly adapters: readonly AgentAdapter[], readonly defaultToolId: string,
+    private readonly archives?: Pick<Database, 'archiveSession'>) {
     super();
     const ids = new Set(adapters.map(({ tool }) => tool.id));
     if (ids.size !== adapters.length) throw new Error('Agent tool IDs must be unique');
@@ -67,9 +72,27 @@ export class AgentService extends EventEmitter implements AgentBackend {
     return {
       servers: [...this.registrations.values()].flatMap(({ backend }) => {
         const supportsUsage = backend.supportsUsage ?? !!backend.accountUsage;
-        return backend.monitor().servers.map((server) => ({ ...server, supportsUsage }));
+        return backend.monitor().servers.map((server) => ({ ...server, supportsUsage,
+          ...(backend.suggest && this.archives && { supportsSuggestions: true }) }));
       }),
     };
+  }
+  async isolatedSuggestion(id: string, prompt: string, signal: AbortSignal) {
+    const backend = this.owners.get(id);
+    const archives = this.archives;
+    if (!backend?.suggest || !archives) return;
+    const cwd = await mkdtemp(join(tmpdir(), 'gate-suggest-'));
+    const key = JSON.stringify([id, cwd]);
+    this.pendingInput.set(key, 1);
+    try {
+      signal.throwIfAborted();
+      return await backend.suggest(id, prompt, cwd, signal, sessionId => {
+        archives.archiveSession(id, { id: sessionId, name: 'Team suggestion', cwd });
+      });
+    } finally {
+      this.pendingInput.delete(key);
+      await rm(cwd, { recursive: true, force: true });
+    }
   }
   monitorVersion(): number | undefined {
     let total = this.rev;

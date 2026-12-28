@@ -170,6 +170,9 @@ Do not add project workflows, transcript scanners, hook observers, or per-messag
   ACP forks stay open in the agent; reuse the source's loaded items instead of calling `session/load`.
   Continue in new task reads a bounded, deterministic excerpt from native history pages on the owning Gate. It prefills
   that server group's draft in the source cwd. Gate never stores the excerpt or writes to the source session.
+- Advertise `supportsSuggestions` only for adapters with an isolated, tool-free query. Route
+  `POST /api/servers/:id/suggest` through the existing Gateway and account forwards. Run once in a fresh temporary
+  directory, archive the ID before submitting and never persist a native session or retry an uncertain write.
 - Claude Code and Codex advertise `capabilities.compact` and expose `POST /api/servers/:id/sessions/:thread/compact`
   for explicit in-place native compaction (`/compact` on Claude Code, `thread/compact/start` polled via
   `thread/turns/list` without interrupting and bounded by an 80-second total deadline on Codex), forwarded through

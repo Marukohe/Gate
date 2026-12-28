@@ -90,6 +90,13 @@ function entryBytes(entry: { json: string; gzip?: Buffer }) {
 }
 
 export function registerSessionRoutes(router: Router, { db, agents }: RouteContext) {
+  router.post('/servers/:id/suggest', async (req, res) => {
+    const abort = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]);
+    const result = await agents.isolatedSuggestion(req.params.id, text(req.body?.prompt, 'suggestion prompt'), signal);
+    res.json({ result });
+  });
   const detailCache = new Map<string, CachedDetail>();
   let cacheBytes = 0;
   const removeCached = (key: string) => {

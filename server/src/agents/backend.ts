@@ -8,6 +8,8 @@ export class SessionDirectoryRequired extends Error {}
 
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
 export interface AgentBackend {
+  // An isolated text-only query. Return undefined only before submitting a prompt.
+  suggest?(id: string, prompt: string, cwd: string, signal: AbortSignal, archive: (id: string) => void): Promise<string | undefined>;
   readonly supportsServiceTier?: boolean;
   readonly supportsUsage?: boolean;
   signedIn?(id: string): void;

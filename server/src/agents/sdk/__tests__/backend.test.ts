@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { AgentService } from '../../service.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as executables from '../../executable.js';
 import { SdkBackend, allowOnce, deny, type SdkFlavor, type SdkModule } from '../backend.js';
@@ -460,4 +462,31 @@ it('disables sideQuestion capability cleanly when an older CLI rejects side_ques
     await expect(backend.sideQuestion('c', 's1', 'quick check')).rejects.toThrow('does not support side questions');
     expect((await backend.detail('c', 's1')).capabilities?.sideQuestion).toBe(false);
   } finally { backend.close(); }
+});
+
+it('runs a team proposal in a fresh directory with all tools disabled and archived before use', async () => {
+  const db = createDb(':memory:');
+  const connection = db.createServer({ ...server, tool: 'claude' });
+  const { sdk, queries } = fakeSdk(async function* (input, options) {
+    expect(input.message.content).toBe('plan');
+    expect(db.getVisibility(connection.id).archivedSessions[0].id).toBe(options.sessionId);
+    expect(options).toMatchObject({ persistSession: false, maxTurns: 1, tools: [], mcpServers: {}, strictMcpConfig: true,
+      settingSources: [], settings: { disableAllHooks: true }, permissionMode: 'dontAsk' });
+    expect(options.cwd).not.toBe('/work');
+    expect(existsSync(options.cwd)).toBe(true);
+    for (const tool of ['Bash', 'Edit', 'Write', 'Read']) expect((await options.canUseTool(tool, {})).behavior).toBe('deny');
+    yield { type: 'result', subtype: 'success', result: 'structured reply' };
+  });
+  const backend = createClaudeBackend(undefined, async () => sdk);
+  const agents = new AgentService([{ tool: { ...tool, id: 'claude' }, createBackend: () => backend }], 'claude', db);
+  try {
+    agents.sync([connection]);
+    expect(agents.monitor().servers[0].supportsSuggestions).toBe(true);
+    expect(await agents.isolatedSuggestion(connection.id, 'plan', new AbortController().signal)).toBe('structured reply');
+    expect(queries).toHaveLength(1);
+    expect(queries[0].close).toHaveBeenCalledOnce();
+    expect(existsSync(queries[0].options.cwd)).toBe(false);
+    expect(sdk.getSessionMessages).not.toHaveBeenCalled();
+    expect(createQoderBackend().suggest).toBeUndefined();
+  } finally { agents.close(); db.close(); }
 });
