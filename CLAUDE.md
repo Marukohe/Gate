@@ -79,11 +79,11 @@ keep other project workflows out.
   the owning session's Git worktree or working directory over its existing SSH connection. Text results open source at the matching line.
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
-  `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
-  neutral. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams, pins and each
+  `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Counts and buttons stay
+  neutral. Tool tags are the one exception: each tool keeps its own colour (`ToolTag.tsx`), and an unknown tool is neutral. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams, pins and each
   server have one frame, 10px from both edges. Its glyphs share one line and its names another; team names line up on their own.
   Rows are 34px (session, repository), 38px (server) and 56px (team); on touch 46, 48 and 64px with 44px buttons.
-  Idle sessions have no dot. A selected row has a grey fill and a 2px line in the text colour. With a mouse, row buttons take the
+  Idle and saved sessions have an open grey ring and unknown ones a filled grey dot. A selected row has a grey fill and a 2px line in the text colour. With a mouse, row buttons take the
   place of the label on the right under the pointer or keyboard focus, and names and chevrons must not move. Keep them in the page
   for screen readers. On touch, a session keeps one ⋯ menu and a server its plus and ⋯. Build the ⋯ menu at its first tap.
   When a server's name and state do not fit on one line, the state moves below the name within the same row height. Later states
