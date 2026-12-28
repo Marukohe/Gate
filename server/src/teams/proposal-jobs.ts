@@ -25,11 +25,37 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const field = (value: unknown, limit: number) => typeof value === 'string' && value.length <= limit &&
   !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value) ? value.trim() : '';
 
+const repositoryListSubject = /\b(?:none|any|each|both|all|one|some|neither|either) of$/i;
+const repositoryLabel = /(?:\b(?:repos?|repository|repositories|projects?)|仓库|项目)$/i;
+
+function endsWithRepository(text: string, name: string) {
+  const before = text.toLowerCase().replace(/[`'”"’]$/, '');
+  return before.endsWith(name.toLowerCase()) && !/[\w.-]/.test(before.at(-name.length - 1) ?? '');
+}
+
 function proposalReason(value: unknown, projects: TeamProject[]): string {
-  // Only candidate IDs are internal. In prose, a bare ID could belong to a user, ticket or OAuth client.
-  const text = field(value, 500)
-    .replace(/ *[(（【[] *(?:(?:repo(?:sitory)?|project|仓库|项目) *)?(?:id|编号) *[:：=#]? *(\d+) *[)）\]】]/gi,
-      (match, id) => projects[Number(id) - 1] ? '' : match)
+  const reason = field(value, 500);
+  const text = reason
+    .replace(/( *)[(（【[]([^()（）【】[\]]+)[)）\]】]/g, (match, space, body: string, offset: number) => {
+      // Parse the whole list before changing anything. Mixed annotations such as (id 1, version 2) are prose.
+      const parts = body.trim().split(/\s*(?:[,，、](?:\s*and\b)?|\band\b|和|与)\s*/i);
+      const names: string[] = [];
+      let explicit = false;
+      for (const part of parts) {
+        const ref = /^(?:(repos?|repository|repositories|projects?|仓库|项目) *)?(?:(ids?|编号) *[:：=#]? *)?(\d+)$/i.exec(part);
+        if (!ref || (!names.length && !ref[2])) return match;
+        const project = projects[Number(ref[3]) - 1];
+        if (!project) return match;
+        names.push(project.name);
+        if (ref[1]) explicit = true;
+      }
+
+      // A ticket or user can have the same number as a candidate. Require a repository context.
+      const before = reason.slice(0, offset);
+      if (match === reason || repositoryLabel.test(before) || names.some(name => endsWithRepository(before, name))) return '';
+      if (!explicit && before && !repositoryListSubject.test(before)) return match;
+      return space + new Intl.ListFormat(chinese(reason) ? 'zh' : 'en-GB').format(names);
+    })
     .replace(/(?:(?<![\w-])(?:repo(?:sitory)?|project) +|(?:仓库|项目) *)(?:id|编号) *[:：=#]? *(\d+)(?![\w-]|\.\d)/gi,
       (match, id) => projects[Number(id) - 1]?.name ?? match);
   return field(text, 500);

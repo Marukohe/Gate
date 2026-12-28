@@ -25,8 +25,9 @@ const valid = {
   members: [member('lead'), member('ux-designer'), member('reviewer')],
 };
 const goal = '改进 host 的移动界面';
-async function proposal(reply: unknown) {
-  const jobs = new ProposalJobs({ servers, suggest: async () => JSON.stringify(reply) });
+const threeRepos = async () => [server('claude', 'alpha'), server('codex', 'beta'), server('pi', 'gamma')];
+async function proposal(reply: unknown, inventory = servers) {
+  const jobs = new ProposalJobs({ servers: inventory, suggest: async () => JSON.stringify(reply) });
   const job = jobs.start(goal);
   await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
   return job.proposal!;
@@ -80,6 +81,35 @@ describe('team suggestions', () => {
     const reason = '项目编号：0、repository ID 3、(id 0) 和（编号 3）不在列表中。';
     const none = await proposal({ ...valid, reason, projects: [], members: valid.members.map(m => ({ ...m, project: null })) });
     expect(none.reason).toBe(reason);
+  });
+
+  it('removes lists of repository annotations and names the repositories when the list is the subject', async () => {
+    const p = await proposal({ ...valid, projects: [{ id: 1, reason: 'alpha and beta (id 1, id 2) share code.' }],
+      members: [
+        { ...member('lead'), reason: 'Coordinates alpha and beta (id 1 and 2).' },
+        { ...member('developer'), reason: '负责 alpha 和 beta（编号 1、编号 2） 的开发。' },
+        { ...member('reviewer'), reason: '检查仓库（ID 1 和 2），保留版本号（2.1）。' },
+      ] }, threeRepos);
+    expect(p.projects[0].reason).toBe('alpha and beta share code.');
+    expect(p.members.map(m => m.reason)).toEqual([
+      'Coordinates alpha and beta.', '负责 alpha 和 beta 的开发。', '检查仓库，保留版本号（2.1）。',
+    ]);
+    const none = { ...valid, projects: [], members: valid.members.map(m => ({ ...m, project: null })) };
+    const result = await proposal({ ...none, reason: 'None of (ids 1, 2, 3) fits' }, threeRepos);
+    expect(result.reason).toBe('None of alpha, beta and gamma fits');
+    expect((await proposal({ ...none, reason: '(id 1 and 2)' }, threeRepos)).reason).toBe((await proposal(none)).reason);
+  });
+
+  it('preserves parenthesized IDs without repository context even inside the candidate range', async () => {
+    const reason = '工单 (ID 2) 的超时';
+    const reasons = ['Fix ticket (id 3)', '用户 (ID 2)', 'Check tickets (ids 1, 2) and OAuth client (id 1).'];
+    const p = await proposal({ ...valid, projects: [{ id: 1, reason }],
+      members: valid.members.map((m, i) => ({ ...m, reason: reasons[i] })) }, threeRepos);
+    expect(p.projects[0].reason).toBe(reason);
+    expect(p.members.map(m => m.reason)).toEqual(reasons);
+    const mixed = 'Status of (id 2), alpha (id 2), not-alpha (id 1), alpha (ids 1, 4), alpha (1, 2), alpha (id 1, version 2)';
+    const none = await proposal({ ...valid, reason: mixed, projects: [], members: valid.members.map(m => ({ ...m, project: null })) }, threeRepos);
+    expect(none.reason).toBe(mixed);
   });
 
   it('resolves explicit Chinese repository references with or without punctuation', async () => {
