@@ -1,4 +1,30 @@
 import type { Item } from '@shared/types';
+import type { ShellRun } from '@/stores/session-view-store';
+
+// Rendering and mode switches need the same order, including consecutive commands
+// and commands whose preceding item is outside the loaded history.
+export function withShellRuns(items: Item[], runs: ShellRun[]): (Item | ShellRun)[] {
+  if (!runs.length) return items;
+  const after = new Map<string, ShellRun[]>();
+  for (const run of runs) {
+    if (run.afterItemId === undefined) continue;
+    const group = after.get(run.afterItemId);
+    if (group) group.push(run); else after.set(run.afterItemId, [run]);
+  }
+  const rows: (Item | ShellRun)[] = [];
+  for (const item of items) {
+    rows.push(item);
+    const group = after.get(item.id);
+    if (group) {
+      for (const run of group) rows.push(run);
+      after.delete(item.id);
+    }
+  }
+  for (const run of runs) {
+    if (run.afterItemId === undefined || after.has(run.afterItemId)) rows.push(run);
+  }
+  return rows;
+}
 
 export function mergeItems(old: Item[], incoming: Item[]) {
   if (!incoming.length) return old;

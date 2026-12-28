@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
@@ -243,10 +244,10 @@ for (const storage of ['empty', 'blocked']) test(`a stalled monitor cannot hide 
   await expectStable(page);
 });
 
-async function interleavedHistory(page, gate) {
+async function interleavedHistory(page, gate, count = 64) {
   await page.route(gate.sessionUrl, async route => {
     const detail = await (await route.fetch()).json();
-    detail.items = Array.from({ length: 64 }, (_, i) => [
+    detail.items = Array.from({ length: count }, (_, i) => [
       { id: 'tool-' + i, kind: 'tool', title: 'Command ' + i, text: 'Output' },
       { id: 'text-' + i, kind: 'assistant', text: 'Paragraph ' + i },
     ]).flat();
@@ -331,6 +332,18 @@ test('a newer simple preference replaces the remembered full mode without losing
   expect(await chat.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(1);
 });
 
+async function toggleMode(page, simple) {
+  const mobile = page.viewportSize().width === 390;
+  if (mobile) await page.getByRole('button', { name: 'Open sidebar' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const control = page.getByRole('switch', { name: 'Simple mode' });
+  await control.click();
+  await expect(control).toHaveAttribute('aria-checked', String(simple));
+  await page.keyboard.press('Escape');
+  if (mobile) await page.getByRole('button', { name: 'Close sidebar' }).click();
+  await expect(page.locator(`[data-simple-mode=${simple}]`)).toBeVisible();
+}
+
 for (const width of [1440, 390]) test(`switching mode in Settings keeps the reading position, hidden rows and the end at ${width}px`, async ({ page, gate }) => {
   await gate.open(page);
   await page.setViewportSize({ width, height: 844 });
@@ -338,28 +351,46 @@ for (const width of [1440, 390]) test(`switching mode in Settings keeps the read
   await page.reload();
   const chat = page.getByRole('region', { name: 'Conversation' });
   await expect(chat.locator('[data-message-id="text-63"]')).toBeInViewport();
-  const toggle = async simple => {
-    if (width === 390) await page.getByRole('button', { name: 'Open sidebar' }).click();
-    await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    const control = page.getByRole('switch', { name: 'Simple mode' });
-    await control.click();
-    await expect(control).toHaveAttribute('aria-checked', String(simple));
-    await page.keyboard.press('Escape');
-    if (width === 390) await page.getByRole('button', { name: 'Close sidebar' }).click();
-    await expect(chat.locator(`[data-simple-mode=${simple}]`)).toBeVisible();
-  };
   for (const mode of [true, false]) {
-    await toggle(mode);
+    await toggleMode(page, mode);
     expect(await chat.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(1);
   }
   const text = await readAt(page, 'text-30');
-  await toggle(true);
+  await toggleMode(page, true);
   await expectAt(page, 'text-30', text);
-  await toggle(false);
+  await toggleMode(page, false);
   await expectAt(page, 'text-30', text);
   const tool = await readAt(page, 'tool-30');
-  await toggle(true);
+  await toggleMode(page, true);
   await expectAt(page, 'text-30', (await chat.boundingBox()).y);
-  await toggle(false);
+  await toggleMode(page, false);
   await expectAt(page, 'tool-30', tool);
+});
+
+for (const count of [90, 180]) test(`hiding a shell result keeps its adjacent message in view among ${count} messages`, async ({ page, gate }, testInfo) => {
+  gate.native.gitScratch = testInfo.outputDir;
+  gate.native.thread.cwd = testInfo.outputPath('work');
+  mkdirSync(gate.native.thread.cwd, { recursive: true });
+  await gate.open(page);
+  await interleavedHistory(page, gate, 30);
+  await page.reload();
+  const chat = page.getByRole('region', { name: 'Conversation' });
+  await expect(chat.locator('[data-message-id="text-29"]')).toBeInViewport();
+  await page.getByLabel('Message', { exact: true }).fill('!pwd');
+  await page.getByRole('button', { name: 'Run shell command' }).click();
+  const run = chat.locator('[data-message-id^="shell-"]');
+  await expect(run).toContainText('Exit 0');
+  const id = await run.getAttribute('data-message-id');
+  await expect.poll(() => gate.sockets.clients.size).toBe(1);
+  for (let i = 30; i < count; i++) {
+    const item = { id: 'text-' + i, kind: 'assistant', text: 'Paragraph ' + i };
+    for (const socket of gate.sockets.clients) socket.send(JSON.stringify({ type: 'item', threadId: 'native', item }));
+  }
+  await expect(chat.locator(`[data-message-id="text-${count - 1}"]`)).toBeInViewport();
+  const y = await readAt(page, id);
+  await toggleMode(page, true);
+  await expect(run).toHaveCount(0);
+  await expectAt(page, 'text-30', (await chat.boundingBox()).y);
+  await toggleMode(page, false);
+  await expectAt(page, id, y);
 });

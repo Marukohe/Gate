@@ -14,7 +14,7 @@ import { FolderPicker } from './FolderPicker';
 import { SessionMessageInput } from './MessageInput';
 import { RenameSessionDialog } from './RenameSessionDialog';
 import { SessionHeader } from './SessionHeader';
-import { applyDeltas, mergeItems } from './session-items';
+import { applyDeltas, mergeItems, withShellRuns } from './session-items';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
@@ -66,11 +66,11 @@ function findMessageElement(node: HTMLElement, itemId: string): HTMLElement | un
   return undefined;
 }
 
-function restoreModeAnchor(node: HTMLElement, anchor: ScrollAnchor, items: Item[]) {
+function restoreModeAnchor(node: HTMLElement, anchor: ScrollAnchor, items: { id: string }[]) {
   let target = findMessageElement(node, anchor.itemId);
   let offset = anchor.offset;
   if (!target) {
-    // A tool or context summary disappeared. Prefer the following message on a tie.
+    // A tool, shell result or context summary disappeared. Prefer the following message on a tie.
     const index = items.findIndex(item => item.id === anchor.itemId);
     if (index < 0) return;
     const rows = new Map(Array.from(node.querySelectorAll<HTMLElement>('[data-message-id]'), el => [el.dataset.messageId, el]));
@@ -468,7 +468,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else if (modeChanged && lastScrollAnchor.current) {
       // Keep the original anchor until the user scrolls, even if this mode hides it.
-      restoreModeAnchor(node, lastScrollAnchor.current, timeline.items);
+      restoreModeAnchor(node, lastScrollAnchor.current, withShellRuns(timeline.items, shellRuns));
     } else return;
     lastScrollTop.current = node.scrollTop;
   }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode, timeline.items]);
