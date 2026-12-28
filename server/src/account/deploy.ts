@@ -338,10 +338,12 @@ export function parseSocketOwner(output: string, mac: boolean): SocketOwner {
   // On macOS lsof includes connected clients (e.g. sshd), so a verified Gate owner takes precedence.
   if (!mac && unrelated.length) return { state: 'unrelated', pids: unrelated };
   if (gates.length) {
+    const releases = new Set(gates.map((entry) => entry.release).filter((value): value is string => Boolean(value)));
+    const release = gates.every((entry) => Boolean(entry.release)) && releases.size === 1 ? [...releases][0] : undefined;
     return {
       state: 'gate',
       pids: gates.map((entry) => entry.pid),
-      release: gates.find((entry) => entry.release)?.release,
+      release,
       launchdManaged: mac ? gates.every((entry) => entry.launchd) : undefined,
     };
   }
@@ -742,6 +744,9 @@ export async function deployAccountGate(
     actualPid = owner.state === 'gate' ? owner.pids[0] : current.pid;
     await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, actualPid).catch(() => {});
     await cleanupStaged();
+    if (!current.release && owner.state === 'gate' && owner.release === release) {
+      return { socket, token: saved, instanceId: current.instanceId, release };
+    }
     if (await busy(ssh, socket, saved).catch(() => true)) {
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
     }
@@ -847,7 +852,7 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
         const recoveredPid = latestOwner.pids[0] ?? recovered.pid;
         await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, recoveredPid).catch(() => {});
         await cleanupStaged();
-        if (recovered.release === release) {
+        if (recovered.release === release || (!recovered.release && latestOwner.release === release)) {
           return { socket, token: recoveredToken, instanceId: recovered.instanceId, release };
         }
         return { socket, token: recoveredToken, instanceId: recovered.instanceId, release: recoveredRelease, outdated: true };
@@ -895,17 +900,28 @@ else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
       let started: { instanceId: string; release?: string; pid?: number } | undefined;
       try { started = await identify(ssh, socket, token); } catch (error) { failure = error as Error; }
       if (!started) continue;
+      let startedPid = started.pid;
       if (started.release !== release) {
-        failure = new Error(`Account Gate on ${socket} responded with ${started.release ? `release ${started.release}` : 'no release (older build)'} instead of ${release}.`);
-        continue;
+        if (started.release) {
+          failure = new Error(`Account Gate on ${socket} responded with release ${started.release} instead of ${release}.`);
+          continue;
+        }
+        const startedOwner = await inspectSocketOwner(ssh, root, socket, mac, started.pid).catch(() => ({ state: 'unknown' as const }));
+        if (startedOwner.state !== 'gate' || startedOwner.release !== release) {
+          failure = new Error(startedOwner.state === 'gate' && startedOwner.release
+            ? `Account Gate on ${socket} is running release ${startedOwner.release} instead of ${release}.`
+            : `Could not verify the running release of the account Gate on ${socket} (expected ${release}).`);
+          continue;
+        }
+        startedPid ??= startedOwner.pids[0];
       }
       if (mac) {
         await execRemote(ssh, `mv -f ${quote(nextReleaseFile)} ${quote(posix.join(root, 'release'))}`);
       } else {
         await writeRemoteAtomic(ssh, posix.join(root, 'release'), release);
       }
-      if (started.pid) {
-        await writeRemoteAtomic(ssh, posix.join(root, 'gate.pid'), `${started.pid}\n`);
+      if (startedPid) {
+        await writeRemoteAtomic(ssh, posix.join(root, 'gate.pid'), `${startedPid}\n`);
         await execRemote(ssh, `rm -f ${quote(nextPidFile)}`).catch(() => {});
       } else {
         await execRemote(ssh, `[ -f ${quote(nextPidFile)} ] && mv -f ${quote(nextPidFile)} ${quote(posix.join(root, 'gate.pid'))} || true`).catch(() => {});

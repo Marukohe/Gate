@@ -200,6 +200,9 @@ describe('parseSocketOwner', () => {
     expect(parseSocketOwner('unrelated 9999\n', true)).toEqual({
       state: 'unrelated', pids: [9999],
     });
+    expect(parseSocketOwner('gate 1234 abcdef1234567890\ngate 1235 0123456789abcdef\n', false)).toEqual({
+      state: 'gate', pids: [1234, 1235], release: undefined, launchdManaged: undefined,
+    });
   });
 
   it('treats unreadable, incomplete, or compacting monitor states as busy', () => {
@@ -645,6 +648,101 @@ describe.runIf(process.platform === 'linux')('deployAccountGate on Linux with re
       ssh.end();
     }
   }, 15_000);
+
+  it('reuses and starts legacy target builds that omit release in /api/gate by verifying the listening process', async () => {
+    // 1. Target legacy build already running (even with stale disk release & gate.pid): two consecutive deploys reuse same PID.
+    const sb1 = makeSandbox();
+    const { release: legacyTarget } = packTestArchive(sb1.base, sb1.archives, linuxTarget, { mode: 'legacy' }, 'v-legacy-already');
+    const { child: alreadyRunning, socket: sock1 } = spawnReleaseProcess(sb1.root, legacyTarget, { mode: 'legacy' });
+    pidsToKill.add(alreadyRunning.pid!);
+    await waitUntil(() => existsSync(sock1));
+    writeFileSync(join(sb1.root, 'release'), 'wrong00000000000');
+    writeFileSync(join(sb1.root, 'gate.pid'), '999999\n');
+
+    vi.stubEnv('HOME', sb1.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb1.archives);
+    const ssh1 = connectLocal();
+    try {
+      const first = await deployAccountGate(ssh1, { cacheDir: sb1.cache, known: { token: 'test-token' } });
+      expect(first.release).toBe(legacyTarget);
+      expect(first.restarted).toBeUndefined();
+      expect(first.outdated).toBeUndefined();
+      expect(isAlive(alreadyRunning.pid!)).toBe(true);
+      expect(readFileSync(join(sb1.root, 'release'), 'utf8').trim()).toBe(legacyTarget);
+      expect(readFileSync(join(sb1.root, 'gate.pid'), 'utf8').trim()).toBe(String(alreadyRunning.pid));
+
+      const second = await deployAccountGate(ssh1, { cacheDir: sb1.cache, known: { token: 'test-token' } });
+      expect(second.release).toBe(legacyTarget);
+      expect(second.restarted).toBeUndefined();
+      expect(isAlive(alreadyRunning.pid!)).toBe(true);
+      expect(readFileSync(join(sb1.root, 'gate.pid'), 'utf8').trim()).toBe(String(alreadyRunning.pid));
+    } finally {
+      ssh1.end();
+    }
+
+    // 2. First start from stopped state with a legacy build that omits release, followed by direct reuse.
+    const sb2 = makeSandbox();
+    const { release: freshLegacy } = packTestArchive(sb2.base, sb2.archives, linuxTarget, { mode: 'legacy' }, 'v-legacy-fresh');
+    vi.stubEnv('HOME', sb2.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb2.archives);
+    const ssh2 = connectLocal();
+    try {
+      const started = await deployAccountGate(ssh2, { cacheDir: sb2.cache });
+      trackPidFile(sb2.root);
+      expect(started.release).toBe(freshLegacy);
+      expect(started.restarted).toBe(true);
+      const startedPid = Number(readFileSync(join(sb2.root, 'gate.pid'), 'utf8').trim());
+      expect(startedPid).toBeGreaterThan(0);
+      expect(isAlive(startedPid)).toBe(true);
+      expect(readFileSync(join(sb2.root, 'release'), 'utf8').trim()).toBe(freshLegacy);
+
+      const reused = await deployAccountGate(ssh2, { cacheDir: sb2.cache, known: { token: started.token } });
+      expect(reused.release).toBe(freshLegacy);
+      expect(reused.restarted).toBeUndefined();
+      expect(Number(readFileSync(join(sb2.root, 'gate.pid'), 'utf8').trim())).toBe(startedPid);
+      expect(isAlive(startedPid)).toBe(true);
+    } finally {
+      trackPidFile(sb2.root);
+      ssh2.end();
+    }
+
+    // 3. Different older legacy build: untouched when busy, updated cleanly when idle (even to a legacy target build).
+    const sb3 = makeSandbox();
+    const { release: targetLegacy3 } = packTestArchive(sb3.base, sb3.archives, linuxTarget, { mode: 'legacy' }, 'v-legacy-upgrade');
+    const olderLegacy = 'oldlegacy1111111';
+    const { child: oldProc, socket: sock3, dataDir: data3 } = spawnReleaseProcess(sb3.root, olderLegacy, { mode: 'legacy' });
+    pidsToKill.add(oldProc.pid!);
+    await waitUntil(() => existsSync(sock3));
+    writeFileSync(join(data3, 'busy'), '1');
+    writeFileSync(join(sb3.root, 'release'), targetLegacy3); // Lying disk release must NOT fool it.
+    writeFileSync(join(sb3.root, 'gate.pid'), '888888\n');
+
+    vi.stubEnv('HOME', sb3.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb3.archives);
+    const ssh3 = connectLocal();
+    try {
+      const whileBusy = await deployAccountGate(ssh3, { cacheDir: sb3.cache, known: { token: 'test-token' } });
+      expect(whileBusy.outdated).toBe(true);
+      expect(whileBusy.release).toBe(olderLegacy);
+      expect(isAlive(oldProc.pid!)).toBe(true);
+      expect(readFileSync(join(sb3.root, 'release'), 'utf8').trim()).toBe(olderLegacy);
+      expect(readFileSync(join(sb3.root, 'gate.pid'), 'utf8').trim()).toBe(String(oldProc.pid));
+
+      rmSync(join(data3, 'busy'));
+      const upgraded = await deployAccountGate(ssh3, { cacheDir: sb3.cache, known: { token: 'test-token' } });
+      trackPidFile(sb3.root);
+      expect(upgraded.release).toBe(targetLegacy3);
+      expect(upgraded.restarted).toBe(true);
+      await waitUntil(() => !isAlive(oldProc.pid!));
+      const newPid = Number(readFileSync(join(sb3.root, 'gate.pid'), 'utf8').trim());
+      expect(newPid).not.toBe(oldProc.pid);
+      expect(isAlive(newPid)).toBe(true);
+      expect(readFileSync(join(sb3.root, 'release'), 'utf8').trim()).toBe(targetLegacy3);
+    } finally {
+      trackPidFile(sb3.root);
+      ssh3.end();
+    }
+  }, 25_000);
 });
 
 describe('deployAccountGate on macOS (mocked SSH)', () => {
@@ -1192,6 +1290,116 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
       expect(recovered.release).toBe(newRelease);
       expect(exitAfterPidState.releaseFile).toBe(newRelease);
       expect(exitAfterPidState.pidFile).toBe('5002');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('reuses and starts legacy macOS builds that omit release in /api/gate, and refuses unverified process ownership', async () => {
+    const { dir, release: legacyTarget } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    try {
+      // 1. Target legacy build already running -> two consecutive deploys reuse PID 6100 without kickstart.
+      const reuseState: MacMockState = {
+        releaseFile: 'stale00000000000',
+        pidFile: '9999',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' }, // No release in /api/gate
+        busy: false,
+        inspectOutput: `gate 6100 ${legacyTarget} launchd\n`,
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set([legacyTarget]),
+      };
+      const first = await deployAccountGate(createMacSshMock(reuseState), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(first.release).toBe(legacyTarget);
+      expect(first.restarted).toBeUndefined();
+      expect(reuseState.kickstartCalls).toBe(0);
+      expect(reuseState.releaseFile).toBe(legacyTarget);
+      expect(reuseState.pidFile).toBe('6100');
+
+      const second = await deployAccountGate(createMacSshMock(reuseState), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(second.release).toBe(legacyTarget);
+      expect(second.restarted).toBeUndefined();
+      expect(reuseState.kickstartCalls).toBe(0);
+      expect(reuseState.pidFile).toBe('6100');
+
+      // 2. First start from stopped state with a legacy build omitting release, then reuse on second deploy.
+      const startState: MacMockState = {
+        releaseFile: '',
+        pidFile: '',
+        token: 'mac-tok',
+        liveGate: undefined,
+        busy: false,
+        inspectOutput: 'none\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set([legacyTarget]),
+        onKickstart() {
+          startState.liveGate = { instanceId: 'mac-1' }; // Omits release & pid
+          startState.inspectOutput = `gate 6200 ${legacyTarget} launchd\n`;
+        },
+      };
+      const started = await deployAccountGate(createMacSshMock(startState), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(started.release).toBe(legacyTarget);
+      expect(started.restarted).toBe(true);
+      expect(startState.releaseFile).toBe(legacyTarget);
+      expect(startState.pidFile).toBe('6200');
+      expect(startState.releaseNextFile).toBeUndefined();
+
+      const reused = await deployAccountGate(createMacSshMock(startState), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(reused.release).toBe(legacyTarget);
+      expect(reused.restarted).toBeUndefined();
+      expect(startState.kickstartCalls).toBe(1);
+
+      // 3. Unverifiable process ownership after start (unknown) -> fails without writing official release/gate.pid.
+      const unverifiedState: MacMockState = {
+        releaseFile: 'oldmac0000000001',
+        pidFile: '6300',
+        token: 'mac-tok',
+        liveGate: undefined,
+        busy: false,
+        inspectOutput: 'none\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac0000000001', legacyTarget]),
+        onKickstart() {
+          unverifiedState.liveGate = { instanceId: 'mac-1' };
+          unverifiedState.inspectOutput = 'unknown\n';
+        },
+      };
+      await expect(deployAccountGate(createMacSshMock(unverifiedState), { cacheDir: dir, known: { token: 'mac-tok' }, startupTimeoutMs: 600 }))
+        .rejects.toThrow(/Could not verify the running release/);
+      expect(unverifiedState.releaseFile).toBe('oldmac0000000001');
+      expect(unverifiedState.pidFile).toBe('6300');
+      expect(unverifiedState.releaseNextFile).toBeUndefined();
+
+      // 4. Interface explicitly reports a mismatched release even if process path matches -> still fails.
+      const mismatchState: MacMockState = {
+        releaseFile: 'oldmac0000000002',
+        pidFile: '6400',
+        token: 'mac-tok',
+        liveGate: undefined,
+        busy: false,
+        inspectOutput: 'none\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac0000000002', legacyTarget]),
+        onKickstart() {
+          mismatchState.liveGate = { instanceId: 'mac-1', release: 'oldmac0000000002', pid: 6401 };
+          mismatchState.inspectOutput = `gate 6401 ${legacyTarget} launchd\n`;
+        },
+      };
+      await expect(deployAccountGate(createMacSshMock(mismatchState), { cacheDir: dir, known: { token: 'mac-tok' }, startupTimeoutMs: 600 }))
+        .rejects.toThrow(new RegExp(`responded with release oldmac0000000002 instead of ${legacyTarget}`));
+      expect(mismatchState.releaseFile).toBe('oldmac0000000002');
+      expect(mismatchState.pidFile).toBe('6400');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
