@@ -10,7 +10,16 @@ import { Duplex, PassThrough } from 'node:stream';
 import express from 'express';
 import type { Client } from 'ssh2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountBusy, deployAccountGate, inspectSocketOwner, parseSocketOwner, verifiedListener, type AccountGate } from '../account/deploy.js';
+import {
+  accountBusy,
+  deployAccountGate,
+  inspectSocketOwner,
+  launchMacAccountGate,
+  parseSocketOwner,
+  stopMacOrphanSocketOwner,
+  verifiedListener,
+  type AccountGate,
+} from '../account/deploy.js';
 import { AccountGates } from '../account/manager.js';
 import { createDb } from '../db.js';
 import { Gateways } from '../gateways.js';
@@ -891,6 +900,56 @@ describe.runIf(process.platform === 'linux')('deployAccountGate on Linux with re
       }
     }
   }, 25_000);
+
+  it('refuses to stop a Linux account Gate if the listening PID changed after the idle check', async () => {
+    const sb = makeSandbox();
+    packTestArchive(sb.base, sb.archives, linuxTarget, { mode: 'normal', instanceId: 'inst-new' }, 'pid-swap-new');
+    const oldRelease = 'oldswap111111111';
+
+    const { child: procA } = spawnReleaseProcess(sb.root, oldRelease, { mode: 'normal', instanceId: 'inst-A' });
+    pidsToKill.add(procA.pid!);
+    await waitUntil(() => existsSync(join(sb.root, 'gate.sock')));
+    const pidA = procA.pid!;
+    writeFileSync(join(sb.root, 'release'), oldRelease);
+    writeFileSync(join(sb.root, 'gate.pid'), `${pidA}\n`);
+
+    vi.stubEnv('HOME', sb.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb.archives);
+    const baseSsh = connectLocal();
+    let pidB: number | undefined;
+    let swapped = false;
+    const wrappedSsh = Object.create(baseSsh, {
+      exec: {
+        value(command: string, callback: Parameters<Client['exec']>[1]) {
+          if (!swapped && command.includes('test -x') && command.includes('/runtime')) {
+            swapped = true;
+            // Simulate process A exiting and a new process B taking over gate.sock during preparation.
+            try { process.kill(pidA, 'SIGTERM'); } catch { /* ignore */ }
+            void waitUntil(() => !isAlive(pidA)).then(async () => {
+              rmSync(join(sb.root, 'gate.sock'), { force: true });
+              const { child: procB } = spawnReleaseProcess(sb.root, oldRelease, { mode: 'normal', instanceId: 'inst-B' });
+              pidB = procB.pid!;
+              pidsToKill.add(pidB);
+              await waitUntil(() => existsSync(join(sb.root, 'gate.sock')));
+              baseSsh.exec(command, callback);
+            });
+            return true;
+          }
+          return baseSsh.exec(command, callback);
+        },
+      },
+    }) as Client;
+    try {
+      await expect(deployAccountGate(wrappedSsh, { cacheDir: sb.cache, known: { token: 'test-token' }, startupTimeoutMs: 1_500 }))
+        .rejects.toThrow(/changed from pid .* to pid .* refusing to stop/);
+      expect(pidB).toBeDefined();
+      expect(isAlive(pidB!)).toBe(true);
+      expect(readFileSync(join(sb.root, 'release'), 'utf8').trim()).toBe(oldRelease);
+      expect(readFileSync(join(sb.root, 'gate.pid'), 'utf8').trim()).toBe(String(pidA));
+    } finally {
+      baseSsh.end();
+    }
+  }, 25_000);
 });
 
 describe('deployAccountGate on macOS (mocked SSH)', () => {
@@ -945,12 +1004,43 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
             stdout = state.pidFile ?? '';
           } else if (command.startsWith(`cat '${root}/data/token'`)) {
             stdout = state.token;
-          } else if (command.includes('inspect_mac_socket') && !command.includes('orphan_pids')) {
+          } else if (command.includes('inspect_mac_socket') && !command.includes('orphan_pids') && !command.includes('launchctl kickstart -k')) {
             state.inspectCalls = (state.inspectCalls ?? 0) + 1;
             stdout = state.inspectOutput;
           } else if (command.includes('orphan_pids')) {
-            state.orphanStopCalls++;
-            state.onOrphanStop?.();
+            const match = / _ '[^']*' '[^']*' '[^']*' '([^']*)' '[^']*'$/.exec(command);
+            const expectedPid = match ? Number(match[1]) : 0;
+            const owner = parseSocketOwner(state.inspectOutput, true);
+            const verified = verifiedListener(owner);
+            if (!verified || verified.pid !== expectedPid || verified.launchdManaged || verified.otherLaunchdPid) {
+              stderr = `Account Gate listener on ${root}/gate.sock changed from orphan pid ${expectedPid}; refusing to stop.`;
+              code = 1;
+            } else {
+              state.orphanStopCalls++;
+              const before = state.inspectOutput;
+              state.onOrphanStop?.();
+              if (state.inspectOutput === before) state.inspectOutput = 'none\n';
+            }
+          } else if (command.includes('launchctl kickstart -k')) {
+            const match = / _ '[^']*' '[^']*' '[^']*' '([^']*)' '[^']*' '[^']*'$/.exec(command);
+            const expectedPid = match?.[1] ?? '';
+            const owner = parseSocketOwner(state.inspectOutput, true);
+            const verified = verifiedListener(owner);
+            if (expectedPid) {
+              if (!verified || String(verified.pid) !== expectedPid || !verified.launchdManaged || verified.otherLaunchdPid) {
+                stderr = `Account Gate listener on ${root}/gate.sock changed from launchd pid ${expectedPid}; refusing to restart via launchctl.`;
+                code = 1;
+              } else {
+                state.kickstartCalls++;
+                state.onKickstart?.();
+              }
+            } else if (owner.state !== 'none') {
+              stderr = `Account Gate state on ${root}/gate.sock changed before start; refusing to launch via launchctl.`;
+              code = 1;
+            } else {
+              state.kickstartCalls++;
+              state.onKickstart?.();
+            }
           } else if (command.includes('mv -f "$2" "$3"')) {
             const match = / _ '([^']*)' '[^']*' '([^']*)'$/.exec(command);
             if (match) {
@@ -971,9 +1061,6 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
           } else if (command.includes('test -x') && command.includes('/runtime')) {
             state.onRuntimeCheck?.();
             stdout = 'ok\n';
-          } else if (command.includes('launchctl kickstart -k')) {
-            state.kickstartCalls++;
-            state.onKickstart?.();
           } else if (command.includes('chmod 700 "$2"') || command.includes('gate-runtime') || command.includes('mkdir -p')) {
             stdout = '';
           } else if (command.includes('for entry in *')) {
@@ -1765,6 +1852,131 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(base, { recursive: true, force: true });
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to stop or kickstart macOS managed and orphan Gates when the listening PID changes before action (mocked deploy and real shell scripts)', async () => {
+    const { dir, release: target } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    const oldRel = 'oldmacswap111111';
+    try {
+      // 1. macOS launchd-managed deploy: listener changes from 4200 to 4201 during preparation -> no kickstart, records preserved.
+      const managedSwap: MacMockState = {
+        releaseFile: oldRel,
+        pidFile: '4200',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1', release: oldRel, pid: 4200 },
+        busy: false,
+        inspectOutput: `gate 4200 ${oldRel} launchd\n`,
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set([oldRel, target]),
+        onRuntimeCheck() {
+          managedSwap.inspectOutput = `gate 4201 ${oldRel} launchd\n`;
+        },
+      };
+      await expect(deployAccountGate(createMacSshMock(managedSwap), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/changed from launchd pid 4200/);
+      expect(managedSwap.kickstartCalls).toBe(0);
+      expect(managedSwap.orphanStopCalls).toBe(0);
+      expect(managedSwap.releaseFile).toBe(oldRel);
+      expect(managedSwap.pidFile).toBe('4200');
+      expect(managedSwap.releaseNextFile).toBeUndefined();
+
+      // 2. macOS orphan deploy: listener changes from 4400 to 4401 during preparation -> no orphan stop, no kickstart, records preserved.
+      const orphanSwap: MacMockState = {
+        releaseFile: oldRel,
+        pidFile: '4400',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1', release: oldRel, pid: 4400 },
+        busy: false,
+        inspectOutput: `gate 4400 ${oldRel}\n`,
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set([oldRel, target]),
+        onRuntimeCheck() {
+          orphanSwap.inspectOutput = `gate 4401 ${oldRel}\n`;
+        },
+      };
+      await expect(deployAccountGate(createMacSshMock(orphanSwap), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/changed from orphan pid 4400/);
+      expect(orphanSwap.orphanStopCalls).toBe(0);
+      expect(orphanSwap.kickstartCalls).toBe(0);
+      expect(orphanSwap.releaseFile).toBe(oldRel);
+      expect(orphanSwap.pidFile).toBe('4400');
+      expect(orphanSwap.releaseNextFile).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+
+    // 3. Execute the REAL launchMacAccountGate and stopMacOrphanSocketOwner shell scripts against fake lsof/launchctl/ps/plutil.
+    const base = mkdtempSync(join(tmpdir(), 'gate-mac-real-guard-'));
+    const binDir = join(base, 'bin');
+    const root = join(base, '.gate', 'account-v1');
+    const socket = join(root, 'gate.sock');
+    const start = join(root, 'start.sh');
+    const lsofOut = join(base, 'lsof-out');
+    const launchdOut = join(base, 'launchd-out');
+    const kickstartLog = join(base, 'kickstart.log');
+    const uid = process.getuid!();
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const server = createNetServer();
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+
+    const liveChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const liveChildPid = liveChild.pid!;
+    const cmd = `${root}/bin/gate-runtime --smol ${root}/releases/${oldRel}/server/dist/index.js`;
+    writeFileSync(join(binDir, 'lsof'), `#!/bin/sh\ncat ${JSON.stringify(lsofOut)} 2>/dev/null || exit 1\n`, { mode: 0o755 });
+    writeFileSync(join(binDir, 'launchctl'), `#!/bin/sh
+if [ "$1" = "print" ]; then
+  pid=$(cat ${JSON.stringify(launchdOut)} 2>/dev/null || true)
+  [ -n "$pid" ] || exit 1
+  printf '\\tpid = %s\\n' "$pid"
+  exit 0
+fi
+printf '%s\\n' "$*" >> ${JSON.stringify(kickstartLog)}
+`, { mode: 0o755 });
+    writeFileSync(join(binDir, 'ps'), `#!/bin/sh\nprintf '  %s %s\\n' ${uid} ${JSON.stringify(cmd)}\n`, { mode: 0o755 });
+    writeFileSync(join(binDir, 'plutil'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const origPath = process.env.PATH ?? '';
+    vi.stubEnv('PATH', `${binDir}:${origPath}`);
+    const localSsh = connectLocal();
+    try {
+      // 3a. launchMacAccountGate: lsof & launchctl both shifted from 4242 to liveChildPid -> refuses, zero kickstart.
+      writeFileSync(lsofOut, `p${liveChildPid}\n`);
+      writeFileSync(launchdOut, `${liveChildPid}\n`);
+      await expect(launchMacAccountGate(localSsh, root, socket, start, 4242))
+        .rejects.toThrow(/changed from launchd pid 4242/);
+      expect(existsSync(kickstartLog)).toBe(false);
+
+      // 3b. launchMacAccountGate: lsof still shows 4242, but launchctl shifted to liveChildPid -> refuses, zero kickstart.
+      writeFileSync(lsofOut, 'p4242\n');
+      writeFileSync(launchdOut, `${liveChildPid}\n`);
+      await expect(launchMacAccountGate(localSsh, root, socket, start, 4242))
+        .rejects.toThrow(/changed from launchd pid 4242/);
+      expect(existsSync(kickstartLog)).toBe(false);
+
+      // 3c. stopMacOrphanSocketOwner: lsof shifted from 4242 to liveChildPid -> refuses and leaves liveChild alive!
+      writeFileSync(lsofOut, `p${liveChildPid}\n`);
+      rmSync(launchdOut, { force: true });
+      await expect(stopMacOrphanSocketOwner(localSsh, root, socket, 4242, 1_000))
+        .rejects.toThrow(/changed from orphan pid 4242/);
+      expect(isAlive(liveChildPid)).toBe(true);
+
+      // 3d. launchMacAccountGate: both lsof and launchctl match expected PID 4242 -> kickstarts cleanly.
+      writeFileSync(lsofOut, 'p4242\n');
+      writeFileSync(launchdOut, '4242\n');
+      await launchMacAccountGate(localSsh, root, socket, start, 4242);
+      expect(readFileSync(kickstartLog, 'utf8')).toContain('kickstart -k');
+    } finally {
+      try { process.kill(liveChildPid, 'SIGKILL'); } catch { /* ignore */ }
+      localSsh.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

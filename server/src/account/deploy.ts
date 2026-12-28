@@ -656,22 +656,22 @@ export async function inspectSocketOwner(ssh: Client, root: string, socket: stri
   return parseSocketOwner(output, mac);
 }
 
-async function stopLinuxSocketOwner(ssh: Client, root: string, socket: string, stopTimeoutMs: number) {
+async function stopLinuxSocketOwner(ssh: Client, root: string, socket: string, expectedPid: number, stopTimeoutMs: number) {
   const attempts = Math.max(1, Math.ceil(stopTimeoutMs / 250));
   await runSh(ssh, `set -u
 ${linuxInspectFunctions}
 root="$1"
 sock="$2"
-attempts="$3"
+expected_pid="$3"
+attempts="$4"
 out=$(inspect_linux_socket "$root" "$sock")
 gate_pids=""
 unrelated_pids=""
-saw_none=0
 saw_unknown=0
 while IFS=' ' read -r kind pid _rest; do
   [ -n "$kind" ] || continue
   case "$kind" in
-    none) saw_none=1 ;;
+    none) ;;
     unknown) saw_unknown=1 ;;
     unrelated) unrelated_pids="\${unrelated_pids:+$unrelated_pids }$pid" ;;
     gate) gate_pids="\${gate_pids:+$gate_pids }$pid" ;;
@@ -689,8 +689,7 @@ if [ "$saw_unknown" = "1" ]; then
   exit 1
 fi
 if [ -z "$gate_pids" ]; then
-  if [ "$saw_none" = "1" ]; then exit 0; fi
-  echo "Could not identify the account Gate process listening on $sock." >&2
+  echo "Account Gate listener on $sock changed from pid $expected_pid; refusing to stop." >&2
   exit 1
 fi
 gate_count=0
@@ -699,7 +698,11 @@ if [ "$gate_count" -gt 1 ]; then
   echo "Multiple account Gate processes ($gate_pids) match $sock; refusing to stop them automatically." >&2
   exit 1
 fi
-for p in $gate_pids; do kill -TERM "$p" 2>/dev/null || true; done
+if [ "$gate_pids" != "$expected_pid" ]; then
+  echo "Account Gate listener on $sock changed from pid $expected_pid to pid $gate_pids; refusing to stop." >&2
+  exit 1
+fi
+kill -TERM "$expected_pid" 2>/dev/null || true
 real_sock=$(readlink -f "$sock" 2>/dev/null || printf %s "$sock")
 is_alive() {
   kill -0 "$1" 2>/dev/null || return 1
@@ -709,26 +712,25 @@ is_alive() {
 i=0
 while [ "$i" -lt "$attempts" ]; do
   alive=0
-  for p in $gate_pids; do
-    if is_alive "$p"; then alive=1; break; fi
-  done
+  if is_alive "$expected_pid"; then alive=1; fi
   inodes=$(listening_inodes "$sock" "$real_sock")
   if [ "$alive" = "0" ] && [ -z "$inodes" ]; then exit 0; fi
   sleep 0.25
   i=$((i + 1))
 done
-echo "The previous account Gate (pid $gate_pids) did not stop." >&2
-exit 1`, [root, socket, String(attempts)], Math.max(20_000, stopTimeoutMs + 10_000));
+echo "The previous account Gate (pid $expected_pid) did not stop." >&2
+exit 1`, [root, socket, String(expectedPid), String(attempts)], Math.max(20_000, stopTimeoutMs + 10_000));
 }
 
-async function stopMacOrphanSocketOwner(ssh: Client, root: string, socket: string, stopTimeoutMs: number) {
+export async function stopMacOrphanSocketOwner(ssh: Client, root: string, socket: string, expectedPid: number, stopTimeoutMs: number) {
   const attempts = Math.max(1, Math.ceil(stopTimeoutMs / 250));
   await runSh(ssh, `set -u
 ${macInspectFunctions}
 root="$1"
 sock="$2"
 label="$3"
-attempts="$4"
+expected_pid="$4"
+attempts="$5"
 out=$(inspect_mac_socket "$root" "$sock" "$label")
 gate_pids=""
 orphan_pids=""
@@ -760,24 +762,80 @@ if [ "$gate_count" -gt 1 ]; then
   echo "Multiple account Gate processes ($gate_pids) match $sock; refusing to stop them automatically." >&2
   exit 1
 fi
-if [ -z "$orphan_pids" ]; then
-  if [ "$managed" = "1" ] || [ "$out" = "none" ]; then exit 0; fi
-  echo "Could not identify the account Gate process listening on $sock." >&2
+if [ "$managed" = "1" ] || [ -z "$orphan_pids" ] || [ "$orphan_pids" != "$expected_pid" ]; then
+  echo "Account Gate listener on $sock changed from orphan pid $expected_pid; refusing to stop." >&2
   exit 1
 fi
-for p in $orphan_pids; do kill -TERM "$p" 2>/dev/null || true; done
+kill -TERM "$expected_pid" 2>/dev/null || true
 i=0
 while [ "$i" -lt "$attempts" ]; do
-  alive=0
-  for p in $orphan_pids; do
-    if kill -0 "$p" 2>/dev/null; then alive=1; break; fi
-  done
-  if [ "$alive" = "0" ]; then exit 0; fi
+  if ! kill -0 "$expected_pid" 2>/dev/null; then exit 0; fi
   sleep 0.25
   i=$((i + 1))
 done
-echo "The previous account Gate (pid $orphan_pids) did not stop." >&2
-exit 1`, [root, socket, accountLabel, String(attempts)], Math.max(20_000, stopTimeoutMs + 10_000));
+echo "The previous account Gate (pid $expected_pid) did not stop." >&2
+exit 1`, [root, socket, accountLabel, String(expectedPid), String(attempts)], Math.max(20_000, stopTimeoutMs + 10_000));
+}
+
+export async function launchMacAccountGate(ssh: Client, root: string, socket: string, start: string, expectedLaunchdPid?: number) {
+  const plist = posix.join(posix.dirname(posix.dirname(root)), 'Library/LaunchAgents', accountLabel + '.plist');
+  const temp = `${plist}.${randomUUID()}`;
+  await runSh(ssh, `set -u
+umask 077
+${macInspectFunctions}
+root="$1"
+sock="$2"
+label="$3"
+expected_pid="$4"
+plist="$5"
+temp="$6"
+out=$(inspect_mac_socket "$root" "$sock" "$label")
+gate_pids=""
+launchd_other=""
+managed=0
+gate_count=0
+while IFS=' ' read -r kind pid _rel mode; do
+  [ -n "$kind" ] || continue
+  case "$kind" in
+    gate)
+      gate_pids="\${gate_pids:+$gate_pids }$pid"
+      gate_count=$((gate_count + 1))
+      if [ "$mode" = "launchd" ]; then managed=1; fi
+      ;;
+    launchd)
+      launchd_other="\${launchd_other:+$launchd_other }$pid"
+      ;;
+  esac
+done <<EOF
+$out
+EOF
+domain="gui/$(id -u)"
+cur_pid=$(launchctl print "$domain/$label" 2>/dev/null | awk '$1 == "pid" && $2 == "=" && $3 ~ /^[0-9]+$/ { print $3; exit }')
+if [ -n "$expected_pid" ]; then
+  if [ -n "$launchd_other" ] || [ "$gate_count" -ne 1 ] || [ "$managed" != "1" ] || [ "$gate_pids" != "$expected_pid" ] || [ "$cur_pid" != "$expected_pid" ]; then
+    echo "Account Gate listener on $sock changed from launchd pid $expected_pid; refusing to restart via launchctl." >&2
+    exit 1
+  fi
+else
+  if [ "$out" != "none" ] || { [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; }; then
+    echo "Account Gate state on $sock changed before start; refusing to launch via launchctl." >&2
+    exit 1
+  fi
+fi
+set -e
+mkdir -p "$(dirname "$plist")"
+cat > "$temp" <<'GATE_PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Label</key><string>${accountLabel}</string>
+<key>ProgramArguments</key><array><string>${xml(start)}</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>
+GATE_PLIST
+plutil -lint "$temp" >/dev/null && mv "$temp" "$plist"
+if launchctl print "$domain/$label" >/dev/null 2>&1; then
+  launchctl kickstart -k "$domain/$label"
+else
+  launchctl bootstrap "$domain" "$plist"
+fi`, [root, socket, accountLabel, expectedLaunchdPid ? String(expectedLaunchdPid) : '', plist, temp]);
 }
 
 function startScript(root: string, data: string, socket: string, runtimeBin: string) {
@@ -949,9 +1007,9 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
     }
     if (!mac) {
-      await stopLinuxSocketOwner(ssh, root, socket, stopTimeoutMs);
+      await stopLinuxSocketOwner(ssh, root, socket, listener!.pid, stopTimeoutMs);
     } else if (listener && !listener.launchdManaged) {
-      await stopMacOrphanSocketOwner(ssh, root, socket, stopTimeoutMs);
+      await stopMacOrphanSocketOwner(ssh, root, socket, listener.pid, stopTimeoutMs);
     }
   } else {
     // Re-check right before starting: a stopped Gate (e.g. macOS launchd KeepAlive) may have recovered
@@ -990,29 +1048,7 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
     await execRemote(ssh, `rm -f ${quote(nextPidFile)}`).catch(() => {});
     if (mac) {
       await writeRemoteAtomic(ssh, nextReleaseFile, release);
-      const plist = posix.join(posix.dirname(posix.dirname(root)), 'Library/LaunchAgents', accountLabel + '.plist');
-      const temp = `${plist}.${randomUUID()}`;
-      const expectedLaunchdPid = current && listener?.launchdManaged ? String(listener.pid) : '';
-      await execRemote(ssh, `set -eu
-umask 077
-mkdir -p ${quote(posix.dirname(plist))}
-cat > ${quote(temp)} <<'GATE_PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>Label</key><string>${accountLabel}</string>
-<key>ProgramArguments</key><array><string>${xml(start)}</string></array>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>
-GATE_PLIST
-plutil -lint ${quote(temp)} >/dev/null && mv ${quote(temp)} ${quote(plist)}
-domain="gui/$(id -u)"
-expected_pid=${quote(expectedLaunchdPid)}
-if launchctl print "$domain/${accountLabel}" >/dev/null 2>&1; then
-  cur_pid=$(launchctl print "$domain/${accountLabel}" 2>/dev/null | awk '$1 == "pid" && $2 == "=" && $3 ~ /^[0-9]+$/ { print $3; exit }')
-  if [ -n "$cur_pid" ] && [ "$cur_pid" != "$expected_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
-    echo "launchd manages unexpected pid $cur_pid; refusing to restart via launchctl." >&2
-    exit 1
-  fi
-  launchctl kickstart -k "$domain/${accountLabel}"
-else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
+      await launchMacAccountGate(ssh, root, socket, start, current && listener?.launchdManaged ? listener.pid : undefined);
     } else {
       await execRemote(ssh, `setsid -f ${quote(start)} ${quote(release)} ${quote(nextPidFile)} </dev/null >/dev/null 2>&1`);
     }
