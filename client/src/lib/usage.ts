@@ -20,7 +20,6 @@ interface StoredQuota {
 const quotaCache = new Map<string, QuotaEntry>();
 
 function readStoredMap(): Record<string, StoredQuota> {
-  if (typeof localStorage === 'undefined') return {};
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
@@ -32,7 +31,6 @@ function readStoredMap(): Record<string, StoredQuota> {
 }
 
 function writeStoredQuota(serverId: string, buckets: UsageBucket[]) {
-  if (typeof localStorage === 'undefined') return;
   try {
     const now = Date.now();
     const map = readStoredMap();

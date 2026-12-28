@@ -309,6 +309,9 @@ keep other project workflows out.
 - Scrolling upward near the chat top loads one native history page at a time. Prepending anchors the visible message
   before paint; manual loading/retry remains available. Initial bottom positioning must not drain history pages.
   The sidebar simple-mode switch is persisted per Gate instance and applies to every conversation and group chat shown there.
+  Sessions paint in the last mode seen by this browser. Without a valid hint, wait for the shared monitor's
+  `modeReady` (up to 1.2 seconds), then default to simple mode. When the mode changes, retain the end or anchor
+  the first visible message, using its nearest visible neighbor if it disappears.
   Simple mode may prefill a bounded number of pages when tools leave little visible dialogue.
   Collapse Claude Code context summaries in full view and exclude them from simple-mode display and history counts.
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.

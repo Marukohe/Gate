@@ -8,14 +8,13 @@ import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardFiles, formatFileSize, readFileBase64, readImages, stageFiles } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '@shared/images';
 import { useEvents } from '@/hooks/use-events';
-import { useInitialWait } from '@/hooks/use-initial-wait';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
 import { FolderPicker } from './FolderPicker';
 import { SessionMessageInput } from './MessageInput';
 import { RenameSessionDialog } from './RenameSessionDialog';
 import { SessionHeader } from './SessionHeader';
-import { applyDeltas, mergeItems } from './session-items';
+import { applyDeltas, mergeItems, withShellRuns } from './session-items';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { ApprovalRequest } from './ApprovalRequest';
@@ -66,6 +65,26 @@ function findMessageElement(node: HTMLElement, itemId: string): HTMLElement | un
   }
   return undefined;
 }
+
+function restoreModeAnchor(node: HTMLElement, anchor: ScrollAnchor, items: { id: string }[]) {
+  let target = findMessageElement(node, anchor.itemId);
+  let offset = anchor.offset;
+  if (!target) {
+    // A tool, shell result or context summary disappeared. Prefer the following message on a tie.
+    const index = items.findIndex(item => item.id === anchor.itemId);
+    if (index < 0) return;
+    const rows = new Map(Array.from(node.querySelectorAll<HTMLElement>('[data-message-id]'), el => [el.dataset.messageId, el]));
+    for (let distance = 1; !target && distance < items.length; distance++) {
+      target = rows.get(items[index + distance]?.id) ?? rows.get(items[index - distance]?.id);
+    }
+    if (!target) return;
+    offset = 0;
+  }
+  const rect = target.getBoundingClientRect();
+  // A shorter bubble may no longer contain the original offset.
+  node.scrollTop += rect.top - node.getBoundingClientRect().top - (offset <= -rect.height ? 0 : offset);
+}
+
 export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onFork, onContinue }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
@@ -84,11 +103,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const hasAttachments = images.length > 0 || attachedFiles.length > 0;
-  // Give the initial preference a chance to arrive, then show dialogue without
-  // exposing tools while the monitor is unavailable. Keep listening for recovery.
-  const loadingMode = useMonitorStore(state => !state.servers && !state.error);
-  const { waiting: waitForMode } = useInitialWait(loadingMode, 1200);
-  const simpleMode = useMonitorStore(state => state.servers === null || state.simpleMode);
+  const waitForMode = useMonitorStore(state => !state.modeReady && !state.hasRememberedMode);
+  const simpleMode = useMonitorStore(state => state.simpleMode);
   const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);
   const draftText = () => useSessionViewStore.getState().views[key]?.text ?? '';
@@ -155,6 +171,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const focusAfterPaste = useRef(false);
   const lastScrollTop = useRef(0);
+  const renderedMode = useRef(simpleMode);
   const lastScrollAnchor = useRef<ScrollAnchor | undefined>(saved.scrollAnchor);
   const [restoringAnchor, setRestoringAnchor] = useState<PendingAnchorRestore | null>(() => {
     if (saved.follow) return null;
@@ -405,6 +422,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   useLayoutEffect(() => {
     const node = viewport.current;
     if (!node || !visible || !node.clientHeight) return;
+    const modeChanged = renderedMode.current !== simpleMode;
+    renderedMode.current = simpleMode;
     if (prefillHeight.current !== null && historyContent.current) {
       // scrollTop rounds to pixels. Keep the height added above the viewport integral
       // so a background history fill cannot nudge the last message by a fraction.
@@ -447,9 +466,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       setRestoringAnchor(null);
       return;
     } else if (follow.current) node.scrollTop = node.scrollHeight;
-    else return;
+    else if (modeChanged && lastScrollAnchor.current) {
+      // Keep the original anchor until the user scrolls, even if this mode hides it.
+      restoreModeAnchor(node, lastScrollAnchor.current, withShellRuns(timeline.items, shellRuns));
+    } else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode]);
+  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode, timeline.items]);
   useEffect(() => {
     const target = restoringAnchor?.anchor;
     if (!target || !detail || !visible || offline || anchorRestoreInFlight.current) return;
