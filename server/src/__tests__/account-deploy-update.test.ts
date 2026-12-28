@@ -202,11 +202,16 @@ describe('parseSocketOwner', () => {
     });
   });
 
-  it('treats unreadable or compacting monitor states as busy', () => {
+  it('treats unreadable, incomplete, or compacting monitor states as busy', () => {
     expect(accountBusy(undefined)).toBe(true);
     expect(accountBusy({})).toBe(true);
+    expect(accountBusy({ servers: [{} as { sessions?: { state?: string }[] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ sessions: [{}] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ sessions: [{ state: '' }] }] })).toBe(true);
     expect(accountBusy({ servers: [{ compacting: true, sessions: [] }] })).toBe(true);
     expect(accountBusy({ servers: [{ sessions: [{ state: 'waiting' }] }] })).toBe(true);
+    expect(accountBusy({ servers: [] })).toBe(false);
+    expect(accountBusy({ servers: [{ sessions: [] }] })).toBe(false);
     expect(accountBusy({ servers: [{ sessions: [{ state: 'idle' }] }] })).toBe(false);
   });
 });
@@ -654,7 +659,10 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
     busy: boolean;
     compacting?: boolean;
     monitorError?: boolean;
+    monitorPayload?: unknown;
     inspectOutput: string;
+    inspectCalls?: number;
+    onRuntimeCheck?: () => void;
     kickstartCalls: number;
     bootstrapCalls: number;
     orphanStopCalls: number;
@@ -692,6 +700,7 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
           } else if (command.startsWith(`cat '${root}/data/token'`)) {
             stdout = state.token;
           } else if (command.includes('inspect_mac_socket') && !command.includes('orphan_pids')) {
+            state.inspectCalls = (state.inspectCalls ?? 0) + 1;
             stdout = state.inspectOutput;
           } else if (command.includes('orphan_pids')) {
             state.orphanStopCalls++;
@@ -714,6 +723,7 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
           } else if (command.includes(`mv -f '${root}/gate.pid.next' '${root}/gate.pid'`)) {
             if (state.pidNextFile) { state.pidFile = state.pidNextFile; state.pidNextFile = undefined; }
           } else if (command.includes('test -x') && command.includes('/runtime')) {
+            state.onRuntimeCheck?.();
             stdout = 'ok\n';
           } else if (command.includes('launchctl kickstart -k')) {
             state.kickstartCalls++;
@@ -765,6 +775,8 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
               if (state.monitorError) {
                 statusLine = 'HTTP/1.0 500 Internal Server Error';
                 payload = { error: 'monitor failed' };
+              } else if (state.monitorPayload !== undefined) {
+                payload = state.monitorPayload;
               } else {
                 payload = {
                   servers: [{
@@ -1064,8 +1076,13 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
         expect(unreachState.pidFile).toBe('4200');
       }
 
-      // 2. Compacting or unreadable /api/monitor -> treated as busy, no kickstart.
-      for (const extra of [{ compacting: true }, { monitorError: true }] as const) {
+      // 2. Compacting, unreadable /api/monitor, missing sessions, or session missing state -> treated as busy, no kickstart.
+      for (const extra of [
+        { compacting: true },
+        { monitorError: true },
+        { monitorPayload: { servers: [{ state: 'connected' }] } },
+        { monitorPayload: { servers: [{ sessions: [{}] }] } },
+      ] as const) {
         const busyState: MacMockState = {
           releaseFile: 'oldmac7777777777',
           pidFile: '4700',
@@ -1084,6 +1101,34 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
         expect(res.outdated).toBe(true);
         expect(busyState.kickstartCalls).toBe(0);
       }
+
+      // 2b. Initially stopped (none), then launchd recovers old Gate with a running session during preparation ->
+      // re-check before launch detects the recovered Gate and does NOT run launchctl kickstart -k!
+      const recoveredMidPrep: MacMockState = {
+        releaseFile: 'oldmac7777777778',
+        pidFile: '4701',
+        token: 'mac-tok',
+        liveGate: undefined,
+        busy: true,
+        inspectOutput: 'none\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac7777777778', newRelease]),
+        onRuntimeCheck() {
+          // Simulate launchd bringing the old Gate back up while the new release is being prepared.
+          recoveredMidPrep.liveGate = { instanceId: 'mac-1' };
+          recoveredMidPrep.inspectOutput = 'gate 4702 oldmac7777777778 launchd\n';
+        },
+      };
+      const midPrepRes = await deployAccountGate(createMacSshMock(recoveredMidPrep), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(midPrepRes.outdated).toBe(true);
+      expect(midPrepRes.restarted).toBeUndefined();
+      expect(midPrepRes.release).toBe('oldmac7777777778');
+      expect(recoveredMidPrep.inspectCalls).toBe(2);
+      expect(recoveredMidPrep.kickstartCalls).toBe(0);
+      expect(recoveredMidPrep.pidFile).toBe('4702');
 
       // 3. Confirmed stopped (inspectOutput = none) -> auto-starts cleanly.
       const stoppedState: MacMockState = {

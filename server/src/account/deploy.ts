@@ -284,7 +284,12 @@ async function identify(ssh: Client, socket: string, token: string): Promise<{ i
 type AccountMonitor = { servers?: { compacting?: boolean; sessions?: { state?: string }[] }[] };
 export function accountBusy(monitor: AccountMonitor | undefined) {
   if (!Array.isArray(monitor?.servers)) return true;
-  return monitor.servers.some(server => server.compacting || server.sessions?.some(session => session.state === 'running' || session.state === 'waiting'));
+  return monitor.servers.some((server) => {
+    if (!server || typeof server !== 'object') return true;
+    if (server.compacting) return true;
+    if (!Array.isArray(server.sessions)) return true;
+    return server.sessions.some((session) => !session || typeof session.state !== 'string' || !session.state || session.state === 'running' || session.state === 'waiting');
+  });
 }
 async function busy(ssh: Client, socket: string, token: string) {
   return accountBusy(await socketJson<AccountMonitor>(ssh, socket, token, '/api/monitor', 15_000));
@@ -828,6 +833,32 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
       await stopLinuxSocketOwner(ssh, root, socket, actualPid, stopTimeoutMs);
     } else if (owner?.state === 'gate' && !owner.launchdManaged) {
       await stopMacOrphanSocketOwner(ssh, root, socket, stopTimeoutMs);
+    }
+  } else {
+    // Re-check right before starting: a stopped Gate (e.g. macOS launchd KeepAlive) may have recovered
+    // while the new build was being uploaded/unpacked. Never forcibly interrupt a recovered process.
+    const latestOwner = await inspectSocketOwner(ssh, root, socket, mac);
+    if (latestOwner.state === 'gate') {
+      const recoveredToken = saved || await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
+      const recovered = recoveredToken ? await identify(ssh, socket, recoveredToken).catch(() => undefined) : undefined;
+      if (recovered) {
+        const verifiedRelease = recovered.release || latestOwner.release;
+        const recoveredRelease = verifiedRelease || (recordedRelease && recordedRelease !== release ? recordedRelease : '');
+        const recoveredPid = latestOwner.pids[0] ?? recovered.pid;
+        await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, recoveredPid).catch(() => {});
+        await cleanupStaged();
+        if (recovered.release === release) {
+          return { socket, token: recoveredToken, instanceId: recovered.instanceId, release };
+        }
+        return { socket, token: recoveredToken, instanceId: recovered.instanceId, release: recoveredRelease, outdated: true };
+      }
+      throw new Error(`Account Gate (pid ${latestOwner.pids.join(', ')}) recovered on ${socket} during update preparation but did not respond. Leaving it untouched to retry later.`);
+    }
+    if (latestOwner.state === 'unrelated') {
+      throw new Error(`Refusing to start account Gate while unrelated process (${latestOwner.pids.join(', ')}) is listening on ${socket}.`);
+    }
+    if (latestOwner.state !== 'none') {
+      throw new Error(`Could not verify whether an account Gate is running on ${socket}. Leaving it untouched to retry later.`);
     }
   }
 
