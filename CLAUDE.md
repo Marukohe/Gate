@@ -134,6 +134,17 @@ keep other project workflows out.
   one turn at a time. Put team work into a session the user created only when the user names it for that member
   (`PUT /teams/:id/members/:member/session`); keep its name and wait while it is busy. Introduce the team, rules and reply format once;
   later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
+  Only the lead edits handbook entries in agent replies. Persist member suggestions and return decisions on normal turns.
+  Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
+  validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit
+  as a routine system message. See [Team handbook](docs/session-monitor.md#team-handbook) and `server/src/teams/handbook.ts`.
+  Keep the lead's group overview. Other members receive task-local discussion and direct mentions. Keep a separate
+  discussion cursor per task, send roster changes only, and cap cross-task notices at 300 characters with a reference.
+  Preserve reading positions through reintroduction and compaction. Send all user updates and carry pending
+  mentions forward. Include only the latest five ordinary messages. Reviews leave discussion unread.
+  Use `assign` with `key` and `add` to append requirements on unfinished work. Store the complete detail. Derive
+  supplements from the acknowledged session snapshot at send time. Restore full requirements for a new introduction,
+  a visible compaction boundary, review and final checks.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
   actions: dependencies, review, rejected rounds, doubts, the final check and the report.
   Only a user message addressed to a single non-lead member lets that member use `start` in chat. Gate queues a separate
@@ -144,6 +155,11 @@ keep other project workflows out.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it
   with "Accept the result" on the failed-check question. Keep group follow-ups separate and carry the pending
   decision through clarifications so the lead can still request an independent recheck.
+  For [small changes](docs/session-monitor.md#small-changes), `small:true` on assign or start requires an independent
+  review against the complete user request. After all items finish, reuse that approval only for a single file assignment
+  whose clean integrated Git tree matches the reviewed commit. A new request, override, unresolved doubt, extra file
+  assignment or reviewer `finalCheck` reason requires the separate check. Promote the original approval in place and
+  use its evidence and verification gaps in the report. Otherwise keep the existing final check flow.
   Choose a final checker on each affected machine. Prefer uninvolved members before comparing workload.
   For automatic reviews and final checks, prefer an idle member with no queue, then the shortest backlog, then role.
   Only transfer an unsent automatic check to an idle member, once, updating the original handoff and delivery together.
@@ -164,17 +180,26 @@ keep other project workflows out.
   After three rejected reviews the lead can revise, reassign, drop or accept another member's disputed work with a
   reason. Preserve the exception in the report. Ask the user if the lead is stuck, the lead authored the disputed
   change, another rejection follows three lead decisions, or the final check fails six times. Keep user approval for
-  permanent hires, lead doubts and turn extensions. Wait for disconnected machines and busy sessions. Limit turns per task,
-  parallel `work`/`review`/`accept`/`report` turns per team (3 at a time) and review rounds. `lead` and `chat` turns neither
-  count toward nor wait for those 3 team slots, while each member still runs one turn at a time and shared workspaces remain
-  serialized. Persisted delivery `priority` puts turns triggered by user messages or answers ahead of automatic turns for the
-  same member (preserving FIFO among user turns across restarts without interrupting a running turn). `GET /teams/:id`
+  permanent hires, lead doubts and turn extensions. Wait for disconnected machines and busy sessions. Limit turns per task
+  and review rounds. Independent members can run in parallel without a team-wide cap. Keep one turn per member
+  at a time and serialize writes to shared workspaces. Persisted delivery `priority` puts user messages and answers
+  ahead of automatic turns for the same member, preserving FIFO across restarts without interrupting a running turn. `GET /teams/:id`
   immediately attaches a grammatical `note` to waiting user-triggered `activity` entries (finishing `#N`, messages ahead,
   paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; running
   `activity` entries also include an optional `doing` category (`reading`, `editing`, `searching`, `testing`, `running`,
-  `browsing`, `thinking`) derived from native tool metadata (`Item.activity`) and shell command parsing, held for 3 seconds
+  `browsing`, `thinking`, `compacting`) derived from native tool metadata (`Item.activity`) and shell command parsing, held for 3 seconds
   before switching to avoid flicker and omitted on queued entries while keeping `note` and existing stalled/error notices
-  unchanged; team routes wake `TeamEngine.tick()` immediately on user input or unpause. Read older native history pages to correlate replies with their delivery tags.
+  unchanged; team routes wake `TeamEngine.tick()` immediately on user input or unpause. Before starting a fresh automatic
+  team turn (`work`, `review`, `accept`, or `report` — never user messages/answers, nudges, review rejections, conflicts,
+  or answer continuations) on an idle team session at or above 150,000 context tokens, Gate triggers the tool's native
+  in-place compaction (`POST /servers/:id/sessions/:thread/compact`: `/compact` on Claude Code, `thread/compact/start`
+  polled via `thread/turns/list` on Codex; unsupported tools stay unchanged without synthetic summaries) while reporting
+  `doing: 'compacting'` and `note: 'compacting context'`, resets `told` (preserving read-position fields `message`,
+  `lastDirectStart`, `discussion`, `readAhead`, and `lastNotice`) so the next prompt carries the full handbook and current
+  task, safely interrupts Claude Code compaction when a user message arrives (while letting Codex's brief compaction finish
+  without interrupting and delivering the user message first once idle), and continues cleanly without retrying on failure
+  (waiting for the session to become idle if still busy); single-agent user sessions are never auto-compacted. Read older
+  native history pages to correlate replies with their delivery tags.
   Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.
   Members working on Git reuse a private worktree per task and repository and start each assignment on its own branch.
@@ -227,10 +252,23 @@ keep other project workflows out.
   With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment
   `detail`, `summary`, `evidence` and `unverified`. Fetch a full assignment from `GET /teams/:id/items/:item` on demand.
   A `delta: true` response includes the next version and `messages` (possibly empty). Upsert complete changed
-  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team` and `activity`
+  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team`, `activity` and `backlog`
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
+  Any team turn may include `{"type":"later","title":"...","text":"..."}` to record an unrelated follow-up in
+  `team_backlog` (`server/src/teams/backlog.ts`) without waking anyone, affecting task completion, or counting as Needs you
+  (deduplicated per team against open titles; required work stays in the task and unverified checks stay in `unverified`).
+  The lead sees open backlog entries (capped to the 10 most recent with total count) on new-request and report turns and may
+  close done or duplicate entries with `{"type":"later","entry":n,"text":"reason"}`, never start them. `GET /teams`
+  advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
+  `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
+  finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
+  The web shows the backlog behind a neutral toolbar button with the open count, and no button without `backlog` in the detail.
+  The panel replaces the members beside the chat when they are open and is a sheet otherwise, so the chat never changes width.
+  `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
+  panel closes. One request per entry at a time; a failure restores the row with the reason.
+  Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
   `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]` and exposes
   the 12 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
   four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store specialized or custom display names in optional

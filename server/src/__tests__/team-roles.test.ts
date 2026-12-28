@@ -357,7 +357,7 @@ describe('team roles in prompts, hire, and workflow', () => {
     db.close();
   });
 
-  it('includes member title and duty in member intro and lead roster and re-introduces when title changes', () => {
+  it('includes member title and duty in member intro and lead roster and sends only changed titles on later turns', () => {
     const team = store.createTeam('Gate', 'Build Gate', [
       { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate work', serverId: 'claude', cwd: '/repo' },
       { handle: 'maya', role: 'developer', title: 'UX designer', duty: 'Design flows and mockups', serverId: 'claude', cwd: '/repo' },
@@ -370,6 +370,7 @@ describe('team roles in prompts, hire, and workflow', () => {
     const delivery = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: maya.id, purpose: 'work', event: 'Design onboarding' });
 
     const designerPrompt = buildPrompt({
+      handbook: store.handbook.inbox(maya, delivery),
       team, task, member: maya, members, items: [], doubts: [], delivery, directory: '/repo', branch: null,
       told: {}, settings: '', messages: [], taskMessages: [], taskNumber: () => task.number, machine: () => 'server', otherTasks: [],
     });
@@ -381,21 +382,23 @@ describe('team roles in prompts, hire, and workflow', () => {
 
     const leadDelivery = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: lead.id, purpose: 'lead', event: 'Plan' });
     const leadPrompt = buildPrompt({
+      handbook: store.handbook.inbox(lead, leadDelivery),
       team, task, member: lead, members, items: [], doubts: [], delivery: leadDelivery, directory: '/repo', branch: null,
       told: {}, settings: '', messages: [], taskMessages: [], taskNumber: () => task.number, machine: () => 'server', otherTasks: [],
     });
     expect(leadPrompt.prompt).toContain('You are @lead, the Lead of this team. Duty: Coordinate work.');
     expect(leadPrompt.prompt).toContain('"preset":"ux-designer|marketing|reviewer|tester|..."');
 
-    // Editing a member's title changes the roster fingerprint so the next turn re-introduces the team.
     store.updateMember(maya.id, { title: 'Product designer' });
     const updatedMembers = store.members(team.id);
     const nextPrompt = buildPrompt({
+      handbook: store.handbook.inbox(updatedMembers[0], leadDelivery),
       team, task, member: updatedMembers[0], members: updatedMembers, items: [], doubts: [], delivery: leadDelivery, directory: '/repo', branch: null,
       told: leadPrompt.told, settings: '', messages: [], taskMessages: [], taskNumber: () => task.number, machine: () => 'server', otherTasks: [],
     });
-    expect(nextPrompt.prompt).toContain('The team has changed. This replaces what you knew about it.');
-    expect(nextPrompt.prompt).toContain('- @maya (Product designer, developer, server:/repo): Design flows and mockups');
+    expect(nextPrompt.prompt).toContain('Member changes:');
+    expect(nextPrompt.prompt).not.toContain('@sam (Marketing');
+    expect(nextPrompt.prompt).toContain('- Updated @maya (Product designer, developer, server:/repo): Design flows and mockups');
   });
 
   it('supports preset, custom title, and legacy hire actions while keeping permanent approval and rejecting lead hire', async () => {

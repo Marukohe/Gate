@@ -1,14 +1,13 @@
 import { useRef, useState } from 'react';
-import { AtSign, ChevronRight, ExternalLink, Pause, Play, RotateCcw, X } from 'lucide-react';
-import { Dialog } from 'radix-ui';
+import { AtSign, ChevronRight, ExternalLink, Pause, Play, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { focusMovedOn } from '@/lib/utils';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import type { TeamActivity, TeamMember } from '@shared/types';
 import { doingText, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberSessionSummary, type MemberTurnState } from './MemberModel';
+import { SidePanel } from './SidePanel';
 import type { RowContext } from './TeamMessageRow';
 import { Elapsed } from './WorkingNow';
 
@@ -58,23 +57,10 @@ function List({ members, activity, ...props }: PanelProps) {
     activity={activity.filter(({ memberId }) => memberId === member.id)} open={opened === member.id} onOpen={() => setOpened(opened === member.id ? null : member.id)} />)}</ul>;
 }
 
-/** Beside the chat when there is room, otherwise a sheet above it that keeps the focus inside. */
 export function MembersPanel({ docked, onClose, ...props }: PanelProps & { docked: boolean; onClose: () => void }) {
-  const mention = useRef<string | null>(null), opener = useRef<Element | null>(null);
-  const close = <Button type="button" variant="ghost" size="icon-sm" aria-label="Close members" className="text-muted-foreground"><X /></Button>;
-  if (docked) return <aside aria-label="Members" className="team-members border-l">
-    <div className="team-members-header"><h2>Members</h2><span onClick={onClose}>{close}</span></div><List {...props} /></aside>;
-  return <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}><Dialog.Portal>
-    <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35" />
-    <Dialog.Content aria-label="Members" aria-describedby={undefined} className="team-members fixed inset-y-0 right-0 z-50 max-w-[88vw] border-l outline-none"
-      onOpenAutoFocus={() => { opener.current = document.activeElement; }}
-      // The message takes the focus, not the button that opened this.
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-        if (mention.current) props.onMention(mention.current);
-        else if (!focusMovedOn(event) && opener.current instanceof HTMLElement) opener.current.focus();
-      }}>
-      <div className="team-members-header"><Dialog.Title>Members</Dialog.Title><Dialog.Close asChild>{close}</Dialog.Close></div>
-      <List {...props} onMention={(handle) => { mention.current = handle; onClose(); }} />
-    </Dialog.Content></Dialog.Portal></Dialog.Root>;
+  const mention = useRef<string | null>(null);
+  // In the sheet the message takes the focus, not the button that opened this.
+  return <SidePanel title="Members" docked={docked} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
+    <List {...props} onMention={docked ? props.onMention : (handle) => { mention.current = handle; onClose(); }} />
+  </SidePanel>;
 }

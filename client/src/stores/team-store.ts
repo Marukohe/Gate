@@ -44,6 +44,13 @@ const nextDetailRequest = (id: string) => {
   return seq;
 };
 
+/** The number of the latest detail read. Only a later one is sure to show what Gate did before this call. */
+export const lastDetailRead = (id: string) => detailRequests.get(id) ?? 0;
+type DetailReader = (id: string, detail: TeamDetail, read: number) => void;
+const detailReaders = new Set<DetailReader>();
+/** Reports every applied read, also one that changed nothing. */
+export const onDetailRead = (reader: DetailReader) => { detailReaders.add(reader); };
+
 // Older pages stay loaded while the newest page refreshes.
 // Sync open question flags on older pages against the authoritative open questions list.
 function syncOlderQuestions(older: TeamMessage[], newer: TeamMessage[], openQuestions?: TeamMessage[]): TeamMessage[] {
@@ -86,6 +93,7 @@ function upsert<T extends { id: string | number }>(rows: T[], changes?: T[]) {
 function applyDelta(old: TeamDetail, patch: TeamDelta): TeamDetail {
   const team = patch.team ?? old.team;
   const activity = patch.activity ?? old.activity;
+  const backlog = patch.backlog ?? old.backlog;
   const members = upsert(old.members, patch.members);
   const tasks = upsert(old.tasks, patch.tasks);
   const items = upsert(old.items, patch.items);
@@ -103,9 +111,9 @@ function applyDelta(old: TeamDetail, patch: TeamDelta): TeamDetail {
     const updated = upsert(questions, edits).filter(m => m.payload.open).sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
     if (!same(questions, updated)) questions = updated;
   }
-  if (old.team === team && old.activity === activity && old.members === members && old.tasks === tasks &&
+  if (old.team === team && old.activity === activity && old.backlog === backlog && old.members === members && old.tasks === tasks &&
       old.items === items && old.messages === messages && old.questions === questions) return old;
-  return { ...old, team, members, tasks, items, messages, questions, activity };
+  return { ...old, team, members, tasks, items, messages, questions, backlog, activity };
 }
 
 export const useTeamStore = create<{
@@ -279,6 +287,7 @@ async function readDetail(id: string, afterWrite: boolean) {
     detailApplied.set(id, seq);
     if (data.version) versions.set(id, data.version);
     else versions.delete(id);
+    for (const reader of detailReaders) reader(id, detail, seq);
     if (previous === detail && !useTeamStore.getState().errors[id]) return;
     useTeamStore.setState(state => ({
       details: { ...state.details, [id]: detail }, errors: { ...state.errors, [id]: '' },

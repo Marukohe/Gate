@@ -40,7 +40,7 @@ export interface Session {
   state: SessionState; canInput: boolean;
   model?: string; effort?: string; serviceTier?: string | null; attentionReason?: string;
 }
-export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; selectModel?: boolean; interrupt: boolean; usage?: boolean; todos?: boolean; fork?: boolean }
+export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; selectModel?: boolean; interrupt: boolean; usage?: boolean; todos?: boolean; fork?: boolean; compact?: boolean }
 export interface SessionTodo {
   id: number;
   serverId: string;
@@ -79,7 +79,7 @@ export interface MonitorServer {
   supportsImages?: boolean;
   gatewayId?: string; gatewayName?: string;
 }
-export type TeamActivityDoing = 'reading' | 'editing' | 'searching' | 'testing' | 'running' | 'browsing' | 'thinking';
+export type TeamActivityDoing = 'reading' | 'editing' | 'searching' | 'testing' | 'running' | 'browsing' | 'thinking' | 'compacting';
 
 export interface Item {
   id: string; kind: 'user' | 'assistant' | 'tool' | 'notice'; text: string; title?: string; status?: string;
@@ -228,16 +228,22 @@ export interface TeamSummary extends Team {
   // The newest message shown directly in Simple mode.
   last?: { id: number; from: string; handle?: string; kind: TeamMessageKind; text: string; createdAt: number };
 }
+export type TeamBacklogStatus = 'open' | 'started' | 'dismissed' | 'done';
+export interface TeamBacklogEntry {
+  id: number; title: string; text: string; by: string; taskNumber?: number; createdAt: number;
+}
 export interface TeamDetail {
   team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];
   questions?: TeamMessage[];
+  backlog?: TeamBacklogEntry[];
   hasMore: boolean;
 }
 // Only clients opting in with X-Gate-Team-Version receive a version. Changed rows
-// replace by ID, including old questions. Activity is a complete replacement.
+// replace by ID, including old questions. Activity and backlog are complete replacements.
 export interface TeamDelta {
   delta: true; version: string; messages: TeamMessage[];
   team?: Team; members?: TeamMember[]; tasks?: TeamTask[]; items?: TeamItem[]; activity?: TeamActivity[];
+  backlog?: TeamBacklogEntry[];
 }
 export type TeamRead = (TeamDetail & { version?: string }) | TeamDelta;
 export interface TeamProject {

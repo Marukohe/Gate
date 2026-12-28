@@ -3,13 +3,15 @@ import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
 import { quote } from '../ssh.js';
 import { withWorktreeContainerLock, worktreeContainerOf, worktreeContainerScript } from '../worktree-container.js';
-import type { GitWorktrees, Item, MonitorServer, SessionDetail, ShellResult, VisibilityOptions } from '../types.js';
+import type { GitWorktrees, Item, MonitorServer, SessionDetail, SessionUsage, ShellResult, VisibilityOptions } from '../types.js';
 
 class WorktreeContainerError extends Error {}
 
 export interface TurnState {
   busy: boolean; asking: boolean; turnId: string | null; items: Item[]; nextCursor?: string | null; name?: string; cwd?: string;
   supportsImages?: boolean;
+  usage?: SessionUsage;
+  canCompact?: boolean;
 }
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
@@ -18,6 +20,7 @@ export interface TeamTransport {
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
   send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string; images?: string[] }): Promise<{ turnId?: string } | void>;
   read(serverId: string, sessionId: string, cursor?: string): Promise<TurnState>;
+  compact?(serverId: string, sessionId: string, options?: { signal?: AbortSignal }): Promise<void>;
   shell(serverId: string, sessionId: string, command: string): Promise<ShellResult>;
   worktrees(serverId: string, cwd: string): Promise<GitWorktrees | null>;
   addWorktree(serverId: string, cwd: string, branch: string, directory: string, base: { head: string; branch: string | null }, sessionId?: string): Promise<void>;
@@ -140,7 +143,13 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       const { state, name, cwd } = detail.session;
       const asking = detail.requests.length > 0 || state === 'waiting';
       return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId,
-        items: detail.items, nextCursor: detail.nextCursor, name, cwd, supportsImages: detail.capabilities?.images };
+        items: detail.items, nextCursor: detail.nextCursor, name, cwd, supportsImages: detail.capabilities?.images,
+        usage: detail.usage, canCompact: detail.capabilities?.compact };
+    },
+    async compact(id, sessionId, options) {
+      if (!await gateways.call(id, `${session(sessionId)}/compact`, {}, options?.signal)) {
+        await agents.compact(id, sessionId, options?.signal);
+      }
     },
     async shell(id, sessionId, command) {
       return (await gateways.call<ShellResult>(id, `${session(sessionId)}/shell`, { command }))?.value ?? agents.shell(id, sessionId, command);

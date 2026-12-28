@@ -6,15 +6,9 @@ import { playNotificationChime, sendBrowserNotification } from '@/lib/notificati
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import type { TeamSummary } from '@shared/types';
+import { shortDate } from './labels';
 import { TeamAvatar } from './TeamAvatar';
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-function when(at: number) {
-  const date = new Date(at).toDateString(), yesterday = new Date();
-  if (date === yesterday.toDateString()) return clock.format(at);
-  yesterday.setDate(yesterday.getDate() - 1);
-  return date === yesterday.toDateString() ? 'Yesterday' : day.format(at);
-}
 // `latest` may be a question that is already answered, so only what was said last is quoted here.
 function sentence({ id, last, members }: TeamSummary) {
   // Only servers that list the members are known to report `last`.
@@ -81,7 +75,7 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline gap-2"><span className="team-name min-w-0 flex-1 truncate">{team.name}</span>
               {label ? <span className={`sidebar-meta ${team.needsUser ? 'monitor-waiting' : ''}`}>{label}</span>
-                : team.last && <span aria-hidden="true" className="sidebar-meta">{when(team.last.createdAt)}</span>}</span>
+                : team.last && <span aria-hidden="true" className="sidebar-meta">{shortDate(team.last.createdAt)}</span>}</span>
             {said && <span className="team-said" aria-hidden="true">{said}</span>}</span>
         </button>;
       })}

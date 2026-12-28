@@ -4,7 +4,9 @@ import { Router } from 'express';
 import type { Database } from '../db.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs } from '../images.js';
+import { parseBacklogEntryId, startBacklogEntry } from '../teams/backlog.js';
 import type { TeamEngine } from '../teams/engine.js';
+import { userHandbookRecords } from '../teams/handbook.js';
 import { adjustProjects, proposeTeam } from '../teams/propose.js';
 import { ProposalJobs } from '../teams/proposal-jobs.js';
 import { visibleSessions } from '../visibility.js';
@@ -20,7 +22,7 @@ const VERSION = 'X-Gate-Team-Version';
 // Keep small fingerprints only. The activity includes live progress that can
 // change without a database write, and members include their current sessions.
 interface TeamVersion {
-  id: string; plan: boolean; seq: number; team: string; members: Record<string, string>; activity: string;
+  id: string; plan: boolean; seq: number; team: string; members: Record<string, string>; activity: string; backlog: string;
 }
 const fingerprint = (value: unknown) => fastHash(JSON.stringify(value));
 
@@ -104,7 +106,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
         running: running.filter(d => d.teamId === entry.id).length,
         needsUser: store.openQuestions(entry.id).length };
     });
-    res.json({ teams, sessions: store.activeSessions(), images: true, roles: TEAM_ROLE_PRESETS });
+    res.json({ teams, sessions: store.activeSessions(), images: true, backlog: true, roles: TEAM_ROLE_PRESETS });
   });
   router.get('/teams/roles', (_req, res) => {
     res.json({ roles: TEAM_ROLE_PRESETS });
@@ -153,6 +155,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const before = Number(req.query.before) || undefined;
     const members = store.members(found.id, true);
     const activity = engine.activity(found.id);
+    const backlog = store.backlog.open(found.id);
     const cursor = req.get(VERSION);
     const plan = !!cursor && req.get('X-Gate-Team-View') === 'plan';
     const since = !before && cursor;
@@ -160,7 +163,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     if (since) {
       const previous = versions.get(since);
       const current: TeamVersion = {
-        id: found.id, plan, seq: changes.sequence(), team: fingerprint(found), activity: fingerprint(activity),
+        id: found.id, plan, seq: changes.sequence(), team: fingerprint(found), activity: fingerprint(activity), backlog: fingerprint(backlog),
         members: Object.fromEntries(members.map(m => [m.id, fingerprint(m)])),
       };
       version = fingerprint([epoch, current]);
@@ -174,6 +177,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
         if (rows?.items.length) delta.items = plan ? rows.items.map(planItem) : rows.items;
         if (current.team !== previous.team) delta.team = found;
         if (current.activity !== previous.activity) delta.activity = activity;
+        if (current.backlog !== previous.backlog) delta.backlog = backlog;
         const changedMembers = members.filter(m => current.members[m.id] !== previous.members[m.id]);
         if (changedMembers.length) delta.members = changedMembers;
         res.json(delta);
@@ -186,7 +190,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const tasks = store.tasks(found.id);
     const items = store.teamItems(found.id);
     const detail = { team: found, members, tasks, items: plan ? items.map(planItem) : items,
-      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id), activity, hasMore,
+      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id), backlog, activity, hasMore,
       ...(version && { version }) } satisfies TeamRead;
     if (!version) { res.json(detail); return; }
     const entry = { version, json: JSON.stringify(detail), etag: `W/"${version}"` };
@@ -203,11 +207,20 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const found = team(req.params.id);
     const { name, goal, handbook, paused, members } = req.body ?? {};
     const list = members === undefined ? undefined : memberList(members);
+    // Keep the editor's existing bound, but never silently cut a user's text.
+    if (typeof handbook === 'string' && handbook.length > Math.max(20_000, found.handbook.length)) {
+      throw new HttpError(400, 'Handbook exceeds the editor limit of 20,000 characters.');
+    }
     store.transaction(() => {
       store.updateTeam(found.id, {
         ...(name !== undefined && { name: text(name, 'team name', 80) }), ...(goal !== undefined && { goal: text(goal, 'team goal', 4000) }),
-        ...(typeof handbook === 'string' && { handbook: handbook.slice(0, 20_000) }), ...(typeof paused === 'boolean' && { paused }),
+        ...(typeof handbook === 'string' && { handbook }), ...(typeof paused === 'boolean' && { paused }),
       });
+      if (typeof handbook === 'string' && handbook !== found.handbook) {
+        for (const note of userHandbookRecords(found.handbook, handbook)) {
+          store.addMessage({ teamId: found.id, from: 'gate', kind: 'system', text: note, payload: { routine: true } });
+        }
+      }
       if (!list) return;
       const current = store.members(found.id).filter(({ taskId }) => !taskId);
       for (const entry of current) if (!list.some(({ id }) => id === entry.id)) store.updateMember(entry.id, { removed: true });
@@ -259,6 +272,35 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     if (!answer && !images.length) throw new Error('Invalid answer');
     engine.answer(Number(req.params.message), answer, images);
     void engine.tick().catch(() => {});
+    res.sendStatus(204);
+  });
+  router.post('/teams/:id/backlog/:entry/start', (req, res) => {
+    const found = team(req.params.id);
+    const entryId = parseBacklogEntryId(req.params.entry);
+    const { created, ...body } = startBacklogEntry(
+      store,
+      (target, messageText) => engine.say(target, messageText, { publish: false }),
+      found,
+      entryId,
+    );
+    if (created) {
+      changed(found.id);
+      void engine.tick().catch(() => {});
+    }
+    res.status(created ? 201 : 200).json(body);
+  });
+  router.post('/teams/:id/backlog/:entry/dismiss', (req, res) => {
+    const found = team(req.params.id);
+    const entryId = parseBacklogEntryId(req.params.entry);
+    store.backlog.dismiss(found.id, entryId);
+    changed(found.id);
+    res.sendStatus(204);
+  });
+  router.post('/teams/:id/backlog/:entry/reopen', (req, res) => {
+    const found = team(req.params.id);
+    const entryId = parseBacklogEntryId(req.params.entry);
+    store.backlog.reopen(found.id, entryId);
+    changed(found.id);
     res.sendStatus(204);
   });
   router.post('/teams/:id/tasks/:task/stop', async (req, res) => {
