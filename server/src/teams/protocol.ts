@@ -3,7 +3,7 @@ import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask 
 import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
-  entry?: number; suggestion?: number;
+  entry?: number; suggestion?: number; small?: boolean; finalCheck?: string;
   type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
   understanding?: string; task?: number; doubt?: number; role?: string; duty?: string; permanent?: boolean;
   summary?: string; evidence: string[]; unverified: string[]; reasons: string[]; options: string[];
@@ -53,10 +53,16 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
     }
     const handbook = type === 'suggest' || handbookActions.includes(type) ? parseHandbookAction(type, source) : undefined;
     if (handbook && 'problem' in handbook) return handbook;
+    const finalCheck = purpose === 'review' && type === 'approve' ? words(source.finalCheck, 1000) : undefined;
+    if (purpose === 'review' && type === 'approve' && source.finalCheck !== undefined && !finalCheck) {
+      return { problem: 'To require a separate final check, give a reason in "finalCheck", otherwise omit it.' };
+    }
     const recipients = [...new Set(list(source.to).flatMap((entry) => entry.split(/[\s,，、]+/)).map((entry) => entry.replace(/^@/, '').slice(0, 80)).filter(Boolean))];
     parsed.push({
       type, to: recipients[0], recipients, ...(handbook ?? { text: words(source.text, 8000) }), key: words(source.key, 40), title: words(source.title, 200),
       detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
+      ...((type === 'assign' || type === 'start') && source.small === true && { small: true }),
+      ...(finalCheck && { finalCheck }),
       files: typeof source.files === 'boolean' ? source.files : undefined,
       understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), role: words(source.role, 40),
       duty: words(source.duty, 500), permanent: source.permanent === true, summary: words(source.summary, 4000),
@@ -67,6 +73,9 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
   if (!spoken && !parsed.length) return { problem: 'Say something to the team or use an action.' };
   return { say: spoken, actions: parsed };
 }
+
+const smallCriteria = 'One visible effect, narrow scope and easy rollback. Exclude data changes, database migrations, APIs, permissions, login, deletion and deployment workflows.';
+const smallGuide = 'Add "small":true only for a small file change. ' + smallCriteria + ' When unsure, omit it. This requires review and can avoid a separate final check.';
 
 const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
 - {"type":"done","summary":"the full result","evidence":["command and result"],"unverified":["what you did not check"]}
@@ -87,6 +96,7 @@ Actions:
 - {"type":"assign","key":"api","to":"handle","title":"...","detail":"what to do and how to tell it is finished","after":["other key"],"review":true}
   Assign the whole plan at once. Items without "after" start immediately. Repeat a key to change an unfinished item. Prefer few, self-contained items.
   Add "files":false when an item changes no files, such as research or a test run. It gets no branch, and no review or final check unless you set "review":true.
+  ${smallGuide}
 - {"type":"drop","key":"api"} — cancel an unfinished item.
 - {"type":"accept","key":"api","text":"why the review objection is not blocking"} — only for an unresolved review dispute sent to you by Gate. Never accept your own work or overrule a final check.
 - {"type":"ask","to":["handle","handle"],"text":"..."} — ask one or more members something they can answer right away, or "to":"all". The group sees it as one message to all of them, so leave "say" empty unless you have something else to say. You are called again when all have answered.
@@ -143,7 +153,7 @@ export interface PromptContext {
   machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
   imageNote?: string; sentImages?: string[]; notedImages?: string[];
   handbook: HandbookInbox;
-  directRequest?: boolean;
+  directRequest?: boolean; smallReview?: boolean;
   directStarts?: DirectStart[];
   otherTasks: (TeamTask & { result?: string })[];
 }
@@ -193,8 +203,9 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
 - State only what you did or observed. List what you did not verify.`);
   }
   // The final check always gets all of the user's words, because it judges the result against them.
-  if (newTask || purpose === 'accept') {
-    const firstUser = taskMessages.find(({ from }) => from === 'user');
+  if (newTask || purpose === 'accept' || context.smallReview) {
+    // A request merged into the task can predate its original message.
+    const firstUser = taskMessages.find(({ from, text }) => from === 'user' && (!context.smallReview || text === task.request));
     const later = taskMessages.filter((entry) => entry.from === 'user' && (firstUser ? entry.id !== firstUser.id : entry.text !== task.request));
     const firstImages = describeImages(firstUser?.payload.images?.length);
     const requestText = task.request || firstImages || '(no text)';
@@ -257,17 +268,22 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
     parts.push(`Members started these assignments directly for the user. Do not assign them again.\n${started.join('\n')}`);
   }
   parts.push(delivery.event);
+  if (context.smallReview) parts.push(`This review may serve as the final check. Read the actual change and run it against the user's own words above, including follow-ups. Report evidence and what you could not verify.
+Small changes: ${smallCriteria}
+If the change is correct but needs a separate check, approve with "finalCheck":"why it needs another check". Reject incorrect work as usual.`);
   if (patch) parts.push(`Patch${patch.cut ? ' (cut off; ask the author for the rest)' : ''}:\n${patch.text}`);
   if (imageNote) parts.push(imageNote);
 
   const guide = purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files) ? 'read' : purpose;
   if (context.directRequest) parts.push(`The user addressed only you. For a question, answer in "say". If the user asks you to do work, start it yourself now. Do not refer them to the lead or ask them to send it again.
 Use one action {"type":"start","title":"short title","detail":"what to do and how to verify it","files":true}. Set "files":false for work that changes no files. Gate queues a separate work turn for you, with a branch and review for file changes.
+${smallGuide}
 If a decision is essential, use {"type":"ask_user","text":"..."} before starting.`);
   else if (purpose === 'chat') parts.push('You cannot start work from this message. The lead arranges work addressed to several people.');
   const explained = introduce || told.handbook === undefined ? [] : told.guides ?? [];
   const explain = delivery.nudged || !explained.includes(guide);
   if (explain && purpose !== 'lead') parts.push(suggestGuide);
+  if (purpose === 'lead' && !explain && delivery.purpose !== 'report') parts.push('For assign: ' + smallGuide);
   parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
   const nextImages = [...new Set([...(introduce ? [] : told.images ?? []), ...(sentImages ?? [])])].slice(-200);
   const sentSet = new Set(nextImages);
