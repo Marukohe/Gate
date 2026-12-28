@@ -386,6 +386,75 @@ test('a Gate without suggestions and presets still matches repositories and crea
   expect(team.members.find(({ handle }) => handle === 'tester')).toMatchObject({ role: 'reviewer', duty: 'Click through' });
 });
 
+/** Rewrites the connections that the browser sees, as other Gates would report them. */
+function connections(gate, change) {
+  const state = { change };
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.path === '/monitor') {
+      delete req.headers['if-none-match']; delete req.headers['accept-encoding'];
+      const end = res.end.bind(res);
+      res.end = (json) => {
+        const body = JSON.parse(json);
+        res.removeHeader('ETag');
+        return end(JSON.stringify({ ...body, servers: body.servers.map((server) => server.tool === 'ssh' ? server : state.change(server)) }));
+      };
+    }
+    next();
+  };
+  return state;
+}
+
+test('without AI the goal and the review say why, until a tool can plan a team', async ({ page, gate }) => {
+  repositories(gate);
+  const asks = [];
+  gate.native.suggest = async (serverId, prompt) => { asks.push(serverId); return shop(prompt); };
+  const old = ({ supportsSuggestions: _supports, ...server }) => server;
+  const view = connections(gate, (server) => ({ ...old(server), gatewayId: 'home', gatewayName: 'Home' }));
+  const reason = page.getByRole('note', { name: 'Why no AI is used' });
+  const linked = 'Claude Code and Codex are connected through Home, where Gate is too old for AI suggestions. Update it there, and Gate on Development follows once no conversation is running.';
+  const fits = () => expect.poll(() => reason.evaluate((element) => element.scrollWidth <= element.clientWidth && element.getBoundingClientRect().right <= innerWidth)).toBe(true);
+
+  await start(page, gate, 'Maintain shop-web');
+  await expect(reason).toContainText('Gate will match repository names only');
+  await expect(reason).toContainText(linked);
+  await button(page, 'Suggest a team').click();
+  await reviewing(page);
+  await expect(reason).toContainText('Gate matched repository names only');
+  await expect(reason).toContainText(linked);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await expect(reason).toBeVisible();
+  await fits();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // The Gate of an account of this Gate is too old.
+  view.change = old;
+  await expect(reason).toContainText('Gate on Development is too old to ask Claude Code and Codex. It updates by itself once no conversation is running there.', { timeout: 15_000 });
+  // Neither tool is connected, only another one.
+  view.change = (server) => ({ ...old(server), tool: 'opencode', toolName: 'OpenCode' });
+  await expect(reason).toContainText('AI suggestions need Claude Code or Codex, and neither is connected.', { timeout: 15_000 });
+  expect(asks).toEqual([]);
+
+  // One capable tool is enough.
+  view.change = (server) => server.tool === 'codex' ? server : old(server);
+  await expect(reason).toHaveCount(0, { timeout: 15_000 });
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(page, 'Start over').click();
+  await expect(page.getByText('Asks Codex on Development and uses a little of its quota.')).toBeVisible();
+  await expect(reason).toHaveCount(0);
+
+  // A tool that was asked and failed keeps its own explanation.
+  gate.native.suggest = async () => { throw new Error('Offline'); };
+  await page.getByLabel('What does this team do?').fill(GOAL);
+  await button(page, 'Suggest a team').click();
+  await expect(page.getByRole('alert')).toContainText('could not plan the team');
+  await expect(reason).toHaveCount(0);
+
+  // The name matches it falls back to have the failure as their reason, and Codex can still be asked.
+  await button(page.getByRole('alert'), 'Set up by hand').click();
+  await reviewing(page);
+  await expect(reason).toHaveCount(0);
+});
+
 test('new team works on a phone, by keyboard and with long names', async ({ page, gate }) => {
   const long = 'a-repository-with-a-name-that-does-not-fit-on-any-phone-in-one-line';
   repositories(gate, ['shop-web', 'shop-api', long]);

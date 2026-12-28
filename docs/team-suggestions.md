@@ -6,6 +6,8 @@ Suggestions are drafts. Creating a team still takes a separate `POST /api/teams`
 
 1. Use `GET /api/monitor` to show connected tools with `supportsSuggestions: true`. Older account Gates may need an
    update before the capability appears. An empty list still allows simple suggestions.
+   Say why AI is missing: a connected `claude` or `codex` entry without the field is reached through an older Gate
+   (`gatewayName` for a linked Gate, otherwise the server's own). Without such an entry, neither tool is connected.
 2. On an explicit user request, send `POST /api/teams/proposals` with `{goal, serverId?, keep?}`. The optional
    `serverId` pins one connection. Otherwise Gate prefers Claude Code, then Codex, skipping unavailable connections
    before submission. Once a prompt may have reached a tool, Gate never sends it again automatically.

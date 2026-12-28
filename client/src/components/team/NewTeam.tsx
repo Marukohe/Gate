@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { agentServers, suggestionTools, useNewTeamStore } from '@/stores/new-team-store';
+import { agentServers, suggestionGap, suggestionTools, useNewTeamStore } from '@/stores/new-team-store';
 import { useTeamStore } from '@/stores/team-store';
 import { MemberEditor } from './MemberEditor';
 import { machineOf, memberProblem, type MemberDraft } from './roster';
@@ -50,6 +50,13 @@ function Suggestion() {
         : <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" disabled={!!busy} onClick={() => void byHand()}>Set up by hand</Button>}
     </div>
   </div>;
+}
+
+/** Says why no AI is asked. It goes away as soon as a connected tool can plan a team. */
+function NoAi({ title }: { title: string }) {
+  const gap = useMonitorStore((state) => suggestionGap(state.servers));
+  return gap ? <div role="note" aria-label="Why no AI is used" className="team-note !gap-1"><p className="text-sm font-medium">{title}</p>
+    <p className="text-sm break-words text-muted-foreground">{gap}</p></div> : null;
 }
 
 function RepositoryPicker({ onClose }: { onClose: () => void }) {
@@ -136,7 +143,8 @@ function GoalStep() {
     {job || failure ? <Suggestion /> : <div className="space-y-2">
       <div className="flex flex-wrap gap-2"><Button disabled={!!busy || !goal.trim() || noTools}>Suggest a team</Button>
         <Button type="button" variant="ghost" className="text-muted-foreground" disabled={!!busy || noTools} onClick={() => void byHand()}>{busy && <LoaderCircle className="motion-safe:animate-spin" />}Set up by hand</Button></div>
-      <p className="text-xs text-muted-foreground">{noTools ? 'Connect a server with an agent tool first.' : tool ? `Asks ${tool.toolName} on ${tool.serverName} and uses a little of its quota.` : 'Matches the names of your repositories. No AI is used.'}</p>
+      {(noTools || tool) && <p className="text-xs text-muted-foreground">{tool ? `Asks ${tool.toolName} on ${tool.serverName} and uses a little of its quota.` : 'Connect a server with an agent tool first.'}</p>}
+      {!noTools && <div className="pt-2"><NoAi title="Gate will match repository names only" /></div>}
     </div>}
     {error && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
   </form>;
@@ -144,7 +152,7 @@ function GoalStep() {
 
 function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
   const draft = useNewTeamStore();
-  const { goal, askedGoal, name, projects, members, job, failure, busy, notice, error, edit, suggest, directoryOf, toolChange, reset } = draft;
+  const { goal, askedGoal, name, projects, members, matched, job, failure, busy, notice, error, edit, suggest, directoryOf, toolChange, reset } = draft;
   const hasTool = useMonitorStore((state) => suggestionTools(state.servers).length > 0);
   const [goalOpen, setGoalOpen] = useState(!goal.trim()), [selected, setSelected] = useState<string>();
   const heading = useRef<HTMLHeadingElement>(null), goalInput = useRef<HTMLTextAreaElement>(null);
@@ -172,6 +180,7 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
     <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[65rem] space-y-6 px-4 py-7 sm:px-6">
       <div className="team-section"><h1 ref={heading} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none">Review your team</h1>
         <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={busy === 'creating'} onClick={() => { if (window.confirm('Start over? This draft is discarded.')) reset(); }}>Start over</Button></div>
+      {matched && !job && !failure && <NoAi title="Gate matched repository names only" />}
       {goalOpen ? <div className="space-y-2"><label className="form-field">Goal<Textarea ref={goalInput} rows={3} maxLength={4000} value={goal} disabled={locked} placeholder="What does this team do?" onChange={(event) => edit({ goal: event.target.value })} /></label>
         {goal.trim() !== askedGoal.trim() && askedGoal && <p className="text-xs text-muted-foreground">The members were suggested for the earlier goal. Suggest again if they no longer fit.</p>}</div>
         : <div className="team-frame flex items-center gap-3 py-2 pr-2 pl-3.5"><p className="line-clamp-3 min-w-0 flex-1 text-sm break-words"><span className="text-muted-foreground">Goal </span>{goal}</p>
