@@ -86,6 +86,8 @@ keep other project workflows out.
   Idle sessions have no dot. A selected row has a grey fill and a 2px line in the text colour. With a mouse, row buttons take the
   place of the label on the right under the pointer or keyboard focus, and names and chevrons must not move. Keep them in the page
   for screen readers. On touch, a session keeps one ⋯ menu and a server its plus and ⋯. Build the ⋯ menu at its first tap.
+  When a server's name and state do not fit on one line, the state moves below the name within the same row height. Later states
+  shrink to a dot and a number. "Cannot connect" means nothing on the server works; name a failed account or tool beside the other states.
   Show the download button in the header only while an update is available or running; Settings always opens the same dialog.
   Every menu action must work by keyboard and touch.
   A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.

@@ -19,6 +19,74 @@ async function withPeerServer(page) {
   });
 }
 
+// One server with a waiting and a running session among many, as the first Gate of two. `change` edits the snapshot further.
+async function withBusyServer(page, change = () => {}) {
+  await page.route('**/api/monitor', async (route) => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const snapshot = await response.json();
+    const account = snapshot.servers.find((server) => server.tool === 'ssh');
+    const first = snapshot.servers.find((server) => server.tool !== 'ssh');
+    const session = first.sessions[0];
+    first.sessions = Array.from({ length: 181 }, (_, i) => ({ ...session, id: `busy-${i}`, name: `Task ${i}`, state: ['waiting', 'running'][i] ?? 'idle' }));
+    change({ snapshot, first, account: account ?? { ...first, id: 'account', tool: 'ssh', sessions: [], error: undefined, state: 'connected' } });
+    await route.fulfill({ response, json: snapshot });
+  });
+}
+const failTool = ({ snapshot, first }) => snapshot.servers.push({ ...first, id: 'broken-tool', tool: 'antigravity', toolName: 'Antigravity', state: 'error', error: 'Could not start', sessions: [] });
+const foldServer = async (page) => {
+  const toggle = page.getByRole('button', { name: /^(Collapse|Expand) Development/ });
+  await toggle.focus();
+  if (await toggle.getAttribute('aria-expanded') === 'true') await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+};
+// The name stays readable, and neither it nor the state reaches below the buttons.
+async function expectReadableServer(page, { least, buttons }) {
+  const header = page.locator('.server-group-header').first();
+  const [name, status, actions, row] = await Promise.all([header.locator('.server-title > .truncate'), header.locator('.row-status'), header.locator('.row-actions'), header].map((part) => part.boundingBox()));
+  expect(name.width).toBeGreaterThanOrEqual(least);
+  if (buttons) expect(Math.max(name.x + name.width, status.x + status.width)).toBeLessThanOrEqual(actions.x + 1);
+  // Only the name of a failed tool may be cut off.
+  for (const part of await header.locator('.row-summary > :not([data-problem])').all()) {
+    const { x, width } = await part.boundingBox();
+    expect(x + width).toBeLessThanOrEqual(status.x + status.width + 0.5);
+  }
+  expect(Math.min(name.y, status.y)).toBeGreaterThanOrEqual(row.y);
+  expect(Math.max(name.y + name.height, status.y + status.height)).toBeLessThanOrEqual(row.y + row.height);
+  return row.height;
+}
+
+test('a failed account leaves the state of the other accounts visible', async ({ page, gate }) => {
+  let allFailed = false;
+  await withBusyServer(page, ({ snapshot, first, account }) => {
+    snapshot.servers = [{ ...account, id: 'works', host: first.host, port: first.port }, first,
+      { ...account, id: 'fails', host: first.host, port: first.port, username: 'other', state: 'error', error: 'Permission denied' }];
+    if (allFailed) snapshot.servers = snapshot.servers.map((server) => ({ ...server, state: 'error', error: 'Permission denied' }));
+  });
+  await gate.open(page);
+  await foldServer(page);
+  const status = page.locator('.server-group-header .row-status');
+  await expect(status).toHaveText('1 needs you1 account failed1 running');
+  await expect(status.locator('.row-summary')).toHaveAttribute('title', '1 needs you · 1 account failed · 1 running');
+  await expect(status.locator('[data-tone="running"]')).toBeVisible();
+  allFailed = true;
+  await expect(status).toHaveText('Cannot connect', { timeout: 15_000 });
+});
+
+test('the narrowest sidebar keeps the server name beside its state', async ({ page, gate }) => {
+  await page.addInitScript(() => localStorage.setItem('gate-sidebar-widths', JSON.stringify({ sessions: 260 })));
+  await withBusyServer(page, failTool);
+  await gate.open(page);
+  await expect(page.locator('.server-group-header .row-status')).toHaveText('Antigravity failed');
+  const height = await expectReadableServer(page, { least: 70 });
+  await foldServer(page);
+  expect(await expectReadableServer(page, { least: 70 })).toBe(height);
+  // The state is not cut off, and the buttons that replace it do not cover the name.
+  expect(await page.locator('.server-group-header .row-status').evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  const header = page.locator('.server-group-header').first();
+  const [name, actions] = await Promise.all(['.server-title > .truncate', '.row-actions'].map((part) => header.locator(part).boundingBox()));
+  expect(name.x + name.width).toBeLessThanOrEqual(actions.x + 1);
+});
+
 test('server menus keep every action reachable by keyboard and return the focus', async ({ page, gate }) => {
   await gate.open(page);
   const section = page.getByRole('region', { name: /sessions$/ }).filter({ has: page.getByRole('button', { name: /^Manage / }) });
@@ -227,7 +295,7 @@ test('row buttons appear under the pointer and the keyboard focus without moving
   await gate.open(page);
   const row = page.locator('.project-group .session-row').first();
   const header = page.locator('.server-group-header').first();
-  for (const [entry, name, previous] of [[row, '.monitor-session > .truncate', '.project-heading'], [header, '.server-group-toggle > .truncate', '[aria-label="Add server"]']]) {
+  for (const [entry, name, previous] of [[row, '.monitor-session > .truncate', '.project-heading'], [header, '.server-title > .truncate', '[aria-label="Add server"]']]) {
     const actions = entry.locator('.row-actions');
     const label = entry.locator('.session-tool, .row-status');
     const places = () => Promise.all([entry, entry.locator(name), entry.locator('.row-chevron')].map((part) => part.isVisible().then((shown) => shown && part.boundingBox())));
@@ -320,6 +388,36 @@ test.describe('on a touch screen', () => {
       await expect(page.getByRole('menu')).toHaveCount(0);
     }
   });
+
+  for (const [width, sidebar] of [[320, null], [390, null], [1024, 260]]) {
+    test(`a ${sidebar ?? width}px sidebar keeps server names readable`, async ({ page, gate }) => {
+      await page.setViewportSize({ width, height: 800 });
+      if (sidebar) await page.addInitScript((sessions) => localStorage.setItem('gate-sidebar-widths', JSON.stringify({ sessions })), sidebar);
+      let change = () => {};
+      await withBusyServer(page, (parts) => change(parts));
+      await gate.open(page);
+      const open = page.getByRole('button', { name: 'Open sidebar' });
+      if (!sidebar && await open.isVisible()) await open.tap();
+      await foldServer(page);
+      const status = page.locator('.server-group-header .row-status').first();
+      await expect(status).toHaveText('1 needs you1 running');
+      const height = await expectReadableServer(page, { least: 70, buttons: true });
+      change = failTool;
+      await expect(status).toContainText('Antigravity failed', { timeout: 15_000 });
+      expect(await expectReadableServer(page, { least: 70, buttons: true })).toBe(height);
+      // Several Gates add a name, which gives way first.
+      change = ({ snapshot, first }) => {
+        Object.assign(first, { gatewayId: 'home', gatewayName: 'Home gateway in the study' });
+        for (const server of snapshot.servers) if (server.tool === 'ssh') Object.assign(server, { gatewayId: 'home', gatewayName: first.gatewayName });
+        snapshot.servers.push({ ...first, id: 'peer', name: 'Production', host: 'peer.example', gatewayId: 'office', gatewayName: 'Office', sessions: [] });
+      };
+      await expect(page.locator('.server-gateway').first()).toBeAttached({ timeout: 15_000 });
+      // Folding is remembered for each Gate, so this one starts open.
+      await foldServer(page);
+      await expect(status).toHaveText('1 needs you1 running');
+      expect(await expectReadableServer(page, { least: 70, buttons: true })).toBe(height);
+    });
+  }
 
   test('each row keeps one button for its actions', async ({ page, gate }) => {
     await gate.open(page);

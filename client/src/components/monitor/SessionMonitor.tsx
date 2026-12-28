@@ -229,15 +229,31 @@ function Activity({ activity: { waiting, errors, running } }: { activity: StateC
   </span>;
 }
 
-// What a folded server or repository contains, the most urgent first. A narrow sidebar shows only that one.
-function Summary({ counts: { waiting, errors, running }, quiet }: { counts: StateCounts; quiet: string }) {
+// What a folded server or repository contains, the most urgent first. Where space is short, later parts shrink to a dot and a number.
+function Summary({ counts: { waiting, errors, running }, problem, quiet }: { counts: StateCounts; problem?: string; quiet: string }) {
   const parts = [
-    waiting > 0 && <span key="waiting" className="monitor-waiting">{waiting} need{waiting === 1 ? 's' : ''} you</span>,
-    errors > 0 && <span key="errors" className="monitor-error">{errors} failed</span>,
-    running > 0 && <span key="running">{running} running</span>,
-  ].filter(Boolean).slice(0, 2);
-  return parts.length ? <span className="row-summary">{parts}</span> : <>{quiet}</>;
+    waiting > 0 && { tone: 'waiting', count: waiting, words: ` need${waiting === 1 ? 's' : ''} you` },
+    problem && { tone: 'error', count: '', words: problem },
+    errors > 0 && { tone: 'error', count: errors, words: ' failed' },
+    running > 0 && { tone: 'running', count: running, words: ' running' },
+  ].filter((part) => !!part);
+  if (!parts.length) return quiet;
+  return <span className="row-summary" title={parts.map(({ count, words }) => count + words).join(' · ')}>
+    {parts.map(({ tone, count, words }) => <span key={tone + words} data-tone={tone} data-problem={words === problem || undefined}>
+      <span aria-hidden="true" className={`monitor-dot monitor-${tone}`} />{count}<span className="words">{words}</span></span>)}
+  </span>;
 }
+
+// One failed account or tool must not hide what still works on the same server.
+function serverProblem({ accounts, connections }: ServerGroup) {
+  const failedAccounts = accounts.filter((account) => account.error).length;
+  const failedTools = connections.filter((c) => c.error);
+  if (failedAccounts === accounts.length && connections.every((c) => c.error || (accounts.length > 0 && c.state !== 'connected'))) return { down: true, text: 'Cannot connect' };
+  if (failedAccounts) return { down: false, text: `${failedAccounts} account${failedAccounts > 1 ? 's' : ''} failed` };
+  if (failedTools.length) return { down: false, text: `${failedTools.length === 1 ? toolName(failedTools[0]) : `${failedTools.length} tools`} failed` };
+  return { down: false, text: '' };
+}
+const noActivity: StateCounts = { waiting: 0, errors: 0, running: 0 };
 
 const ServerSection = memo(function ServerSection({
   server, showGateway, activity, contentId, expanded, filtering, stale, selectedKey, toolUpdates,
@@ -252,10 +268,9 @@ const ServerSection = memo(function ServerSection({
   const installable = server.accounts.filter(account => account.installableTools?.length);
   const filtered = server.connections.some((c) => c.hasFilters);
   const projects = groupProjects(server.sessions);
-  const unreachable = server.accounts.some((account) => account.error) || (!!server.connections.length && server.connections.every((c) => c.error));
-  const brokenTools = server.connections.filter((c) => c.error);
+  const problem = serverProblem(server);
   const quiet = toolUpdates.length ? 'Update available' : '';
-  const gateway = showGateway && server.gatewayName && <span className="server-gateway">{server.gatewayName}</span>;
+  const gateway = showGateway && server.gatewayName && <span className="server-gateway"><span>{server.gatewayName}</span></span>;
   return <section aria-label={`${name} sessions`} className="server-group">
     {/* A status filter lists what matches on each server without its repositories. */}
     {filtering ? <div className="sidebar-section-header"><h2 aria-label={`Matching sessions on ${name}`} className="flex min-w-0 gap-2"><span className="truncate">{server.name}</span>{gateway}</h2></div> : null}
@@ -267,12 +282,16 @@ const ServerSection = memo(function ServerSection({
           title={endpointLabel([...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', '), server.host, server.port)}
           onClick={() => onToggleCollapse(server.key)}>
           <span className="glyph-slot"><ServerIcon aria-hidden="true" /></span>
-          <span className="truncate font-semibold">{server.name}</span>
-          {gateway}
-          {server.sessions.length > 0 && <span className="sidebar-meta">{server.sessions.length}</span>}
-          <span className="row-status">{unreachable ? <span className="monitor-error">Cannot connect</span>
-            : brokenTools.length ? <span className="monitor-error">{brokenTools.length === 1 ? toolName(brokenTools[0]) : `${brokenTools.length} tools`} failed</span>
-            : stale ? 'Status unavailable' : expanded ? quiet : activity && <Summary counts={activity} quiet={quiet} />}</span>
+          <span className="server-line">
+            <span className="server-title">
+              <span className="truncate font-semibold">{server.name}</span>
+              {gateway}
+              {server.sessions.length > 0 && <span className="sidebar-meta">{server.sessions.length}</span>}
+            </span>
+            {/* Open servers show their sessions below, so only a problem is repeated here. */}
+            <span className="row-status">{stale && !problem.text ? 'Status unavailable'
+              : <Summary counts={expanded || stale || problem.down || !activity ? noActivity : activity} problem={problem.text} quiet={quiet} />}</span>
+          </span>
           {expanded ? <ChevronDown aria-hidden="true" className="row-chevron" /> : <ChevronRight aria-hidden="true" className="row-chevron" />}
         </button>
       </h2>
@@ -305,7 +324,7 @@ const ServerSection = memo(function ServerSection({
         <Button key={account.id} variant="outline" size="sm" className="my-2 ml-[2.1875rem] shadow-none" onClick={() => onInstall(account.id)}>
           <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
         </Button>)}
-      {!server.connections.length && !installable.length && !unreachable && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
+      {!server.connections.length && !installable.length && !problem.down && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
       {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="sidebar-note text-muted-foreground">{filtering ? 'No matching sessions.' : filtered ? 'No visible sessions.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
       {server.connections.some((c) => c.hasMore) && <p className="sidebar-note text-muted-foreground">Showing the most recent sessions.</p>}
       {filtered && !filtering && <button type="button" className="sidebar-row hidden-note" onClick={() => onFilter(server.key)}>
