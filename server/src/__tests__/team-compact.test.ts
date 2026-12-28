@@ -559,6 +559,94 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     other.close();
   });
 
+  it('keeps normal Claude session token usage and events unchanged when Claude emits an automatic compact_boundary', async () => {
+    const events: string[] = [];
+    const makeQuery = (prompt: AsyncIterable<any>): SdkQuery => {
+      async function* stream() {
+        for await (const _msg of prompt) {
+          yield {
+            type: 'assistant',
+            uuid: 'a-auto',
+            message: {
+              id: 'm-auto',
+              usage: { input_tokens: 100, cache_read_input_tokens: 179_900 },
+              content: [{ type: 'text', text: 'Normal reply' }],
+            },
+          };
+          // Claude Code's own auto-compaction emits compact_boundary without any Gate /compact request.
+          yield {
+            type: 'system',
+            subtype: 'compact_boundary',
+            compact_metadata: { trigger: 'auto', pre_tokens: 180_000, post_tokens: 24_000 },
+          };
+          yield { type: 'result', subtype: 'success', is_error: false, result: 'Normal reply' };
+        }
+      }
+      const gen = stream();
+      return Object.assign(gen, {
+        interrupt: async () => {},
+        setModel: async () => {},
+        close: () => { void gen.return(undefined); },
+      });
+    };
+
+    const sdk: SdkModule = {
+      query: ({ prompt }) => makeQuery(prompt),
+      listSessions: async () => [],
+      getSessionMessages: async () => [],
+      forkSession: async () => ({ sessionId: 'forked' }),
+    };
+
+    const claude = createClaudeBackend(undefined, async () => sdk);
+    (claude as any).executable = async () => ({ file: '/usr/bin/claude', path: '/usr/bin' });
+    claude.sync([localServer('c-auto', 'claude')]);
+    const session = await claude.create('c-auto', '/tmp');
+    claude.on('event', (event) => { events.push(event.type); });
+
+    await claude.input('c-auto', session.id, 'Normal message');
+    for (let i = 0; i < 40 && (await claude.detail('c-auto', session.id)).turnId !== null; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const detail = await claude.detail('c-auto', session.id);
+    // Token usage stays at the assistant message's 180,000 (not overwritten by compact_boundary),
+    // and only the normal 4 events fire (user item, input changed, assistant item, finish changed).
+    expect(detail.usage?.contextTokens).toBe(180_000);
+    expect(events).toEqual(['item', 'changed', 'item', 'changed']);
+    claude.close();
+  });
+
+  it('counts slow Codex session resume toward the deadline and never starts compaction after timeout', async () => {
+    // Slow thread/resume inside subscribe() must also count toward the total deadline and never send thread/compact/start.
+    const slowResumeMethods: string[] = [];
+    const slowResumeRpc = Object.assign(new EventEmitter(), {
+      request: async (method: string) => {
+        slowResumeMethods.push(method);
+        if (method === 'thread/resume') {
+          await new Promise<void>((resolve) => setTimeout(resolve, 700));
+          return {};
+        }
+        return { data: [] };
+      },
+      send: async () => {},
+      projectPaths: async (dirs: string[]) => dirs,
+      listDirectory: async () => ({ entries: [], truncated: false }),
+      listFolders: async () => ({ path: '/', folders: [], truncated: false }),
+      readFile: async () => Buffer.alloc(0),
+      shell: async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false }),
+      close: () => {},
+    }) as unknown as CodexRpc;
+    const slowCodex = new CodexService(async () => slowResumeRpc, 120);
+    slowCodex.sync([localServer('cx-slow-resume', 'codex')]);
+    const sr0 = Date.now();
+    await expect(slowCodex.compact('cx-slow-resume', 'th-resume')).rejects.toThrow('Codex compaction timed out.');
+    expect(Date.now() - sr0).toBeLessThan(450);
+    // Wait past the 700ms resume to confirm thread/compact/start is still never issued after timeout.
+    await new Promise((r) => setTimeout(r, 650));
+    expect(slowResumeMethods).toEqual(['thread/resume']);
+    slowCodex.close();
+  });
+
   it('triggers thread/compact/start in CodexService, polls thread/turns/list without interrupting, exposes POST /compact route, and forwards via TeamTransport', async () => {
     const rpcEvents = new EventEmitter();
     let inProgress = false;

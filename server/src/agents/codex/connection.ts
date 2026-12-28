@@ -40,14 +40,14 @@ export class CodexRpc extends EventEmitter {
       this.pending.clear(); this.emit('disconnected');
     });
   }
-  request<T = any>(method: string, params: object = {}): Promise<T> {
+  request<T = any>(method: string, params: object = {}, timeoutMs = this.timeout): Promise<T> {
     const id = `gate-${++this.sequence}`;
     return new Promise((resolve, reject) => {
       if (this.socket.readyState !== WebSocket.OPEN) { reject(new Error('Codex is disconnected')); return; }
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Codex request timed out. Check the session before sending again.'));
-      }, this.timeout);
+      }, Math.max(1, timeoutMs));
       this.pending.set(id, { resolve, reject, timer });
       this.socket.send(JSON.stringify({ id, method, params }), (error) => {
         if (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

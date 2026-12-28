@@ -486,11 +486,13 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
           continue;
         }
         if (message?.type === 'system' && message.subtype === 'compact_boundary') {
-          const postTokens = Number(message.compact_metadata?.post_tokens);
-          if (Number.isFinite(postTokens) && postTokens > 0) cache.transcript.setContextTokens(postTokens);
           const waiter = entry.compacting.get(id);
-          if (waiter) waiter.sawBoundary = true;
-          this.publish(entry, id);
+          if (waiter) {
+            const postTokens = Number(message.compact_metadata?.post_tokens);
+            if (Number.isFinite(postTokens) && postTokens > 0) cache.transcript.setContextTokens(postTokens);
+            waiter.sawBoundary = true;
+            this.publish(entry, id);
+          }
           continue;
         }
         if (cache.transcript.apply(message)) continue;
