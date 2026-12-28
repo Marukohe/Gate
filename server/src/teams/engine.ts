@@ -588,7 +588,8 @@ export class TeamEngine {
       const selectedIds = imagePlan?.selected.map(({ id }) => id) ?? [];
       const dataUrls = selectedIds.length ? this.store.imageDataUrls(team.id, selectedIds) : undefined;
       const attachedImages = selectedIds.map((id) => dataUrls?.get(id)).filter((url): url is string => !!url);
-      const { prompt, told: next } = buildPrompt({ team, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
+      const handbook = this.store.handbook.inbox(this.store.member(member.id)!, delivery);
+      const { prompt, told: next } = buildPrompt({ handbook, team: this.store.team(team.id)!, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
         directRequest: !!this.directRequest(delivery, member),
         directStarts: member.role === 'lead' ? this.store.directStarts(team.id, Math.max(told.message ?? 0, told.lastDirectStart ?? 0)) : undefined,
         items: this.store.items(task.id), messages: this.store.messagesAfter(team.id, told.message ?? 0, 60), taskMessages, told, settings,
@@ -627,6 +628,7 @@ export class TeamEngine {
           this.publish(team.id);
           return;
         }
+        this.store.handbook.acknowledge(handbook);
         if (imagePlan?.unsupported.length) {
           this.notice(task, `@${member.handle} cannot view images with its current tool, so Gate sent only the text.`);
         }
@@ -944,6 +946,12 @@ export class TeamEngine {
     const members = this.activeMembers(task.teamId, task.id);
     const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
 
+    if (delivery.purpose === 'lead' || delivery.purpose === 'report') {
+      const problem = this.store.handbook.apply(this.store.team(task.teamId)!, member, this.store.session(member.id)?.told ?? {},
+        reply.actions, text => say('system', text, { payload: { routine: true } }));
+      if (problem) { this.nudge(task, member, delivery, problem); return []; }
+    }
+
     const starts = reply.actions.filter(({ type }) => type === 'start');
     if (starts.length) {
       const source = this.directRequest(delivery, member);
@@ -971,6 +979,7 @@ export class TeamEngine {
     // Actions everybody can use alongside their main one.
     let askedUser = false;
     for (const action of reply.actions) {
+      if (action.type === 'suggest' && action.text) this.store.handbook.suggest(task, member, action.text);
       if (action.type === 'doubt' && action.text) say('doubt', action.text, { payload: { open: true } });
       if (action.type === 'notify' && action.text) {
         const target = this.find(members, action.to, member.id);
@@ -1171,11 +1180,6 @@ export class TeamEngine {
     if (plan) this.store.updateTask(task.id, { ...(plan.title && { title: plan.title }), ...(plan.understanding && { understanding: plan.understanding }) });
     for (const action of reply.actions) {
       if (action.type === 'hire') this.applyHire(task, lead, action, say);
-      if (action.type === 'remember' && action.text) {
-        const team = this.store.team(task.teamId)!;
-        this.store.updateTeam(team.id, { handbook: short(`${team.handbook.trim()}\n- ${action.text}`.trim(), 20_000) });
-        say('system', `Added to the handbook: ${action.text}`, { payload: { routine: true } });
-      }
       if (action.type === 'drop' || action.type === 'accept') {
         const item = this.store.items(task.id).find(({ key, status }) => key === action.key && status !== 'done');
         if (!item) continue;

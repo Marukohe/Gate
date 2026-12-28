@@ -219,6 +219,38 @@ choose another tool. Neither action writes to the source session, and peers forw
 Native tools remain the source of conversation history; there is no second Gate message store.
 When upgrading an older Gate database, legacy tables and their server references are preserved as inactive archives.
 
+## Team handbook
+
+The team settings editor reads and writes one plain string in `team.handbook`. Start each entry with an
+unindented `- `, `* ` or `+ `. Continuation lines, including indented bullets, belong to the same entry.
+Text before the first bullet counts as one entry. The editor keeps its existing 20,000-character input bound.
+An oversized request is refused without cutting the text.
+
+A member may include `{"type":"suggest","text":"Use staging for demos."}` alongside a normal reply in
+work (including read-only work), review, final check or chat. Gate stores each proposal with its number,
+author and task. Pending proposals appear on every lead or report turn until decided. On the author's
+next turn, Gate includes the outcome with the final wording or reason. Neither operation queues a turn.
+
+Only the current lead may use the following actions in a lead or report reply.
+
+| Action | Effect |
+| --- | --- |
+| `{"type":"remember","text":"Use staging."}` | Append one entry. |
+| `{"type":"remember","entry":2,"suggestion":7,"text":"Use staging for demos."}` | Rewrite entry 2 and accept suggestion 7 in the lead's words. Either number can be omitted independently. |
+| `{"type":"forget","entry":2,"text":"The demo ended."}` | Remove entry 2 with a reason. |
+| `{"type":"decline","suggestion":7,"text":"Already covered."}` | Decline a suggestion without changing the handbook. |
+
+All entry numbers in one reply refer to the same version, starting at 1. If the user edits that version
+before a numbered edit arrives, Gate asks the lead to read the new version and retry. A batch may contain
+both removals and additions. Gate checks the final text, including bullets and line breaks, against 4,000
+Unicode code points. Longer existing or manually written handbooks remain in use. The lead can reduce
+them in stages. A failed batch saves neither edits nor decisions.
+
+Chat keeps a routine system record for each addition, replacement or removal, including both versions of
+a replacement. Each session normally receives only changed entries and updated numbering. Gate supplies
+the full current text on a fresh introduction, every 20 turns, when a previous snapshot is unavailable,
+when correcting stale numbers or when more than eight entries change.
+
 ## Adding an adapter
 
 Create `server/src/agents/<tool>/` for the tool's backend, native transport and protocol tests. Its `index.ts` exports

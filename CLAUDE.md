@@ -134,6 +134,10 @@ keep other project workflows out.
   one turn at a time. Put team work into a session the user created only when the user names it for that member
   (`PUT /teams/:id/members/:member/session`); keep its name and wait while it is busy. Introduce the team, rules and reply format once;
   later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
+  Only the lead edits handbook entries in agent replies. Persist member suggestions and return decisions on normal turns.
+  Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
+  validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit
+  as a routine system message. See [Team handbook](docs/session-monitor.md#team-handbook) and `server/src/teams/handbook.ts`.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
   actions: dependencies, review, rejected rounds, doubts, the final check and the report.
   Only a user message addressed to a single non-lead member lets that member use `start` in chat. Gate queues a separate
