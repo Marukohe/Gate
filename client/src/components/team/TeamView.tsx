@@ -709,6 +709,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
             </div>)}
           </div>}
           <div className="flex items-end gap-2">
+            {/* Keep the slot even if an older server declines after typing begins. */}
+            {!supportsImages && <span aria-hidden="true" className="size-10 shrink-0" />}
             {supportsImages && <>
               <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Attachment images" multiple hidden
                 onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />

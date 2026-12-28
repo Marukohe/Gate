@@ -15,8 +15,8 @@ async function recordPositions(page, selectors) {
           if (seen.length && seen.at(-1) !== 'hidden') seen.push('hidden');
           continue;
         }
-        const { x, y, width } = node.getBoundingClientRect();
-        const rect = [x, y, width].join(',');
+        const { x, y, width, height } = node.getBoundingClientRect();
+        const rect = [x, y, width, height].join(',');
         if (seen.at(-1) !== rect) seen.push(rect);
       }
       requestAnimationFrame(frame);
@@ -394,3 +394,113 @@ for (const count of [90, 180]) test(`hiding a shell result keeps its adjacent me
   await toggleMode(page, false);
   await expectAt(page, id, y);
 });
+
+async function createTeamWithQuestion(page, gate) {
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Steady', goal: 'Keep composer still',
+      members: ['lead', 'developer'].map(role => ({ handle: role, role, duty: '', serverId, cwd: '/repo' })),
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const detailUrl = gate.origin + '/api/teams/' + id;
+  expect((await page.request.put(detailUrl, { headers, data: { paused: true } })).ok()).toBe(true);
+  expect((await page.request.post(detailUrl + '/messages', { headers, data: { text: 'Initial request' } })).status()).toBe(201);
+  return { id, detailUrl };
+}
+
+for (const width of [1440, 390]) {
+  test(`a late team list keeps the team composer, answer input, and toolbar still at ${width}px`, async ({ page, gate }) => {
+    const { id, detailUrl } = await createTeamWithQuestion(page, gate);
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`${gate.origin}/#team/${id}`);
+    await expect(page.getByLabel('Message the team', { exact: true })).toBeVisible();
+
+    let detailReady;
+    const detailLoaded = new Promise(resolve => { detailReady = resolve; });
+    await page.route(detailUrl, async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const question = {
+        id: 9999, teamId: id, taskId: body.tasks?.[0]?.id ?? null, itemId: null, from: 'gate', to: null,
+        kind: 'question', text: 'Proceed with release?', payload: { open: true, options: ['Yes', 'No'] },
+        createdAt: Date.now(),
+      };
+      await route.fulfill({ json: { ...body, questions: [question] } });
+      detailReady();
+    });
+    await page.route('**/api/teams', async route => {
+      await detailLoaded;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await route.fulfill({ response: await route.fetch() });
+    });
+
+    await recordPositions(page, [
+      'textarea[aria-label="Message the team"]',
+      'button[aria-label="Send to the team"]',
+      'input[aria-label="Your answer"]',
+      'button[aria-label="Filter by task"]',
+      'button[aria-label="Simple mode"]',
+      'button[aria-label="Members"]',
+      'button[aria-label="Resume team"]',
+      'button[aria-label="Team settings"]',
+      'header.gate-header button[aria-label="Search Gate"]',
+    ]);
+    try {
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Attach images', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Attach images to answer', exact: true })).toBeVisible();
+      await expectStable(page);
+    } finally {
+      detailReady();
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  });
+
+  for (const supported of [true, false]) test(`typing and wrapping before team list returns keeps composer geometry still (${supported ? 'supported' : 'legacy'}) at ${width}px`, async ({ page, gate }) => {
+    const { id, detailUrl } = await createTeamWithQuestion(page, gate);
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`${gate.origin}/#team/${id}`);
+    await expect(page.getByLabel('Message the team', { exact: true })).toBeVisible();
+
+    let releaseList;
+    const typed = new Promise(resolve => { releaseList = resolve; });
+    await page.route(detailUrl, async route => route.continue());
+    await page.route('**/api/teams', async route => {
+      await typed;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const body = await (await route.fetch()).json();
+      if (!supported) delete body.images;
+      await route.fulfill({ json: body });
+    });
+
+    try {
+      const listResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/teams');
+      await page.reload();
+      const input = page.getByLabel('Message the team', { exact: true });
+      await expect(input).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Attach images', exact: true })).toHaveCount(0);
+
+      await input.fill(`${'word '.repeat(width === 390 ? 12 : 36).trim()}\n${'wrap '.repeat(width === 390 ? 6 : 20).trim()}`);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const before = await input.boundingBox();
+      expect(before.height).toBeGreaterThan(44);
+      expect(before.height).toBeLessThan(128);
+
+      releaseList();
+      await listResponse;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (supported) await expect(page.getByRole('button', { name: 'Attach images', exact: true })).toBeVisible();
+      else await expect(page.getByRole('button', { name: 'Attach images', exact: true })).toHaveCount(0);
+      expect(await input.boundingBox()).toEqual(before);
+    } finally {
+      releaseList();
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  });
+}
