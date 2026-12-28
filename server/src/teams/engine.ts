@@ -98,9 +98,11 @@ export class TeamEngine {
     if (errors.length) throw errors[0];
   }
 
-  private async exclusive(delivery: Delivery, work: () => Promise<void>) {
+  private async exclusive(delivery: Delivery, work: () => Promise<boolean | void>) {
     this.inFlight.set(delivery.id, delivery);
-    try { await work(); } finally { this.inFlight.delete(delivery.id); }
+    let wake = false;
+    try { wake = (await work()) === true; } finally { this.inFlight.delete(delivery.id); }
+    if (wake) queueMicrotask(() => void this.tick().catch(() => {}));
   }
 
   // An answer can arrive immediately after restart, before we know which testers
@@ -168,6 +170,11 @@ export class TeamEngine {
       if (!this.dropRemovedTurn(delivery)) this.moveQueuedCheck(delivery);
     }
     const allQueued = this.store.deliveries('queued');
+    for (const delivery of allQueued) {
+      if (!delivery.priority || this.inFlight.has(delivery.id)) continue;
+      const team = this.store.team(delivery.teamId), member = this.store.member(delivery.memberId);
+      if (team && member && !team.paused && !member.paused) this.compactor.preempt(delivery.memberId);
+    }
     const starting = allQueued.filter(({ id }) => this.inFlight.has(id));
     // A cancelled send still holds the member until its acknowledgement and interrupt settle.
     // A recheck only refreshes machine information and never owns the member's session.
@@ -577,8 +584,8 @@ export class TeamEngine {
       if (existing && this.transport.compact) {
         const userWaiting = () => this.store.deliveries('queued').some((d) => d.id !== delivery.id && d.memberId === member.id && !!d.priority);
         const compacted = await this.compactor.maybeCompact({
-          delivery, existing, state: existingState, hasQueuedUserTurn: userWaiting(),
-          compact: () => this.transport.compact!(existing.serverId, existing.sessionId),
+          delivery, memberId: member.id, existing, state: existingState, hasQueuedUserTurn: userWaiting(),
+          compact: (signal) => this.transport.compact!(existing.serverId, existing.sessionId, { signal }),
           publish: () => this.publish(team.id),
         });
         if (compacted.compacted) {
@@ -589,7 +596,17 @@ export class TeamEngine {
         }
         if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued' ||
             this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
-        if (!delivery.priority && userWaiting()) { queueMicrotask(() => void this.tick().catch(() => {})); return; }
+        if (!delivery.priority && userWaiting()) return true;
+        if (compacted.ran) {
+          const postState = await this.transport.read(existing.serverId, existing.sessionId);
+          if (postState.busy) {
+            this.busySessions.get(member.serverId)?.add(existing.sessionId);
+            throw new Unavailable('is waiting for its session to become idle');
+          }
+          if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued' ||
+              this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
+          if (!delivery.priority && userWaiting()) return true;
+        }
       }
       const place = await this.workspace(task, member, delivery, endpoint);
       task = this.store.task(task.id)!;

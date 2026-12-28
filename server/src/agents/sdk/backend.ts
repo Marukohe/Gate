@@ -92,13 +92,14 @@ type Entry = {
 };
 
 const COMPACT_TIMEOUT_MS = 80_000;
+const COMPACT_ABORT_GRACE_MS = 1_500;
 
 export class SdkBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
   readonly supportsUsage: boolean;
   private rev = 1;
   private sdk?: Promise<SdkModule>;
-  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore) { super(); this.supportsUsage = !!flavor.accountUsage; }
+  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore, private readonly compactTimeoutMs = COMPACT_TIMEOUT_MS) { super(); this.supportsUsage = !!flavor.accountUsage; }
 
   private module() { return this.sdk ??= this.flavor.load(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {
@@ -541,10 +542,12 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     this.publish(entry, id);
     return { turnId: active };
   }
-  async compact(serverId: string, id: string) {
+  async compact(serverId: string, id: string, signal?: AbortSignal) {
     if (!this.flavor.compact) throw new Error(`${this.flavor.tool.name} does not support native context compaction.`);
+    if (signal?.aborted) throw new Error('Compaction was interrupted.');
     const entry = this.entry(serverId);
     const cache = await this.load(entry, id);
+    if (signal?.aborted) throw new Error('Compaction was interrupted.');
     if (cache.turnId || entry.compacting.has(id)) throw new Error('Wait until the current turn finishes before compacting.');
     const active = randomUUID();
     cache.turnId = active;
@@ -555,25 +558,51 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const saved = this.settings?.get(serverId, id);
     try { live = await this.live(entry, id, saved?.model, saved?.effort); }
     catch (error) { cache.turnId = null; session.state = 'idle'; this.publish(entry, id); throw error; }
+    if (signal?.aborted) {
+      cache.turnId = null;
+      session.state = 'idle';
+      this.publish(entry, id);
+      throw new Error('Compaction was interrupted.');
+    }
     clearTimeout(live.idle);
     let timer: NodeJS.Timeout | undefined;
+    let abortTimer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
         entry.compacting.set(id, { turnId: active, sawBoundary: false, resolve, reject });
+        const requestInterrupt = () => {
+          interrupted.add(active);
+          void live.query.interrupt().catch(() => {});
+        };
         timer = setTimeout(() => {
           if (entry.compacting.get(id)?.turnId !== active) return;
           entry.compacting.delete(id);
-          interrupted.add(active);
-          void live.query.interrupt().catch(() => {});
+          requestInterrupt();
           reject(new Error('Compaction timed out.'));
-        }, COMPACT_TIMEOUT_MS);
+        }, this.compactTimeoutMs);
         timer.unref?.();
+        if (signal) {
+          onAbort = () => {
+            if (entry.compacting.get(id)?.turnId !== active || abortTimer) return;
+            requestInterrupt();
+            abortTimer = setTimeout(() => {
+              if (entry.compacting.get(id)?.turnId !== active) return;
+              entry.compacting.delete(id);
+              reject(new Error('Compaction was interrupted.'));
+            }, Math.min(COMPACT_ABORT_GRACE_MS, this.compactTimeoutMs));
+            abortTimer.unref?.();
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
         session.updatedAt = Date.now();
         live.inbox.push({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: [{ type: 'text', text: '/compact' }] }, parent_tool_use_id: null });
         this.publish(entry, id);
       });
     } finally {
       clearTimeout(timer);
+      clearTimeout(abortTimer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       if (entry.compacting.get(id)?.turnId === active) entry.compacting.delete(id);
     }
   }

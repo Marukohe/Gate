@@ -222,7 +222,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
     if (!backend.fork) throw new Error('This tool cannot fork conversations.');
     return backend.fork(id, session);
   }
-  async compact(id: string, session: string) {
+  async compact(id: string, session: string, signal?: AbortSignal) {
     const backend = this.backend(id);
     if (!backend.compact) throw new Error('This tool does not support native context compaction.');
     const key = JSON.stringify([id, session]);
@@ -231,7 +231,7 @@ export class AgentService extends EventEmitter implements AgentBackend {
     }
     this.pendingInput.set(key, (this.pendingInput.get(key) ?? 0) + 1);
     try {
-      await backend.compact(id, session);
+      await backend.compact(id, session, signal);
     } finally {
       const remaining = (this.pendingInput.get(key) ?? 1) - 1;
       if (remaining > 0) this.pendingInput.set(key, remaining); else this.pendingInput.delete(key);

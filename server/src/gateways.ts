@@ -261,16 +261,17 @@ export class Gateways {
   }
 
   // Gate's own requests to the owner of a connection. Returns undefined when this Gate runs the connection itself.
-  async call<T>(id: string, path: string, body?: object): Promise<{ value: T } | undefined> {
+  async call<T>(id: string, path: string, body?: object, signal?: AbortSignal): Promise<{ value: T } | undefined> {
     const owner = await this.ownerAfterRefresh(id);
     if (!owner) return undefined;
     const { link, localId } = owner;
+    const timeout = AbortSignal.timeout(90_000);
     let response: globalThis.Response;
     try {
       response = await fetch(`${link.peer.url}/api/servers/${encodeURIComponent(localId)}${path}`, {
         headers: { Authorization: `Bearer ${link.peer.token}`, ...(body && { 'Content-Type': 'application/json' }) },
         method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
-        redirect: 'error', signal: AbortSignal.timeout(90_000),
+        redirect: 'error', signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       });
     } catch { throw new Error(`Could not reach ${link.peer.name}.`); }
     if (response.ok) return { value: (response.status === 204 ? null : await response.json()) as T };

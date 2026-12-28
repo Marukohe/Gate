@@ -38,15 +38,25 @@ export interface CompactCheckState {
 
 export interface MaybeCompactParams {
   delivery: Delivery;
+  memberId: string;
   existing: MemberSession;
   state: CompactCheckState | undefined;
   hasQueuedUserTurn: boolean;
-  compact: () => Promise<void>;
+  compact: (signal: AbortSignal) => Promise<void>;
   publish: () => void;
 }
 
+interface ActiveCompact {
+  deliveryId: string;
+  memberId: string;
+  startedAt: number;
+  sessionId: string;
+  controller: AbortController;
+  preempted: boolean;
+}
+
 export class TeamCompactor {
-  private readonly active = new Map<string, { startedAt: number; sessionId: string }>();
+  private readonly active = new Map<string, ActiveCompact>();
   private readonly attempted = new Map<string, number>();
 
   constructor(
@@ -57,6 +67,17 @@ export class TeamCompactor {
   get busy() { return this.active.size > 0; }
 
   activity(deliveryId: string) { return this.active.get(deliveryId); }
+
+  preempt(memberId: string): boolean {
+    let preempted = false;
+    for (const entry of this.active.values()) {
+      if (entry.memberId !== memberId || entry.preempted) continue;
+      entry.preempted = true;
+      entry.controller.abort();
+      preempted = true;
+    }
+    return preempted;
+  }
 
   shouldCompact(
     existing: MemberSession | undefined,
@@ -79,21 +100,30 @@ export class TeamCompactor {
     return true;
   }
 
-  async maybeCompact(params: MaybeCompactParams): Promise<{ compacted: boolean; told: Partial<Told> }> {
-    const { delivery, existing, state, hasQueuedUserTurn, compact, publish } = params;
+  async maybeCompact(params: MaybeCompactParams): Promise<{ ran: boolean; compacted: boolean; preempted: boolean; told: Partial<Told> }> {
+    const { delivery, memberId, existing, state, hasQueuedUserTurn, compact, publish } = params;
     if (!this.shouldCompact(existing, state, delivery, hasQueuedUserTurn)) {
-      return { compacted: false, told: existing.told };
+      return { ran: false, compacted: false, preempted: false, told: existing.told };
     }
     const key = `${existing.serverId}\0${existing.sessionId}`;
     const tokens = state!.usage!.contextTokens!;
     this.attempted.set(key, tokens);
-    this.active.set(delivery.id, { startedAt: Date.now(), sessionId: existing.sessionId });
+    const active: ActiveCompact = {
+      deliveryId: delivery.id,
+      memberId,
+      startedAt: Date.now(),
+      sessionId: existing.sessionId,
+      controller: new AbortController(),
+      preempted: false,
+    };
+    this.active.set(delivery.id, active);
     publish();
     try {
-      await compact();
-      return { compacted: true, told: resetToldAfterCompact(existing.told) };
+      await compact(active.controller.signal);
+      return { ran: true, compacted: true, preempted: active.preempted, told: resetToldAfterCompact(existing.told) };
     } catch {
-      return { compacted: false, told: existing.told };
+      if (active.preempted) this.attempted.delete(key);
+      return { ran: true, compacted: false, preempted: active.preempted, told: existing.told };
     } finally {
       this.active.delete(delivery.id);
       publish();

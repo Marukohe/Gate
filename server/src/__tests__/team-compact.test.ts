@@ -32,7 +32,7 @@ class FakeTransport implements TeamTransport {
   turns: Turn[] = [];
   compactions: { serverId: string; sessionId: string }[] = [];
   sessions = new Map<string, { cwd: string; serverId: string; items: Item[]; busy: boolean; handle: string; contextTokens?: number; canCompact?: boolean }>();
-  compactHandler?: (serverId: string, sessionId: string) => Promise<void>;
+  compactHandler?: (serverId: string, sessionId: string, signal?: AbortSignal) => Promise<void>;
   constructor(private script: (turn: Turn) => Reply) {}
   async servers() { return this.list; }
   private turn(sessionId: string, prompt: string, fresh: boolean) {
@@ -66,10 +66,10 @@ class FakeTransport implements TeamTransport {
     const usage: SessionUsage | undefined = session.contextTokens !== undefined ? { contextTokens: session.contextTokens } : undefined;
     return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items, cwd: session.cwd, usage, canCompact: session.canCompact };
   }
-  async compact(serverId: string, sessionId: string) {
+  async compact(serverId: string, sessionId: string, options?: { signal?: AbortSignal }) {
     this.compactions.push({ serverId, sessionId });
     if (this.compactHandler) {
-      await this.compactHandler(serverId, sessionId);
+      await this.compactHandler(serverId, sessionId, options?.signal);
       return;
     }
     const session = this.sessions.get(sessionId);
@@ -166,13 +166,14 @@ describe('TeamCompactor rules and eligibility', () => {
     // Failure leaves told untouched and avoids hammering at the same token level.
     const failed = await compactor.maybeCompact({
       delivery,
+      memberId: 'm',
       existing,
       state: { busy: false, canCompact: true, usage: { contextTokens: 155_000 } },
       hasQueuedUserTurn: false,
       compact: async () => { throw new Error('network error'); },
       publish: () => {},
     });
-    expect(failed).toEqual({ compacted: false, told: existing.told });
+    expect(failed).toEqual({ ran: true, compacted: false, preempted: false, told: existing.told });
     expect(compactor.shouldCompact(existing, { busy: false, canCompact: true, usage: { contextTokens: 160_000 } }, delivery, false)).toBe(false);
 
     // Dropping below threshold clears the backoff so future growth compacts again.
@@ -616,7 +617,430 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     expect(state.usage?.contextTokens).toBe(162_000);
 
     await transport.compact!('x1', 'th-1');
-    expect(callMock).toHaveBeenLastCalledWith('x1', '/sessions/th-1/compact', {});
+    expect(callMock).toHaveBeenLastCalledWith('x1', '/sessions/th-1/compact', {}, undefined);
     agents.close();
+  });
+
+  it('preempts active Claude SDK compaction when a user message arrives without waiting for compaction, and never interrupts normal turns', async () => {
+    const store = createStore();
+    const team = store.createTeam('Gate', 'Build Gate', [
+      { handle: 'lead', role: 'lead', duty: 'Coordinate', serverId: 'claude', cwd: '/repo' },
+      { handle: 'dev', role: 'developer', duty: 'Implement', serverId: 'claude', cwd: '/repo' },
+    ]);
+    const [, dev] = store.members(team.id);
+
+    const sent: string[] = [];
+    let interrupts = 0;
+    let msgSeq = 0;
+    let compactStarted!: () => void;
+    const compactStartedP = new Promise<void>((r) => { compactStarted = r; });
+    let holdFirstCompact = true;
+    let holdNormalTurn = false;
+    let releaseNormalTurn!: () => void;
+    let normalStarted!: () => void;
+    const normalStartedP = new Promise<void>((r) => { normalStarted = r; });
+
+    const makeQuery = (prompt: AsyncIterable<any>): SdkQuery => {
+      let wakeCompact: (() => void) | undefined;
+      async function* stream() {
+        for await (const msg of prompt) {
+          const text: string = msg.message?.content?.[0]?.text ?? '';
+          if (text === '/compact') {
+            yield { type: 'system', subtype: 'status', status: 'compacting' };
+            if (holdFirstCompact) {
+              holdFirstCompact = false;
+              compactStarted();
+              await new Promise<void>((resolve) => { wakeCompact = resolve; });
+              yield { type: 'result', subtype: 'error', is_error: true, errors: ['Interrupted'] };
+            } else {
+              yield { type: 'system', subtype: 'status', status: null, compact_result: 'success' };
+              yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 180_000, post_tokens: 20_000 } };
+              yield { type: 'result', subtype: 'success', is_error: false, result: '' };
+            }
+          } else {
+            const isLead = text.includes('You are @lead,');
+            if (!isLead) sent.push(text);
+            if (!isLead && holdNormalTurn) {
+              holdNormalTurn = false;
+              normalStarted();
+              await new Promise<void>((resolve) => { releaseNormalTurn = resolve; });
+            }
+            const seq = ++msgSeq;
+            const reply = isLead
+              ? { say: 'Reported.', actions: [{ type: 'report', text: 'Done.' }] }
+              : text.includes('Urgent') || text.includes('Follow-up')
+                ? { say: 'Answered user.', actions: [] }
+                : { say: 'Work done.', actions: [{ type: 'done', summary: 'Finished', evidence: ['ok'], unverified: [] }] };
+            yield {
+              type: 'assistant',
+              uuid: `a-${seq}`,
+              message: {
+                id: `m-${seq}`,
+                usage: { input_tokens: 100, cache_read_input_tokens: 179_900 },
+                content: [{ type: 'text', text: `\`\`\`gate-team\n${JSON.stringify(reply)}\n\`\`\`` }],
+              },
+            };
+            yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+          }
+        }
+      }
+      const gen = stream();
+      return Object.assign(gen, {
+        interrupt: async () => {
+          interrupts++;
+          wakeCompact?.();
+          wakeCompact = undefined;
+        },
+        setModel: async () => {},
+        close: () => { void gen.return(undefined); },
+      });
+    };
+
+    const sdk: SdkModule = {
+      query: ({ prompt }) => makeQuery(prompt),
+      listSessions: async () => [],
+      getSessionMessages: async () => [],
+      forkSession: async () => ({ sessionId: 'forked' }),
+    };
+
+    const claude = createClaudeBackend(undefined, async () => sdk);
+    (claude as any).executable = async () => ({ file: '/usr/bin/claude', path: '/usr/bin' });
+    const agents = new AgentService([{
+      tool: { id: 'claude', name: 'Claude Code', executable: 'claude', description: '' },
+      createBackend: () => claude,
+    }], 'claude');
+    agents.sync([localServer('claude', 'claude')]);
+    const session = await agents.create('claude', '/repo');
+    await agents.input('claude', session.id, 'Seed context');
+    for (let i = 0; i < 40 && (await agents.detail('claude', session.id)).turnId !== null; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    sent.length = 0;
+    store.saveSession(dev.id, { serverId: 'claude', cwd: '/repo', sessionId: session.id, told: { turns: 5, team: 'old', tasks: ['old'], message: 0 } });
+
+    const gateways = { call: async () => undefined, monitor: async () => ({ servers: [] }) } as unknown as Gateways;
+    const transport = createTeamTransport(agents, gateways);
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 5, settleTime: 0 });
+
+    const task = store.createTask(team.id, 'Background work', 20);
+    store.updateTask(task.id, { phase: 'working' });
+    const item = store.addItem(task.id, { key: 'bg', title: 'Background', detail: 'Do work', assigneeId: dev.id, after: [], review: false, files: false });
+    store.updateItem(item.id, { status: 'working' });
+    store.addDelivery({ teamId: team.id, taskId: task.id, itemId: item.id, memberId: dev.id, purpose: 'work', event: 'Your assignment [bg] Background' });
+
+    // Start compaction without releasing it externally.
+    const compactTick = engine.tick();
+    await compactStartedP;
+    expect(interrupts).toBe(0);
+    expect(sent).toHaveLength(0);
+
+    // User sends Urgent while compaction is stuck open. Ticking must preempt compaction and deliver Urgent first!
+    engine.say(team, 'Urgent', { memberIds: [dev.id] });
+    for (let i = 0; i < 8; i++) {
+      await engine.tick(Date.now() + 20 * i);
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await compactTick;
+    for (let i = 0; i < 8 && store.item(item.id)?.status !== 'done'; i++) {
+      await engine.tick(Date.now() + 500 + 20 * i);
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    expect(interrupts).toBe(1);
+    expect(sent.length).toBeGreaterThanOrEqual(2);
+    expect(sent[0]).toContain('Urgent');
+    expect(sent[1]).toContain('Your assignment [bg]');
+
+    // Now verify that a normal (non-compaction) running turn is NEVER interrupted by a new user message.
+    holdNormalTurn = true;
+    const t2 = store.createTask(team.id, 'Normal work', 20);
+    store.updateTask(t2.id, { phase: 'working' });
+    const i2 = store.addItem(t2.id, { key: 'norm', title: 'Normal', detail: 'Run normal', assigneeId: dev.id, after: [], review: false, files: false });
+    store.updateItem(i2.id, { status: 'working' });
+    store.addDelivery({ teamId: team.id, taskId: t2.id, itemId: i2.id, memberId: dev.id, purpose: 'work', event: 'Continue your assignment [norm] Normal' });
+    const normalTick = engine.tick(Date.now() + 1000);
+    await normalStartedP;
+
+    engine.say(team, 'Follow-up while normal turn runs', { memberIds: [dev.id] });
+    for (let i = 0; i < 4; i++) {
+      await engine.tick(Date.now() + 1100 + 20 * i);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(interrupts).toBe(1);
+    releaseNormalTurn();
+    await normalTick;
+    agents.close();
+  });
+
+  it('keeps the work delivery queued instead of failing when Claude SDK compaction times out while still stopping', async () => {
+    const store = createStore();
+    const team = store.createTeam('Gate', 'Build Gate', [
+      { handle: 'lead', role: 'lead', duty: 'Coordinate', serverId: 'claude', cwd: '/repo' },
+      { handle: 'dev', role: 'developer', duty: 'Implement', serverId: 'claude', cwd: '/repo' },
+    ]);
+    const [, dev] = store.members(team.id);
+
+    let interrupts = 0;
+    let msgSeq = 0;
+    let releaseDelayedCompact!: () => void;
+    let compactReceived!: () => void;
+    const compactReceivedP = new Promise<void>((r) => { compactReceived = r; });
+    const sentWork: string[] = [];
+
+    const makeQuery = (prompt: AsyncIterable<any>): SdkQuery => {
+      async function* stream() {
+        for await (const msg of prompt) {
+          const text: string = msg.message?.content?.[0]?.text ?? '';
+          if (text === '/compact') {
+            yield { type: 'system', subtype: 'status', status: 'compacting' };
+            compactReceived();
+            // Simulate a slow SDK that does NOT finish immediately when interrupt() is called.
+            await new Promise<void>((resolve) => { releaseDelayedCompact = resolve; });
+            yield { type: 'result', subtype: 'error', is_error: true, errors: ['Interrupted late'] };
+          } else {
+            const isLead = text.includes('You are @lead,');
+            if (!isLead) sentWork.push(text);
+            const seq = ++msgSeq;
+            const reply = isLead
+              ? { say: 'Reported.', actions: [{ type: 'report', text: 'Done.' }] }
+              : { say: 'Done after wait.', actions: [{ type: 'done', summary: 'Finished cleanly', evidence: ['ok'], unverified: [] }] };
+            yield {
+              type: 'assistant',
+              uuid: `a-${seq}`,
+              message: {
+                id: `m-${seq}`,
+                usage: { input_tokens: 100, cache_read_input_tokens: 179_900 },
+                content: [{ type: 'text', text: `\`\`\`gate-team\n${JSON.stringify(reply)}\n\`\`\`` }],
+              },
+            };
+            yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+          }
+        }
+      }
+      const gen = stream();
+      return Object.assign(gen, {
+        interrupt: async () => { interrupts++; },
+        setModel: async () => {},
+        close: () => { void gen.return(undefined); },
+      });
+    };
+
+    const sdk: SdkModule = {
+      query: ({ prompt }) => makeQuery(prompt),
+      listSessions: async () => [],
+      getSessionMessages: async () => [],
+      forkSession: async () => ({ sessionId: 'forked' }),
+    };
+
+    const claude = new SdkBackend({
+      tool: { id: 'claude', name: 'Claude Code', executable: 'claude', description: '' },
+      compact: true,
+      load: async () => sdk,
+      options: () => ({}),
+      permission: () => ({ behavior: 'allow', updatedInput: {} }),
+    }, undefined, 30);
+    (claude as any).executable = async () => ({ file: '/usr/bin/claude', path: '/usr/bin' });
+    const agents = new AgentService([{
+      tool: { id: 'claude', name: 'Claude Code', executable: 'claude', description: '' },
+      createBackend: () => claude,
+    }], 'claude');
+    agents.sync([localServer('claude', 'claude')]);
+    const session = await agents.create('claude', '/repo');
+    await agents.input('claude', session.id, 'Seed context');
+    for (let i = 0; i < 40 && (await agents.detail('claude', session.id)).turnId !== null; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    sentWork.length = 0;
+    store.saveSession(dev.id, { serverId: 'claude', cwd: '/repo', sessionId: session.id, told: { turns: 5, team: 'old', tasks: ['old'], message: 0 } });
+
+    const gateways = { call: async () => undefined, monitor: async () => ({ servers: [] }) } as unknown as Gateways;
+    const transport = createTeamTransport(agents, gateways);
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 5, settleTime: 0 });
+
+    const task = store.createTask(team.id, 'Timeout recovery task', 20);
+    store.updateTask(task.id, { phase: 'working' });
+    const item = store.addItem(task.id, { key: 't1', title: 'Recover after timeout', detail: 'Do work', assigneeId: dev.id, after: [], review: false, files: false });
+    store.updateItem(item.id, { status: 'working' });
+    const delivery = store.addDelivery({ teamId: team.id, taskId: task.id, itemId: item.id, memberId: dev.id, purpose: 'work', event: 'Your assignment [t1] Recover after timeout' });
+
+    const tickP = engine.tick();
+    await compactReceivedP;
+    await tickP;
+
+    // Compaction timed out at 30ms and called interrupt(), while SDK is still stopping (busy).
+    // Delivery must remain queued (NOT failed) and no error/question may be raised.
+    expect(interrupts).toBe(1);
+    expect(sentWork).toHaveLength(0);
+    expect(store.delivery(delivery.id)?.status).toBe('queued');
+    expect(store.task(task.id)?.phase).toBe('working');
+    expect(store.openQuestions(team.id)).toHaveLength(0);
+
+    // Once the delayed SDK finally finishes stopping /compact, the queued delivery runs and completes!
+    releaseDelayedCompact();
+    for (let i = 0; i < 40 && (await agents.detail('claude', session.id)).turnId !== null; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    for (let i = 0; i < 10 && store.item(item.id)?.status !== 'done'; i++) {
+      await engine.tick(Date.now() + 1000 * (i + 1));
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    expect(sentWork).toHaveLength(1);
+    expect(sentWork[0]).toContain('Your assignment [t1]');
+    expect(store.item(item.id)?.status).toBe('done');
+    expect(store.openQuestions(team.id)).toHaveLength(0);
+    agents.close();
+  });
+
+  it('keeps the work delivery queued when Codex compaction times out while still in progress, and sends once idle', async () => {
+    const store = createStore();
+    const team = store.createTeam('Gate', 'Build Gate', [
+      { handle: 'lead', role: 'lead', duty: 'Coordinate', serverId: 'codex', cwd: '/repo' },
+      { handle: 'dev', role: 'developer', duty: 'Implement', serverId: 'codex', cwd: '/repo' },
+    ]);
+    const [, dev] = store.members(team.id);
+
+    const rpcEvents = new EventEmitter();
+    let compactRunning = false;
+    const interruptedTurns: string[] = [];
+    const sentInputs: string[] = [];
+    const historyItems: any[] = [];
+
+    const fakeRpc = Object.assign(rpcEvents, {
+      request: async (method: string, params?: any) => {
+        if (method === 'thread/read') return { thread: { id: params.threadId, cwd: '/repo', status: { type: compactRunning ? 'active' : 'idle' } } };
+        if (method === 'thread/items/list') return { data: historyItems, nextCursor: null };
+        if (method === 'thread/turns/list') {
+          return { data: compactRunning ? [{ id: 'tc-slow', status: 'inProgress' }] : [{ id: 't-prev', status: 'completed' }] };
+        }
+        if (method === 'thread/compact/start') {
+          compactRunning = true;
+          queueMicrotask(() => {
+            rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-slow', status: 'inProgress' } } });
+          });
+          return {};
+        }
+        if (method === 'turn/interrupt') {
+          interruptedTurns.push(params.turnId);
+          return {};
+        }
+        if (method === 'turn/start') {
+          if (compactRunning) throw new Error('Codex cannot start turn while compacting');
+          const text = params.input?.[0]?.text ?? '';
+          const isLead = text.includes('You are @lead,');
+          if (!isLead) sentInputs.push(text);
+          const reply = isLead
+            ? { say: 'Reported.', actions: [{ type: 'report', text: 'Done.' }] }
+            : { say: 'Codex work done.', actions: [{ type: 'done', summary: 'Codex done', evidence: ['ok'], unverified: [] }] };
+          historyItems.unshift(
+            { item: { id: `a-${sentInputs.length}-${isLead ? 'l' : 'd'}`, type: 'agentMessage', text: `\`\`\`gate-team\n${JSON.stringify(reply)}\n\`\`\`` } },
+            { item: { id: `u-${sentInputs.length}-${isLead ? 'l' : 'd'}`, type: 'userMessage', content: [{ type: 'text', text }] } },
+          );
+          return { turn: { id: `tw-${sentInputs.length}` } };
+        }
+        return {};
+      },
+      send: async () => {},
+      projectPaths: async (dirs: string[]) => dirs,
+      listDirectory: async () => ({ entries: [], truncated: false }),
+      listFolders: async () => ({ path: '/', folders: [], truncated: false }),
+      readFile: async () => Buffer.alloc(0),
+      shell: async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false }),
+      close: () => {},
+    }) as unknown as CodexRpc;
+
+    const codex = new CodexService(async () => fakeRpc, 30);
+    const agents = new AgentService([{
+      tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
+      createBackend: () => codex,
+    }], 'codex');
+    agents.sync([localServer('codex', 'codex')]);
+    await agents.detail('codex', 'th-timeout');
+    rpcEvents.emit('event', { method: 'thread/tokenUsage/updated', params: { threadId: 'th-timeout', tokenUsage: { last: { totalTokens: 170_000 }, total: { totalTokens: 500_000 } } } });
+    store.saveSession(dev.id, { serverId: 'codex', cwd: '/repo', sessionId: 'th-timeout', told: { turns: 4, team: 'old', tasks: ['old'], message: 0 } });
+
+    const gateways = { call: async () => undefined, monitor: async () => ({ servers: [] }) } as unknown as Gateways;
+    const transport = createTeamTransport(agents, gateways);
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 5, settleTime: 0 });
+
+    const task = store.createTask(team.id, 'Codex timeout task', 20);
+    store.updateTask(task.id, { phase: 'working' });
+    const item = store.addItem(task.id, { key: 'cx1', title: 'Codex work', detail: 'Do work', assigneeId: dev.id, after: [], review: false, files: false });
+    store.updateItem(item.id, { status: 'working' });
+    const delivery = store.addDelivery({ teamId: team.id, taskId: task.id, itemId: item.id, memberId: dev.id, purpose: 'work', event: 'Your assignment [cx1] Codex work' });
+
+    await engine.tick();
+
+    // Timed out while compaction turn is still inProgress -> interrupted, NOT sent, delivery stays queued.
+    expect(interruptedTurns).toContain('tc-slow');
+    expect(sentInputs).toHaveLength(0);
+    expect(store.delivery(delivery.id)?.status).toBe('queued');
+    expect(store.task(task.id)?.phase).toBe('working');
+
+    // Once Codex finishes stopping compaction, the work turn proceeds cleanly.
+    compactRunning = false;
+    rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-timeout', turn: { id: 'tc-slow', status: 'interrupted' } } });
+    for (let i = 0; i < 8 && store.item(item.id)?.status !== 'done'; i++) {
+      await engine.tick(Date.now() + 1000 * (i + 1));
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(sentInputs).toHaveLength(1);
+    expect(sentInputs[0]).toContain('Your assignment [cx1]');
+    expect(store.item(item.id)?.status).toBe('done');
+    agents.close();
+  });
+
+  it('ignores stale Codex turn/completed events from prior turns and requires real compaction evidence', async () => {
+    const rpcEvents = new EventEmitter();
+    let scenario: 'stale-then-fail' | 'no-evidence' | 'stale-then-success' = 'stale-then-fail';
+    const fakeRpc = Object.assign(rpcEvents, {
+      request: async (method: string, params?: any) => {
+        if (method === 'thread/turns/list') return { data: [{ id: 't-prev', status: 'completed' }] };
+        if (method === 'thread/compact/start') {
+          queueMicrotask(() => {
+            if (scenario === 'stale-then-fail') {
+              // Late completion of previous normal turn arrives BEFORE compaction turn/started.
+              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 't-prev', status: 'completed' } } });
+              // Even an unrelated older turn completed before turn/started must be ignored.
+              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 't-older', status: 'completed' } } });
+              // Real compaction turn starts and fails.
+              rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-real', status: 'inProgress' } } });
+              rpcEvents.emit('event', { method: 'item/started', params: { threadId: params.threadId, turnId: 'tc-real', item: { id: 'c1', type: 'contextCompaction' } } });
+              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'tc-real', status: 'failed', error: { message: 'real compact failed' } } } });
+            } else if (scenario === 'no-evidence') {
+              rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-empty', status: 'inProgress' } } });
+              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'tc-empty', status: 'completed' } } });
+            } else {
+              // Late previous turn completion, then real compaction turn with contextCompaction item succeeds.
+              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 't-prev', status: 'completed' } } });
+              rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-ok', status: 'inProgress' } } });
+              rpcEvents.emit('event', { method: 'item/completed', params: { threadId: params.threadId, turnId: 'tc-ok', item: { id: 'c2', type: 'contextCompaction', status: 'completed' } } });
+              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'tc-ok', status: 'completed' } } });
+            }
+          });
+          return {};
+        }
+        return {};
+      },
+      send: async () => {},
+      listDirectory: async () => ({ entries: [], truncated: false }),
+      listFolders: async () => ({ path: '/', folders: [], truncated: false }),
+      readFile: async () => Buffer.alloc(0),
+      shell: async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false }),
+      close: () => {},
+    }) as unknown as CodexRpc;
+
+    const codex = new CodexService(async () => fakeRpc, 200);
+    codex.sync([localServer('x2', 'codex')]);
+
+    scenario = 'stale-then-fail';
+    await expect(codex.compact('x2', 'th-stale')).rejects.toThrow('real compact failed');
+
+    scenario = 'no-evidence';
+    await expect(codex.compact('x2', 'th-stale')).rejects.toThrow('did not report a compaction summary');
+
+    scenario = 'stale-then-success';
+    await expect(codex.compact('x2', 'th-stale')).resolves.toBeUndefined();
+    codex.close();
   });
 });

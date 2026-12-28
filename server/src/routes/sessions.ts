@@ -219,7 +219,9 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     res.status(201).json({ session });
   });
   router.post('/servers/:id/sessions/:thread/compact', async (req, res) => {
-    await agents.compact(req.params.id, req.params.thread);
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    await agents.compact(req.params.id, req.params.thread, controller.signal);
     res.json({ compacted: true });
   });
   router.post('/servers/:id/sessions/:thread/interrupt', async (req, res) => {

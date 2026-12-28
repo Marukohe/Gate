@@ -60,7 +60,7 @@ export function itemFromCodex(item: any): Item | null {
     text: JSON.stringify(item, null, 2).slice(0, 32_000) };
 }
 
-type CompactWaiter = { turnId?: string; sawCompaction: boolean; resolve: () => void; reject: (error: Error) => void };
+type CompactWaiter = { previousTurnId?: string; turnId?: string; sawCompaction: boolean; aborted: boolean; resolve: () => void; reject: (error: Error) => void };
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
   settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
@@ -69,12 +69,13 @@ type Entry = { settings: Server; signature: string; controller: AbortController;
   requests: Map<string, { request: Request; message: RpcMessage }> };
 type Connector = typeof connectCodex;
 const COMPACT_TIMEOUT_MS = 80_000;
+const COMPACT_ABORT_GRACE_MS = 1_500;
 
 export class CodexService extends EventEmitter implements AgentBackend {
   readonly supportsServiceTier = true;
   private entries = new Map<string, Entry>();
   private rev = 1;
-  constructor(private connector: Connector = connectCodex) { super(); }
+  constructor(private connector: Connector = connectCodex, private readonly compactTimeoutMs = COMPACT_TIMEOUT_MS) { super(); }
   private publish(event: ServerEvent) {
     if (event.type !== 'delta') this.rev++;
     this.emit('event', event);
@@ -155,11 +156,19 @@ export class CodexService extends EventEmitter implements AgentBackend {
     } else if (message.method === 'serverRequest/resolved') entry.requests.delete(String(p.requestId));
     if (message.method === 'turn/started' && typeof threadId === 'string') {
       const waiter = entry.compacting.get(threadId);
-      if (waiter && !waiter.turnId && typeof p.turn?.id === 'string') waiter.turnId = p.turn.id;
+      const startedId = typeof p.turn?.id === 'string' ? p.turn.id : undefined;
+      if (waiter && !waiter.turnId && startedId && startedId !== waiter.previousTurnId) {
+        waiter.turnId = startedId;
+        if (waiter.aborted) void entry.rpc?.request('turn/interrupt', { threadId, turnId: startedId }).catch(() => {});
+      }
     }
     if (message.method === 'thread/compacted' && typeof threadId === 'string') {
       const waiter = entry.compacting.get(threadId);
-      if (waiter) waiter.sawCompaction = true;
+      const compactTurnId = typeof p.turnId === 'string' ? p.turnId : undefined;
+      if (waiter && (!compactTurnId || compactTurnId !== waiter.previousTurnId)) {
+        if (compactTurnId && (!waiter.turnId || waiter.turnId === compactTurnId)) waiter.turnId = compactTurnId;
+        if (!compactTurnId || waiter.turnId === compactTurnId) waiter.sawCompaction = true;
+      }
     }
     if (message.method === 'turn/completed') {
       for (const [id, value] of entry.requests) {
@@ -167,10 +176,25 @@ export class CodexService extends EventEmitter implements AgentBackend {
       }
       if (threadId && entry.questions.get(threadId)) entry.questions.set(threadId, false);
       const waiter = typeof threadId === 'string' ? entry.compacting.get(threadId) : undefined;
-      if (waiter && (!waiter.turnId || waiter.turnId === p.turn?.id)) {
-        entry.compacting.delete(threadId);
-        if (p.turn?.status === 'completed') waiter.resolve();
-        else waiter.reject(new Error(p.turn?.error?.message || 'Codex compaction failed.'));
+      if (waiter) {
+        const completedId = typeof p.turn?.id === 'string' ? p.turn.id : undefined;
+        const isPrevious = !!completedId && completedId === waiter.previousTurnId;
+        const hasCompactItem = Array.isArray(p.turn?.items) &&
+          p.turn.items.some((item: any) => item?.type === 'contextCompaction' && item?.status !== 'failed');
+        if (hasCompactItem && !isPrevious) {
+          if (completedId && !waiter.turnId) waiter.turnId = completedId;
+          waiter.sawCompaction = true;
+        }
+        const matchesTurn = !isPrevious && (
+          (!!waiter.turnId && !!completedId && waiter.turnId === completedId) ||
+          (!waiter.turnId && waiter.sawCompaction)
+        );
+        if (matchesTurn) {
+          entry.compacting.delete(threadId);
+          if (p.turn?.status === 'completed' && waiter.sawCompaction) waiter.resolve();
+          else if (p.turn?.status === 'completed') waiter.reject(new Error('Codex compaction did not report a compaction summary.'));
+          else waiter.reject(new Error(p.turn?.error?.message || 'Codex compaction failed.'));
+        }
       }
       void this.refresh(serverId);
     } else if (message.method === 'turn/started' || message.method === 'thread/status/changed') {
@@ -179,7 +203,11 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (['item/started', 'item/completed'].includes(message.method!)) {
       if (p.item?.type === 'contextCompaction' && typeof threadId === 'string') {
         const waiter = entry.compacting.get(threadId);
-        if (waiter) waiter.sawCompaction = true;
+        const compactTurnId = typeof p.turnId === 'string' ? p.turnId : undefined;
+        if (waiter && (!compactTurnId || compactTurnId !== waiter.previousTurnId)) {
+          if (compactTurnId) waiter.turnId = compactTurnId;
+          if (p.item?.status !== 'failed') waiter.sawCompaction = true;
+        }
       }
       const pending = questionState(p.item);
       if (pending !== undefined && threadId) {
@@ -376,30 +404,77 @@ export class CodexService extends EventEmitter implements AgentBackend {
     this.rev++;
     return session;
   }
-  async compact(serverId: string, threadId: string) {
+  async compact(serverId: string, threadId: string, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error('Codex compaction was interrupted.');
     const entry = this.entry(serverId);
     const rpc = await this.subscribe(entry, threadId);
+    if (signal?.aborted) throw new Error('Codex compaction was interrupted.');
     if (entry.compacting.has(threadId)) throw new Error('Compaction is already running.');
     const turns = await rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
-    if (turns?.data?.[0]?.status === 'inProgress') throw new Error('Wait until the current turn finishes before compacting.');
+    if (signal?.aborted) throw new Error('Codex compaction was interrupted.');
+    const latest = turns?.data?.[0];
+    if (latest?.status === 'inProgress') throw new Error('Wait until the current turn finishes before compacting.');
+    const previousTurnId = typeof latest?.id === 'string' ? latest.id : undefined;
     let timer: NodeJS.Timeout | undefined;
+    let abortTimer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
-        const waiter: CompactWaiter = { sawCompaction: false, resolve, reject };
+        const waiter: CompactWaiter = { previousTurnId, sawCompaction: false, aborted: false, resolve, reject };
         entry.compacting.set(threadId, waiter);
+        const interruptCompaction = () => {
+          if (waiter.turnId) {
+            void rpc.request('turn/interrupt', { threadId, turnId: waiter.turnId }).catch(() => {});
+            return;
+          }
+          void rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' })
+            .then((listed) => {
+              const active = listed?.data?.[0];
+              if (active?.status === 'inProgress' && typeof active.id === 'string' && active.id !== previousTurnId) {
+                waiter.turnId = active.id;
+                return rpc.request('turn/interrupt', { threadId, turnId: active.id });
+              }
+            })
+            .catch(() => {});
+        };
         timer = setTimeout(() => {
           if (entry.compacting.get(threadId) !== waiter) return;
+          waiter.aborted = true;
           entry.compacting.delete(threadId);
+          interruptCompaction();
           reject(new Error('Codex compaction timed out.'));
-        }, COMPACT_TIMEOUT_MS);
+        }, this.compactTimeoutMs);
         timer.unref?.();
-        void rpc.request('thread/compact/start', { threadId }).catch((error: unknown) => {
+        if (signal) {
+          onAbort = () => {
+            if (entry.compacting.get(threadId) !== waiter || waiter.aborted) return;
+            waiter.aborted = true;
+            interruptCompaction();
+            abortTimer = setTimeout(() => {
+              if (entry.compacting.get(threadId) !== waiter) return;
+              entry.compacting.delete(threadId);
+              reject(new Error('Codex compaction was interrupted.'));
+            }, Math.min(COMPACT_ABORT_GRACE_MS, this.compactTimeoutMs));
+            abortTimer.unref?.();
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        void rpc.request('thread/compact/start', { threadId }).then((result) => {
+          const startedId = typeof result?.turn?.id === 'string' ? result.turn.id
+            : typeof result?.turnId === 'string' ? result.turnId : undefined;
+          if (startedId && startedId !== previousTurnId && !waiter.turnId) {
+            waiter.turnId = startedId;
+            if (waiter.aborted) void rpc.request('turn/interrupt', { threadId, turnId: startedId }).catch(() => {});
+          }
+        }).catch((error: unknown) => {
           if (entry.compacting.get(threadId) === waiter) entry.compacting.delete(threadId);
           reject(error instanceof Error ? error : new Error(String(error)));
         });
       });
     } finally {
       clearTimeout(timer);
+      clearTimeout(abortTimer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     }
   }
   async fork(serverId: string, threadId: string) {
