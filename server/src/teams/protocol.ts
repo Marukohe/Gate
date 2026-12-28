@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { handbookActions, handbookGuide, handbookPrompt, isHandbookRecord, parseHandbookAction, suggestGuide, type HandbookInbox } from './handbook.js';
 import type { Team, TeamBacklogEntry, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
 import { formatLeadBacklog, LATER_GUIDE_LEAD, LATER_GUIDE_MEMBER } from './backlog.js';
@@ -5,7 +6,7 @@ import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
   entry?: number; suggestion?: number; small?: boolean; finalCheck?: string;
-  type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
+  type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; add?: string; after: string[]; review?: boolean; files?: boolean;
   understanding?: string; task?: number; doubt?: number; role?: string; duty?: string; permanent?: boolean;
   summary?: string; evidence: string[]; unverified: string[]; reasons: string[]; options: string[];
 }
@@ -66,6 +67,11 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
       if (!entryId) return { problem: 'A "later" close action needs a positive integer "entry" number.' };
       if (!body) return { problem: 'A "later" close action needs a non-empty "text" reason.' };
     }
+    const add = type === 'assign' && typeof source.add === 'string' ? source.add.trim() : undefined;
+    if (type === 'assign' && 'add' in source && (!add || add.length > 8000 || !words(source.key, 40) ||
+        ['detail', 'after', 'files', 'review', 'small'].some(key => key in source))) {
+      return { problem: 'To append requirements, use assign with an existing key and just "add" (1–8000 characters).' };
+    }
     const finalCheck = purpose === 'review' && type === 'approve' ? words(source.finalCheck, 1000) : undefined;
     if (purpose === 'review' && type === 'approve' && source.finalCheck !== undefined && !finalCheck) {
       return { problem: 'To require a separate final check, give a reason in "finalCheck", otherwise omit it.' };
@@ -73,7 +79,7 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
     const recipients = [...new Set(list(source.to).flatMap((entry) => entry.split(/[\s,，、]+/)).map((entry) => entry.replace(/^@/, '').slice(0, 80)).filter(Boolean))];
     parsed.push({
       type, to: recipients[0], recipients, ...(handbook ?? { text: body, ...(entryId !== undefined && { entry: entryId }) }), key: words(source.key, 40), title: words(source.title, 200),
-      detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
+      detail: words(source.detail, 8000), ...(add && { add }), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
       ...((type === 'assign' || type === 'start') && source.small === true && { small: true }),
       ...(finalCheck && { finalCheck }),
       files: typeof source.files === 'boolean' ? source.files : undefined,
@@ -88,6 +94,7 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
 }
 
 const smallCriteria = 'One visible effect, narrow scope and easy rollback. Exclude data changes, database migrations, APIs, permissions, login, deletion and deployment workflows.';
+const assignmentGuide = 'Give the goal and completion criteria without repeating the handbook. To supplement unfinished work use {"type":"assign","key":"api","add":"only the new requirements"}.';
 const smallGuide = 'Add "small":true only for a small file change. ' + smallCriteria + ' When unsure, omit it. This requires review and can avoid a separate final check.';
 
 const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
@@ -108,7 +115,7 @@ Use the lightest way that serves the request: answer it yourself, ask members an
 Actions:
 - {"type":"plan","title":"short task name","understanding":"what the user wants and what is out of scope"} — always include this in your first reply.
 - {"type":"assign","key":"api","to":"handle","title":"...","detail":"what to do and how to tell it is finished","after":["other key"],"review":true}
-  Assign the whole plan at once. Items without "after" start immediately. Repeat a key to change an unfinished item. Prefer few, self-contained items.
+  Assign the whole plan at once. Items without "after" start immediately. Repeat a key to change an unfinished item. Prefer few, self-contained items. ${assignmentGuide}
   Add "files":false when an item changes no files, such as research or a test run. It gets no branch, and no review or final check unless you set "review":true.
   ${smallGuide}
 - {"type":"drop","key":"api"} — cancel an unfinished item.
@@ -166,7 +173,7 @@ export interface PromptContext {
   delivery: Delivery; directory: string; branch: string | null; integrationDirectory?: string;
   // What the member's session heard before. Empty for a new session.
   told: Partial<Told>; settings: string;
-  // The group since the member's last turn, and everything said in this task.
+  // Recent group messages for the lead, addressed ones for members, and the complete current task.
   messages: TeamMessage[]; taskMessages: TeamMessage[]; taskNumber: (taskId?: string) => number | undefined;
   machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
   imageNote?: string; sentImages?: string[]; notedImages?: string[];
@@ -183,14 +190,81 @@ export function describePlan(items: TeamItem[], members: TeamMember[]) {
     (entry.after.length ? `, after ${entry.after.join(', ')}` : '') + (entry.summary ? `\n  ${entry.summary}` : '')).join('\n');
 }
 
+// Retain the existing persisted profile format so active sessions can start receiving deltas immediately.
+type ProfileRow = [handle: string, role: string, duty: string, serverId: string, cwd: string];
+type Profile = [name: string, goal: string, duty: string, roster: ProfileRow[]];
+function previousProfile(value?: string): Profile | undefined {
+  if (!value) return;
+  try {
+    const profile = JSON.parse(value);
+    if (Array.isArray(profile) && profile.length === 4 && Array.isArray(profile[3]) &&
+        profile[3].every((row: unknown) => Array.isArray(row) && row.length === 5)) return profile as Profile;
+  } catch { /* Unknown or legacy format. Send the whole profile once. */ }
+}
+
+export function mentions(entry: TeamMessage, member: TeamMember, members: TeamMember[] = []) {
+  if (entry.to === member.id || entry.payload.asked?.some(person => person.id === member.id)) return true;
+  if (entry.kind !== 'message') return false;
+  // As in the group chat, Chinese prose may immediately follow a name. Prefer a longer
+  // matching handle and exclude email addresses and scoped package names.
+  for (const { index } of entry.text.matchAll(/(?<![\w@＠./-])[@＠]/g)) {
+    const after = entry.text.slice(index + 1).toLowerCase();
+    if (!after.startsWith(member.handle.toLowerCase())) continue;
+    const next = after.charAt(member.handle.length);
+    if (next === '/' || /^[\w-]{2}/.test(member.handle.slice(-1) + next)) continue;
+    if (!members.some(m => m.handle.length > member.handle.length && after.startsWith(m.handle.toLowerCase()))) return true;
+  }
+  return false;
+}
+
+// Compare against the last acknowledged send, not the last plan. Multiple supplements
+// can arrive before a single turn. Changed prerequisites require a fresh explanation too.
+function workRequirements(item: TeamItem, items: TeamItem[], members: TeamMember[], member: TeamMember, event: string,
+  known?: { length: number; hash: string }) {
+  const before = item.after.flatMap(key => items.filter(i => i.key === key && i.status === 'done'));
+  const hash = (text: string) => createHash('sha256').update(JSON.stringify([
+    item.title, item.files, item.review, before.map(i => [i.key, i.commit, i.summary]), text,
+  ])).digest('hex');
+  const snapshot = { length: item.detail.length, hash: hash(item.detail) };
+  const parts: string[] = [];
+  if (known?.hash === snapshot.hash) return { parts, snapshot };
+  if (known && item.detail.startsWith('\n\n', known.length) && hash(item.detail.slice(0, known.length)) === known.hash) {
+    parts.push(`Additional requirements for [${item.key}]:\n${item.detail.slice(known.length + 2)}`);
+    return { parts, snapshot };
+  }
+  // Deliveries queued by older versions already contain the full assignment.
+  if (!event.includes('\n\n' + item.detail) && !(item.detail === item.title && event.includes(item.title))) {
+    parts.push(`Assignment [${item.key}]: ${item.detail}`);
+  }
+  if (before.length && !event.includes('Finished before you:')) {
+    const results = before.map(i => `- [${i.key}] ${i.summary ?? i.title}${i.commit ? ` (commit ${i.commit.slice(0, 10)})` : ''}`);
+    parts.push(`Finished before you:\n${results.join('\n')}`);
+    if (before.some(i => i.commit) && !items.some(i => i.commit && i.status === 'done' &&
+        members.find(m => m.id === i.assigneeId)?.serverId === member.serverId)) {
+      parts.push('That work is on another machine, so its files may not be in your working directory.');
+    }
+  }
+  return { parts, snapshot };
+}
+
 export function buildPrompt(context: PromptContext): { prompt: string; told: Told } {
   const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, imageNote, sentImages, notedImages, told } = context;
   const purpose = delivery.purpose === 'report' ? 'lead' : delivery.purpose;
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
   const describeImages = (count?: number) => count ? `[${count} image${count === 1 ? '' : 's'}]` : '';
+  const addressed = (entry: TeamMessage) => mentions(entry, member, members);
   const entryText = (entry: TeamMessage) => {
-    const body = entry.text.replace(/\s+/g, ' ').trim().slice(0, 400);
+    let body = entry.text;
+    if (!(entry.from === 'user' && entry.taskId === task.id) && !addressed(entry)) {
+      body = body.replace(/\s+/g, ' ').trim().slice(0, 400);
+    } else if (body.length > 8000) {
+      const chars = Array.from(body);
+      if (chars.length > 8000) {
+        const where = entry.taskId ? `task #${context.taskNumber(entry.taskId)}, ` : '';
+        body = chars.slice(0, 8000).join('') + `… (Full message in group chat, ${where}message #${entry.id})`;
+      }
+    }
     const images = describeImages(entry.payload.images?.length);
     return [body, images].filter(Boolean).join(' ');
   };
@@ -199,15 +273,26 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
 
   const introduce = !told.turns || told.turns >= REINTRODUCE;
   const newTask = introduce || !told.tasks?.includes(task.id);
-  const roster = members.filter((entry) => !entry.paused);
-  const about = JSON.stringify([team.name, team.goal, member.duty, roster.map(({ handle, role, duty, serverId, cwd }) => [handle, role, duty, serverId, cwd])]);
+  const roster: ProfileRow[] = members.filter(entry => !entry.paused)
+    .map(({ handle, role, duty, serverId, cwd }) => [handle, role, duty, serverId, cwd]);
+  const about = JSON.stringify([team.name, team.goal, member.duty, roster]);
 
   const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
   if (introduce || told.team !== about) {
-    parts.push(`${introduce ? '' : 'The team profile has changed. This replaces the previous profile.\n'}You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
-Team goal: ${team.goal}
-Members:
-${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serverId)}:${entry.cwd}): ${entry.duty}`).join('\n')}`);
+    const previous = introduce ? undefined : previousProfile(told.team);
+    const prior = new Map(previous?.[3].map(row => [row[0], row]));
+    const changed = roster.filter(row => JSON.stringify(prior.get(row[0])) !== JSON.stringify(row));
+    const removed = [...prior.keys()].filter(handle => !roster.some(row => row[0] === handle));
+    if (!previous || previous[2] !== member.duty || prior.get(member.handle)?.[1] !== member.role) {
+      parts.push(`You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.`);
+    }
+    if (!previous || previous[1] !== team.goal) parts.push(`Team goal: ${team.goal}`);
+    if (changed.length || removed.length) parts.push([
+      previous ? 'Member changes:' : 'Members:',
+      ...removed.map(handle => `- No longer available: @${handle}`),
+      ...changed.map(([handle, role, duty, serverId, cwd]) =>
+        `- ${previous ? (prior.has(handle) ? 'Updated ' : 'Added ') : ''}@${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`),
+    ].join('\n'));
   }
   const reread = delivery.nudged && purpose === 'lead' && told.handbook !== team.handbook;
   parts.push(...handbookPrompt(team.handbook, introduce || reread ? undefined : told.handbook, member.role === 'lead'));
@@ -222,7 +307,8 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
 - State only what you did or observed. List what you did not verify.`);
   }
   // The final check always gets all of the user's words, because it judges the result against them.
-  if (newTask || purpose === 'accept' || context.smallReview) {
+  const fullRequest = newTask || purpose === 'accept' || context.smallReview;
+  if (fullRequest) {
     // A request merged into the task can predate its original message.
     const firstUser = taskMessages.find(({ from, text }) => from === 'user' && (!context.smallReview || text === task.request));
     const later = taskMessages.filter((entry) => entry.from === 'user' && (firstUser ? entry.id !== firstUser.id : entry.text !== task.request));
@@ -266,21 +352,66 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
     const backlogSection = delivery.purpose === 'report' || !told.tasks?.includes(task.id) ? formatLeadBacklog(context.backlog) : undefined;
     if (backlogSection) parts.push(backlogSection);
   }
-  // The event already brings the message that started this turn, and answers to the member's questions.
-  const news = (entries: TeamMessage[]) => entries.filter((entry) => entry.from !== member.id && entry.id !== delivery.replyTo && entry.kind !== 'handoff' &&
-    !(entry.kind === 'system' && isHandbookRecord(entry.text)) &&
-    !(newTask && entry.from === 'user' && entry.taskId === task.id) && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(entry.kind)) &&
-    (purpose === 'lead' || entry.from !== 'gate'));
-  if (purpose === 'accept') {
-    const claims = news(taskMessages).slice(-30);
-    if (claims.length) parts.push(`What members said in the group. These are claims, not proof:\n${log(claims)}`);
-  } else if (purpose !== 'review') {
-    // Reviewers judge the change without the discussion around it.
-    const heard = news(messages).slice(purpose === 'lead' ? -30 : -15);
-    if (heard.length) parts.push(`In the group since your last turn, for your information:\n${log(heard)}`);
+  // Reintroductions restore instructions, never rewind the group or task discussion.
+  const discussion = { ...told.discussion };
+  let message = told.message ?? 0;
+  const lead = member.role === 'lead';
+  const since = Math.max(discussion[task.id] ?? 0, lead || !told.discussion ? message : 0);
+  const readAhead = new Set(told.readAhead);
+  const news = (entry: TeamMessage) => !readAhead.has(entry.id) && entry.from !== member.id && entry.id !== delivery.replyTo &&
+    entry.kind !== 'handoff' && !(entry.kind === 'system' && isHandbookRecord(entry.text)) &&
+    !(fullRequest && entry.from === 'user' && entry.taskId === task.id) && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(entry.kind)) &&
+    (purpose === 'lead' || entry.from !== 'gate');
+
+  // Reviews can show user requests before task discussion. Checks and direct
+  // replies can show mentions before earlier messages from other tasks.
+  for (const entry of taskMessages) {
+    if (entry.id !== delivery.replyTo && !(fullRequest && entry.from === 'user')) continue;
+    if (lead || addressed(entry)) {
+      if (entry.id > message) readAhead.add(entry.id);
+    } else if (purpose === 'review' && entry.id > since) readAhead.add(entry.id);
   }
-  const notices = messages.filter(({ id, kind, to }) => id !== delivery.replyTo && kind === 'notify' && to === member.id);
-  if (notices.length) parts.push(`Notices for you:\n${notices.map((entry) => `- ${name(entry.from)}: ${entry.text}`).join('\n')}`);
+  if (purpose !== 'review') {
+    const check = purpose === 'accept';
+    let heard: TeamMessage[];
+    if (lead && !check) {
+      heard = messages.filter(news).slice(purpose === 'lead' ? -30 : -15);
+      message = messages.at(-1)?.id ?? message;
+      for (const id of readAhead) if (id <= message) readAhead.delete(id);
+    } else {
+      // Only mentions queue up. Ordinary discussion is a short snapshot even
+      // when the task has been idle for many turns.
+      const local = taskMessages.filter(entry => entry.id > since && news(entry));
+      const updates = local.filter(entry => entry.from === 'user' && (entry.id > message || !addressed(entry)));
+      const recent = local.filter(entry => entry.from !== 'user' && !addressed(entry)).slice(-5);
+      for (const entry of updates) if (addressed(entry)) readAhead.add(entry.id);
+      const direct = (check ? taskMessages : messages).filter(entry => entry.id > message && news(entry) && addressed(entry));
+      const batch = direct.slice(0, Math.max(0, 15 - updates.length));
+      heard = [...updates, ...recent, ...batch].sort((a, b) => a.id - b.id);
+      discussion[task.id] = taskMessages.at(-1)?.id ?? since;
+      if (!lead) for (const entry of taskMessages) if (readAhead.has(entry.id) && !addressed(entry)) readAhead.delete(entry.id);
+      if (check) {
+        for (const entry of lead ? heard : batch) readAhead.add(entry.id);
+      } else {
+        message = direct.length > batch.length ? batch.at(-1)?.id ?? message : messages.at(-1)?.id ?? message;
+        for (const entry of messages) if (entry.id <= message && addressed(entry)) readAhead.delete(entry.id);
+      }
+    }
+    const heading = check ? 'What members said in the group. These are claims, not proof:'
+      : 'In the group since your last turn, for your information:';
+    if (heard.length) parts.push(`${heading}\n${log(heard)}`);
+  }
+  const notices = messages.filter(({ id, kind, to }) => id > (told.lastNotice ?? 0) &&
+    id !== delivery.replyTo && kind === 'notify' && to === member.id);
+  if (notices.length) parts.push('Notices for you:\n' + notices.map(entry => {
+    const prefix = `- ${name(entry.from)}: `;
+    if (!entry.taskId || entry.taskId === task.id) return prefix + entry.text;
+    const chars = Array.from(entry.text);
+    const where = `task #${context.taskNumber(entry.taskId)}, message #${entry.id}`;
+    return chars.length > 300
+      ? prefix + chars.slice(0, 300).join('') + `… (Full notice in group chat, ${where})`
+      : prefix + entry.text + ` (${where})`;
+  }).join('\n'));
   if (doubts.length && purpose !== 'accept') {
     parts.push(`Open doubts (someone other than the person who raised them must resolve them):\n${doubts.map((entry) => `- ${entry.id}: ${name(entry.from)}: ${entry.text}`).join('\n')}`);
   }
@@ -289,6 +420,19 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
     parts.push(`Members started these assignments directly for the user. Do not assign them again.\n${started.join('\n')}`);
   }
   parts.push(delivery.event);
+  const assignments = introduce ? {} : { ...told.assignments };
+  const item = items.find(entry => entry.id === delivery.itemId);
+  if (item && purpose === 'work') {
+    const result = workRequirements(item, items, members, member, delivery.event, assignments[item.id]);
+    parts.push(...result.parts);
+    assignments[item.id] = result.snapshot;
+  }
+  if (purpose === 'accept') {
+    const requirements = items.filter(i => i.status === 'done' && i.detail !== i.title);
+    if (requirements.length) parts.push('Assignment requirements:\n' + requirements.map(i => `[${i.key}] ${i.detail}`).join('\n'));
+  } else if (purpose === 'review' && item && !delivery.event.includes('Assignment: ' + item.detail)) {
+    parts.push(`Assignment: ${item.detail}`);
+  }
   if (context.smallReview) parts.push(`This review may serve as the final check. Read the actual change and run it against the user's own words above, including follow-ups. Report evidence and what you could not verify.
 Small changes: ${smallCriteria}
 If the change is correct but needs a separate check, approve with "finalCheck":"why it needs another check". Reject incorrect work as usual.`);
@@ -304,7 +448,7 @@ If a decision is essential, use {"type":"ask_user","text":"..."} before starting
   const explained = introduce || told.handbook === undefined ? [] : told.guides ?? [];
   const explain = delivery.nudged || !explained.includes(guide);
   if (explain && purpose !== 'lead') parts.push(suggestGuide);
-  if (purpose === 'lead' && !explain && delivery.purpose !== 'report') parts.push('For assign: ' + smallGuide);
+  if (purpose === 'lead' && !explain && delivery.purpose !== 'report') parts.push(assignmentGuide + ' ' + smallGuide);
   parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
   const nextImages = [...new Set([...(introduce ? [] : told.images ?? []), ...(sentImages ?? [])])].slice(-200);
   const sentSet = new Set(nextImages);
@@ -312,11 +456,11 @@ If a decision is essential, use {"type":"ask_user","text":"..."} before starting
   return { prompt: parts.join('\n\n'), told: {
     turns: introduce ? 1 : told.turns! + 1, team: about, handbook: team.handbook, suggestions: context.handbook.pending,
     guides: [...new Set([...explained, guide])],
-    tasks: [...new Set([...told.tasks ?? [], task.id])].slice(-50), directory, settings: context.settings,
+    assignments, discussion, lastNotice: notices.at(-1)?.id ?? told.lastNotice,
+    tasks: [...new Set([...(introduce ? [] : told.tasks ?? []), task.id])].slice(-50), directory, settings: context.settings,
     ...(nextImages.length ? { images: nextImages } : {}),
     ...(nextNoted.length ? { notedImages: nextNoted } : {}),
     lastDirectStart: context.directStarts?.at(-1)?.id ?? told.lastDirectStart,
-    // Reviews leave the discussion out, so the next other turn still brings it.
-    message: purpose === 'review' ? told.message ?? 0 : Math.max(told.message ?? 0, ...messages.map(({ id }) => id)),
+    message, readAhead: [...readAhead],
   } };
 }

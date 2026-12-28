@@ -251,6 +251,36 @@ check. Open doubts still require resolution before reporting.
 When the review qualifies, Gate marks that approval as the final check in chat and copies its evidence and
 unverified points into the report. The team does not receive a duplicate check request.
 
+## Team turns
+
+The lead follows the whole group. Other members get discussion for the current task and messages addressed
+to them. Switching tasks leaves unseen discussion in the original task. Reviews omit group discussion.
+Final checks include only the current task’s discussion. Both leave mentions from other tasks for the next ordinary turn.
+Members receive all user updates on the current task, plus up to five recent ordinary messages.
+Gate skips older ordinary discussion and carries pending mentions forward in order. A review leaves the
+discussion unread. Periodic introductions and compaction keep the reading positions for every task,
+including mentions already delivered out of order. A long notice from a different task includes the first 300
+Unicode characters, the task number and the group message number. The full notice stays in chat.
+A notice by itself starts no turn.
+
+After the introduction, Gate lists only members who joined, changed or became unavailable. The lead can
+append requirements to an unfinished item without restating the original instructions.
+
+```json
+{"type":"assign","key":"layout","add":"Check the smallest phone in landscape too."}
+```
+
+Use the existing key and a nonempty addition of at most 8,000 characters. This keeps the owner, dependencies,
+workspace and review settings. Use a complete assignment to change those settings. Supplements leave questions
+open. The member resumes once all requested replies arrive and gets the additions with those answers or
+queued review feedback. A lead who adds requirements while answering a member still answers in `say`.
+A running work turn can finish before the update arrives. Gate combines outstanding additions in order
+and only omits requirements already sent to that session. Review and final checks receive the complete requirements.
+
+New sessions, periodic introductions and a visible Claude compaction summary after the last team prompt
+restore the full team profile, handbook and current request. When work resumes, Gate also restores the complete
+assignment and prerequisite results. Reintroducing the team does not create a new native session.
+
 ## Team handbook
 
 The team settings editor reads and writes one plain string in `team.handbook`. Start each entry with an

@@ -3210,6 +3210,487 @@ exec ${quote(nativeGit)} "$@"
     });
   });
 
+  describe('lean turns', () => {
+    it('keeps separate discussions across tasks, including addressed updates past unrelated traffic', async () => {
+      const [lead, dev, reviewer] = store.members(team.id);
+      const transport = new FakeTransport(({ handle }) => handle === 'lead' ? { actions: [{ type: 'finish' }] } : { say: 'OK' });
+      const subject = engine(transport);
+      const chat = async (taskId?: string) => {
+        const turn = subject.say(team, 'Update', { memberIds: [dev.id], taskId });
+        await settle(subject);
+        return { taskId: turn.taskId, prompt: transport.turns.at(-1)!.prompt };
+      };
+      const a = await chat();
+      const b = await chat();
+      const post = (taskId: string, text: string) =>
+        store.addMessage({ from: reviewer.id, teamId: team.id, taskId, text, kind: 'message' });
+      post(b.taskId, 'Only relevant in B');
+      post(b.taskId, 'Please @DEV看一下');
+      post(b.taskId, 'Wrong @developer');
+      post(b.taskId, 'Unrelated @dev/package');
+      post(a.taskId, 'Only relevant in A');
+      store.addMessage({ from: reviewer.id, teamId: team.id, taskId: b.taskId, kind: 'message', to: dev.id, text: 'Addressed directly' });
+      store.addMessage({ from: lead.id, teamId: team.id, taskId: b.taskId, kind: 'message',
+        text: 'Both recipients', payload: { asked: [{ id: dev.id }, { id: reviewer.id }] } });
+      const long = 'A'.repeat(600);
+      store.addMessage({ from: reviewer.id, teamId: team.id, taskId: a.taskId, kind: 'notify', to: dev.id, text: long });
+      for (let i = 0; i < 70; i++) post(b.taskId, 'Background @reviewer');
+      const current = (await chat(a.taskId)).prompt;
+      for (const expected of ['Only relevant in A', 'Please @DEV', 'Addressed directly', 'Both recipients', long]) expect(current).toContain(expected);
+      expect(current).not.toMatch(/Only relevant in B|Wrong|Unrelated|Background/);
+      post(b.taskId, 'Next in B');
+      expect((await chat(a.taskId)).prompt).not.toMatch(/Only relevant|Next in B|Please @DEV|Addressed directly|Both recipients|AAAA/);
+      const back = (await chat(b.taskId)).prompt;
+      expect(back).toContain('Next in B');
+      expect(back).not.toContain('Only relevant in A');
+      post(b.taskId, 'Lead still sees B');
+      subject.say(team, 'Lead question');
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).toContain('Lead still sees B');
+    });
+
+    it('keeps late mentions and user instructions through 8000 characters with a reference beyond that', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport = new FakeTransport(() => ({ say: 'OK' }));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Export', { memberIds: [dev.id] });
+      await settle(subject);
+      const other = store.createTask(team.id, 'Other', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const post = (id: string, text: string, from = reviewer.id) =>
+        store.addMessage({ teamId: team.id, taskId: id, from, kind: 'message', text });
+      const late = 'x'.repeat(600) + '\n@dev Use CSV only';
+      post(other.id, late);
+      post(taskId, 'y'.repeat(400) + 'ordinary tail');
+      const exact = '📦'.repeat(7999) + '好';
+      post(taskId, exact, 'user');
+      const cut = post(other.id, '@dev ' + 'z'.repeat(7994) + '界hidden tail');
+      const update = post(taskId, 'u'.repeat(8000) + 'user tail', 'user');
+      subject.say(team, 'Status?', { taskId, memberIds: [dev.id] });
+      await settle(subject);
+      const prompt = transport.turns.at(-1)!.prompt;
+      expect(prompt).toContain(late);
+      expect(prompt).toContain('y'.repeat(400));
+      expect(prompt).toContain(exact);
+      expect(prompt).toContain(`界… (Full message in group chat, task #${other.number}, message #${cut.id})`);
+      expect(prompt).toContain(`u… (Full message in group chat, task #${store.task(taskId)!.number}, message #${update.id})`);
+      expect(prompt).not.toMatch(/ordinary tail|hidden tail|user tail/);
+    });
+
+    it('matches accented mentions in JavaScript across tasks without matching shorter handles', async () => {
+      const [, , reviewer] = store.members(team.id);
+      const eva = store.addMember(team.id, { ...members[1], handle: 'éva' });
+      const ev = store.addMember(team.id, { ...members[1], handle: 'ev' });
+      const other = store.createTask(team.id, 'Other', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const post = (text: string) => store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'message', text });
+      for (let i = 0; i < 65; i++) post('Unrelated @dev');
+      post('@Éva Check the plan');
+      post('＠éva请核对');
+      post('@eva Longer handle');
+      post('@EV Exact match');
+      const transport = new FakeTransport(() => ({ say: 'OK' }));
+      const subject = engine(transport);
+      const chat = async (id: string) => {
+        subject.say(team, 'Status?', { memberIds: [id] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+      const accented = await chat(eva.id);
+      expect(accented).toContain('@Éva Check the plan');
+      expect(accented).toContain('＠éva请核对');
+      expect(accented).not.toMatch(/Longer handle|Exact match|Unrelated/);
+      const short = await chat(ev.id);
+      expect(short).toContain('@EV Exact match');
+      expect(short).not.toMatch(/Longer handle|Check the plan|请核对|Unrelated/);
+    });
+
+    it('delivers user updates before a full batch of mentions and keeps overflow across turns', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport = new FakeTransport(turn => turn.handle === 'lead' ? { actions: [{ type: 'finish' }] } : { say: 'OK' });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Export', { memberIds: [dev.id] });
+      await settle(subject);
+      const other = store.createTask(team.id, 'Another project', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const post = (id: string, text: string) => store.addMessage({ teamId: team.id, taskId: id, from: reviewer.id, kind: 'message', text });
+      for (let i = 0; i < 15; i++) post(other.id, `@dev pending-${i}.`);
+      for (let i = 0; i < 16; i++) post(taskId, `local-${i}.`);
+      const request = 'Only export public fields';
+      subject.say(team, request, { taskId });
+      await settle(subject);
+      const prompts: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const restarted = engine(transport);
+        restarted.say(team, 'Status?', { taskId, memberIds: [dev.id] });
+        await settle(restarted);
+        prompts.push(transport.turns.at(-1)!.prompt);
+      }
+      expect(prompts[0]).toContain(request);
+      expect(prompts.slice(1).join('')).not.toContain(request);
+      for (let i = 0; i < 15; i++) expect(prompts.join('').split(`@dev pending-${i}.`)).toHaveLength(2);
+      expect(prompts[0].match(/local-\d+\./g)).toEqual(['local-11.', 'local-12.', 'local-13.', 'local-14.', 'local-15.']);
+      expect(prompts.slice(1).join('')).not.toContain('local-');
+    });
+
+    it('does not repeat an update already included in the full request alongside recent discussion', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport = new FakeTransport(() => ({ say: 'OK' }));
+      const subject = engine(transport);
+      const other = store.createTask(team.id, 'Another project', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      for (let i = 0; i < 15; i++) store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'message', text: `@dev wait-${i}` });
+      const { taskId } = subject.say(team, 'Export', { memberIds: [dev.id] });
+      store.addMessage({ teamId: team.id, taskId, from: reviewer.id, kind: 'message', text: 'Use the fixture' });
+      store.addMessage({ teamId: team.id, taskId, from: 'user', kind: 'message', text: 'Please include totals' });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).toContain('Please include totals');
+      expect(transport.turns.at(-1)!.prompt).toContain('Use the fixture');
+      subject.say(team, 'Status?', { taskId, memberIds: [dev.id] });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).not.toMatch(/Please include totals|Use the fixture/);
+    });
+
+    it('restores the assignment without replaying 45 read messages on reintroduction or compaction', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      store.updateTeam(team.id, { handbook: '- Ask before release' });
+      const transport = new FakeTransport(turn => turn.handle === 'lead'
+        ? plan({ key: 'ios', title: 'Layout', to: 'dev', detail: 'Check spacing and rotation', files: false })
+        : { actions: [{ type: 'ask_user', text: 'Next size?' }] });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Fix the layout');
+      await settle(subject);
+      const resume = async () => {
+        subject.answer(store.openMessages(taskId, 'question')[0].id, 'Small');
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+      for (let batch = 0; batch < 9; batch++) {
+        for (let i = 0; i < 5; i++) store.addMessage({ teamId: team.id, taskId, from: reviewer.id,
+          kind: 'message', text: `old discussion ${batch}-${i}` });
+        expect((await resume()).match(/old discussion/g)).toHaveLength(5);
+      }
+      for (const mode of ['periodic', 'compact']) {
+        const session = store.session(dev.id)!;
+        if (mode === 'periodic') store.saveSession(dev.id, { ...session, told: { ...session.told, turns: 20 } });
+        else transport.sessions.get(session.sessionId)!.items.push({ id: 'boundary', kind: 'user',
+          text: 'This session is being continued from a previous conversation that ran out of context.' });
+        const prompt = await resume();
+        for (const text of ['Members:', 'Ask before release', 'Fix the layout', 'Check spacing and rotation']) expect(prompt).toContain(text);
+        expect(prompt).not.toContain('old discussion');
+        expect(await resume()).not.toContain('old discussion');
+      }
+    });
+
+    it('leaves discussion unread during review and remembers the user request it showed', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport: FakeTransport = new FakeTransport(turn => turn.handle === 'reviewer' && turn.prompt.includes('Catch up')
+        ? { say: 'Noted' } : happy(() => transport)(turn));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Review this export');
+      store.addMessage({ teamId: team.id, taskId, from: dev.id, kind: 'message', text: 'A note for later' });
+      await settle(subject);
+      const review = transport.turns.find(t => t.handle === 'reviewer')!.prompt;
+      expect(review).toContain('Review this export');
+      expect(review).not.toContain('A note for later');
+      subject.say(team, 'Catch up', { memberIds: [reviewer.id], taskId });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).toContain('A note for later');
+      expect(transport.turns.at(-1)!.prompt).not.toContain('Review this export');
+    });
+
+    it('does not mark cross-task mentions read during a final check', async () => {
+      const [, , reviewer, tester] = store.members(team.id);
+      const other = store.createTask(team.id, 'API', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const note = '@tester Please wait for API approval';
+      store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'message', text: note });
+      const transport: FakeTransport = new FakeTransport(turn => turn.handle === 'tester' && !isAccept(turn)
+        ? { say: 'Understood' } : happy(() => transport)(turn));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Add export');
+      const local = '@tester Check CSV';
+      store.addMessage({ teamId: team.id, taskId, from: reviewer.id, kind: 'message', text: local });
+      await settle(subject);
+      const check = transport.turns.find(isAccept)!;
+      expect(check.handle).toBe('tester');
+      expect(check.prompt).toContain(local);
+      expect(check.prompt).not.toContain(note);
+      const saved = store.session(tester.id)!;
+      store.saveSession(tester.id, { ...saved, told: { ...saved.told, turns: 20 } });
+      subject.say(team, 'Update', { memberIds: [tester.id] });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).toContain(note);
+      expect(transport.turns.at(-1)!.prompt).not.toContain(local);
+      subject.say(team, 'Back to API', { memberIds: [tester.id], taskId: other.id });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).not.toContain(note);
+    });
+
+    it('delivers a backlog of mentions in order without hiding a notice during the check', async () => {
+      const [, , reviewer, tester] = store.members(team.id);
+      const other = store.createTask(team.id, 'API', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const notes = Array.from({ length: 61 }, (_, i) => `@tester note-${i}.`);
+      for (const text of notes) store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'message', text });
+      store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'notify', to: tester.id, text: 'Check the API' });
+      const transport: FakeTransport = new FakeTransport(turn => turn.handle === 'tester' && !isAccept(turn)
+        ? { say: 'Understood' } : happy(() => transport)(turn));
+      const subject = engine(transport);
+      const { taskId: current } = subject.say(team, 'Add export');
+      await settle(subject);
+      expect(transport.turns.find(isAccept)!.prompt).toContain('Check the API');
+      store.addMessage({ teamId: team.id, taskId: current, from: 'user', kind: 'message', text: '@tester New requirement' });
+      const seen: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        if (i === 2) {
+          const saved = store.session(tester.id)!;
+          transport.sessions.get(saved.sessionId)!.items.push({ id: 'boundary', kind: 'user',
+            text: 'This session is being continued from a previous conversation that ran out of context.' });
+        }
+        subject.say(team, 'Update', { memberIds: [tester.id], taskId: i === 0 ? current : i === 1 ? other.id : undefined });
+        await settle(subject);
+        const prompt = transport.turns.at(-1)!.prompt;
+        expect(prompt.includes('@tester New requirement')).toBe(i === 0);
+        expect(prompt).not.toContain('Check the API');
+        seen.push(...prompt.match(/@tester note-\d+\./g) ?? []);
+      }
+      expect(seen).toEqual(notes);
+    });
+
+    it.each(['follow-up', 'lead answer', 'missing lead answer'])('keeps waiting for all peer answers when a %s adds requirements', async scenario => {
+      const transport = new FakeTransport(turn => {
+        if (turn.handle === 'lead') {
+          if (turn.fresh) return plan({ key: 'api', title: 'Export', to: 'dev', files: false });
+          if (turn.prompt.includes('All items are finished')) return { actions: [{ type: 'report', text: 'Ready' }] };
+          if (turn.prompt.includes('Answer the teammate')) return { say: 'Include a header' };
+          return { say: scenario === 'missing lead answer' ? '' : 'Include a header',
+            actions: [{ type: 'assign', key: 'api', add: 'Check small screens' }] };
+        }
+        if (turn.handle === 'dev') return turn.fresh
+          ? { actions: [{ type: 'ask', to: ['tester', scenario === 'follow-up' ? 'reviewer' : 'lead'], text: 'Format and header?' }] }
+          : { actions: [{ type: 'done', summary: 'Built' }] };
+        if (turn.handle === 'reviewer') return { say: 'Include a header' };
+        return turn.fresh ? { actions: [{ type: 'ask_user', text: 'Which format?' }] } : { say: 'Use CSV only' };
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Add export');
+      await settle(subject);
+      const question = store.openMessages(taskId, 'question')[0];
+      if (scenario === 'follow-up') {
+        subject.say(team, 'Also check mobile', { taskId });
+        await settle(subject);
+      }
+      const work = () => transport.turns.filter(t => t.handle === 'dev');
+      expect(store.items(taskId)[0].detail).toContain('Check small screens');
+      expect(work()).toHaveLength(1);
+      expect(store.openMessages(taskId, 'ask')).toHaveLength(1);
+      const restarted = engine(transport);
+      restarted.answer(question.id, 'CSV');
+      await settle(restarted);
+      expect(store.openMessages(taskId, 'ask')).toHaveLength(0);
+      expect(work()).toHaveLength(2);
+      expect(work()[1].prompt).toContain('@tester answered: Use CSV only');
+      expect(work()[1].prompt).toContain('answered: Include a header');
+      expect(work()[1].prompt).toContain('Check small screens');
+      expect(store.task(taskId)?.phase).toBe('done');
+    });
+
+    it.each(['answer', 'rejection'])('adds requirements to a queued %s without replacing it', async scenario => {
+      const [, dev] = store.members(team.id);
+      const reason = scenario === 'answer' ? 'CSV only, no JSON' : 'Wrong JSON encoding';
+      const transport = new FakeTransport(turn => {
+        if (isAccept(turn)) return { actions: [{ type: 'approve' }] };
+        if (turn.handle === 'lead') {
+          if (isReport(turn)) return { actions: [{ type: 'report', text: 'Ready' }] };
+          if (turn.fresh) return plan({ key: 'api', title: 'Export', to: 'dev', files: false, review: true });
+          return { actions: [{ type: 'assign', key: 'api', add: 'Check small screens' }] };
+        }
+        if (turn.handle === 'dev') return turn.fresh && scenario === 'answer'
+          ? { actions: [{ type: 'ask_user', text: 'CSV or JSON?' }] }
+          : { actions: [{ type: 'done', summary: 'Built' }] };
+        return turn.fresh && scenario === 'rejection'
+          ? { say: 'Please fix', actions: [{ type: 'reject', reasons: [reason] }] }
+          : { actions: [{ type: 'approve' }] };
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Add export');
+      for (let i = 0; i < 10 && !store.session(dev.id); i++) await subject.tick();
+      const session = transport.sessions.get(store.session(dev.id)!.sessionId)!;
+      if (scenario === 'answer') await settle(subject);
+      else for (let i = 0; i < 10 && !store.deliveries('running').some(d => d.purpose === 'review'); i++) await subject.tick();
+      session.busy = true;
+      if (scenario === 'answer') subject.answer(store.openMessages(taskId, 'question')[0].id, reason);
+      else for (let i = 0; i < 5; i++) await subject.tick();
+      const queued = store.deliveries('queued').find(d => d.memberId === dev.id)!;
+      expect(queued.event).toContain(reason);
+      subject.say(team, 'One more requirement', { taskId });
+      for (let i = 0; i < 5; i++) await subject.tick();
+      expect(store.items(taskId)[0].detail).toContain('Check small screens');
+      expect(store.delivery(queued.id)?.status).toBe('queued');
+      session.busy = false;
+      await settle(engine(transport));
+      const work = transport.turns.filter(t => t.handle === 'dev');
+      expect(work).toHaveLength(2);
+      expect(work[1].prompt).toContain(reason);
+      expect(work[1].prompt).toContain('Check small screens');
+      expect(store.task(taskId)?.phase).toBe('done');
+    });
+
+    it('sends just additions, changes and removals, including changes to the recipient', async () => {
+      const [, dev, reviewer, tester] = store.members(team.id);
+      const transport = new FakeTransport(() => ({ say: 'OK' }));
+      const subject = engine(transport);
+      const turn = async () => {
+        subject.say(team, 'Ping', { memberIds: [dev.id] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+      expect(await turn()).toContain('Members:');
+      store.updateMember(reviewer.id, { paused: true });
+      store.updateMember(tester.id, { removed: true });
+      store.addMember(team.id, { ...members[2], handle: 'inspector' });
+      store.updateMember(dev.id, { duty: 'Own the UI' });
+      const changed = await turn();
+      expect(changed).toContain('Added @inspector');
+      expect(changed).toContain('No longer available: @tester');
+      expect(changed).toContain('No longer available: @reviewer');
+      expect(changed).toContain('You are @dev, the developer of this team. Duty: Own the UI');
+      expect(changed).not.toMatch(/@lead|Team goal:|Rules:/);
+      expect(await turn()).not.toMatch(/Member changes:|Own the UI/);
+      store.updateMember(reviewer.id, { paused: false });
+      expect(await turn()).toContain('Added @reviewer');
+    });
+
+    it.each(['periodic', 'renewal', 'compact', 'ordinary'])('resends prerequisites for %s context and combines unsent additions', async mode => {
+      const [, dev] = store.members(team.id);
+      store.updateTeam(team.id, { handbook: '- Ask before release' });
+      const transport = new FakeTransport(turn => {
+        if (turn.handle === 'lead') return turn.fresh
+          ? plan({ key: 'ios', title: 'Layout', to: 'dev', detail: 'Initial goal', files: false })
+          : { actions: ['First addition', 'Second addition'].map(add => ({ type: 'assign', key: 'ios', add })) };
+        return { actions: [{ type: 'ask_user', text: 'Which size?' }] };
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Initial request');
+      await settle(subject);
+      expect(transport.turns[0].prompt).toContain('without repeating the handbook');
+      const saved = store.session(dev.id)!;
+      if (mode === 'periodic') store.saveSession(dev.id, { ...saved, told: { ...saved.told, turns: 20 } });
+      if (mode === 'renewal') subject.renew(dev.id);
+      if (mode === 'compact') transport.sessions.get(saved.sessionId)!.items.push({ id: 'boundary', kind: 'user',
+        text: 'This session is being continued from a previous conversation that ran out of context.' });
+      const question = store.openMessages(taskId, 'question')[0];
+      subject.say(team, 'More requirements', { taskId });
+      await settle(subject);
+      expect(store.openMessages(taskId, 'question')).toEqual([question]);
+      expect(transport.turns.filter(t => t.handle === 'dev')).toHaveLength(1);
+      subject.answer(question.id, 'Small');
+      await settle(subject);
+      const work = transport.turns.filter(t => t.handle === 'dev');
+      expect(work).toHaveLength(2);
+      expect(work[1].prompt).toContain('The user answered: Small');
+      expect(work[1].prompt).toContain('First addition\n\nSecond addition');
+      for (const part of ['Initial goal', 'Initial request', 'Ask before release', 'Team goal:', 'Members:', 'Rules:']) {
+        expect(work[1].prompt.includes(part)).toBe(mode !== 'ordinary');
+      }
+      expect(work[1].fresh).toBe(mode === 'renewal');
+      expect(store.items(taskId)[0].detail).toBe('Initial goal\n\nFirst addition\n\nSecond addition');
+    });
+
+    it('queues an addition behind running work without repeating prerequisites or losing the review', async () => {
+      const [, dev] = store.members(team.id);
+      const transport = new FakeTransport(turn => {
+        if (isAccept(turn) || turn.prompt.includes('Review [ios]')) return { actions: [{ type: 'approve' }] };
+        if (turn.handle === 'lead') {
+          if (isReport(turn)) return { actions: [{ type: 'report', text: 'Ready' }] };
+          if (!turn.fresh) return { actions: [{ type: 'assign', key: 'ios', add: 'Also check rotation' }] };
+          return plan({ key: 'prep', title: 'Prepare', to: 'reviewer', files: false },
+            { key: 'ios', title: 'Layout', detail: 'Check spacing', to: 'dev', after: ['prep'], files: false, review: true });
+        }
+        if (turn.handle === 'reviewer') return { actions: [{ type: 'done', summary: 'Fixture ready' }] };
+        if (turn.handle === 'dev' && turn.fresh) return undefined;
+        return { actions: [{ type: 'done', summary: 'Checked' }] };
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Mobile UI');
+      for (let i = 0; i < 10 && !store.session(dev.id); i++) await subject.tick();
+      const session = transport.sessions.get(store.session(dev.id)!.sessionId)!;
+      subject.say(team, 'Check landscape too', { taskId });
+      for (let i = 0; i < 5; i++) await subject.tick();
+      expect(store.items(taskId)[1]).toMatchObject({ detail: 'Check spacing\n\nAlso check rotation', after: ['prep'], status: 'waiting' });
+      expect(transport.turns.filter(t => t.handle === 'dev')).toHaveLength(1);
+      session.items.push({ kind: 'assistant', id: 'reply', text: '```gate-team\n{"actions":[{"type":"done","summary":"Before update"}]}\n```' });
+      session.busy = false;
+      await settle(subject);
+      const work = transport.turns.filter(t => t.handle === 'dev');
+      expect(work).toHaveLength(2);
+      expect(work[0].prompt).toContain('Finished before you:');
+      expect(work[1].prompt).toContain('Also check rotation');
+      expect(work[1].prompt).not.toMatch(/Check spacing|Finished before you:|Fixture ready/);
+      expect(transport.turns.find(t => t.prompt.includes('Review [ios]'))?.prompt).toContain('Check spacing\n\nAlso check rotation');
+      expect(store.task(taskId)?.phase).toBe('done');
+    });
+
+    it('rejects invalid add actions instead of treating them as replacements', () => {
+      for (const fields of [{ add: ' ' }, { add: true }, { add: 'X', detail: 'Y' }, { add: 'X', files: false }, { add: 'X', after: [] }]) {
+        const action = { type: 'assign', key: 'ios', title: 'Layout', to: 'dev', ...fields };
+        expect(parseReply('```gate-team\n' + JSON.stringify({ actions: [action] }) + '\n```', 'lead')).toHaveProperty('problem');
+      }
+    });
+
+    it('keeps a supplement short and sends the full requirements to review and final check', async () => {
+      const original = 'Verify the iOS layout. ' + '原始要求'.repeat(244);
+      const extra = 'Use the test phone first.';
+      const [lead, dev, reviewer] = store.members(team.id);
+      for (const member of store.members(team.id)) store.updateMember(member.id, { duty: member.duty.padEnd(150, '职') });
+      for (const handle of ['writer', 'design']) store.addMember(team.id, { ...members[1], handle, duty: handle.padEnd(150, '职') });
+      store.updateTeam(team.id, { handbook: '- ' + '约'.repeat(3842) });
+      const transport = new FakeTransport(turn => {
+        if (isAccept(turn) || turn.prompt.includes('Review [ios]')) return { actions: [{ type: 'approve' }] };
+        if (turn.handle === 'lead') {
+          if (isReport(turn)) return { actions: [{ type: 'report', text: 'Completed' }] };
+          if (turn.fresh) return plan({ key: 'ios', title: 'Layout', to: 'dev', detail: original, files: false, review: true });
+          return { actions: [{ type: 'assign', key: 'ios', add: extra }] };
+        }
+        return turn.fresh ? { actions: [{ type: 'ask_user', text: 'Which device?' }] }
+          : { actions: [{ type: 'done', summary: 'Verified.' }] };
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Check the mobile layout');
+      await settle(subject);
+      const other = store.createTask(team.id, 'Unrelated project', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      store.updateMember(reviewer.id, { duty: 'Inspect accessibility' });
+      for (let i = 0; i < 8; i++) store.addMessage({ teamId: team.id, taskId: other.id, from: lead.id, kind: 'message',
+        text: 'Unrelated progress'.padEnd(361, '群') });
+      const notice = store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'notify', to: dev.id,
+        text: 'N'.repeat(299) + '😀' + '尾'.repeat(708) });
+      const next = engine(transport);
+      next.say(team, 'Prioritize the phone', { taskId });
+      await settle(next);
+      next.answer(store.openMessages(taskId, 'question')[0].id, 'Phone');
+      await settle(next);
+      const work = transport.turns.filter(t => t.handle === 'dev');
+      const prompt = work[1].prompt;
+      expect(Array.from(prompt).length).toBeLessThan(1200);
+      expect(prompt).toContain(extra);
+      expect(prompt).not.toContain(original);
+      expect(prompt).not.toContain('Unrelated progress');
+      expect(prompt).not.toContain('约'.repeat(20));
+      expect(prompt).toContain('Inspect accessibility');
+      expect(prompt).not.toContain('职'.repeat(20));
+      expect(prompt).toContain('N'.repeat(299) + '😀');
+      expect(prompt).not.toContain('尾');
+      expect(prompt).toContain('task #' + other.number);
+      expect(prompt).toContain('message #' + notice.id);
+      const full = original + '\n\n' + extra;
+      expect(store.items(taskId)[0]).toMatchObject({ detail: full, files: false, review: true, status: 'done' });
+      expect(transport.turns.find(t => t.prompt.includes('Review [ios]'))?.prompt).toContain(full);
+      expect(transport.turns.find(isAccept)?.prompt).toContain(full);
+    });
+  });
+
   it('keeps one session per member across conversations and tasks', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => turn.prompt.includes('Hello') || turn.prompt.includes('Bye')
       ? { say: `Hi from ${turn.handle}.`, actions: turn.handle === 'lead' ? [{ type: 'finish' }] : [] } : happy(() => transport)(turn));
@@ -3230,7 +3711,7 @@ exec ${quote(nativeGit)} "$@"
       expect(turn.prompt).not.toContain('Rules:');
       expect(turn.prompt.length).toBeLessThan(turn.handle === 'lead' ? 2200 : 1400);
     }
-    // A changed team is introduced again, without the rules.
+    // Handbook edits do not resend the introduction.
     store.updateTeam(team.id, { handbook: 'Use tabs.' });
     const dev = store.members(team.id).find(({ handle }) => handle === 'dev')!;
     subject.say(team, 'Hello', { memberIds: [dev.id] });
@@ -3241,7 +3722,8 @@ exec ${quote(nativeGit)} "$@"
     subject.renew(dev.id);
     subject.say(team, 'Hello', { memberIds: [dev.id] });
     await settle(subject);
-    expect(transport.turns.at(-1)).toMatchObject({ fresh: true, prompt: expect.stringContaining('Hi from lead.') });
+    expect(transport.turns.at(-1)).toMatchObject({ fresh: true, prompt: expect.stringContaining('You are @dev') });
+    expect(transport.turns.at(-1)!.prompt).not.toContain('Hi from lead.');
   });
 
   it("lets the user's own session take a member's place without renaming it", async () => {

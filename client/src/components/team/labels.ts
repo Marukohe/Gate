@@ -10,13 +10,20 @@ export const itemStatusNames: Record<TeamItemStatus, string> = {
 // What a member does right now, in everyday words.
 const doingNames: Record<TeamActivityDoing, string> = {
   reading: 'reading code', editing: 'changing code', searching: 'searching', testing: 'running tests', running: 'running a command',
-  browsing: 'checking a web page', thinking: 'thinking',
+  browsing: 'checking a web page', thinking: 'thinking', compacting: 'compacting context',
 };
 export const isOpen = (phase: TeamTaskPhase) => phase !== 'done' && phase !== 'cancelled';
 
 /** "running tests · Team data": what a member does, without the command. */
 export function doingText(entry: TeamActivity, item?: TeamItem) {
-  return `${item?.status === 'review' ? 'reviewing' : entry.doing ? doingNames[entry.doing] : 'working'}${item ? ` · ${item.title}` : ''}`;
+  const action = entry.doing === 'compacting'
+    ? doingNames.compacting
+    : item?.status === 'review'
+      ? 'reviewing'
+      : entry.doing
+        ? (doingNames[entry.doing] ?? 'working')
+        : 'working';
+  return `${action}${item ? ` · ${item.title}` : ''}`;
 }
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });

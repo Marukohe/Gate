@@ -40,7 +40,7 @@ export interface Session {
   state: SessionState; canInput: boolean;
   model?: string; effort?: string; serviceTier?: string | null; attentionReason?: string;
 }
-export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; selectModel?: boolean; interrupt: boolean; usage?: boolean; todos?: boolean; fork?: boolean }
+export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; selectModel?: boolean; interrupt: boolean; usage?: boolean; todos?: boolean; fork?: boolean; compact?: boolean }
 export interface SessionTodo {
   id: number;
   serverId: string;
@@ -78,7 +78,7 @@ export interface MonitorServer {
   supportsImages?: boolean;
   gatewayId?: string; gatewayName?: string;
 }
-export type TeamActivityDoing = 'reading' | 'editing' | 'searching' | 'testing' | 'running' | 'browsing' | 'thinking';
+export type TeamActivityDoing = 'reading' | 'editing' | 'searching' | 'testing' | 'running' | 'browsing' | 'thinking' | 'compacting';
 
 export interface Item {
   id: string; kind: 'user' | 'assistant' | 'tool' | 'notice'; text: string; title?: string; status?: string;
