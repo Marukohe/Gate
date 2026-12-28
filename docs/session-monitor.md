@@ -240,7 +240,9 @@ Only the current lead may use the following actions in a lead or report reply.
 | `{"type":"forget","entry":2,"text":"The demo ended."}` | Remove entry 2 with a reason. |
 | `{"type":"decline","suggestion":7,"text":"Already covered."}` | Decline a suggestion without changing the handbook. |
 
-All entry numbers in one reply refer to the same version, starting at 1. If the user edits that version
+In both the full handbook and updates, Gate labels each current entry with `[entry N]` and prefixes
+continuation lines with `|`. A numbered step inside an entry has no separate edit number. These markers
+appear only in prompts. All edits in one reply use the original numbers, starting at 1. If the user edits that version
 before a numbered edit arrives, Gate asks the lead to read the new version and retry. A batch may contain
 both removals and additions. Gate checks the final text, including bullets and line breaks, against 4,000
 Unicode code points. Longer existing or manually written handbooks remain in use. The lead can reduce

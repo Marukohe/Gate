@@ -2812,7 +2812,7 @@ exec ${quote(nativeGit)} "$@"
         await settle(subject);
         return transport.turns.at(-1)!.prompt;
       };
-      const full = '1. Rule\n  - detail\n  - another\n2. Next';
+      const full = '[entry 1] Rule\n  |   - detail\n  |   - another\n[entry 2] Next';
       expect(await turn()).toContain(full);
       expect(await turn()).not.toContain('  - detail');
       const saved = store.session(dev.id)!;
@@ -2875,7 +2875,7 @@ exec ${quote(nativeGit)} "$@"
         }
         expect(transport.turns).toHaveLength(4);
         expect(transport.turns[2].sessionId).toBe(saved.sessionId);
-        expect(transport.turns[2].prompt).toContain('1. Legacy note');
+        expect(transport.turns[2].prompt).toContain('[entry 1] Legacy note');
         expect(transport.turns[2].prompt).toContain('Suggestion #1 from @dev (task #2)');
         expect(transport.turns[3].prompt).toContain('Suggestion #1 declined: Not available');
       } finally {
@@ -2941,6 +2941,27 @@ exec ${quote(nativeGit)} "$@"
       expect(task().phase).toBe('done');
     });
 
+    it('targets the numbered list inside the displayed agreement without deleting the release restriction', async () => {
+      const restriction = '- 正式版发布须经用户授权';
+      store.updateTeam(team.id, { handbook: '- 测试约定\n1. 先编译\n2. 检查页面\n' + restriction });
+      const transport = new FakeTransport(({ prompt, fresh }) => {
+        const label = fresh ? '测试约定' : '临时测试约定';
+        const entry = Number(prompt.match(new RegExp('\\[entry (\\d+)\\] ' + label))?.[1]);
+        expect(entry).toBe(1);
+        return { actions: [
+          fresh ? { type: 'remember', entry, text: '临时测试约定\n1. 先编译' } : { type: 'forget', entry, text: '测试结束' },
+          { type: 'finish' },
+        ] };
+      });
+      const subject = engine(transport);
+      subject.say(team, '删去测试约定中的第二步');
+      await settle(subject);
+      expect(store.team(team.id)?.handbook).toBe('- 临时测试约定\n1. 先编译\n' + restriction);
+      subject.say(team, '删去临时测试约定');
+      await settle(subject);
+      expect(store.team(team.id)?.handbook).toBe(restriction);
+    });
+
     it('refuses stale numbers and retries with the current handbook before applying any action', async () => {
       store.updateTeam(team.id, { handbook: '- Authorization\n- Old' });
       const transport = new FakeTransport(({ fresh }) => {
@@ -2952,7 +2973,7 @@ exec ${quote(nativeGit)} "$@"
       subject.say(team, 'Update');
       await settle(subject);
       expect(transport.turns).toHaveLength(2);
-      expect(transport.turns[1].prompt).toContain('1. New user authorization');
+      expect(transport.turns[1].prompt).toContain('[entry 1] New user authorization');
       expect(store.team(team.id)?.handbook).toBe('- New user authorization\n- Old');
       expect(kinds()).not.toContain('system');
     });
@@ -2969,7 +2990,7 @@ exec ${quote(nativeGit)} "$@"
         subject.say(team, 'Hello', { memberIds });
         await settle(subject);
       }
-      expect(transport.turns[1].prompt).toContain('2. Original authorization\n  more\n3. Unchanged line');
+      expect(transport.turns[1].prompt).toContain('[entry 2] Original authorization\n  |   more\n[entry 3] Unchanged line');
       expect(store.team(team.id)?.handbook).toBe('- Ask before releasing\nincluding updates\n- Unchanged line\n- New rule');
       const records = store.messages(team.id, 100).filter(m => m.kind === 'system');
       expect(records).toHaveLength(3);
@@ -2980,8 +3001,8 @@ exec ${quote(nativeGit)} "$@"
       expect(transport.turns[3].prompt).toContain('old #3 → #2');
       for (const { prompt } of transport.turns.slice(2)) {
         expect(prompt).toContain('Removed #1');
-        expect(prompt).toContain('1. Ask before releasing');
-        expect(prompt).toContain('3. New rule');
+        expect(prompt).toContain('[entry 1] Ask before releasing');
+        expect(prompt).toContain('[entry 3] New rule');
         expect(prompt).not.toContain('Unchanged line');
         expect(prompt).not.toContain('Team goal:');
       }

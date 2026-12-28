@@ -34,19 +34,39 @@ describe('handbook protocol', () => {
     }
   });
 
+  it('distinguishes different entry boundaries around numbered lists in full and incremental prompts', () => {
+    const a = '- 测试约定\n1. 先编译\n2. 检查页面\n- 正式版发布须经用户授权';
+    const b = '- 测试约定\n1. 先编译\n- 检查页面\n2. 正式版发布须经用户授权';
+    for (const previous of [undefined, '', '- 旧一\n- 旧二']) {
+      const first = handbookPrompt(a, previous, true).join('\n');
+      const second = handbookPrompt(b, previous, true).join('\n');
+      expect(first).not.toBe(second);
+      expect(first).toContain('[entry 1] 测试约定\n  | 1. 先编译\n  | 2. 检查页面');
+      expect(first).toContain('[entry 2] 正式版发布须经用户授权');
+      expect(second).toContain('[entry 2] 检查页面\n  | 2. 正式版发布须经用户授权');
+    }
+  });
+
+  it('marks continuation lines even in removals and when the body imitates an entry label', () => {
+    const text = '- Rule\r\n[entry 9] quoted\n2. detail';
+    for (const prompt of [handbookPrompt(text, undefined, true), handbookPrompt('', text, true)]) {
+      expect(prompt.join('\n')).toContain('Rule\n  | [entry 9] quoted\n  | 2. detail');
+    }
+  });
+
   it('sends full text on introduction or many edits and only the difference on a small change', () => {
     const before = 'Preamble\nmore\n- once\n- twice\n- twice';
     const after = '- inserted\n- once\n- twice\n- twice';
-    expect(handbookPrompt(before, undefined, true).join('\n')).toContain('1. Preamble\nmore\n2. once\n3. twice\n4. twice');
+    expect(handbookPrompt(before, undefined, true).join('\n')).toContain('[entry 1] Preamble\n  | more\n[entry 2] once\n[entry 3] twice\n[entry 4] twice');
     expect(handbookPrompt(before, before, true)).toEqual([]);
     const delta = handbookPrompt(after, before, true).join('\n');
-    expect(delta).toContain('1. inserted');
+    expect(delta).toContain('[entry 1] inserted');
     expect(delta).not.toContain('twice');
     const add = handbookPrompt('- first\n' + after, after, false).join('\n');
-    expect(add).toContain('1. first');
+    expect(add).toContain('[entry 1] first');
     expect(add).not.toContain('once');
     const many = after + Array.from({ length: 9 }, (_, i) => '\n- new ' + i).join('');
-    expect(handbookPrompt(many, after, true).join('\n')).toContain('4. twice\n5. new 0');
+    expect(handbookPrompt(many, after, true).join('\n')).toContain('[entry 4] twice\n[entry 5] new 0');
     expect(handbookPrompt('', many, true).join('\n')).toContain('(empty)');
   });
 });

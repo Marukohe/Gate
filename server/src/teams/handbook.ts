@@ -10,7 +10,7 @@ export const handbookActions = ['remember', 'forget', 'decline'];
 export const handbookGuide = `- {"type":"remember","text":"..."} — add one team agreement. Optional "entry":2 replaces entry 2. Optional "suggestion":7 accepts suggestion 7 using your own final wording.
 - {"type":"forget","entry":2,"text":"reason"} — delete an agreement.
 - {"type":"decline","suggestion":7,"text":"reason"} — dismiss a suggestion.
-Only the lead writes the handbook. Use this turn's original entry numbers for all edits. Keep the result within ${LIMIT} characters. Preserve the user's authorizations and limits.`;
+Only the lead writes the handbook. For every edit in this reply, use N from the [entry N] label before applying any edits. Lines prefixed with | continue the same entry, even if numbered. Keep the result within ${LIMIT} characters. Preserve the user's authorizations and limits.`;
 export const suggestGuide = 'You may add {"type":"suggest","text":"..."} to propose a lasting agreement. Only the lead can change the handbook.';
 
 // A malformed entry number must never silently turn a rewrite into an append.
@@ -37,7 +37,10 @@ export const isHandbookRecord = (text: string) => /^(User edit: )?(Added to the 
 const entries = (text: string) => text.trim() ? text.split(/\n(?=[-*+] [^\n])/).filter(s => s.trim()) : [];
 const body = (entry: string) => entry.replace(/^[-*+] /, '');
 const bullet = (text: string) => '- ' + text.replace(/\n(?=[-*+] )/g, '\n  ');
-const numbered = (entry: string, index: number) => `${index + 1}. ${body(entry)}`;
+// Distinguish editable numbers from lists and even literal entry labels in
+// the body. These markers belong only in prompts, never in settings or logs.
+const promptBody = (entry: string) => body(entry).replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, '\n  | ');
+const numbered = (entry: string, index: number) => `[entry ${index + 1}] ${promptBody(entry)}`;
 
 type Change = { before?: string; after?: string; oldIndex: number; index: number };
 function changes(old: string[], current: string[]) {
@@ -97,7 +100,7 @@ export function handbookPrompt(text: string, previous: string | undefined, lead:
     if (diff?.result.length && diff.result.length <= MAX_CHANGES) {
       parts.push(`Team handbook changes (old numbers refer to the previous version, new numbers to the result, ${current.length} entries):\n` +
         diff.result.map(({ before, after, oldIndex, index }) => {
-          if (after === undefined) return `Removed #${oldIndex + 1}: ${body(before!)}`;
+          if (after === undefined) return `Removed #${oldIndex + 1}: ${promptBody(before!)}`;
           const label = before === undefined ? 'Added' : `Replaced old #${oldIndex + 1} with`;
           return `${label} ${numbered(after, index)}`;
         }).join('\n'));
