@@ -66,7 +66,7 @@ test('team pictures keep one size and line up the names for any number of member
     }
     for (const box of boxes) box.forEach((value, index) => expect(value).toBeCloseTo(boxes[0][index], 1));
     expect(boxes[0][0]).toBe(boxes[0][1]);
-    expect(boxes[0][4]).toBeCloseTo(52, 1);
+    expect(boxes[0][4]).toBeCloseTo(56, 1);
   }
   await expect(letters(page, 'Team 1')).toHaveText(['M']);
   await expect(letters(page, 'Team 3')).toHaveText(['M', 'K', 'R']);
@@ -136,6 +136,6 @@ test('teams from an older server keep the state dot', async ({ page, gate }) => 
     await page.setViewportSize({ width, height: 844 });
     if (width === 390) await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
     await expect(entry).toBeVisible();
-    expect((await entry.boundingBox()).height, `${width}`).toBeCloseTo(52, 1);
+    expect((await entry.boundingBox()).height, `${width}`).toBeCloseTo(56, 1);
   }
 });

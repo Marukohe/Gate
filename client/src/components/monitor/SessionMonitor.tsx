@@ -1,19 +1,17 @@
 import { lazy, memo, Suspense, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Archive, ArrowUpCircle, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Filter, ChevronRight, Pin, Plus, Server as ServerIcon, Settings2, X } from 'lucide-react';
+import { ArrowUpCircle, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, ChevronRight, Ellipsis, Filter, Folder, FolderOpen, Pin, Plus, Server as ServerIcon, Settings2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Menu, MenuContent, MenuItem, MenuTrigger, MenuSeparator } from '@/components/ui/menu';
 import { useInitialWait } from '@/hooks/use-initial-wait';
-import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
-import { endpointLabel, groupServers, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
+import { endpointLabel, groupServers, sameSession, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { serverToolUpdates, type ToolUpdateItem } from '@/lib/tool-updates';
 import { PinnedSessions } from './PinnedSessions';
-import { SessionLink } from './SessionLink';
-import { SessionPinButton } from './SessionPinButton';
+import { SessionRow } from './SessionRow';
 import { needsAttention, type SessionTarget } from '@/lib/attention';
 import { groupProjects, isPastSession, type ProjectGroup } from '@/lib/project-groups';
 
@@ -21,20 +19,6 @@ const AiTools = lazy(() => import('@/components/server/AiTools').then((m) => ({ 
 const SessionFilters = lazy(() => import('./SessionFilters').then((m) => ({ default: m.SessionFilters })));
 
 export type MonitorFilter = 'running' | 'waiting' | null;
-
-async function archiveSession(session: ServerSession) {
-  await post(`/servers/${encodeURIComponent(session.connectionId)}/sessions/${encodeURIComponent(session.id)}/archive`, { name: session.name, cwd: session.cwd });
-  await useMonitorStore.getState().refresh();
-}
-
-function sameSession(a: ServerSession, b: ServerSession) {
-  return a === b || (
-    a.id === b.id && a.connectionId === b.connectionId && a.name === b.name && a.state === b.state &&
-    a.cwd === b.cwd && a.projectPath === b.projectPath && a.preview === b.preview && a.updatedAt === b.updatedAt &&
-    a.canInput === b.canInput && a.model === b.model && a.effort === b.effort && a.serviceTier === b.serviceTier &&
-    a.attentionReason === b.attentionReason && a.toolName === b.toolName && a.toolNote === b.toolNote && a.username === b.username
-  );
-}
 
 function sameServerGroup(a: ServerGroup, b: ServerGroup) {
   if (a === b) return true;
@@ -81,10 +65,11 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
   const [filterServer, setFilterServer] = useState<string | null>(null);
   const [choosingPins, setChoosingPins] = useState(false);
   const severalGateways = new Set((servers ?? []).map((server) => server.gatewayId ?? server.gatewayName ?? '')).size > 1;
-  const listRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const serversStart = useRef<HTMLDivElement>(null);
   const serversTrigger = useRef<HTMLButtonElement>(null);
   const sessionsId = useId();
+  const focusServers = useCallback(() => serversTrigger.current?.focus(), []);
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
   const loadingTeams = useTeamStore(state => state.teams === null);
   const listFailed = useTeamStore(state => state.listFailed);
@@ -106,14 +91,12 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
   }, [groups]);
   const { waitingCount, runningCount, groupActivity } = useMemo(() => {
     let waiting = 0, running = 0;
-    const activity = new Map<string, { waiting: number; running: number }>();
+    const activity = new Map<string, StateCounts>();
     for (const server of groups) {
-      let w = 0, r = 0;
-      for (const session of server.sessions) {
-        if (needsAttention(session)) { waiting++; w++; }
-        if (session.state === 'running') { running++; r++; }
-      }
-      activity.set(server.key, { waiting: w, running: r });
+      const own = countStates(server.sessions);
+      waiting += own.waiting + own.errors;
+      running += own.running;
+      activity.set(server.key, own);
     }
     return { waitingCount: waiting, runningCount: running, groupActivity: activity };
   }, [groups]);
@@ -146,12 +129,12 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
     toggleServerCollapsed(key);
   }, [activeServerKey, setSelectedServerKey, toggleServerCollapsed]);
 
-  // Once sessions paint without the team list, keep a two-row scroll area for late
+  // Once sessions paint without the team list, keep a two-team scroll area for late
   // results. A filter is an explicit change of layout and may hide that area.
   const reserveTeams = lateTeams && !statusFilter;
-  return <div className={`session-monitor ${reserveTeams ? '[&>nav.sidebar-section>div:last-child]:h-[6.5rem]' : ''}`}>
+  return <div className="session-monitor" data-reserve-teams={reserveTeams || undefined}>
     <div className="sidebar-controls">
-      <div role="group" aria-label="Session summary" className="flex items-center gap-1">
+      <div role="group" aria-label="Session summary" className="status-filters">
         {([
           { label: 'Needs you', count: waitingCount + waitingTeams, tone: 'waiting' },
           { label: 'Running', count: runningCount, tone: 'running' },
@@ -160,21 +143,23 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
           return <button key={label} type="button" className="status-filter" aria-label={label} data-active={known && count > 0 || undefined}
             aria-pressed={statusFilter === tone} onClick={() => onStatusFilter(statusFilter === tone ? null : tone)}>
             <span className="glyph-slot"><span aria-hidden="true" className={`monitor-dot monitor-${known && count ? tone : 'none'}`} /></span>
-            <span>{label}</span><span className="min-w-4 text-left tabular-nums">{known ? count : '—'}</span></button>;
+            <span className="flex-1 truncate">{label}</span><span className="status-count">{known ? count : '—'}</span></button>;
         })}
       </div>
     </div>
+    <div ref={listRef} className="sidebar-list">
     {teams}
-    {!waitForTeams && <nav ref={listRef} aria-label="Server sessions" className="sidebar-list" data-has-switcher={showSwitcher || undefined}>
-    <PinnedSessions groups={groups} visibleGroups={statusFiltered} current={current} stale={!!error}
-      choosing={choosingPins} onChoosing={setChoosingPins} onFocusFallback={() => serversTrigger.current?.focus()} onOpen={openSession} />
+    {!waitForTeams && <nav aria-label="Server sessions">
+    <PinnedSessions groups={groups} visibleGroups={filtering ? [] : groups} current={current} stale={!!error}
+      choosing={choosingPins} onChoosing={setChoosingPins} onFocusFallback={focusServers} onOpen={openSession} />
     <div ref={serversStart} />
-    {!!servers?.length && <div className="sidebar-section-header servers-heading">
+    {/* A status filter lists each match once, below its server's name. */}
+    {!!servers?.length && (!filtering || activeServer) && <div className="sidebar-section-header">
       <Menu>
         <MenuTrigger asChild><button ref={serversTrigger} type="button" className="servers-trigger" disabled={!groups.length}
           aria-label={activeServer ? `Servers, showing ${serverLabel(activeServer)}` : 'Servers'} title="Show one server, collapse all or choose pinned sessions">
           <span className={`truncate ${activeServer ? 'text-foreground' : ''}`}>{activeServer?.name ?? 'Servers'}</span>
-          {!activeServer && groups.length > 0 && <span className="font-normal tabular-nums">{groups.length}</span>}<ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
+          {!activeServer && groups.length > 0 && <span className="tabular-nums">{groups.length}</span>}<ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
         </button></MenuTrigger>
         <MenuContent align="start" className="w-64" aria-label="Servers menu">
           {showSwitcher && <><MenuItem onSelect={() => selectServer(null)}>
@@ -184,7 +169,7 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
             return <MenuItem key={server.key} title={serverLabel(server)} onSelect={() => selectServer(server.key)}>
               <Check aria-hidden="true" className={activeServerKey === server.key ? '' : 'opacity-0'} />
               <span className="min-w-0 flex-1 truncate">{duplicateNames.has(server.name) ? serverLabel(server) : server.name}</span>
-              <Activity activity={act} /><small>{server.sessions.length}</small></MenuItem>;
+              {act && <Activity activity={act} />}<small>{server.sessions.length}</small></MenuItem>;
           })}<MenuSeparator /></>}
           <MenuItem onSelect={() => { setSelectedServerKey(null); setCollapsedServers(allCollapsed ? [] : groups.map((server) => server.key)); }}>
             {allCollapsed ? <ChevronsUpDown aria-hidden="true" /> : <ChevronsDownUp aria-hidden="true" />}{allCollapsed ? 'Expand all servers' : 'Collapse all servers'}</MenuItem>
@@ -194,15 +179,15 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
       {activeServer && <Button variant="ghost" size="icon-sm" className="sidebar-action" aria-label="Back to all servers" title="Back to all servers" onClick={() => selectServer(null)}><X /></Button>}
       {onAddServer && <Button variant="ghost" size="icon-sm" className="sidebar-action" aria-label="Add server" title="Add server" onClick={onAddServer}><Plus /></Button>}
     </div>}
-    {error && <p role="alert" className="break-words text-sm text-destructive">Updates paused. {error} Retrying automatically.</p>}
+    {error && <p role="alert" className="sidebar-note text-destructive">Updates paused. {error} Retrying automatically.</p>}
     {gateways.filter((gateway) => gateway.error).map((gateway) => <p key={gateway.id} role="status"
-      className="break-words px-2 py-2 text-xs text-destructive">{gateway.name} · {gateway.error}</p>)}
+      className="sidebar-note text-destructive">{gateway.name} · {gateway.error}</p>)}
     {!servers && !error && <p className="py-12 text-center text-sm text-muted-foreground">Connecting to your servers…</p>}
-    {servers?.length === 0 && <div className="monitor-empty"><ServerIcon className="mx-auto mb-4 size-7 text-muted-foreground" />
-      <h2 className="font-medium">Your servers. Your sessions.</h2>
-      <p className="mt-2 text-sm text-muted-foreground">Connect this machine or an SSH server to see its sessions.</p>
-      {onAddServer && <Button className="mt-5" onClick={onAddServer}><Plus />Add server</Button>}
-    </div>}
+    {servers?.length === 0 && <div className="sidebar-section"><div className="sidebar-section-header"><h2>Servers</h2></div><div className="sidebar-box monitor-empty">
+      <h2 className="text-sm font-semibold">Your servers. Your sessions.</h2>
+      <p className="mt-1 text-[13px] text-muted-foreground">Connect this machine or an SSH server to see its sessions.</p>
+      {onAddServer && <Button size="sm" className="mt-3.5" onClick={onAddServer}><Plus />Add server</Button>}
+    </div></div>}
     {filtered.map((server, index) => {
       const serverSelected = current && server.connections.some((c) => c.id === current.serverId) ? currentKey : null;
       const toolUpdates = serverToolUpdates(server, skippedToolUpdates);
@@ -218,26 +203,63 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
       {activeServer && statusFiltered.length > 0 && <Button variant="ghost" size="sm" className="mt-2" onClick={() => selectServer(null)}>Show all servers</Button>}
     </div>}
     </nav>}
+    </div>
   {installAccount && <Suspense fallback={null}><AiTools accountId={installAccount} onClose={() => setInstallAccount(undefined)} /></Suspense>}
   {filteringServer && <Suspense fallback={null}><SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
     onClose={() => setFilterServer(null)} onChanged={refresh} /></Suspense>}
   </div>;
 }
 
-// Coloured dot plus count, shown only for states that are present.
-function Activity({ activity }: { activity?: { waiting: number; running: number; errors?: number } }) {
-  if (!activity) return null;
+type StateCounts = { waiting: number; errors: number; running: number };
+function countStates(sessions: ServerSession[]): StateCounts {
+  const counts = { waiting: 0, errors: 0, running: 0 };
+  for (const session of sessions) {
+    if (session.state === 'error') counts.errors++;
+    else if (needsAttention(session)) counts.waiting++;
+    if (session.state === 'running') counts.running++;
+  }
+  return counts;
+}
+
+// Coloured dot plus count in the Servers menu, shown only for states that are present.
+function Activity({ activity: { waiting, errors, running } }: { activity: StateCounts }) {
   return <span className="flex shrink-0 items-center gap-2 text-[11px] text-foreground tabular-nums">
-    {([['waiting', activity.waiting, 'need you'], ['error', activity.errors ?? 0, 'error'], ['running', activity.running, 'running']] as const).filter(([, count]) => count > 0).map(([tone, count, label]) =>
+    {([['waiting', waiting, 'need you'], ['error', errors, 'failed'], ['running', running, 'running']] as const).filter(([, count]) => count > 0).map(([tone, count, label]) =>
       <span key={tone} className="flex items-center gap-1" title={`${count} ${label}`}><span aria-hidden="true" className={`monitor-dot monitor-${tone}`} />{count}<span className="sr-only">{label}</span></span>)}
   </span>;
 }
+
+// What a folded server or repository contains, the most urgent first. Where space is short, later parts shrink to a dot and a number.
+function Summary({ counts: { waiting, errors, running }, problem, quiet }: { counts: StateCounts; problem?: string; quiet: string }) {
+  const parts = [
+    waiting > 0 && { tone: 'waiting', count: waiting, words: ` need${waiting === 1 ? 's' : ''} you` },
+    problem && { tone: 'error', count: '', words: problem },
+    errors > 0 && { tone: 'error', count: errors, words: ' failed' },
+    running > 0 && { tone: 'running', count: running, words: ' running' },
+  ].filter((part) => !!part);
+  if (!parts.length) return quiet;
+  return <span className="row-summary" title={parts.map(({ count, words }) => count + words).join(' · ')}>
+    {parts.map(({ tone, count, words }) => <span key={tone + words} data-tone={tone} data-problem={words === problem || undefined}>
+      <span aria-hidden="true" className={`monitor-dot monitor-${tone}`} />{count}<span className="words">{words}</span></span>)}
+  </span>;
+}
+
+// One failed account or tool must not hide what still works on the same server.
+function serverProblem({ accounts, connections }: ServerGroup) {
+  const failedAccounts = accounts.filter((account) => account.error).length;
+  const failedTools = connections.filter((c) => c.error);
+  if (failedAccounts === accounts.length && connections.every((c) => c.error || (accounts.length > 0 && c.state !== 'connected'))) return { down: true, text: 'Cannot connect' };
+  if (failedAccounts) return { down: false, text: `${failedAccounts} account${failedAccounts > 1 ? 's' : ''} failed` };
+  if (failedTools.length) return { down: false, text: `${failedTools.length === 1 ? toolName(failedTools[0]) : `${failedTools.length} tools`} failed` };
+  return { down: false, text: '' };
+}
+const noActivity: StateCounts = { waiting: 0, errors: 0, running: 0 };
 
 const ServerSection = memo(function ServerSection({
   server, showGateway, activity, contentId, expanded, filtering, stale, selectedKey, toolUpdates,
   onToggleCollapse, onFilter, onInstall, onOpen, onNew, onEditServer,
 }: {
-  server: ServerGroup; showGateway: boolean; activity?: { waiting: number; running: number }; contentId: string; expanded: boolean; filtering: boolean; stale: boolean;
+  server: ServerGroup; showGateway: boolean; activity?: StateCounts; contentId: string; expanded: boolean; filtering: boolean; stale: boolean;
   selectedKey: string | null; toolUpdates: ToolUpdateItem[];
   onToggleCollapse: (key: string) => void; onFilter: (key: string) => void; onInstall: (id: string) => void;
   onOpen: (session: ServerSession) => void; onNew: (key: string) => void; onEditServer: (id: string) => void;
@@ -246,52 +268,68 @@ const ServerSection = memo(function ServerSection({
   const installable = server.accounts.filter(account => account.installableTools?.length);
   const filtered = server.connections.some((c) => c.hasFilters);
   const projects = groupProjects(server.sessions);
+  const problem = serverProblem(server);
+  const quiet = toolUpdates.length ? 'Update available' : '';
+  const gateway = showGateway && server.gatewayName && <span className="server-gateway"><span>{server.gatewayName}</span></span>;
   return <section aria-label={`${name} sessions`} className="server-group">
-    <div className="server-group-header">
+    {/* A status filter lists what matches on each server without its repositories. */}
+    {filtering ? <div className="sidebar-section-header"><h2 aria-label={`Matching sessions on ${name}`} className="flex min-w-0 gap-2"><span className="truncate">{server.name}</span>{gateway}</h2></div> : null}
+    <div className="sidebar-box">
+    {!filtering && <div className="server-group-header" data-expanded={expanded || undefined}>
       <h2 className="min-w-0 flex-1">
         <button type="button" className="server-group-toggle" aria-expanded={expanded} aria-controls={contentId}
-          aria-label={`${filtering ? 'Matching sessions on' : expanded ? 'Collapse' : 'Expand'} ${name}`}
+          aria-label={`${expanded ? 'Collapse' : 'Expand'} ${name}`}
           title={endpointLabel([...new Set([...server.accounts, ...server.connections].map((c) => c.username))].join(', '), server.host, server.port)}
-          disabled={filtering} onClick={() => onToggleCollapse(server.key)}>
-          <span className="glyph-slot"><ChevronRight aria-hidden="true" className={`size-3.5 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} /></span>
-          <span className="truncate text-[13px] font-semibold">{server.name}</span>
-          {showGateway && server.gatewayName && <span className="min-w-0 shrink-[9999] truncate text-[11px] text-muted-foreground">{server.gatewayName}</span>}
-          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{server.sessions.length}</span>
-          {filtered && <span title="Session filters are on" className="shrink-0 text-muted-foreground"><Filter aria-hidden="true" className="size-3" /></span>}
-          <span className="ml-auto" />{!expanded && <Activity activity={activity} />}
+          onClick={() => onToggleCollapse(server.key)}>
+          <span className="glyph-slot"><ServerIcon aria-hidden="true" /></span>
+          <span className="server-line">
+            <span className="server-title">
+              <span className="truncate font-semibold">{server.name}</span>
+              {gateway}
+              {server.sessions.length > 0 && <span className="sidebar-meta">{server.sessions.length}</span>}
+            </span>
+            {/* Open servers show their sessions below, so only a problem is repeated here. */}
+            <span className="row-status">{stale && !problem.text ? 'Status unavailable'
+              : <Summary counts={expanded || stale || problem.down || !activity ? noActivity : activity} problem={problem.text} quiet={quiet} />}</span>
+          </span>
+          {expanded ? <ChevronDown aria-hidden="true" className="row-chevron" /> : <ChevronRight aria-hidden="true" className="row-chevron" />}
         </button>
       </h2>
-      <Menu>
-        <MenuTrigger asChild><Button variant="ghost" size="icon-sm" className="sidebar-action relative" aria-label={`Manage ${name}`} title="Server actions">
-          <Ellipsis />{toolUpdates.length > 0 && <span aria-hidden="true" className="monitor-dot monitor-waiting absolute top-1 right-1" />}</Button></MenuTrigger>
-        <MenuContent align="end" className="w-56">
-          {server.connections.length > 0 && <MenuItem aria-label={`Filter sessions on ${name}`} onSelect={() => onFilter(server.key)}><Filter /><span className="flex-1">Filter sessions</span>{filtered && <small>On</small>}</MenuItem>}
-          <MenuItem aria-label={`Edit ${name}`} onSelect={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 />Server settings</MenuItem>
-          {toolUpdates.length > 0 && <MenuItem aria-label={`Update AI tools on ${name}`} onSelect={() => onInstall(toolUpdates[0].accountId)}><ArrowUpCircle /><span className="flex-1">Update AI tools</span><small>{toolUpdates.length}</small></MenuItem>}
-        </MenuContent>
-      </Menu>
-      {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" className="sidebar-action" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
-    </div>
+      <span className="row-actions">
+        {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" className="sidebar-action" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
+        <Menu>
+          <MenuTrigger asChild><Button variant="ghost" size="icon-sm" className="sidebar-action relative" aria-label={`Manage ${name}`} title="Server actions">
+            <Ellipsis />{toolUpdates.length > 0 && <span aria-hidden="true" className="update-dot" />}</Button></MenuTrigger>
+          <MenuContent align="end" className="w-56">
+            {server.connections.length > 0 && <MenuItem aria-label={`Filter sessions on ${name}`} onSelect={() => onFilter(server.key)}><Filter /><span className="flex-1">Filter sessions</span>{filtered && <small>On</small>}</MenuItem>}
+            <MenuItem aria-label={`Edit ${name}`} onSelect={() => onEditServer((server.accounts[0] ?? server.connections[0]).id)}><Settings2 />Server settings</MenuItem>
+            {toolUpdates.length > 0 && <MenuItem aria-label={`Update AI tools on ${name}`} onSelect={() => onInstall(toolUpdates[0].accountId)}><ArrowUpCircle /><span className="flex-1">Update AI tools</span><small>{toolUpdates.length}</small></MenuItem>}
+          </MenuContent>
+        </Menu>
+      </span>
+    </div>}
     <div id={contentId} hidden={!expanded}>
       {/* Each SSH account is served by a Gate deployed on it; show its setup state until that Gate answers. */}
       {server.accounts.map((account) => account.error
-        ? <p key={account.id} role="alert" className="sidebar-note text-destructive">{account.username} · {account.error}</p>
+        ? <p key={account.id} role="alert" className="sidebar-note text-destructive">{server.accounts.length > 1 && account.username + ' · '}{account.error}</p>
         : account.state === 'connecting' ? <p key={account.id} className="sidebar-note text-muted-foreground">Setting up Gate for {account.username}…</p> : null)}
       {server.connections.map((connection) => connection.error
         ? <p key={connection.id} role="alert" className="sidebar-note text-destructive">{toolName(connection)} · {connection.error}</p>
         : connection.state === 'connecting' ? <p key={connection.id} className="sidebar-note text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
       {projects.map((project) => {
         const projectSelected = selectedKey && project.sessions.some((s) => sessionKey(s.connectionId, s.id) === selectedKey) ? selectedKey : null;
-        return <ProjectSessions key={project.path} project={project} selectedKey={projectSelected}
-          filtering={filtering} stale={stale} onOpen={onOpen} onArchive={archiveSession} />;
+        return <ProjectSessions key={project.path} project={project} selectedKey={projectSelected} filtering={filtering} stale={stale} onOpen={onOpen} />;
       })}
       {!server.connections.length && installable.map(account =>
-        <Button key={account.id} variant="outline" size="sm" className="my-1 ml-8" onClick={() => onInstall(account.id)}>
+        <Button key={account.id} variant="outline" size="sm" className="my-2 ml-[2.1875rem] shadow-none" onClick={() => onInstall(account.id)}>
           <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
         </Button>)}
-      {!server.connections.length && !installable.length && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
-      {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="sidebar-note text-muted-foreground">{filtering ? 'No matching sessions.' : server.connections.some((c) => c.hasFilters) ? 'No visible sessions. Check your session filters.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
+      {!server.connections.length && !installable.length && !problem.down && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
+      {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="sidebar-note text-muted-foreground">{filtering ? 'No matching sessions.' : filtered ? 'No visible sessions.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
       {server.connections.some((c) => c.hasMore) && <p className="sidebar-note text-muted-foreground">Showing the most recent sessions.</p>}
+      {filtered && !filtering && <button type="button" className="sidebar-row hidden-note" onClick={() => onFilter(server.key)}>
+        <span className="glyph-slot"><Filter aria-hidden="true" /></span>Some sessions are hidden by filters</button>}
+    </div>
     </div>
   </section>;
 }, (prev, next) =>
@@ -304,76 +342,46 @@ const ServerSection = memo(function ServerSection({
   prev.toolUpdates.every((item, i) => item.key === next.toolUpdates[i]?.key && item.latest === next.toolUpdates[i]?.latest && item.version === next.toolUpdates[i]?.version) &&
   sameServerGroup(prev.server, next.server));
 
-const ProjectSessions = memo(function ProjectSessions({ project, selectedKey, filtering, stale, onOpen, onArchive }: {
+const ProjectSessions = memo(function ProjectSessions({ project, selectedKey, filtering, stale, onOpen }: {
   project: ProjectGroup<ServerSession>; selectedKey: string | null; filtering: boolean; stale: boolean;
-  onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
+  onOpen: (session: ServerSession) => void;
 }) {
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const sessionsId = useId();
-  let waiting = 0, running = 0, errors = 0, hasActive = false;
-  for (const session of project.sessions) {
-    if (session.state === 'error') errors++;
-    else if (needsAttention(session)) waiting++;
-    if (session.state === 'running') running++;
-    if (!hasActive && (!isPastSession(session) || needsAttention(session))) hasActive = true;
-  }
+  const hasActive = project.sessions.some((session) => !isPastSession(session) || needsAttention(session));
   // Expansion applies to the whole folder, including saved sessions arriving from another tool.
   const expanded = filtering || (expandedOverride ?? (hasActive || selectedKey !== null));
   const visible = expanded ? project.sessions : [];
-  const summary = stale ? 'Status unavailable' : [waiting && `${waiting} need you`, errors && `${errors} error`, running && `${running} running`].filter(Boolean).join(' · ');
+  const total = project.sessions.length;
   return <div className="project-group" role="group" aria-label={`Project ${project.path || project.name}`}>
-    <h3 data-expanded={expanded || undefined}>
+    {!filtering && <h3>
       <button type="button" className="project-heading" title={project.path || 'Directory unavailable'}
-        disabled={filtering} aria-controls={sessionsId}
+        aria-controls={sessionsId}
         aria-expanded={expanded}
-        aria-label={`${filtering ? 'Matching sessions in' : expanded ? 'Collapse sessions in' : 'Show all sessions in'} ${project.name}${project.context ? ` (${project.context})` : ''}`}
+        aria-label={`${expanded ? 'Collapse sessions in' : 'Show all sessions in'} ${project.name}${project.context ? ` (${project.context})` : ''}`}
         onClick={() => setExpandedOverride(!expanded)}>
-        <span className="glyph-slot"><ChevronRight aria-hidden="true" className={`size-3.5 text-muted-foreground ${expanded ? 'rotate-90' : ''}`} /></span>
+        <span className="glyph-slot">{expanded ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />}</span>
         <span className="min-w-0 flex-1 truncate font-semibold">{project.name}
-          {project.context && <span className="ml-2 text-xs font-normal text-muted-foreground">· {project.context}</span>}
+          {project.context && <span className="ml-1.5 text-xs font-normal text-muted-foreground">· {project.context}</span>}
         </span>
-        <span className="project-summary truncate text-muted-foreground" title={summary}>
-          {stale ? summary : waiting || errors || running ? <Activity activity={{ waiting, running, errors }} /> : project.sessions.length}
-        </span>
+        <span className="row-status">{expanded ? total : stale ? 'Status unavailable'
+          : <Summary counts={countStates(project.sessions)} quiet={`${total} session${total === 1 ? '' : 's'}`} />}</span>
+        {expanded ? <ChevronDown aria-hidden="true" className="row-chevron" /> : <ChevronRight aria-hidden="true" className="row-chevron" />}
       </button>
-    </h3>
+    </h3>}
     <div id={sessionsId} className="project-sessions">
       {visible.map((session) => {
         const key = sessionKey(session.connectionId, session.id);
-        return <SessionRow key={key} rowKey={key} session={session}
-          selected={selectedKey === key} stale={stale} onOpen={onOpen} onArchive={onArchive} />;
+        return <SessionRow key={key} rowKey={key} session={session} selected={selectedKey === key} stale={stale} onOpen={onOpen} />;
       })}
     </div>
   </div>;
 }, (previous, next) => {
   if (previous.selectedKey !== next.selectedKey || previous.filtering !== next.filtering || previous.stale !== next.stale ||
-    previous.onOpen !== next.onOpen || previous.onArchive !== next.onArchive) return false;
+    previous.onOpen !== next.onOpen) return false;
   const a = previous.project, b = next.project;
   if (a === b) return true;
   if (a.path !== b.path || a.name !== b.name || a.context !== b.context || a.sessions.length !== b.sessions.length) return false;
   for (let i = 0; i < a.sessions.length; i++) if (!sameSession(a.sessions[i], b.sessions[i])) return false;
   return true;
 });
-
-const SessionRow = memo(function SessionRow({ rowKey, session, selected, stale, onOpen, onArchive }: {
-  rowKey: string; session: ServerSession; selected: boolean; stale: boolean;
-  onOpen: (session: ServerSession) => void; onArchive: (session: ServerSession) => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function archive() {
-    setBusy(true); setError('');
-    try { await onArchive(session); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-  }
-  return <div className="project-session">
-    <div className="session-row" data-selected={selected}>
-      <SessionLink session={session} selected={selected} stale={stale} onOpen={onOpen} />
-      <SessionPinButton sessionKey={rowKey} label={`${session.name} · ${session.toolName}`} className="session-action" />
-      <Button variant="ghost" size="icon-sm" className="session-action text-muted-foreground" disabled={busy}
-        aria-label={`Archive ${session.name}`} title="Archive in Gate" onClick={() => void archive()}><Archive /></Button>
-    </div>
-    {error && <p role="alert" className="break-words px-3 pb-2 text-xs text-destructive">{error}</p>}
-  </div>;
-}, (prev, next) =>
-  prev.rowKey === next.rowKey && prev.selected === next.selected && prev.stale === next.stale &&
-  prev.onOpen === next.onOpen && prev.onArchive === next.onArchive && sameSession(prev.session, next.session));

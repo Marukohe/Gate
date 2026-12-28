@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { api, post } from '@/lib/api';
+import { focusMovedOn } from '@/lib/utils';
 import { groupServers } from '@/lib/server-groups';
 import { collectToolUpdates, isToolJobActive, type ToolUpdateItem } from '@/lib/tool-updates';
 import { useMonitorStore } from '@/stores/monitor-store';
@@ -341,7 +342,10 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
   </section>;
 }
 
-export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
+// The header shows this button only while there is something to install or follow. Settings always opens the same dialog.
+export function GateUpdate({ gateways, open, onOpenChange, onNote, onFocusFallback }: {
+  gateways: Gateway[]; open: boolean; onOpenChange: (open: boolean) => void; onNote: (note: string) => void; onFocusFallback: () => void;
+}) {
   const servers = useMonitorStore((state) => state.servers);
   const skippedToolUpdates = useUIStore((state) => state.skippedToolUpdates);
   const groups = useMemo(() => groupServers(servers ?? []), [servers]);
@@ -356,7 +360,7 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
   );
   const [status, setStatus] = useState<GateUpdateStatus | null>();
   const [readFailed, setReadFailed] = useState(false);
-  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [requested, setRequested] = useState<string | null>(null);
   const [installed, setInstalled] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -403,22 +407,25 @@ export function GateUpdate({ gateways }: { gateways: Gateway[] }) {
   const available = status && availableVersion(status);
   const busy = !!message || !!requested || sending;
   const hasBadge = !!available || unskippedToolUpdates.length > 0;
+  const note = busy ? 'Updating…' : available ? `v${available} available` : unskippedToolUpdates.length
+    ? `${unskippedToolUpdates.length} tool update${unskippedToolUpdates.length > 1 ? 's' : ''}` : status?.latestVersion ? 'Up to date' : status ? `v${status.version}` : '';
+  useEffect(() => onNote(note), [note, onNote]);
+  // Each opening asks for a newer release once.
+  const checkOnOpen = useEffectEvent(() => { if (status && !busy && !installed) void perform('check'); });
+  useEffect(() => { if (open) checkOnOpen(); }, [open]);
   const triggerTitle = available && unskippedToolUpdates.length
     ? `Update Gate · Gate v${available} and ${unskippedToolUpdates.length} AI tool update${unskippedToolUpdates.length > 1 ? 's' : ''} available`
     : unskippedToolUpdates.length
       ? `Update Gate · ${unskippedToolUpdates.length} AI tool update${unskippedToolUpdates.length > 1 ? 's' : ''} available`
       : available ? `Update Gate · v${available} available` : 'Update Gate';
-  return <Dialog open={open} onOpenChange={(next) => {
-    setOpen(next);
-    if (next && status && !busy && !installed) void perform('check');
-  }}>
-    <DialogTrigger asChild>
-      <Button variant="ghost" size="icon-sm" className="relative" title={triggerTitle} aria-label="Update Gate">
+  return <Dialog open={open} onOpenChange={onOpenChange}>
+    {(hasBadge || busy || installed) && <DialogTrigger asChild>
+      <Button ref={trigger} variant="ghost" size="icon-sm" className="relative" title={triggerTitle} aria-label="Update Gate">
         <Download />
-        {hasBadge && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-amber-500" />}
+        {hasBadge && <span aria-hidden="true" className="update-dot" />}
       </Button>
-    </DialogTrigger>
-    <DialogContent className="max-h-[min(42rem,calc(100dvh-2rem))] min-w-0 grid-cols-1 overflow-y-auto p-4 sm:p-5">
+    </DialogTrigger>}
+    <DialogContent onCloseAutoFocus={(event) => { if (!trigger.current && !focusMovedOn(event)) { event.preventDefault(); onFocusFallback(); } }} className="max-h-[min(42rem,calc(100dvh-2rem))] min-w-0 grid-cols-1 overflow-y-auto p-4 sm:p-5">
       <DialogHeader className="pr-6 text-left">
         <DialogTitle>Update Gate</DialogTitle>
         <DialogDescription className="sr-only">Installed versions and updates for Gate instances.</DialogDescription>

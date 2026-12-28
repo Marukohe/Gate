@@ -20,7 +20,8 @@ export const useMonitorStore = create<{
   simpleMode: boolean; modeReady: boolean; hasRememberedMode: boolean; savingSimpleMode: boolean;
   saveSimpleMode: (enabled: boolean) => Promise<void>;
   pinnedSessions: string[]; savingPins: boolean; pinError: string;
-  toggleSessionPin: (key: string) => Promise<void>;
+  // Without `pinned` the current state is reversed. A menu passes what its label says, which may already be the case.
+  toggleSessionPin: (key: string, pinned?: boolean) => Promise<void>;
   refresh: () => Promise<void>; reset: () => void;
 }>((set, get) => {
   let pending: Promise<void> | undefined;
@@ -40,15 +41,14 @@ export const useMonitorStore = create<{
     servers: null, gateways: [], error: '', simpleMode: initialMode !== 'false', modeReady: false,
     hasRememberedMode: initialMode === 'true' || initialMode === 'false', savingSimpleMode: false,
     pinnedSessions: [], savingPins: false, pinError: '',
-    toggleSessionPin: async (key) => {
+    toggleSessionPin: async (key, pinned = !get().pinnedSessions.includes(key)) => {
       const { servers, pinnedSessions, savingPins } = get();
-      if (!servers || savingPins) return;
+      if (!servers || savingPins || pinnedSessions.includes(key) === pinned) return;
       if (!sharedPins) {
         // An older Gate may still serve a cached client during an upgrade.
         set({ pinnedSessions: toggleStoredKey(legacyPins, pinnedSessions, key) });
         return;
       }
-      const pinned = !pinnedSessions.includes(key);
       const revision = ++pinRevision;
       set({ savingPins: true, pinError: '', pinnedSessions: pinned ? [key, ...pinnedSessions] : pinnedSessions.filter(item => item !== key) });
       try {

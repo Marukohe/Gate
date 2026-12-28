@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -10,8 +10,7 @@ import { sessionKey } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useUIStore } from '@/stores/ui-store';
 import { PinnedRowsHandle } from './PinnedRowsHandle';
-import { SessionLink } from './SessionLink';
-import { SessionPinButton } from './SessionPinButton';
+import { SessionRow } from './SessionRow';
 import { ToolTag } from './ToolTag';
 
 function sessionChoices(groups: ServerGroup[]) {
@@ -36,7 +35,11 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, choosing
   const visible = pinned.length ? new Map(sessionChoices(visibleGroups).map((choice) => [choice.key, choice])) : null;
   const shortcuts = pinned.flatMap((key) => visible?.get(key) ?? []);
 
-  return <section aria-label="Pinned sessions" className="pinned-section" data-empty={!shortcuts.length || undefined}>
+  // The row takes the focused button with it when it leaves the list.
+  const several = shortcuts.length > 1;
+  const leave = useCallback(() => { if (several) trigger.current?.focus(); else onFocusFallback(); }, [several, onFocusFallback]);
+
+  return <section aria-label="Pinned sessions" className="sidebar-section" data-empty={!shortcuts.length || undefined}>
     <Dialog open={choosing} onOpenChange={onChoosing}>
       {shortcuts.length > 0 && <div className="sidebar-section-header"><h2>Pinned</h2>
         <DialogTrigger asChild><Button ref={trigger} variant="ghost" size="icon-sm" className="sidebar-action" aria-label="Choose pinned sessions" title="Choose pinned sessions"><Plus /></Button></DialogTrigger></div>}
@@ -48,17 +51,13 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, choosing
         <PinChoices groups={groups} pinned={pinned} />
       </DialogContent>
     </Dialog>
-    {pinError && <p role="alert" className="px-2 text-xs text-destructive">{pinError}</p>}
-    {shortcuts.length > 0 && <div>
+    {pinError && <p role="alert" className="sidebar-note text-destructive">{pinError}</p>}
+    {shortcuts.length > 0 && <div className="sidebar-box">
       <ul ref={list} id="pinned-shortcuts" aria-label="Pinned shortcuts" style={{ '--pinned-rows': rows } as React.CSSProperties}
         className="pinned-shortcuts overflow-y-auto overscroll-contain">
         {shortcuts.map(({ key, session, source }) => {
           const selected = current?.serverId === session.connectionId && current.threadId === session.id;
-          return <li key={key} className="session-row" data-selected={selected}>
-            <SessionLink session={session} source={source} selected={selected} stale={stale} onOpen={onOpen} />
-            <SessionPinButton className="session-action" sessionKey={key} label={`${session.name} · ${session.toolName} · ${source}`}
-              onToggle={() => { if (shortcuts.length > 1) trigger.current?.focus(); else onFocusFallback(); }} />
-          </li>;
+          return <li key={key}><SessionRow rowKey={key} session={session} source={source} selected={selected} stale={stale} onOpen={onOpen} onLeave={leave} /></li>;
         })}
       </ul>
       <PinnedRowsHandle rows={rows} onChange={setRows} onCommit={saveRows}

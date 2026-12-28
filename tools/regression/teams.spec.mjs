@@ -399,7 +399,7 @@ test('team top bar keeps the task menu, members and controls clear across narrow
     expect(layout.pageOverflow, `${label}: page overflow`).toBe(false);
     expect(layout.triggerRect, `${label}: trigger present`).not.toBeNull();
     expect(layout.titleWidth, `${label}: legible task title width`).toBeGreaterThanOrEqual(viewportWidth <= 320 ? 55 : 70);
-    expect(layout.triggerRect.right, `${label}: trigger does not overlap the mode button`).toBeLessThanOrEqual(layout.toolsRect.left + 1);
+    expect(layout.triggerRect.right, `${label}: trigger does not overlap the members`).toBeLessThanOrEqual(layout.membersRect.left + 1);
     expect(layout.chevronRight, `${label}: chevron stays inside trigger`).toBeLessThanOrEqual(layout.triggerRect.right + 1);
     if (layout.barWidth >= 560) {
       expect(layout.statusRect, `${label}: status visible in wide pane`).not.toBeNull();
@@ -408,11 +408,11 @@ test('team top bar keeps the task menu, members and controls clear across narrow
     if (layout.statusRect) {
       expect(layout.statusRect.left, `${label}: status does not overlap title`).toBeGreaterThanOrEqual(layout.titleRight - 1);
       expect(layout.statusRect.right, `${label}: status stays before chevron`).toBeLessThanOrEqual(layout.chevronLeft + 1);
-      expect(layout.statusRect.right, `${label}: status does not overlap the mode button`).toBeLessThanOrEqual(layout.toolsRect.left + 1);
+      expect(layout.statusRect.right, `${label}: status does not overlap the members`).toBeLessThanOrEqual(layout.membersRect.left + 1);
     }
     expect(layout.toolsRect.width, `${label}: mode button visible`).toBeGreaterThanOrEqual(24);
-    expect(layout.membersRect.left, `${label}: members after mode button`).toBeGreaterThanOrEqual(layout.toolsRect.right - 1);
-    expect(layout.membersRect.right, `${label}: members do not overlap pause`).toBeLessThanOrEqual(layout.pauseRect.left + 1);
+    expect(layout.toolsRect.left, `${label}: mode button after members`).toBeGreaterThanOrEqual(layout.membersRect.right - 1);
+    expect(layout.toolsRect.right, `${label}: mode button does not overlap pause`).toBeLessThanOrEqual(layout.pauseRect.left + 1);
     expect(layout.pauseRect.width, `${label}: pause button visible`).toBeGreaterThanOrEqual(24);
     expect(layout.pauseRect.right, `${label}: pause inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
     expect(layout.settingsRect.width, `${label}: settings button visible`).toBeGreaterThanOrEqual(24);

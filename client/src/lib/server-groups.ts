@@ -40,3 +40,12 @@ export function groupServers(connections: MonitorServer[]): ServerGroup[] {
   groupsBySnapshot.set(connections, result);
   return result;
 }
+
+export function sameSession(a: ServerSession, b: ServerSession) {
+  return a === b || (
+    a.id === b.id && a.connectionId === b.connectionId && a.name === b.name && a.state === b.state &&
+    a.cwd === b.cwd && a.projectPath === b.projectPath && a.preview === b.preview && a.updatedAt === b.updatedAt &&
+    a.canInput === b.canInput && a.model === b.model && a.effort === b.effort && a.serviceTier === b.serviceTier &&
+    a.attentionReason === b.attentionReason && a.toolName === b.toolName && a.toolNote === b.toolNote && a.username === b.username
+  );
+}

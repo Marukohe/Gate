@@ -104,6 +104,10 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [returnTo, setReturnTo] = useState<SessionTarget | null>(null);
   const [sessionTitleTarget, setSessionTitleTarget] = useState<HTMLDivElement | null>(null);
   const [dialog, setDialog] = useState(false);
+  const [showUpdate, setShowUpdate] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [updateNote, setUpdateNote] = useState('');
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const [showGateways, setShowGateways] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -322,7 +326,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <div className="gate-brand"><GateMark /><span>Gate</span></div>
         <div className="flex items-center gap-1">
           {mobile && <SearchGateButton onClick={openSearch} />}
-          <GateUpdate gateways={gateways} />
+          <GateUpdate gateways={gateways} open={showUpdate} onOpenChange={setShowUpdate} onNote={setUpdateNote} onFocusFallback={() => settingsButton.current?.focus()} />
           <Button variant="ghost" size="icon-sm" aria-label="Close sidebar" title="Close sidebar" aria-controls="session-sidebar"
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
@@ -335,14 +339,14 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         <Button variant="ghost" size="icon-sm" aria-label="Usage overview" title="Usage" onClick={() => setShowUsage(true)}><Gauge /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
-        <Popover.Root onOpenChange={(isOpen) => { if (isOpen) { setNotifySupport(notificationSupport()); setNotifyNote(''); } }}>
+        <Popover.Root open={showSettings} onOpenChange={(isOpen) => { setShowSettings(isOpen); if (isOpen) { setNotifySupport(notificationSupport()); setNotifyNote(''); } }}>
           <Popover.Trigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="Settings" title="Settings"
+            <Button ref={settingsButton} variant="ghost" size="icon-sm" aria-label="Settings" title="Settings"
               className="ml-auto data-[state=open]:bg-accent"><Settings /></Button>
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Settings"
-              className="z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg">
+              className="z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-lg border bg-popover p-3 text-popover-foreground">
               <h2 className="px-2 text-sm font-semibold">Settings</h2>
               <div className="flex items-center justify-between gap-3 px-2 text-sm font-medium">
                 <label htmlFor="gate-theme">Theme</label>
@@ -423,7 +427,9 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
                   </div>
                 )}
               </div>
-              <div className="border-t pt-2"><Button variant="ghost" className="h-9 w-full justify-between px-2 has-[>svg]:px-2" onClick={onSignOut}>Sign out<LogOut className="text-muted-foreground" /></Button></div>
+              <div className="border-t pt-2"><Button variant="ghost" className="h-9 w-full justify-between px-2" aria-label="Update Gate"
+                onClick={() => { setShowSettings(false); setShowUpdate(true); }}>Update Gate<span className="text-xs font-normal text-muted-foreground">{updateNote}</span></Button>
+              <Button variant="ghost" className="h-9 w-full justify-between px-2 has-[>svg]:px-2" onClick={onSignOut}>Sign out<LogOut className="text-muted-foreground" /></Button></div>
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>

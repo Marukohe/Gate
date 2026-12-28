@@ -56,7 +56,7 @@ gate
 gate -p 7777 -h 127.0.0.1 -d ~/.gate
 ```
 
-**Update Gate** (or click **Update Gate** in the sidebar):
+**Update Gate** (or open **Settings → Update Gate** in the sidebar):
 
 ```bash
 gate update
@@ -64,7 +64,7 @@ gate update
 
 > The first command installs and starts Gate, then prints the local URL (`http://localhost:3030`) and token file path (`~/.gate/token`). Re-running `gate` while an instance is already running prints the existing address instead of starting a second instance.
 
-- **Web, peer & AI tool updates:** click **Update Gate** in the sidebar header (a subtle dot appears when Gate or any connected AI CLI has a newer release) to check and install Gate updates, roll out updates to selected **Gateways**, or batch-update outdated **AI tools** across all servers with **Select all**, **Update selected**, per-version **Skip**, automatic post-update recheck, and busy-session guards. Account Gates on SSH servers follow this Gate's version automatically once active turns finish.
+- **Web, peer & AI tool updates:** open **Settings → Update Gate**, or the download button that appears in the sidebar header when Gate or any connected AI CLI has a newer release, to check and install Gate updates, roll out updates to selected **Gateways**, or batch-update outdated **AI tools** across all servers with **Select all**, **Update selected**, per-version **Skip**, automatic post-update recheck, and busy-session guards. Account Gates on SSH servers follow this Gate's version automatically once active turns finish.
 
 <details>
 <summary>Alternative: install via npm / GitHub Packages (requires Node.js 20+)</summary>
@@ -125,11 +125,11 @@ For manual setup, Gate supports:
 
 ### Unified Multi-Server & Multi-Tool Monitor
 
-- **One entry per SSH server:** connections sharing an SSH host and port merge into a single server group. Tool tags distinguish sessions inside each repository card; linked Git worktrees share one repository group, and non-Git folders group by path.
+- **One entry per SSH server:** connections sharing an SSH host and port merge into a single frame with its repositories and sessions. Tool tags distinguish the sessions; linked Git worktrees share one repository group, and non-Git folders group by path.
 - **Shared pinned shortcuts:** pin conversations from a session row, session details, or **Choose pinned sessions** in the **Servers** menu. All browsers on the same Gate share pins. Drag the bottom edge of the pinned list (or focus it and press arrow keys) to resize visible rows (2–20); double-click to reset.
-- **Flexible sidebar layout:** open the **Servers** menu to show one server or fold them all, and use **⋯** on a server for its filters, settings, and tool updates. Fold servers or repositories independently and drag either sidebar edge to resize (double-click or arrow keys to reset). Collapse states and widths persist per browser.
+- **Flexible sidebar layout:** open the **Servers** menu to show one server or fold them all, and use **⋯** on a server for its filters, settings, and tool updates. Buttons on a row appear under the pointer or keyboard focus; on touch screens each session keeps a **⋯** button to pin or archive it. Only sessions that need you, run, or failed have a dot. Fold servers or repositories independently and drag either sidebar edge to resize (double-click or arrow keys to reset). Collapse states and widths persist per browser.
 - **Attention & quick filters:** filter the sidebar in place by **Running** or **Needs you** while keeping global counts visible. **Needs you** includes teams with questions for you, each counted once. Click header counts to jump directly to a session or team, receive brief status notices for background sessions, and navigate with **Back** / **Next needs you** arrows.
-- **Background AI CLI update alerts:** account Gates periodically probe installed CLI versions locally while the main Gate caches upstream releases (with proxy fallback). Available updates show a subtle badge on the **Update Gate** icon and an orange dot on the **⋯** button of affected servers. Open **Update Gate**, or **Update AI tools** in the **⋯** menu, to inspect or upgrade Codex, Claude Code, Antigravity, OpenCode, Qoder CLI, and Pi. **Update Gate** upgrades them across servers from one place.
+- **Background AI CLI update alerts:** account Gates periodically probe installed CLI versions locally while the main Gate caches upstream releases (with proxy fallback). Available updates show the **Update Gate** button in the sidebar header, and **Update available** with an orange dot on **⋯** at affected servers. Open **Update Gate**, or **Update AI tools** in the **⋯** menu, to inspect or upgrade Codex, Claude Code, Antigravity, OpenCode, Qoder CLI, and Pi. **Update Gate** upgrades them across servers from one place.
 - **Directory rules & Gate archives:** tools sharing an SSH host, port, and username share directory exclusion rules (hiding a parent hides its subdirectories). Archive individual sessions per tool connection without touching native history.
 
 ### Multi-Gate Federation (Gateways)

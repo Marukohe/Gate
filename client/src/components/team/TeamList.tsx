@@ -66,27 +66,27 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
   // Stay mounted while filtered out: this component also keeps the team counts and notices current.
   const shown = waitingOnly ? teams?.filter((team) => team.needsUser) : teams;
   if (waitingOnly && !shown?.length) return null;
-  return <nav aria-label="Teams" className="sidebar-section shrink-0">
+  return <nav aria-label="Teams" className="sidebar-section">
     <div className="sidebar-section-header">
       <h2>Teams</h2>
       <Button variant="ghost" size="icon-sm" className="sidebar-action" aria-label="New team" title="New team" onClick={() => onOpen('new')}><Plus /></Button>
     </div>
-    <div className="max-h-56 overflow-y-auto">
+    <div className="sidebar-box team-list">
       {shown?.map((team) => {
         const { label, tone } = status(team), said = sentence(team).replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
         return <button key={team.id} type="button" aria-current={current === team.id ? 'page' : undefined} onClick={() => onOpen(team.id)}
-          className={`sidebar-row ${said ? 'team-row' : ''}`}>
+          className="sidebar-row team-row">
           {team.members?.length ? <TeamAvatar members={team.members} tone={tone === 'waiting' || tone === 'running' ? tone : undefined} />
             : <span className="glyph-slot"><span className={`monitor-dot monitor-${tone}`} aria-hidden="true" /></span>}
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-2"><span className="team-name min-w-0 flex-1 truncate">{team.name}</span>
-              {label ? <span className={`shrink-0 text-[11px] ${team.needsUser ? 'font-medium monitor-waiting' : 'text-muted-foreground'}`}>{label}</span>
-                : team.last && <span aria-hidden="true" className="shrink-0 text-[11px] text-muted-foreground">{when(team.last.createdAt)}</span>}</span>
+            <span className="flex items-baseline gap-2"><span className="team-name min-w-0 flex-1 truncate">{team.name}</span>
+              {label ? <span className={`sidebar-meta ${team.needsUser ? 'monitor-waiting' : ''}`}>{label}</span>
+                : team.last && <span aria-hidden="true" className="sidebar-meta">{when(team.last.createdAt)}</span>}</span>
             {said && <span className="team-said" aria-hidden="true">{said}</span>}</span>
         </button>;
       })}
       {teams?.length === 0 && <button type="button" onClick={() => onOpen('new')}
-        className="sidebar-row text-muted-foreground"><Users className="size-4" />Set up your first team</button>}
+        className="sidebar-row"><span className="glyph-slot"><Users aria-hidden="true" /></span>Set up your first team</button>}
     </div>
   </nav>;
 }
