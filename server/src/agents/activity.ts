@@ -11,6 +11,7 @@ export interface DoingStabilityState {
 
 const PRIORITY: Record<TeamActivityDoing, number> = {
   thinking: 0,
+  compacting: 0,
   reading: 1,
   searching: 2,
   running: 3,

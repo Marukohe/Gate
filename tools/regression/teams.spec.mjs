@@ -1635,7 +1635,9 @@ async function withTeamRepo(gate, run) {
   }
 }
 
-test('a direct mention starts work before the lead joins for the final report', async ({ page, gate }) => {
+for (const small of [false, true]) test(small
+  ? 'a direct mention for a small change uses the review as the only final check'
+  : 'a direct mention starts work before the lead joins for the final report', async ({ page, gate }) => {
   await withTeamRepo(gate, async (repo, git) => {
     const turns = [];
     script(gate.native, (member, prompt) => {
@@ -1643,7 +1645,7 @@ test('a direct mention starts work before the lead joins for the final report', 
       if (member === 'lead') return { actions: [{ type: 'report', text: 'Greeting integrated.' }] };
       if (member !== 'developer') return { actions: [{ type: 'approve', evidence: ['Read greeting.txt'] }] };
       if (prompt.includes('"type":"start"')) {
-        return { say: 'Adding the greeting.', actions: [{ type: 'start', title: 'Add greeting', detail: 'Write greeting.txt', files: true }] };
+        return { say: 'Adding the greeting.', actions: [{ type: 'start', title: 'Add greeting', detail: 'Write greeting.txt', files: true, ...(small && { small: true }) }] };
       }
       const directory = /^Directory for this task: (.+) \(Git worktree/m.exec(prompt)?.[1];
       if (!directory?.startsWith(join(repo, '..', '.gate-worktrees', 'repo-team-'))) throw new Error('Missing assignment worktree');
@@ -1666,8 +1668,10 @@ test('a direct mention starts work before the lead joins for the final report', 
     await expect(log.locator('[data-kind="report"]')).toContainText('Greeting integrated.');
     await expect(log.locator('[data-kind="plan"]')).toContainText('Add greeting');
     await expect(log.getByText('Final check passed', { exact: true })).toBeVisible();
-    expect(turns).toEqual(['developer', 'developer', 'reviewer', 'tester', 'lead']);
-    const { tasks } = await (await page.request.get(gate.origin + '/api/teams/' + id)).json();
+    expect(turns).toEqual(['developer', 'developer', 'reviewer', ...(small ? [] : ['tester']), 'lead']);
+    const { tasks, messages } = await (await page.request.get(gate.origin + '/api/teams/' + id)).json();
+    expect(messages.filter(m => m.kind === 'approve')).toHaveLength(small ? 1 : 2);
+    expect(messages.find(m => m.kind === 'report').payload.evidence).toEqual(['Read greeting.txt']);
     expect(git(tasks[0].workspaces[0].directory, 'show', 'HEAD:greeting.txt')).toBe('Hello');
     expect(git(repo, 'ls-files')).toBe('');
   });
@@ -3054,7 +3058,6 @@ test('user messages reply immediately while three workers run and show live wait
   const sendBtn = page.getByRole('button', { name: /^Send to/ });
   const log = page.getByRole('log', { name: 'Group messages' });
 
-  // Start 3 concurrent worker turns to fill all 3 team work slots.
   await input.fill('Kick off three workers');
   await sendBtn.click();
   const working = page.getByRole('list', { name: 'Working now' });

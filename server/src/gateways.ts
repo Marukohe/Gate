@@ -265,12 +265,13 @@ export class Gateways {
     const owner = await this.ownerAfterRefresh(id);
     if (!owner) return undefined;
     const { link, localId } = owner;
+    const timeout = AbortSignal.timeout(90_000);
     let response: globalThis.Response;
     try {
       response = await fetch(`${link.peer.url}/api/servers/${encodeURIComponent(localId)}${path}`, {
         headers: { Authorization: `Bearer ${link.peer.token}`, ...(body && { 'Content-Type': 'application/json' }) },
         method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
-        redirect: 'error', signal: signal ?? AbortSignal.timeout(90_000),
+        redirect: 'error', signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       });
     } catch { throw new Error(`Could not reach ${link.peer.name}.`); }
     if (response.ok) return { value: (response.status === 204 ? null : await response.json()) as T };

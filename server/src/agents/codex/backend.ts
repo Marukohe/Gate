@@ -64,14 +64,17 @@ type Entry = { settings: Server; signature: string; controller: AbortController;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
   settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
   subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
+  compacting: Set<string>;
   requests: Map<string, { request: Request; message: RpcMessage }> };
 type Connector = typeof connectCodex;
+const COMPACT_TIMEOUT_MS = 80_000;
+const COMPACT_POLL_MS = 300;
 
 export class CodexService extends EventEmitter implements AgentBackend {
   readonly supportsServiceTier = true;
   private entries = new Map<string, Entry>();
   private rev = 1;
-  constructor(private connector: Connector = connectCodex) { super(); }
+  constructor(private connector: Connector = connectCodex, private readonly compactTimeoutMs = COMPACT_TIMEOUT_MS) { super(); }
   private publish(event: ServerEvent) {
     if (event.type !== 'delta') this.rev++;
     this.emit('event', event);
@@ -79,14 +82,16 @@ export class CodexService extends EventEmitter implements AgentBackend {
   sync(servers: Server[]) {
     this.rev++;
     const ids = new Set(servers.map((s) => s.id));
-    for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.controller.abort(); entry.rpc?.close(); this.entries.delete(id); }
+    for (const [id, entry] of this.entries) if (!ids.has(id)) {
+      entry.controller.abort(); entry.rpc?.close(); this.entries.delete(id);
+    }
     for (const settings of servers) {
       const signature = connectionKey(settings, settings.executablePath || settings.codexPath || 'codex');
       const old = this.entries.get(settings.id);
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false,
-        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map() });
+        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map(), compacting: new Set() });
     }
   }
   private entry(id: string) {
@@ -302,7 +307,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     return { session: withQuestion({ ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) }, entry.questions.get(threadId)), items,
-      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true },
+      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true, compact: true },
       usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: activeTurnId,
       requests: [...entry.requests.values()].map((v) => v.request).filter((r) => r.threadId === threadId) };
@@ -399,6 +404,58 @@ export class CodexService extends EventEmitter implements AgentBackend {
     entry.sessions.unshift(session);
     this.rev++;
     return session;
+  }
+  async compact(serverId: string, threadId: string, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error('Codex compaction was canceled before starting.');
+    const entry = this.entry(serverId);
+    const rpc = await this.subscribe(entry, threadId);
+    if (signal?.aborted) throw new Error('Codex compaction was canceled before starting.');
+    if (entry.compacting.has(threadId)) throw new Error('Compaction is already running.');
+    entry.compacting.add(threadId);
+    try {
+      const before = await rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+      const latest = before?.data?.[0];
+      if (latest?.status === 'inProgress') throw new Error('Wait until the current turn finishes before compacting.');
+      if (signal?.aborted) throw new Error('Codex compaction was canceled before starting.');
+      const previousTurnId = typeof latest?.id === 'string' ? latest.id : undefined;
+      await rpc.request('thread/compact/start', { threadId });
+      // Never interrupt Codex compaction; let the short turn finish even if a user message arrives.
+      const deadline = Date.now() + this.compactTimeoutMs;
+      const pollMs = Math.min(COMPACT_POLL_MS, Math.max(5, Math.floor(this.compactTimeoutMs / 4)));
+      while (true) {
+        if (entry.rpc !== rpc || entry.controller.signal.aborted) {
+          throw new Error('Disconnected from Codex during compaction.');
+        }
+        const listed = await rpc.request('thread/turns/list', { threadId, limit: 10, sortDirection: 'desc', itemsView: 'notLoaded' });
+        if (entry.rpc !== rpc || entry.controller.signal.aborted) {
+          throw new Error('Disconnected from Codex during compaction.');
+        }
+        const list: { id?: string; status?: string; error?: { message?: string } }[] = Array.isArray(listed?.data) ? listed.data : [];
+        const newest = list[0];
+        const hasInProgress = list.some((turn) => turn?.status === 'inProgress');
+        const sawNewTurn = typeof newest?.id === 'string' && newest.id !== previousTurnId;
+        if (sawNewTurn && !hasInProgress) {
+          if (newest.status === 'completed') return;
+          throw new Error(newest.error?.message || 'Codex compaction failed.');
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('Codex compaction timed out.');
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, Math.min(pollMs, remaining));
+          timer.unref?.();
+          function done() {
+            clearTimeout(timer);
+            rpc.off('disconnected', done);
+            entry.controller.signal.removeEventListener('abort', done);
+            resolve();
+          }
+          rpc.once('disconnected', done);
+          entry.controller.signal.addEventListener('abort', done, { once: true });
+        });
+      }
+    } finally {
+      entry.compacting.delete(threadId);
+    }
   }
   async fork(serverId: string, threadId: string) {
     const entry = this.entry(serverId);
@@ -497,5 +554,10 @@ export class CodexService extends EventEmitter implements AgentBackend {
     catch (error) { entry.requests.delete(id); throw error; }
     this.publish({ serverId, threadId, type: 'changed' });
   }
-  close() { for (const entry of this.entries.values()) { entry.controller.abort(); entry.rpc?.close(); } this.entries.clear(); }
+  close() {
+    for (const entry of this.entries.values()) {
+      entry.controller.abort(); entry.rpc?.close();
+    }
+    this.entries.clear();
+  }
 }
