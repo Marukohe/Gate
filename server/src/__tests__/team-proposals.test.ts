@@ -19,9 +19,9 @@ function server(tool: string, host = 'host'): MonitorServer {
     }] };
 }
 const servers = async () => [server('pi', 'other'), server('codex'), server('claude')];
-const member = (preset: string) => ({ preset, handle: preset, duty: '实现界面', reason: '负责界面设计', project: 1, tool: 'claude' });
+const member = (preset: string) => ({ preset, handle: preset, duty: '实现界面', reason: '负责界面设计', project: 'repo_1', tool: 'claude' });
 const valid = {
-  name: '移动界面改进', projects: [{ id: 1, reason: '服务端代码' }],
+  name: '移动界面改进', projects: [{ id: 'repo_1', reason: '服务端代码' }],
   members: [member('lead'), member('ux-designer'), member('reviewer')],
 };
 const goal = '改进 host 的移动界面';
@@ -45,6 +45,10 @@ describe('team suggestions', () => {
     const prompt = suggest.mock.calls[1][1];
     for (const term of [goal, '/host', 'machine', 'codex', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
     expect(prompt).toContain('refer to repositories by name');
+    expect(prompt).toContain('"project":"repo_1"');
+    expect(JSON.parse(prompt.split('\n').at(-1)!).repositories).toMatchObject([
+      { id: 'repo_1', name: 'host' }, { id: 'repo_2', name: 'other' },
+    ]);
     expect(prompt).not.toMatch(/private|secret|hidden transcript/);
     expect(job.proposal).toMatchObject({ source: 'ai', name: valid.name, members: [
       { role: 'lead' }, { role: 'developer', title: 'UX designer', duty: '实现界面', reason: '负责界面设计' },
@@ -55,85 +59,46 @@ describe('team suggestions', () => {
     expect(suggest).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps repository names and meaningful numbers and parentheses in user-facing reasons', async () => {
-    const p = await proposal({ ...valid, projects: [{ id: 1, reason: 'host (id 1) contains V8 (12.2) and shop-app (2).' }],
+  it('maps candidate codes case-insensitively and drops redundant annotations after matching names', async () => {
+    const p = await proposal({ ...valid, projects: [{ id: 'REPO_1', reason: 'Alpha (repo_1) contains V8 (12.2).' }],
       members: [
-        { ...member('lead'), reason: '协调 host（ID：1） 与 other [id 2]，支持 iOS 17（含 iPad）。' },
-        { ...member('developer'), reason: 'Works on host (repo ID: 1), Android 2 and build-id-2.' },
-        { ...member('reviewer'), reason: 'Checks repository ID 1 (2 rounds).' },
-      ] });
-    expect(p.source).toBe('ai');
-    expect(p.projects[0]).toMatchObject({ name: 'host', suggested: true, reason: 'host contains V8 (12.2) and shop-app (2).' });
-    expect(p.members.map(m => m.reason)).toEqual([
-      '协调 host 与 other，支持 iOS 17（含 iPad）。',
-      'Works on host, Android 2 and build-id-2.',
-      'Checks host (2 rounds).',
-    ]);
-  });
-
-  it('preserves unrelated IDs and out-of-range numbers even when a candidate has the same ID', async () => {
-    const projectReason = '处理用户 ID 1 的权限迁移';
-    const reasons = ['Handles OAuth client ID 2 flow', '修复 issue ID 54 的回归问题', '排查工单 (ID 1024) 的超时'];
-    const p = await proposal({ ...valid, projects: [{ id: 1, reason: projectReason }],
-      members: valid.members.map((m, i) => ({ ...m, reason: reasons[i] })) });
-    expect(p.projects[0].reason).toBe(projectReason);
-    expect(p.members.map(m => m.reason)).toEqual(reasons);
-    const reason = '项目编号：0、repository ID 3、(id 0) 和（编号 3）不在列表中。';
-    const none = await proposal({ ...valid, reason, projects: [], members: valid.members.map(m => ({ ...m, project: null })) });
-    expect(none.reason).toBe(reason);
-  });
-
-  it('removes lists of repository annotations and names the repositories when the list is the subject', async () => {
-    const p = await proposal({ ...valid, projects: [{ id: 1, reason: 'alpha and beta (id 1, id 2) share code.' }],
-      members: [
-        { ...member('lead'), reason: 'Coordinates alpha and beta (id 1 and 2).' },
-        { ...member('developer'), reason: '负责 alpha 和 beta（编号 1、编号 2） 的开发。' },
-        { ...member('reviewer'), reason: '检查仓库（ID 1 和 2），保留版本号（2.1）。' },
+        { ...member('lead'), project: 'Repo_1', reason: '协调 alpha（REPO_1） 和 beta（repo_2）。' },
+        { ...member('developer'), reason: 'Works on alpha and beta (repo_1, REPO_2).' },
+        { ...member('reviewer'), reason: '检查 alpha、beta（repo_1、Repo_2） 和 gamma [repo_3]。' },
       ] }, threeRepos);
-    expect(p.projects[0].reason).toBe('alpha and beta share code.');
+    expect(p.source).toBe('ai');
+    expect(p.projects[0]).toMatchObject({ name: 'alpha', suggested: true, reason: 'Alpha contains V8 (12.2).' });
+    expect(p.members[0].cwd).toBe('/alpha');
     expect(p.members.map(m => m.reason)).toEqual([
-      'Coordinates alpha and beta.', '负责 alpha 和 beta 的开发。', '检查仓库，保留版本号（2.1）。',
+      '协调 alpha 和 beta。', 'Works on alpha and beta.', '检查 alpha、beta 和 gamma。',
     ]);
-    const none = { ...valid, projects: [], members: valid.members.map(m => ({ ...m, project: null })) };
-    const result = await proposal({ ...none, reason: 'None of (ids 1, 2, 3) fits' }, threeRepos);
-    expect(result.reason).toBe('None of alpha, beta and gamma fits');
-    expect((await proposal({ ...none, reason: '(id 1 and 2)' }, threeRepos)).reason).toBe((await proposal(none)).reason);
   });
 
-  it('preserves parenthesized IDs without repository context even inside the candidate range', async () => {
-    const reason = '工单 (ID 2) 的超时';
-    const reasons = ['Fix ticket (id 3)', '用户 (ID 2)', 'Check tickets (ids 1, 2) and OAuth client (id 1).'];
-    const p = await proposal({ ...valid, projects: [{ id: 1, reason }],
+  it('expands codes elsewhere, including separate parentheses and multiple codes inside one pair', async () => {
+    const p = await proposal({ ...valid, projects: [], reason: 'None of (repo_1, REPO_2, repo_3) fits.',
+      members: [
+        { ...member('lead'), project: null, reason: '仓库（repo_1）和（REPO_2）都不合适。' },
+        { ...member('developer'), project: null, reason: '比较repo_1与REPO_2（版本 2）和 alpha (repo_3)。' },
+      ] }, threeRepos);
+    expect(p).toMatchObject({ source: 'ai', reason: 'None of (alpha, beta, gamma) fits.' });
+    expect(p.members.map(m => m.reason)).toEqual(['仓库（alpha）和（beta）都不合适。', '比较alpha与beta（版本 2）和 alpha (gamma)。']);
+  });
+
+  it('leaves numeric IDs, versions, ordinary parentheses and longer identifiers untouched', async () => {
+    const reason = 'alpha (ID 1), 工单 (ID 2), 项目编号：2，用户 (ID 2)，OAuth client ID 1，V8 (12.2)。';
+    const reasons = ['Fix ticket (id 3)', '仓库（id 1）和（id 2），支持 iOS 17（含 iPad）。', 'my_repo_1 and repo_2beta (2 rounds).'];
+    const p = await proposal({ ...valid, projects: [{ id: 'repo_1', reason }],
       members: valid.members.map((m, i) => ({ ...m, reason: reasons[i] })) }, threeRepos);
+    expect(p.source).toBe('ai');
     expect(p.projects[0].reason).toBe(reason);
     expect(p.members.map(m => m.reason)).toEqual(reasons);
-    const mixed = 'Status of (id 2), alpha (id 2), not-alpha (id 1), alpha (ids 1, 4), alpha (1, 2), alpha (id 1, version 2)';
-    const none = await proposal({ ...valid, reason: mixed, projects: [], members: valid.members.map(m => ({ ...m, project: null })) }, threeRepos);
-    expect(none.reason).toBe(mixed);
-  });
-
-  it('resolves explicit Chinese repository references with or without punctuation', async () => {
-    const p = await proposal({ ...valid, projects: [{ id: 1, reason: '负责仓库编号 1 的开发与维护' }],
-      members: [
-        { ...member('lead'), reason: '项目编号：2 负责 iOS 端' },
-        { ...member('developer'), reason: '负责仓库编号1 的接口' },
-      ] });
-    expect(p.projects[0].reason).toBe('负责host 的开发与维护');
-    expect(p.members.map(m => m.reason)).toEqual(['other 负责 iOS 端', '负责host 的接口']);
-  });
-
-  it('removes candidate IDs from no-match explanations and falls back if nothing remains', async () => {
-    const none = { ...valid, projects: [], members: valid.members.map(m => ({ ...m, project: null })) };
-    const p = await proposal({ ...none, reason: 'host (ID 1) 和 other（编号 2） 均不包含 V8（引擎）。' });
-    expect(p).toMatchObject({ source: 'ai', reason: 'host 和 other 均不包含 V8（引擎）。' });
-    expect((await proposal({ ...none, reason: '(id 2)' })).reason).toBe((await proposal(none)).reason);
   });
 
   it('resolves candidate paths and tools locally, repairs handles, and ignores injected fields', async () => {
     const p = await proposal({ ...valid, name: 'host', members: [member('lead'),
       { ...member('developer'), title: '产品设计', tool: 'pi', handle: 'Lead', serverId: 'pi', cwd: '/secret', model: 'other', id: 'internal' },
       { ...member('reviewer'), handle: 'gate', title: 'invalid\nrole' },
-      { ...member('tester'), project: 2 }, member('unknown'), null] });
+      { ...member('tester'), project: 'repo_2' }, member('unknown'), null] });
     expect(p.name).toBe(goal);
     expect(p.members).toHaveLength(3);
     expect(p.members[1]).toMatchObject({ role: 'developer', title: '产品设计', handle: 'Lead-2', serverId: 'claude', cwd: '/host' });
@@ -144,8 +109,8 @@ describe('team suggestions', () => {
   it('restores repository coverage after keeping a lead with an edited directory', async () => {
     const host = server('codex');
     host.sessions = ['/w/gate', '/w/gate-mobile'].map((cwd, i) => ({ ...host.sessions[0], cwd, updatedAt: 2 - i }));
-    const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 2, reason: 'iOS' }],
-      members: [member('lead'), { ...member('mobile-developer'), project: 2 }] });
+    const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 'repo_2', reason: 'iOS' }],
+      members: [member('lead'), { ...member('mobile-developer'), project: 'repo_2' }] });
     const jobs = new ProposalJobs({ servers: async () => [host], suggest });
     const request = 'Gate 服务端加 iOS';
     const original = jobs.start(request);
@@ -186,7 +151,10 @@ describe('team suggestions', () => {
   });
 
   it('falls back on malformed, unbounded or inconsistent responses', async () => {
-    for (const reply of [null, 'x'.repeat(32_001), { ...valid, projects: [{ id: 99, reason: 'bad' }] },
+    for (const reply of [null, 'x'.repeat(32_001), { ...valid, projects: [{ id: 'repo_99', reason: 'bad' }] },
+      { ...valid, projects: [{ id: 1, reason: 'numeric' }] },
+      { ...valid, projects: [{ id: 'repo_1', reason: 'Uses repo_99' }] },
+      { ...valid, members: [member('lead'), { ...member('tester'), project: 'repo_99' }] },
       { ...valid, members: [member('lead')] }, { ...valid, members: [member('lead'), member('lead')] },
       { ...valid, members: [member('developer'), member('tester')] },
       { ...valid, members: [member('lead'), { ...member('developer'), duty: '\0bad' }] },
