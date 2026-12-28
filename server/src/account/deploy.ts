@@ -339,8 +339,7 @@ export function parseSocketOwner(output: string, mac: boolean): SocketOwner {
   if (!mac && unrelated.length) return { state: 'unrelated', pids: unrelated };
   if (!mac && sawUnknown) return { state: 'unknown' };
   if (gates.length) {
-    const releases = new Set(gates.map((entry) => entry.release).filter((value): value is string => Boolean(value)));
-    const release = gates.every((entry) => Boolean(entry.release)) && releases.size === 1 ? [...releases][0] : undefined;
+    const release = gates.length === 1 ? gates[0].release : undefined;
     return {
       state: 'gate',
       pids: gates.map((entry) => entry.pid),
@@ -615,6 +614,12 @@ if [ -z "$gate_pids" ]; then
   echo "Could not identify the account Gate process listening on $sock." >&2
   exit 1
 fi
+gate_count=0
+for p in $gate_pids; do gate_count=$((gate_count + 1)); done
+if [ "$gate_count" -gt 1 ]; then
+  echo "Multiple account Gate processes ($gate_pids) match $sock; refusing to stop them automatically." >&2
+  exit 1
+fi
 for p in $gate_pids; do kill -TERM "$p" 2>/dev/null || true; done
 real_sock=$(readlink -f "$sock" 2>/dev/null || printf %s "$sock")
 is_alive() {
@@ -646,11 +651,15 @@ sock="$2"
 label="$3"
 attempts="$4"
 out=$(inspect_mac_socket "$root" "$sock" "$label")
+gate_pids=""
 orphan_pids=""
 managed=0
+gate_count=0
 while IFS=' ' read -r kind pid _rel mode; do
   [ -n "$kind" ] || continue
   if [ "$kind" = "gate" ]; then
+    gate_pids="\${gate_pids:+$gate_pids }$pid"
+    gate_count=$((gate_count + 1))
     if [ "$mode" = "launchd" ]; then managed=1
     else orphan_pids="\${orphan_pids:+$orphan_pids }$pid"
     fi
@@ -658,6 +667,10 @@ while IFS=' ' read -r kind pid _rel mode; do
 done <<EOF
 $out
 EOF
+if [ "$gate_count" -gt 1 ]; then
+  echo "Multiple account Gate processes ($gate_pids) match $sock; refusing to stop them automatically." >&2
+  exit 1
+fi
 if [ -z "$orphan_pids" ]; then
   if [ "$managed" = "1" ] || [ "$out" = "none" ]; then exit 0; fi
   echo "Could not identify the account Gate process listening on $sock." >&2
@@ -758,12 +771,15 @@ export async function deployAccountGate(
     const verifiedRelease = current.release || (owner.state === 'gate' ? owner.release : undefined);
     actualRelease = verifiedRelease || (recordedRelease && recordedRelease !== release ? recordedRelease : '');
     actualPid = current.pid ?? (owner.state === 'gate' && owner.pids.length === 1 ? owner.pids[0] : undefined);
-    if (verifiedRelease) {
+    if (verifiedRelease && (owner.state !== 'gate' || owner.pids.length === 1)) {
       await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, actualPid).catch(() => {});
       await cleanupStaged();
     }
-    if (!current.release && owner.state === 'gate' && owner.release === release) {
+    if (!current.release && owner.state === 'gate' && owner.pids.length === 1 && owner.release === release) {
       return { socket, token: saved, instanceId: current.instanceId, release };
+    }
+    if (owner.state === 'gate' && owner.pids.length !== 1) {
+      throw new Error(`Multiple account Gate processes (${owner.pids.join(', ')}) match ${socket}; refusing to stop them automatically.`);
     }
     if (!verifiedRelease) {
       if (owner.state === 'unrelated') {
@@ -874,11 +890,14 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
       const recoveredToken = saved || await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
       const recovered = recoveredToken ? await identify(ssh, socket, recoveredToken).catch(() => undefined) : undefined;
       if (recovered) {
+        if (latestOwner.pids.length !== 1) {
+          throw new Error(`Multiple account Gate processes (${latestOwner.pids.join(', ')}) match ${socket}; refusing to stop them automatically.`);
+        }
         const verifiedRelease = recovered.release || latestOwner.release;
         if (!verifiedRelease) {
           throw new Error(`Could not verify the running release of the account Gate on ${socket}. Leaving it untouched to retry later.`);
         }
-        const recoveredPid = recovered.pid ?? (latestOwner.pids.length === 1 ? latestOwner.pids[0] : undefined);
+        const recoveredPid = recovered.pid ?? latestOwner.pids[0];
         await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, recoveredPid).catch(() => {});
         await cleanupStaged();
         if (recovered.release === release || (!recovered.release && latestOwner.release === release)) {
@@ -936,13 +955,15 @@ else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
           continue;
         }
         const startedOwner = await inspectSocketOwner(ssh, root, socket, mac, started.pid).catch(() => ({ state: 'unknown' as const }));
-        if (startedOwner.state !== 'gate' || startedOwner.release !== release) {
-          failure = new Error(startedOwner.state === 'gate' && startedOwner.release
-            ? `Account Gate on ${socket} is running release ${startedOwner.release} instead of ${release}.`
-            : `Could not verify the running release of the account Gate on ${socket} (expected ${release}).`);
+        if (startedOwner.state !== 'gate' || startedOwner.pids.length !== 1 || startedOwner.release !== release) {
+          failure = new Error(startedOwner.state === 'gate' && startedOwner.pids.length > 1
+            ? `Multiple account Gate processes (${startedOwner.pids.join(', ')}) match ${socket} after startup.`
+            : startedOwner.state === 'gate' && startedOwner.release
+              ? `Account Gate on ${socket} is running release ${startedOwner.release} instead of ${release}.`
+              : `Could not verify the running release of the account Gate on ${socket} (expected ${release}).`);
           continue;
         }
-        startedPid ??= startedOwner.pids.length === 1 ? startedOwner.pids[0] : undefined;
+        startedPid ??= startedOwner.pids[0];
       }
       if (mac) {
         await execRemote(ssh, `mv -f ${quote(nextReleaseFile)} ${quote(posix.join(root, 'release'))}`);

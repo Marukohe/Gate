@@ -88,7 +88,7 @@ const server = createServer((req, res) => {
   }
   if (req.url === '/api/monitor') {
     if (existsSync(join(dataDir, 'monitor-error'))) { res.statusCode = 500; res.end('monitor failed'); return; }
-    const busy = existsSync(join(dataDir, 'busy'));
+    const busy = existsSync(join(dataDir, process.env.GATE_TEST_BUSY_FILE || 'busy'));
     const compacting = existsSync(join(dataDir, 'compacting'));
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ servers: [{ ...(compacting ? { compacting: true } : {}), sessions: busy ? [{ state: 'running' }] : [] }] }));
@@ -153,6 +153,7 @@ function spawnReleaseProcess(
   root: string,
   releaseId: string,
   options: Parameters<typeof buildTestServerSource>[0],
+  extraEnv?: Record<string, string>,
 ) {
   const relDir = join(root, 'releases', releaseId);
   const dataDir = join(root, 'data');
@@ -171,6 +172,7 @@ function spawnReleaseProcess(
     GATE_SOCKET: socket,
     GATE_ACCOUNT: '1',
     ...(options.mode === 'normal' ? { GATE_ACCOUNT_RELEASE: releaseId } : {}),
+    ...extraEnv,
   };
   const child = spawn(process.execPath, [join(relDir, 'server', 'dist', 'index.js')], {
     env,
@@ -201,6 +203,9 @@ describe('parseSocketOwner', () => {
       state: 'unrelated', pids: [9999],
     });
     expect(parseSocketOwner('gate 1234 abcdef1234567890\ngate 1235 0123456789abcdef\n', false)).toEqual({
+      state: 'gate', pids: [1234, 1235], release: undefined, launchdManaged: undefined,
+    });
+    expect(parseSocketOwner('gate 1234 abcdef1234567890\ngate 1235 abcdef1234567890\n', false)).toEqual({
       state: 'gate', pids: [1234, 1235], release: undefined, launchdManaged: undefined,
     });
     expect(parseSocketOwner('gate 1234 abcdef1234567890\nunknown\n', false)).toEqual({
@@ -775,7 +780,7 @@ describe.runIf(process.platform === 'linux')('deployAccountGate on Linux with re
     const ssh = connectLocal();
     try {
       await expect(deployAccountGate(ssh, { cacheDir: sb.cache, known: { token: 'test-token' }, startupTimeoutMs: 1_500 }))
-        .rejects.toThrow(/Could not verify the running release/);
+        .rejects.toThrow(/Multiple account Gate processes/);
       // Neither process was stopped, and official release / gate.pid were NOT overwritten to targetA.
       expect(isAlive(pidA)).toBe(true);
       expect(isAlive(procB.pid!)).toBe(true);
@@ -802,6 +807,73 @@ describe.runIf(process.platform === 'linux')('deployAccountGate on Linux with re
       expect(readFileSync(join(sb.root, 'release'), 'utf8').trim()).toBe(otherB);
     } finally {
       ssh.end();
+    }
+  }, 25_000);
+
+  it('refuses to stop same-release dual Linux processes when one holds a renamed busy socket and the other is idle on gate.sock', async () => {
+    const queryMonitor = (socketPath: string) => new Promise<{ servers: { sessions: { state: string }[] }[] }>((resolve, reject) => {
+      const req = execFileSync(process.execPath, ['-e', `
+        import('node:http').then(({ request }) => {
+          const r = request({ socketPath: process.argv[1], path: '/api/monitor', headers: { Authorization: 'Bearer test-token' } }, (res) => {
+            let body = '';
+            res.on('data', (c) => body += c);
+            res.on('end', () => process.stdout.write(body));
+          });
+          r.on('error', (e) => { console.error(e); process.exit(1); });
+          r.end();
+        });
+      `, socketPath], { encoding: 'utf8' });
+      try { resolve(JSON.parse(req)); } catch (err) { reject(err); }
+    });
+
+    for (const mode of ['legacy', 'normal'] as const) {
+      const sb = makeSandbox();
+      packTestArchive(sb.base, sb.archives, linuxTarget, { mode: 'normal', instanceId: `inst-new-${mode}` }, `dual-same-new-${mode}`);
+      const oldRelease = '1234567890abcdef';
+
+      // Process A (same old release, busy on renamed gate.sock.old) and Process B (same old release, idle on gate.sock).
+      const { child: procA, dataDir } = spawnReleaseProcess(
+        sb.root,
+        oldRelease,
+        { mode, instanceId: `inst-A-${mode}` },
+        { GATE_TEST_BUSY_FILE: 'busy-a' },
+      );
+      pidsToKill.add(procA.pid!);
+      writeFileSync(join(dataDir, 'busy-a'), '1');
+      await waitUntil(() => existsSync(join(sb.root, 'gate.sock')));
+      renameSync(join(sb.root, 'gate.sock'), join(sb.root, 'gate.sock.old'));
+
+      const { child: procB } = spawnReleaseProcess(
+        sb.root,
+        oldRelease,
+        { mode, instanceId: `inst-B-${mode}` },
+        { GATE_TEST_BUSY_FILE: 'busy-b' },
+      );
+      pidsToKill.add(procB.pid!);
+      await waitUntil(() => existsSync(join(sb.root, 'gate.sock')));
+      writeFileSync(join(sb.root, 'release'), oldRelease);
+      writeFileSync(join(sb.root, 'gate.pid'), `${procB.pid!}\n`);
+
+      // Verify A is running and B is idle directly over their respective sockets before deploy.
+      const monA = await queryMonitor(join(sb.root, 'gate.sock.old'));
+      const monB = await queryMonitor(join(sb.root, 'gate.sock'));
+      expect(monA.servers[0]?.sessions[0]?.state).toBe('running');
+      expect(monB.servers[0]?.sessions).toEqual([]);
+
+      vi.stubEnv('HOME', sb.home);
+      vi.stubEnv('GATE_STANDALONE_DIR', sb.archives);
+      const ssh = connectLocal();
+      try {
+        await expect(deployAccountGate(ssh, { cacheDir: sb.cache, known: { token: 'test-token' }, startupTimeoutMs: 1_500 }))
+          .rejects.toThrow(/Multiple account Gate processes/);
+        // Neither the busy process A nor the idle process B may be stopped.
+        expect(isAlive(procA.pid!)).toBe(true);
+        expect(isAlive(procB.pid!)).toBe(true);
+        expect(readFileSync(join(sb.root, 'release'), 'utf8').trim()).toBe(oldRelease);
+        expect(readFileSync(join(sb.root, 'gate.pid'), 'utf8').trim()).toBe(String(procB.pid));
+      } finally {
+        ssh.end();
+      }
     }
   }, 25_000);
 });
@@ -1506,12 +1578,36 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
         releases: new Set(['oldmac1111111111', 'oldmac2222222222', target]),
       };
       await expect(deployAccountGate(createMacSshMock(mixedRelState), { cacheDir: dir, known: { token: 'mac-tok' } }))
-        .rejects.toThrow(/Could not verify the running release/);
+        .rejects.toThrow(/Multiple account Gate processes/);
       expect(mixedRelState.kickstartCalls).toBe(0);
       expect(mixedRelState.bootstrapCalls).toBe(0);
       expect(mixedRelState.orphanStopCalls).toBe(0);
       expect(mixedRelState.releaseFile).toBe('oldmac1111111111');
       expect(mixedRelState.pidFile).toBe('6100');
+
+      // 2b. Two Gate processes with the SAME old release (both legacy and modern reporting) -> refuses to stop or kickstart.
+      for (const liveGate of [{ instanceId: 'mac-1' }, { instanceId: 'mac-1', release: 'oldmac1111111111', pid: 6100 }]) {
+        const sameRelDualState: MacMockState = {
+          releaseFile: 'oldmac1111111111',
+          pidFile: '6100',
+          token: 'mac-tok',
+          liveGate,
+          busy: false,
+          inspectOutput: 'gate 6100 oldmac1111111111 launchd\ngate 6101 oldmac1111111111\n',
+          kickstartCalls: 0,
+          bootstrapCalls: 0,
+          orphanStopCalls: 0,
+          pruned: [],
+          releases: new Set(['oldmac1111111111', target]),
+        };
+        await expect(deployAccountGate(createMacSshMock(sameRelDualState), { cacheDir: dir, known: { token: 'mac-tok' } }))
+          .rejects.toThrow(/Multiple account Gate processes/);
+        expect(sameRelDualState.kickstartCalls).toBe(0);
+        expect(sameRelDualState.bootstrapCalls).toBe(0);
+        expect(sameRelDualState.orphanStopCalls).toBe(0);
+        expect(sameRelDualState.releaseFile).toBe('oldmac1111111111');
+        expect(sameRelDualState.pidFile).toBe('6100');
+      }
 
       // 3. Stopped initially, then recovers mid-prep with unverifiable release -> refuses without kickstarting.
       const midPrepUnverified: MacMockState = {
