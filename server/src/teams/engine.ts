@@ -764,13 +764,27 @@ export class TeamEngine {
     const accepted = this.store.leadAcceptance(item.id);
     const conflictReview = accepted?.conflictBase ? accepted : undefined;
     const focus = conflictReview ? [...new Set([...(conflictReview.conflictFiles ?? []), ...(conflictReview.extraFiles ?? [])])] : [];
-    const range = conflictReview?.conflictTree
-      ? `diff ${quote(conflictReview.conflictTree)} ${quote(item.commit!)}`
-      : conflictReview && item.base
-        ? `diff ${quote(item.base)} ${quote(item.commit!)}${focus.length ? ' -- ' + focus.map(quote).join(' ') : ''}`
-        : item.base ? `diff ${quote(item.base)} ${quote(item.commit!)}` : `show ${quote(item.commit!)}`;
-    const result = await this.transport.shell(source.serverId, source.sessionId,
-      `git -C ${quote(workspace.directory)} --no-pager ${range}`).catch(async (error) => {
+    const focusArgs = focus.length ? ' -- ' + focus.map(quote).join(' ') : '';
+    const gitPrefix = `git -C ${quote(workspace.directory)} -c core.quotepath=false --no-pager`;
+    let command: string;
+    if (conflictReview?.conflictTree) {
+      command = `${gitPrefix} diff ${quote(conflictReview.conflictTree)} ${quote(item.commit!)}`;
+    } else if (conflictReview) {
+      const parts = [
+        'set -e',
+        `d1=$(${gitPrefix} diff ${quote(conflictReview.commit)} ${quote(item.commit!)}${focusArgs})`,
+        `if [ -n "$d1" ]; then printf '=== Diff against accepted commit %s ===\\n%s\\n' ${quote(conflictReview.commit.slice(0, 10))} "$d1"; fi`,
+        ...(item.base ? [
+          `d2=$(${gitPrefix} diff ${quote(item.base)} ${quote(item.commit!)}${focusArgs})`,
+          `if [ -n "$d2" ]; then printf '=== Diff against integration branch %s ===\\n%s\\n' ${quote(item.base.slice(0, 10))} "$d2"; fi`,
+        ] : []),
+      ];
+      command = `exec /bin/sh -c ${quote(parts.join('\n'))}`;
+    } else {
+      const range = item.base ? `diff ${quote(item.base)} ${quote(item.commit!)}` : `show ${quote(item.commit!)}`;
+      command = `${gitPrefix} ${range}`;
+    }
+    const result = await this.transport.shell(source.serverId, source.sessionId, command).catch(async (error) => {
       await this.endpoint(source.serverId);
       throw error;
     });
@@ -978,7 +992,6 @@ export class TeamEngine {
               accepted.conflictBase,
               inspected.head,
               inspected.base,
-              accepted.conflictFiles ?? [],
             ).catch(() => ({ valid: false, conflictFiles: [], extraFiles: [] }));
           }
         } catch (error) {
@@ -1571,8 +1584,8 @@ export class TeamEngine {
           ? `Change (conflict resolution${conflictReview.extraFiles?.length ? ' and outside-conflict edits' : ''}): git diff ${conflictReview.conflictTree} ${commit} in ${workspace.directory}\n` +
             `Full branch diff (for context): git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
           : conflictReview
-            ? `Change (conflict resolution): git diff ${conflictReview.commit}..${commit}${focus.length ? ` -- ${focus.map(quote).join(' ')}` : ''} in ${workspace.directory}\n` +
-              `Full branch diff (for context): git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
+            ? `Change (conflict resolution vs accepted commit): git diff ${conflictReview.commit}..${commit}${focus.length ? ` -- ${focus.map(quote).join(' ')}` : ''} in ${workspace.directory}\n` +
+              `Change (conflict resolution vs integration branch): git diff ${item.base ?? `${commit}~1`}..${commit}${focus.length ? ` -- ${focus.map(quote).join(' ')}` : ''} in ${workspace.directory}`
             : `Change: git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
         : conflictReview
           ? `Change: conflict resolution on commit ${commit.slice(0, 10)} (building on accepted commit ${conflictReview.commit.slice(0, 10)}) on ${this.machines.get(author.serverId) ?? 'another machine'}. You are on a different machine, so the conflict-resolution patch is attached. Ask @${author.handle} to run what you cannot, and list it under unverified.`
