@@ -232,3 +232,5 @@
   in one step: many corrections under one pixel are visible trembling. Shorter content makes the browser scroll up by itself.
 - Changing type or spacing in the group chat also changes `estimate` in `TeamMessageList.tsx`. Compare it with real heights for each
   message kind at 1440 and 390: 16px too little per row is enough to push the scroll position back while reading upwards.
+- Do not make an inline grid or flex box the first thing in a list item. A screenshot from macOS matches the bullet's line
+  being laid out inside it, which pushes its content away; no browser on Linux shows this. Position small marks absolutely with a fixed line height, as in `.team-at`.

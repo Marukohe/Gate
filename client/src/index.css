@@ -589,16 +589,18 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
   background: oklch(0.93 0.045 var(--team-hue)); color: oklch(0.38 0.1 var(--team-hue));
 }
 /* Lower than a text line, so tags do not push lines apart. */
-.team-mention { display: inline-block; padding: 0 0.3rem; font: inherit; font-weight: 500; line-height: 1.35; }
+.team-mention { position: relative; display: inline-block; padding: 0 0.3rem; font: inherit; font-weight: 500; line-height: 1.35; }
 .team-mention:not([style]) { background: var(--accent); color: var(--foreground); }
 .dark :is(.team-mention, .team-input-tags mark) { background: oklch(0.34 0.07 var(--team-hue)); color: oklch(0.88 0.07 var(--team-hue)); }
 .dark .team-mention:not([style]) { background: var(--accent); color: var(--foreground); }
 button.team-mention:hover { text-decoration: underline; text-underline-offset: 2px; }
-/* A small avatar stands for the @, which stays in the text for copying and screen readers. */
-.team-at { font-size: 0; }
+/* A small avatar stands for the @, which stays in the text for copying and screen readers.
+   The circle is placed on the tag, not in its line: a screenshot from macOS matches a list bullet laid out inside the
+   circle, which pushed the letter out. It must stay a plain, out-of-flow block with one line of its own height. */
+.team-at { padding-left: 1.0625rem; font-size: 0; }
 .team-at::before {
-  content: attr(data-initial); display: inline-grid; place-items: center; width: 0.9375rem; height: 0.9375rem; margin: -0.125rem 0.1875rem 0 -0.0625rem; border-radius: 9999px;
-  background: oklch(0.38 0.1 var(--team-hue)); color: oklch(0.93 0.045 var(--team-hue)); font-size: 0.5625rem; font-weight: 600; line-height: 1; vertical-align: 0.15rem;
+  content: attr(data-initial); position: absolute; top: calc(50% - 0.46875rem); left: 0.2375rem; display: block; width: 0.9375rem; height: 0.9375rem; border-radius: 9999px;
+  background: oklch(0.38 0.1 var(--team-hue)); color: oklch(0.93 0.045 var(--team-hue)); font-size: 0.5625rem; font-weight: 600; line-height: 0.9375rem; text-align: center; white-space: nowrap;
 }
 .dark .team-at::before { background: oklch(0.88 0.07 var(--team-hue)); color: oklch(0.34 0.07 var(--team-hue)); }
 /* The member's own colour says who speaks. It is pale enough not to read as a state. */
