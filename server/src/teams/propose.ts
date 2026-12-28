@@ -1,10 +1,11 @@
 import { posix } from 'node:path';
-import type { MonitorServer, TeamMemberInput, TeamProject, TeamProposal } from '../types.js';
+import type { MonitorServer, ProposedMember, TeamProject, TeamProposal } from '../types.js';
+import { uniqueHandle } from './roles.js';
 import { endpointOf } from './transport.js';
 
 // Tools that report structured replies most reliably come first when nothing else decides.
 const preference = ['claude', 'codex', 'antigravity', 'qoder', 'opencode', 'pi'];
-const rank = (tool: string) => { const index = preference.indexOf(tool); return index < 0 ? preference.length : index; };
+export const rank = (tool: string) => { const index = preference.indexOf(tool); return index < 0 ? preference.length : index; };
 // Words users write for the parts of a product, next to the words repositories are named with.
 const synonyms: Record<string, RegExp> = {
   apple: /ios|iphone|ipad|macos|swift|苹果/i, ios: /ios|iphone|ipad|苹果/i, android: /android|安卓/i, web: /web|网页|前端/i,
@@ -20,7 +21,7 @@ export function teamProjects(servers: MonitorServer[], goal: string): Candidate[
     const endpoint = endpointOf(server);
     for (const session of server.sessions) {
       const path = session.projectPath || session.cwd;
-      if (!path.startsWith('/') || path === '/') continue;
+      if (!path.startsWith('/') || path === '/' || path.length > 4096 || /[\0\r\n]/.test(path)) continue;
       const key = JSON.stringify([endpoint, path]);
       const project = projects.get(key) ?? { key, endpoint, serverName: server.name, path, name: posix.basename(path), suggested: false, tools: [], updatedAt: 0, score: 0 };
       project.updatedAt = Math.max(project.updatedAt, session.updatedAt);
@@ -33,7 +34,7 @@ export function teamProjects(servers: MonitorServer[], goal: string): Candidate[
       .map((server) => ({ serverId: server.id, tool: server.tool!, toolName: server.toolName ?? server.tool! }));
   }
   const text = goal.toLowerCase();
-  const mentions = (word: string) => new RegExp(`(^|[^a-z0-9])${word.replace(/[^a-z0-9]/g, '\\$&')}([^a-z0-9]|$)`).test(text) || (synonyms[word]?.test(goal) ?? false);
+  const mentions = (word: string) => new RegExp(`(^|[^a-z0-9])${word.replace(/[^a-z0-9]/g, '\\$&')}([^a-z0-9]|$)`).test(text) || (Object.hasOwn(synonyms, word) && synonyms[word].test(goal));
   for (const project of projects.values()) {
     const name = project.name.toLowerCase();
     const words = name.split(/[-_. ]+/).filter((word) => word.length > 1);
@@ -46,32 +47,75 @@ export function teamProjects(servers: MonitorServer[], goal: string): Candidate[
 
 const handleFrom = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'member';
 
+export const chinese = (goal: string) => /\p{Script=Han}/u.test(goal);
+export const goalName = (goal: string) => goal.replace(/\s+/g, ' ').trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '');
+export const noProject = (goal: string) => chinese(goal)
+  ? '没有匹配的仓库，请填写工作目录。' : 'No matching repository. Enter a working directory.';
+
+export function memberHandle(base: string, members: ProposedMember[]) {
+  return uniqueHandle(base, ['user', 'gate', ...members.map(m => m.handle)]);
+}
+
+function developer(project: TeamProject, zh: boolean, members: ProposedMember[]): ProposedMember {
+  return { handle: memberHandle(handleFrom(project.name), members), role: 'developer',
+    duty: zh ? `开发 ${project.name}` : `Develop ${project.name}`,
+    reason: zh ? '负责所选仓库的开发工作。' : 'Covers the selected repository.',
+    serverId: project.tools[0].serverId, cwd: project.path, projectKey: project.key };
+}
+
 export function proposeTeam(servers: MonitorServer[], goal: string, selected?: string[]): TeamProposal {
   const candidates = teamProjects(servers, goal);
-  const chosen = selected ? candidates.filter(({ key }) => selected.includes(key)) : candidates.filter(({ suggested }) => suggested).slice(0, 4);
-  // One checkout per repository name on each machine is enough for the first proposal.
-  const projects = chosen.length || selected ? chosen : candidates.slice(0, 1);
-  const members: TeamMemberInput[] = [];
-  const add = (handle: string, value: Omit<TeamMemberInput, 'handle'>) => {
-    let unique = handle, suffix = 2;
-    while (members.some((entry) => entry.handle === unique)) unique = `${handle}-${suffix++}`;
-    members.push({ handle: unique, ...value });
-  };
-  const home = projects[0];
-  if (home?.tools.length) {
-    const main = home.tools[0];
-    // A second tool reads the work without sharing the author's habits.
-    const other = home.tools.find(({ tool }) => tool !== main.tool) ?? main;
-    add('lead', { role: 'lead', duty: 'Understand requests, plan, assign and report', serverId: main.serverId, cwd: home.path });
-    for (const project of projects) {
-      if (project.tools.length) add(handleFrom(project.name), { role: 'developer', duty: `Develop ${project.name}`, serverId: project.tools[0].serverId, cwd: project.path });
-    }
-    add('reviewer', { role: 'reviewer', duty: 'Review changes', serverId: other.serverId, cwd: home.path });
-    add('tester', { role: 'tester', duty: 'Test and check results against the request', serverId: main.serverId, cwd: home.path });
+  const chosen = selected ? candidates.filter(({ key }) => selected.includes(key)) : candidates.filter(p => p.suggested).slice(0, 3);
+  const zh = chinese(goal);
+  const projects = candidates.map(({ endpoint: _endpoint, updatedAt: _updatedAt, score: _score, ...project }) => {
+    const suggested = chosen.some(p => p.key === project.key);
+    const reason = selected ? (zh ? '手动选择' : 'Selected manually') : (zh ? '仓库名与目标相符。' : 'The name matches the goal.');
+    return { ...project, suggested, ...(suggested && { reason }) };
+  });
+  const home = chosen.at(0);
+  const tools = home?.tools ?? servers.filter(s => s.state === 'connected' && s.tool && s.tool !== 'ssh')
+    .sort((a, b) => rank(a.tool!) - rank(b.tool!)).map(s => ({ serverId: s.id, tool: s.tool }));
+  const main = tools[0];
+  const other = tools.find(t => t.tool !== main?.tool) ?? main;
+  const base = { serverId: main?.serverId ?? '', cwd: home?.path ?? '', ...(home && { projectKey: home.key }) };
+  const members: ProposedMember[] = [{ ...base, handle: 'lead', role: 'lead',
+    duty: zh ? '理解目标、分工并汇报结果' : 'Plan, assign and report', reason: zh ? '协调团队。' : 'Coordinates the team.' }];
+  if (!home) members.push({ ...base, handle: 'developer', role: 'developer', duty: zh ? '执行任务' : 'Carry out the work',
+    reason: zh ? '负责具体工作。' : 'Handles implementation.' });
+  for (const project of chosen) members.push(developer(project, zh, members));
+  if (home) {
+    members.push({ ...base, handle: memberHandle('reviewer', members), role: 'reviewer', serverId: other.serverId,
+      duty: zh ? '独立审查改动' : 'Review changes', reason: zh ? '独立检查结果。' : 'Checks changes independently.' });
+    members.push({ ...base, handle: memberHandle('tester', members), role: 'tester',
+      duty: zh ? '根据用户要求测试结果' : 'Test against the request', reason: zh ? '核对用户要求。' : 'Verifies requirements.' });
   }
-  const suggested = new Set(projects.map(({ key }) => key));
-  return {
-    name: projects.length ? projects[0].name : 'Team', members,
-    projects: candidates.map(({ endpoint: _endpoint, updatedAt: _updatedAt, score: _score, ...project }) => ({ ...project, suggested: suggested.has(project.key) })),
-  };
+  return { name: goalName(goal), source: 'rules', members, projects, ...(!home && { reason: noProject(goal) }) };
+}
+
+// The editor supplies its current rows. Only change assignments affected by this selection delta.
+export function adjustProjects(proposal: TeamProposal, goal: string, previous: string[], current: ProposedMember[]) {
+  const selected = proposal.projects.filter(p => p.suggested);
+  const removed = previous.filter(key => !selected.some(p => p.key === key));
+  const added = selected.filter(p => !previous.includes(p.key));
+  const members: ProposedMember[] = [];
+  for (const member of current) {
+    if (member.keep) { members.push(member); continue; }
+    const displaced = member.projectKey && removed.includes(member.projectKey);
+    if (displaced && member.role === 'developer') continue;
+    if (displaced || (!member.cwd && added.length)) {
+      const home = selected.at(0);
+      const tool = home?.tools.find(t => t.serverId === member.serverId) ?? home?.tools[0];
+      members.push({ ...member, projectKey: home?.key, cwd: home?.path ?? '', serverId: tool?.serverId ?? member.serverId });
+    } else members.push(member);
+  }
+  for (const project of added) {
+    if (!members.some(m => m.role === 'developer' && m.cwd === project.path && project.tools.some(t => t.serverId === m.serverId))) {
+      members.push(developer(project, chinese(goal), members));
+    }
+  }
+  if (members.length === 1 && members[0].role === 'lead') {
+    const owner = proposal.members.find(m => m.role === 'developer');
+    if (owner) members.push({ ...owner, handle: memberHandle(owner.handle, members) });
+  }
+  return { ...proposal, members };
 }

@@ -1,0 +1,192 @@
+import { once } from 'node:events';
+import express from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDb } from '../db.js';
+import { teamRoutes } from '../routes/teams.js';
+import { TeamEngine } from '../teams/engine.js';
+import { ProposalJobs } from '../teams/proposal-jobs.js';
+import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
+import type { AgentService } from '../agents/service.js';
+import { Gateways } from '../gateways.js';
+import { registerSessionRoutes } from '../routes/sessions.js';
+import type { RouteContext } from '../routes/helpers.js';
+import type { MonitorServer, TeamProposal } from '../types.js';
+
+function server(tool: string, host = 'host'): MonitorServer {
+  return { id: tool, tool, name: host, host, username: 'me', state: 'connected', hasMore: false,
+    supportsSuggestions: tool !== 'pi', sessions: [{
+      id: 'secret', name: 'private', preview: 'hidden transcript', cwd: '/' + host, state: 'idle', updatedAt: 1, canInput: true,
+    }] };
+}
+const servers = async () => [server('pi', 'other'), server('codex'), server('claude')];
+const member = (preset: string) => ({ preset, handle: preset, duty: '实现界面', reason: '负责界面设计', project: 1, tool: 'claude' });
+const valid = {
+  name: '移动界面改进', projects: [{ id: 1, reason: '服务端代码' }],
+  members: [member('lead'), member('ux-designer'), member('reviewer')],
+};
+const goal = '改进 host 的移动界面';
+async function proposal(reply: unknown) {
+  const jobs = new ProposalJobs({ servers, suggest: async () => JSON.stringify(reply) });
+  const job = jobs.start(goal);
+  await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
+  return job.proposal!;
+}
+afterEach(() => { vi.useRealTimers(); });
+
+describe('team suggestions', () => {
+  it('sends only the goal, role catalog and repository metadata to one preferred available tool', async () => {
+    const suggest = vi.fn(async (id: string, _prompt: string) => id === 'claude' ? undefined : JSON.stringify(valid));
+    const jobs = new ProposalJobs({ servers, suggest });
+    const job = jobs.start(goal);
+    await vi.waitFor(() => expect(job.status).toBe('done'));
+    expect(suggest.mock.calls.map(([id]) => id)).toEqual(['claude', 'codex']);
+    expect(job.tool?.serverId).toBe('codex');
+    const prompt = suggest.mock.calls[1][1];
+    for (const term of [goal, '/host', 'machine', 'codex', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
+    expect(prompt).not.toMatch(/private|secret|hidden transcript/);
+    expect(job.proposal).toMatchObject({ source: 'ai', name: valid.name, members: [
+      { role: 'lead' }, { role: 'developer', title: 'UX designer', duty: '实现界面', reason: '负责界面设计' },
+      { role: 'reviewer', serverId: 'codex' },
+    ] });
+    expect(job.proposal!.projects[0]).toMatchObject({ suggested: true, reason: '服务端代码' });
+    expect(new ProposalJobs({ servers, suggest }).get(job.id)).toBeUndefined();
+    expect(suggest).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolves candidate paths and tools locally, repairs handles, and ignores injected fields', async () => {
+    const p = await proposal({ ...valid, name: 'host', members: [member('lead'),
+      { ...member('developer'), title: '产品设计', tool: 'pi', handle: 'Lead', serverId: 'pi', cwd: '/secret', model: 'other', id: 'internal' },
+      { ...member('reviewer'), handle: 'gate', title: 'invalid\nrole' },
+      { ...member('tester'), project: 2 }, member('unknown'), null] });
+    expect(p.name).toBe(goal);
+    expect(p.members).toHaveLength(3);
+    expect(p.members[1]).toMatchObject({ role: 'developer', title: '产品设计', handle: 'Lead-2', serverId: 'claude', cwd: '/host' });
+    expect(p.members[2]).toMatchObject({ handle: 'gate-2', title: 'Reviewer', serverId: 'codex' });
+    expect(JSON.stringify(p.members)).not.toMatch(/internal|secret|"model"/);
+  });
+
+  it('allows a reasoned no-match decision even when the simple rule matched', async () => {
+    const p = await proposal({ ...valid, reason: '请填写目标仓库', projects: [], members: valid.members.map(m => ({ ...m, project: null })) });
+    expect(p).toMatchObject({ source: 'ai', reason: '请填写目标仓库' });
+    expect(p.projects.every(p => !p.suggested)).toBe(true);
+    expect(p.members.every(m => m.cwd === '')).toBe(true);
+  });
+
+  it('falls back on malformed, unbounded or inconsistent responses', async () => {
+    for (const reply of [null, 'x'.repeat(32_001), { ...valid, projects: [{ id: 99, reason: 'bad' }] },
+      { ...valid, members: [member('lead')] }, { ...valid, members: [member('lead'), member('lead')] },
+      { ...valid, members: [member('developer'), member('tester')] },
+      { ...valid, members: [member('lead'), { ...member('developer'), duty: '\0bad' }] },
+      { ...valid, members: [member('lead'), ...Array(6).fill(member('tester'))] }]) {
+      expect(await proposal(reply)).toMatchObject({ source: 'rules', fallback: 'invalid' });
+    }
+  });
+
+  it('skips unavailable tools, respects explicit choice, and does not replay failures', async () => {
+    const suggest = vi.fn(async (_id: string) => { throw new Error('private failure'); });
+    const jobs = new ProposalJobs({ servers, suggest });
+    const unavailable = jobs.start(goal, 'pi');
+    const failed = jobs.start(goal, 'codex');
+    await vi.waitFor(() => expect(failed.status).toBe('done'));
+    expect(unavailable.proposal?.fallback).toBe('unavailable');
+    expect(failed.proposal?.fallback).toBe('error');
+    expect(JSON.stringify(failed)).not.toContain('private');
+    expect(suggest.mock.calls.map(([id]) => id)).toEqual(['codex']);
+  });
+
+  it('bounds discovery and inference at 60s and ignores late answers after cancellation or timeout', async () => {
+    vi.useFakeTimers();
+    for (const cancel of [true, false]) {
+      let resolve!: (value: string) => void;
+      const suggest = vi.fn((_id: string, _prompt: string, _signal: AbortSignal) => new Promise<string>(r => { resolve = r; }));
+      const jobs = new ProposalJobs({ servers, suggest });
+      const job = jobs.start(goal);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(jobs.get(job.id)?.status).toBe('running');
+      if (cancel) jobs.get(job.id, true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(suggest.mock.calls[0][2].aborted).toBe(true);
+      resolve(JSON.stringify(valid));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(job.status).toBe(cancel ? 'cancelled' : 'done');
+      if (cancel) expect(job.proposal).toBeUndefined();
+      else expect(job.proposal).toMatchObject({ source: 'rules', fallback: 'timeout' });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(jobs.get(job.id)).toBeUndefined();
+    }
+    const job = new ProposalJobs({ servers: () => new Promise(() => {}) }).start(goal);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(job.proposal?.fallback).toBe('timeout');
+  });
+
+  it('forwards cancellation through the account Gate without resubmitting locally', async () => {
+    const db = createDb(':memory:');
+    const gateways = new Gateways(db, () => {});
+    const local = vi.fn();
+    const isolatedSuggestion = vi.fn((_id: string, _prompt: string, signal: AbortSignal) =>
+      new Promise<void>(resolve => signal.addEventListener('abort', () => resolve())));
+    const parent = { monitor: () => ({ servers: [] }), isolatedSuggestion: local } as unknown as AgentService;
+    const transport = createTeamTransport(parent, gateways);
+    const app = express().use(express.json());
+    const api = express.Router();
+    api.get('/monitor', (_req, res) => res.json({ servers: [server('claude')] }));
+    registerSessionRoutes(api, { db, agents: { isolatedSuggestion } } as unknown as RouteContext);
+    app.use('/api', api);
+    const http = app.listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    const address = http.address();
+    const url = 'http://127.0.0.1:' + (typeof address === 'object' && address?.port);
+    try {
+      gateways.attachAccount({ id: 'account', name: 'test', url, token: 'test', instanceId: 'test' }, () => undefined);
+      const jobs = new ProposalJobs(transport);
+      const job = jobs.start(goal);
+      await vi.waitFor(() => expect(isolatedSuggestion).toHaveBeenCalledOnce());
+      expect(jobs.get(job.id, true)?.status).toBe('cancelled');
+      await vi.waitFor(() => expect(isolatedSuggestion.mock.calls[0][2].aborted).toBe(true));
+      expect(local).not.toHaveBeenCalled();
+    } finally {
+      gateways.close();
+      http.close();
+      db.close();
+    }
+  });
+
+  it('keeps old clients and selection changes free of AI turns and retains edited rows', async () => {
+    const db = createDb(':memory:');
+    const suggest = vi.fn(async () => JSON.stringify(valid));
+    const transport = { servers, suggest } as unknown as TeamTransport;
+    const engine = new TeamEngine(db.teams, transport, () => {});
+    const http = express().use(express.json()).use(teamRoutes(db, engine, transport, () => {})).listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    const address = http.address();
+    const url = `http://127.0.0.1:${typeof address === 'object' && address?.port}/teams/proposal`;
+    const post = (body: object, suffix = '') => fetch(url + suffix, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goal, ...body }),
+    });
+    try {
+      const rules = await (await post({})).json() as TeamProposal;
+      expect(rules.source).toBe('rules');
+      const [first, second] = rules.projects;
+      const keep = { ...rules.members[1], keep: true, handle: 'Custom', cwd: '/manual', model: 'fixed', duty: '修改后' };
+      const members = [rules.members[0], keep, ...rules.members.slice(2)];
+      const adjusted = await (await post({ previousProjects: [first.key], projects: [second.key], members })).json() as TeamProposal;
+      expect(adjusted.members).toContainEqual(keep);
+      expect(adjusted.members.filter(m => m.cwd === '/other' && m.role === 'developer')).toHaveLength(1);
+      const back = await (await post({ previousProjects: [second.key], projects: [first.key], members: adjusted.members })).json() as TeamProposal;
+      expect(back.members.some(m => m.cwd === '/other')).toBe(false);
+      expect(back.members).toContainEqual(keep);
+      expect(suggest).not.toHaveBeenCalled();
+      const started = await post({ keep: [keep] }, 's');
+      expect(started.status).toBe(202);
+      const { id } = await started.json();
+      const job = await (await fetch(url + 's/' + id)).json();
+      expect(job.proposal.source).toBe('ai');
+      expect(job.proposal.members).toContainEqual(keep);
+      expect(suggest).toHaveBeenCalledOnce();
+      expect(db.teams.teams()).toEqual([]);
+    } finally {
+      http.close();
+      db.close();
+    }
+  });
+});

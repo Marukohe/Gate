@@ -12,5 +12,5 @@ export function createAgentService(db?: Database) {
   // SDK tools remember the model and effort chosen per conversation on the Gate that runs them.
   const claude = { ...claudeAdapter, createBackend: () => createClaudeBackend(db?.sessionSettings) };
   const qoder = { ...qoderAdapter, createBackend: () => createQoderBackend(undefined, db?.sessionSettings) };
-  return new AgentService([codexAdapter, antigravityAdapter, openCodeAdapter, piAdapter, claude, qoder], codexAdapter.tool.id);
+  return new AgentService([codexAdapter, antigravityAdapter, openCodeAdapter, piAdapter, claude, qoder], codexAdapter.tool.id, db);
 }

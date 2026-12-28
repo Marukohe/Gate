@@ -39,6 +39,7 @@ export interface SdkFlavor {
   // Executable names saved by earlier adapters for this tool; they resolve to the native CLI instead.
   legacyExecutables?: string[];
   load(): Promise<SdkModule>;
+  suggestionOptions?: Record<string, unknown>;
   // Launch settings for the installed native CLI. The SDK's bundled CLI is never used.
   options(sdk: SdkModule, executable: Executable, env: NodeJS.ProcessEnv): Record<string, unknown>;
   // Returns the choices to show, or a result to apply without asking.
@@ -92,7 +93,36 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   readonly supportsUsage: boolean;
   private rev = 1;
   private sdk?: Promise<SdkModule>;
-  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore) { super(); this.supportsUsage = !!flavor.accountUsage; }
+  readonly suggest?: AgentBackend['suggest'];
+  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore) {
+    super();
+    this.supportsUsage = !!flavor.accountUsage;
+    const isolated = flavor.suggestionOptions;
+    if (isolated) this.suggest = async (id, prompt, cwd, signal, archive) => {
+      const launch = await this.launch(this.entry(id)).catch(() => undefined);
+      if (!launch) return;
+      signal.throwIfAborted();
+      const sessionId = randomUUID();
+      archive(sessionId);
+      const inbox = new Inbox();
+      const query = launch.sdk.query({ prompt: inbox, options: { ...launch.options, ...isolated, cwd, sessionId,
+        canUseTool: async () => deny('Team suggestions have no tools.') } });
+      const cancel = () => { inbox.close(); void Promise.resolve(query.close()).catch(() => {}); };
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        inbox.push({ type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null });
+        for await (const message of query) {
+          if (message.type !== 'result') continue;
+          if (message.subtype === 'success' && !message.is_error && typeof message.result === 'string') return message.result;
+          break;
+        }
+        throw new Error('No suggestion returned.');
+      } finally {
+        signal.removeEventListener('abort', cancel);
+        if (!signal.aborted) cancel();
+      }
+    };
+  }
 
   private module() { return this.sdk ??= this.flavor.load(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {

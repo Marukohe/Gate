@@ -13,6 +13,7 @@ export interface TurnState {
 }
 export interface TeamTransport {
   servers(): Promise<MonitorServer[]>;
+  suggest?(id: string, prompt: string, signal: AbortSignal): Promise<string | undefined>;
   unfilteredDirectories?(serverId: string): Promise<string[] | undefined>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
   send(serverId: string, sessionId: string, prompt: string, options?: { model?: string; effort?: string; images?: string[] }): Promise<{ turnId?: string } | void>;
@@ -103,6 +104,10 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       const remote = await gateways.monitor();
       // Local backends return all sessions directly. Remote monitors can omit hidden and archived sessions.
       return [...agents.monitor().servers.map(server => ({ hasFilters: false, ...server })), ...remote.servers];
+    },
+    async suggest(id, prompt, signal) {
+      const response = await gateways.call<{ result?: string }>(id, '/suggest', { prompt }, signal);
+      return response ? response.value.result : agents.isolatedSuggestion(id, prompt, signal);
     },
     async unfilteredDirectories(id) {
       // Account Gates already expose paths from the raw backend snapshot for the directory picker.

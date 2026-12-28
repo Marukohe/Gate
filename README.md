@@ -186,7 +186,9 @@ Open **Todo list** from the conversation title menu when supported. Press Enter 
 
 ### Agent Teams
 
-Put several agents in one team and give it work in a single message. Press **+** next to **Teams**, describe what the team does, and Gate suggests a lead, developers, a reviewer, and a tester from your connected servers and repositories. Adjust the list before you create the team.
+Put several agents in one team and give it work in a single message. Press **+** next to **Teams** and describe the goal. Review the proposed name, repositories and members before creating the team.
+
+[AI suggestions](docs/team-suggestions.md) run only on request and use quota on the selected connection. Gate sends the goal, visible repository names and paths, machine names, available tools, role presets and the roles and duties you keep. Claude Code or Codex runs in a temporary directory with tools disabled. Gate archives the suggestion session. Changing repository selections uses no AI. Older clients use simple matching. The same fallback applies if a suggestion fails or times out after one minute. If nothing matches, choose the working directory yourself.
 
 - **Role presets & custom titles:** members keep one of four workflow roles (`lead`, `developer`, `reviewer`, `tester`) and can carry a preset or custom role title (up to 40 characters) such as **UX designer**, **Marketing**, **Technical writer**, **Researcher**, or **Release engineer**. Gate shares each member's role title and duty with the team and lets the lead propose hiring from presets (still asking for your approval before adding permanent members).
 - **Group chat:** the lead states its understanding, splits the work, and starts right away. Assignments, questions between members, handoffs, reviews, doubts, and the final report appear as messages. Plan cards keep showing the real status, and each message links to the session behind it.
