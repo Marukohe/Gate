@@ -309,18 +309,18 @@
 .gate-shell { display: flex; height: 100%; min-height: 0; }
 .gate-workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .gate-sidebar {
-  /* Flat: one frame of thin lines per group, grey fills, no shadows. Names start on one line, 35px inside a frame. */
-  --sidebar-bg: color-mix(in srgb, var(--muted) 50%, var(--background));
-  --box-bg: var(--background); --box-line: oklch(0.89 0 0); --box-divider: oklch(0.93 0 0);
-  --box-band: oklch(0.965 0 0); --box-selected: oklch(0.93 0 0); --box-hover: oklch(0 0 0 / 2.5%); --action-hover: oklch(0 0 0 / 7%);
+  /* Flat: headings on the grey ground, their rows in white boxes with thin lines, no shadows. Names share one line, 46px from the edge. */
+  --sidebar-bg: oklch(0.972 0 0);
+  --box-bg: var(--background); --box-line: oklch(0.875 0 0); --box-divider: oklch(0.905 0 0);
+  --box-selected: oklch(0.93 0 0); --box-hover: oklch(0 0 0 / 2.5%); --action-hover: oklch(0 0 0 / 7%);
   --destructive: var(--status-error);
   --row-height: 2.125rem; --server-height: 2.375rem; --team-height: 3.5rem; --action-size: 1.625rem;
   display: flex; flex-direction: column; flex-shrink: 0; width: var(--sessions-width, 20rem); min-height: 0;
   border-right: 1px solid var(--box-line); background: var(--sidebar-bg);
 }
 .dark .gate-sidebar {
-  --sidebar-bg: oklch(0.185 0 0); --box-bg: oklch(0.185 0 0); --box-line: oklch(0.33 0 0); --box-divider: oklch(0.265 0 0);
-  --box-band: oklch(0.228 0 0); --box-selected: oklch(0.3 0 0); --box-hover: oklch(1 0 0 / 3.5%); --action-hover: oklch(1 0 0 / 10%);
+  --sidebar-bg: oklch(0.165 0 0); --box-bg: oklch(0.215 0 0); --box-line: oklch(0.36 0 0); --box-divider: oklch(0.325 0 0);
+  --box-selected: oklch(0.3 0 0); --box-hover: oklch(1 0 0 / 3.5%); --action-hover: oklch(1 0 0 / 10%);
 }
 .gate-sidebar[hidden] { display: none; }
 .gate-sidebar svg { stroke-width: 1.75; }
@@ -346,7 +346,7 @@
 .sidebar-list { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding-bottom: 1rem; scrollbar-width: thin; contain: layout style; scroll-padding-top: 6.5rem; }
 @supports not (scrollbar-width: thin) { .sidebar-list::-webkit-scrollbar { width: 8px; } .sidebar-list::-webkit-scrollbar-thumb { background: var(--box-line); } }
 /* The frames keep their width whether or not a scroll bar takes space beside them. */
-.sidebar-list :is(.sidebar-box, .sidebar-section-header), .sidebar-list nav > .sidebar-note { width: calc(100cqw - 1.25rem); margin-inline: 0.625rem; }
+.sidebar-list :is(.sidebar-box, .server-body, .sidebar-section-header), .sidebar-list nav > .sidebar-note { width: calc(100cqw - 1.25rem); margin-inline: 0.625rem; }
 .sidebar-section { padding-bottom: 0.625rem; }
 .sidebar-section[data-empty] { padding: 0; }
 .sidebar-section-header { display: flex; align-items: center; height: 2.125rem; padding: 0 0.1875rem 0 0.6875rem; font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); }
@@ -388,10 +388,14 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
 .servers-trigger { display: flex; align-items: center; min-width: 0; height: 1.75rem; gap: 0.3125rem; margin-inline: -0.25rem auto; padding-inline: 0.25rem; border-radius: 0.375rem; }
 .servers-trigger[data-state="open"] { background: var(--action-hover); color: var(--foreground); }
 @media (hover: hover) { .servers-trigger:hover { color: var(--foreground); } }
-/* One frame per server: its heading, then repositories and their sessions. */
-.server-group { padding-bottom: 0.5rem; }
-.server-group-header { position: relative; z-index: 10; display: flex; align-items: center; min-height: var(--server-height); background: var(--box-bg); }
-.server-group-header[data-expanded] { position: sticky; top: 0; background: var(--box-band); border-bottom: 1px solid var(--box-line); }
+/* A server is a heading over a line. Below it, each repository is a name on the grey ground with one box for its sessions.
+   Headings have no frame, so 1px more padding keeps their names in line with the rows. */
+.server-group { padding-bottom: 0.875rem; }
+.server-body :is(.server-group-toggle, .project-heading, .sidebar-row) { padding-inline: 0.6875rem; }
+.server-body .sidebar-note { padding-left: 2.25rem; }
+.server-group-header { position: relative; z-index: 10; display: flex; align-items: center; min-height: var(--server-height); border-bottom: 1px solid var(--box-line); background: var(--sidebar-bg); }
+.server-group-header[data-expanded] { position: sticky; top: 0; }
+.server-title > .truncate { font-size: 0.875rem; }
 .server-group-header > h2 { align-self: stretch; }
 .server-group-toggle { height: 100%; min-height: 0; }
 /* The state moves below the name when both do not fit, within the same row height. The title leaves room for two buttons. */
@@ -420,19 +424,27 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
   .row-summary > * + * > .words, .row-summary > * + *::before { display: none; }
   .row-summary > * + * > .monitor-dot { display: inline-block; }
 }
-.project-group + .project-group:has(> h3) { border-top: 1px solid var(--box-line); }
-.project-group > h3 { position: sticky; top: var(--server-height); z-index: 5; background: var(--box-bg); }
+/* The space above a name belongs to its heading, so nothing shows through between the two headings that stick. */
+.project-group > h3 { position: sticky; top: var(--server-height); z-index: 5; padding-top: 0.375rem; background: var(--sidebar-bg); }
+.project-group + .project-group > h3 { padding-top: 0.75rem; }
+/* Folded repositories in a row form a plain list, so many of them stay as short as session rows. */
+.project-group[data-folded] + .project-group[data-folded] > h3 { padding-top: 0.125rem; }
+.project-heading { min-height: 2rem; }
+.project-heading .project-name { font-size: 0.78125rem; font-weight: 600; color: color-mix(in oklab, var(--foreground) 78%, transparent); }
+.project-group > h3 + .project-sessions:not(:empty) { border: 1px solid var(--box-line); border-radius: 0.5rem; background: var(--box-bg); overflow: clip; }
 .session-row { position: relative; display: flex; align-items: center; min-height: var(--row-height); }
 .session-row > .monitor-session { flex: 1; align-self: stretch; min-height: 0; }
-/* The line belongs to the row's height, so every row is equally high. WebKit drops 1px inset shadows at 1.5x. */
-:is(.project-group > h3 + .project-sessions > .session-row, .project-sessions > .session-row ~ .session-row, .project-group + .project-group > .project-sessions > .session-row, .pinned-shortcuts > li + li > .session-row) { border-top: 1px solid var(--box-divider); }
+/* Lines start at the name and end at the frame. They lie over the row, so every row is equally high. WebKit drops 1px inset shadows at 1.5x. */
+:is(.project-sessions > .session-row ~ .session-row, .project-group + .project-group > .project-sessions:first-child > .session-row, .pinned-shortcuts > li + li > .session-row)::after {
+  content: ''; position: absolute; top: 0; right: 0; left: 2.1875rem; border-top: 1px solid var(--box-divider); pointer-events: none;
+}
 .session-tool { display: flex; flex-shrink: 0; justify-content: flex-end; min-width: 3rem; }
-.tool-tag { max-width: 6rem; flex-shrink: 0; overflow: hidden; padding: 0 0.3125rem; border-width: 1px; border-radius: 0.25rem; font-size: 0.6875rem; font-weight: 400; line-height: 1rem; text-overflow: ellipsis; white-space: nowrap; }
-.hidden-note { border-top: 1px solid var(--box-line); font-size: 0.75rem; color: var(--muted-foreground); }
+.tool-tag { max-width: 6rem; flex-shrink: 0; overflow: hidden; padding: 0.125rem 0.375rem; border-width: 1px; border-radius: 0.25rem; font-size: 0.625rem; font-weight: 500; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
+.hidden-note { margin-top: 0.375rem; font-size: 0.75rem; color: var(--muted-foreground); }
 .hidden-note svg { width: 0.8125rem; height: 0.8125rem; }
 /* With a mouse the row's buttons take the place of its label under the pointer or keyboard focus. They stay reachable for screen readers. */
 .row-actions { position: absolute; right: 0.375rem; display: flex; opacity: 0; }
-.server-group-header > .row-actions { right: 1.875rem; }
+.server-group-header > .row-actions { right: 1.9375rem; }
 :is(.session-row, .server-group-header):has(> .row-actions :is(:focus-visible, [data-state="open"])) > .row-actions,
 :is(.session-row, .server-group-header):has(:focus-visible) > .row-actions { opacity: 1; }
 :is(.session-row, .server-group-header):has(:focus-visible, .row-actions [data-state="open"]) :is(.session-tool, .row-status) { opacity: 0; }
@@ -472,7 +484,9 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
   .gate-sidebar .status-filter { font-size: 0.875rem; }
   .gate-sidebar :is(.sidebar-row, .server-group-toggle, .project-heading, .monitor-session) { font-size: 0.9375rem; line-height: 1.25rem; }
   .gate-sidebar :is(.sidebar-meta, .row-status, .hidden-note) { font-size: 0.78125rem; }
-  .gate-sidebar .tool-tag { font-size: 0.75rem; line-height: 1.125rem; }
+  .project-heading { min-height: 2.75rem; }
+  .gate-sidebar .project-heading .project-name { font-size: 0.875rem; }
+  .server-title > .truncate { font-size: 1rem; }
   /* Nothing appears under a finger, so the buttons stay beside the label. */
   .gate-sidebar .row-actions { position: static; flex-shrink: 0; opacity: 1; }
   .gate-sidebar :is(.session-row, .server-group-header) :is(.session-tool, .row-status) { min-width: 0; opacity: 1; }
@@ -480,7 +494,7 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
   .gate-sidebar .server-line > .row-status { line-height: 1rem; }
   .server-group-header .row-chevron { display: none; }
   .server-group-header .row-actions .sidebar-action + .sidebar-action { margin-left: -0.375rem; }
-  .session-row > .monitor-session, .server-group-toggle { padding-right: 0; }
+  .session-row > .monitor-session, .server-body .server-group-toggle { padding-right: 0; }
   .pinned-resize-handle::before { opacity: 0.5; }
   .gate-sidebar :is(.sidebar-header, .sidebar-footer) [data-size="icon-sm"] { width: 2.75rem; height: 2.75rem; }
   .gate-sidebar :is(.sidebar-header, .sidebar-footer, .row-actions, .sidebar-section-header) :is([data-size="icon-sm"], .sidebar-action) svg { width: 1.125rem; height: 1.125rem; }

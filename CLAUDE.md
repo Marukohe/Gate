@@ -80,9 +80,12 @@ keep other project workflows out.
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Counts and buttons stay
-  neutral. Tool tags are the one exception: each tool keeps its own colour (`ToolTag.tsx`), and an unknown tool is neutral. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams, pins and each
-  server have one frame, 10px from both edges. Its glyphs share one line and its names another; team names line up on their own.
-  Rows are 34px (session, repository), 38px (server) and 56px (team); on touch 46, 48 and 64px with 44px buttons.
+  neutral. Tool tags are the one exception: each tool keeps its own colour (`ToolTag.tsx`), and an unknown tool is neutral. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams and pins
+  have one white frame each, 10px from both edges. A server is a heading over a line, without a frame. Below it each repository is a name on
+  the grey ground with one white frame around its sessions, and space separates repositories. Folded repositories in a row keep the session row height. Lines between sessions start at the name.
+  Glyphs share one line and names another; team names line up on their own. The space above a repository name belongs to its sticky heading.
+  Rows are 34px (session), 32px (repository), 38px (server) and 56px (team); on touch 46, 44, 48 and 64px with 44px buttons.
+  Tool tags keep their earlier type everywhere: 10px, medium, line height 1.
   Idle and saved sessions have an open grey ring and unknown ones a filled grey dot. A selected row has a grey fill and a 2px line in the text colour. With a mouse, row buttons take the
   place of the label on the right under the pointer or keyboard focus, and names and chevrons must not move. Keep them in the page
   for screen readers. On touch, a session keeps one ⋯ menu and a server its plus and ⋯. Build the ⋯ menu at its first tap.
