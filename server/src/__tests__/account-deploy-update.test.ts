@@ -10,7 +10,7 @@ import { Duplex, PassThrough } from 'node:stream';
 import express from 'express';
 import type { Client } from 'ssh2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deployAccountGate, inspectSocketOwner, parseSocketOwner, type AccountGate } from '../account/deploy.js';
+import { accountBusy, deployAccountGate, inspectSocketOwner, parseSocketOwner, type AccountGate } from '../account/deploy.js';
 import { AccountGates } from '../account/manager.js';
 import { createDb } from '../db.js';
 import { Gateways } from '../gateways.js';
@@ -33,7 +33,7 @@ async function waitUntil(check: () => boolean, timeoutMs = 5_000) {
 }
 
 function buildTestServerSource(options: {
-  mode: 'normal' | 'legacy' | 'crash' | 'wrong-release';
+  mode: 'normal' | 'legacy' | 'crash' | 'wrong-release' | 'write-pid-then-exit' | 'unreachable';
   reportedRelease?: string;
   ignoreTerm?: boolean;
   instanceId?: string;
@@ -73,6 +73,7 @@ if (stat) {
 const server = createServer((req, res) => {
   if (req.headers.authorization !== 'Bearer ' + token) { res.statusCode = 401; res.end('{}'); return; }
   if (req.url === '/api/gate') {
+    if (${mode} === 'unreachable') { res.statusCode = 500; res.end('boom'); return; }
     const body = { protocol: 1, instanceId: ${instanceId} };
     if (${mode} === 'normal') {
       if (process.env.GATE_ACCOUNT_RELEASE) body.release = process.env.GATE_ACCOUNT_RELEASE;
@@ -86,9 +87,11 @@ const server = createServer((req, res) => {
     return;
   }
   if (req.url === '/api/monitor') {
+    if (existsSync(join(dataDir, 'monitor-error'))) { res.statusCode = 500; res.end('monitor failed'); return; }
     const busy = existsSync(join(dataDir, 'busy'));
+    const compacting = existsSync(join(dataDir, 'compacting'));
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ servers: [{ sessions: busy ? [{ state: 'running' }] : [] }] }));
+    res.end(JSON.stringify({ servers: [{ ...(compacting ? { compacting: true } : {}), sessions: busy ? [{ state: 'running' }] : [] }] }));
     return;
   }
   res.statusCode = 404;
@@ -101,6 +104,11 @@ server.listen(socketPath, () => {
     const tmp = pidFile + '.' + process.pid + '.tmp';
     writeFileSync(tmp, String(process.pid) + '\\n', { mode: 0o600 });
     renameSync(tmp, pidFile);
+  }
+  if (${mode} === 'write-pid-then-exit') {
+    console.error('exited immediately after writing pid file');
+    server.close(() => process.exit(1));
+    setTimeout(() => process.exit(1), 50).unref();
   }
 });
 
@@ -192,6 +200,14 @@ describe('parseSocketOwner', () => {
     expect(parseSocketOwner('unrelated 9999\n', true)).toEqual({
       state: 'unrelated', pids: [9999],
     });
+  });
+
+  it('treats unreadable or compacting monitor states as busy', () => {
+    expect(accountBusy(undefined)).toBe(true);
+    expect(accountBusy({})).toBe(true);
+    expect(accountBusy({ servers: [{ compacting: true, sessions: [] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ sessions: [{ state: 'waiting' }] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ sessions: [{ state: 'idle' }] }] })).toBe(false);
   });
 });
 
@@ -458,18 +474,143 @@ describe.runIf(process.platform === 'linux')('deployAccountGate on Linux with re
       ssh2.end();
     }
 
-    // Now test a build whose /api/gate responds with the wrong release (simulating an old server still answering).
+    // Now test a build whose /api/gate responds with the wrong release (simulating an old server still answering):
+    // official release and gate.pid must remain untouched, and a subsequent retry with a good build recovers.
     const sb3 = makeSandbox();
     const { release: expected3 } = packTestArchive(sb3.base, sb3.archives, linuxTarget, { mode: 'wrong-release', reportedRelease: 'old7777777777777' }, 'v2-wrong');
     writeFileSync(join(sb3.root, 'release'), 'old7777777777777');
+    writeFileSync(join(sb3.root, 'gate.pid'), '77777\n');
     vi.stubEnv('HOME', sb3.home);
     vi.stubEnv('GATE_STANDALONE_DIR', sb3.archives);
     const ssh3 = connectLocal();
     try {
       await expect(deployAccountGate(ssh3, { cacheDir: sb3.cache, startupTimeoutMs: 750 }))
         .rejects.toThrow(new RegExp(`instead of ${expected3}`));
-      trackPidFile(sb3.root);
       expect(readFileSync(join(sb3.root, 'release'), 'utf8').trim()).toBe('old7777777777777');
+      expect(readFileSync(join(sb3.root, 'gate.pid'), 'utf8').trim()).toBe('77777');
+      expect(existsSync(join(sb3.root, 'gate.pid.next'))).toBe(false);
+
+      // Retry with a valid build stops the wrong-release live process and recovers cleanly.
+      const { release: good3 } = packTestArchive(sb3.base, sb3.archives, linuxTarget, { mode: 'normal' }, 'v3-good');
+      const recovered = await deployAccountGate(ssh3, { cacheDir: sb3.cache });
+      trackPidFile(sb3.root);
+      expect(recovered.release).toBe(good3);
+      expect(readFileSync(join(sb3.root, 'release'), 'utf8').trim()).toBe(good3);
+      const newPid3 = Number(readFileSync(join(sb3.root, 'gate.pid'), 'utf8').trim());
+      expect(isAlive(newPid3)).toBe(true);
+    } finally {
+      trackPidFile(sb3.root);
+      ssh3.end();
+    }
+  }, 25_000);
+
+  it('reproduces write-pid-then-exit: preserves official gate.pid & release and recovers on retry', async () => {
+    const { base, home, archives, cache, root } = makeSandbox();
+    packTestArchive(base, archives, linuxTarget, { mode: 'write-pid-then-exit' }, 'v2-exit-after-pid');
+    const oldRelease = 'old8888888888888';
+    const { child: oldProc, socket } = spawnReleaseProcess(root, oldRelease, { mode: 'legacy' });
+    pidsToKill.add(oldProc.pid!);
+    await waitUntil(() => existsSync(socket));
+    writeFileSync(join(root, 'release'), oldRelease);
+    writeFileSync(join(root, 'gate.pid'), `${oldProc.pid}\n`);
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GATE_STANDALONE_DIR', archives);
+    const ssh = connectLocal();
+    try {
+      await expect(deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' }, startupTimeoutMs: 900 }))
+        .rejects.toThrow(/did not start/);
+      // Even though the new process wrote GATE_PID_FILE before exiting, official gate.pid and release stayed intact!
+      expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe(oldRelease);
+      expect(readFileSync(join(root, 'gate.pid'), 'utf8').trim()).toBe(String(oldProc.pid));
+      expect(existsSync(join(root, 'gate.pid.next'))).toBe(false);
+
+      // Next retry with a healthy build recovers cleanly (even if a stale socket remained).
+      const { release: goodRelease } = packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v3-recover');
+      const recovered = await deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' } });
+      trackPidFile(root);
+      expect(recovered.release).toBe(goodRelease);
+      expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe(goodRelease);
+      const livePid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+      expect(livePid).not.toBe(oldProc.pid);
+      expect(isAlive(livePid)).toBe(true);
+    } finally {
+      trackPidFile(root);
+      ssh.end();
+    }
+  }, 20_000);
+
+  it('refuses to stop or restart an unreachable live Gate on Linux, treats compacting/unreadable monitor as busy, and auto-starts when stopped', async () => {
+    // 1. Live account Gate whose /api/gate returns 500 (unreachable): must not be stopped or overwritten.
+    const sb1 = makeSandbox();
+    packTestArchive(sb1.base, sb1.archives, linuxTarget, { mode: 'normal' }, 'v2-unreach');
+    const old1 = 'old9999999999991';
+    const { child: unreachProc, socket: sock1 } = spawnReleaseProcess(sb1.root, old1, { mode: 'unreachable' });
+    pidsToKill.add(unreachProc.pid!);
+    await waitUntil(() => existsSync(sock1));
+    writeFileSync(join(sb1.root, 'release'), old1);
+    writeFileSync(join(sb1.root, 'gate.pid'), `${unreachProc.pid}\n`);
+
+    vi.stubEnv('HOME', sb1.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb1.archives);
+    const ssh1 = connectLocal();
+    try {
+      await expect(deployAccountGate(ssh1, { cacheDir: sb1.cache, known: { token: 'test-token' } }))
+        .rejects.toThrow(/is running on .* did not respond/);
+      expect(isAlive(unreachProc.pid!)).toBe(true);
+      expect(readFileSync(join(sb1.root, 'release'), 'utf8').trim()).toBe(old1);
+      expect(readFileSync(join(sb1.root, 'gate.pid'), 'utf8').trim()).toBe(String(unreachProc.pid));
+    } finally {
+      ssh1.end();
+    }
+
+    // 2. Busy via compacting flag AND via unreadable /api/monitor (500): treated as busy, never restarted.
+    const sb2 = makeSandbox();
+    packTestArchive(sb2.base, sb2.archives, linuxTarget, { mode: 'normal' }, 'v2-monerr');
+    const old2 = 'old9999999999992';
+    const { child: busyProc, socket: sock2, dataDir: data2 } = spawnReleaseProcess(sb2.root, old2, { mode: 'legacy' });
+    pidsToKill.add(busyProc.pid!);
+    await waitUntil(() => existsSync(sock2));
+    writeFileSync(join(sb2.root, 'release'), old2);
+    writeFileSync(join(sb2.root, 'gate.pid'), `${busyProc.pid}\n`);
+    writeFileSync(join(data2, 'compacting'), '1');
+
+    vi.stubEnv('HOME', sb2.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb2.archives);
+    const ssh2 = connectLocal();
+    try {
+      const compactRes = await deployAccountGate(ssh2, { cacheDir: sb2.cache, known: { token: 'test-token' } });
+      expect(compactRes.outdated).toBe(true);
+      expect(isAlive(busyProc.pid!)).toBe(true);
+
+      rmSync(join(data2, 'compacting'));
+      writeFileSync(join(data2, 'monitor-error'), '1');
+      const errRes = await deployAccountGate(ssh2, { cacheDir: sb2.cache, known: { token: 'test-token' } });
+      expect(errRes.outdated).toBe(true);
+      expect(isAlive(busyProc.pid!)).toBe(true);
+    } finally {
+      ssh2.end();
+    }
+
+    // 3. Stopped with a stale dead socket left behind on disk: inspect sees none -> auto-starts cleanly.
+    const sb3 = makeSandbox();
+    const { release: freshRel } = packTestArchive(sb3.base, sb3.archives, linuxTarget, { mode: 'normal' }, 'v2-stale-sock');
+    const { child: killedProc, socket: sock3 } = spawnReleaseProcess(sb3.root, 'old9999999999993', { mode: 'legacy' });
+    await waitUntil(() => existsSync(sock3));
+    process.kill(killedProc.pid!, 'SIGKILL');
+    await waitUntil(() => !isAlive(killedProc.pid!));
+    expect(existsSync(sock3)).toBe(true); // Stale socket file remains on disk.
+
+    vi.stubEnv('HOME', sb3.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb3.archives);
+    const ssh3 = connectLocal();
+    try {
+      const started = await deployAccountGate(ssh3, { cacheDir: sb3.cache, known: { token: 'test-token' } });
+      trackPidFile(sb3.root);
+      expect(started.release).toBe(freshRel);
+      expect(started.restarted).toBe(true);
+      expect(readFileSync(join(sb3.root, 'release'), 'utf8').trim()).toBe(freshRel);
+      expect(isAlive(Number(readFileSync(join(sb3.root, 'gate.pid'), 'utf8').trim()))).toBe(true);
     } finally {
       trackPidFile(sb3.root);
       ssh3.end();
@@ -506,9 +647,13 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
     releaseFile?: string;
     releaseNextFile?: string;
     pidFile?: string;
+    pidNextFile?: string;
     token: string;
     liveGate?: { instanceId: string; release?: string; pid?: number };
+    gateError?: boolean;
     busy: boolean;
+    compacting?: boolean;
+    monitorError?: boolean;
     inspectOutput: string;
     kickstartCalls: number;
     bootstrapCalls: number;
@@ -558,12 +703,16 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
               if (dest === `${root}/release`) state.releaseFile = content.trim();
               else if (dest === `${root}/release.next`) state.releaseNextFile = content.trim();
               else if (dest === `${root}/gate.pid`) state.pidFile = content.trim();
+              else if (dest === `${root}/gate.pid.next`) state.pidNextFile = content.trim();
             }
-          } else if (command.startsWith(`rm -f '${root}/release.next'`)) {
-            state.releaseNextFile = undefined;
+          } else if (command.startsWith('rm -f ')) {
+            if (command.includes(`${root}/release.next`)) state.releaseNextFile = undefined;
+            if (command.includes(`${root}/gate.pid.next`)) state.pidNextFile = undefined;
           } else if (command.startsWith(`mv -f '${root}/release.next' '${root}/release'`)) {
             state.releaseFile = state.releaseNextFile;
             state.releaseNextFile = undefined;
+          } else if (command.includes(`mv -f '${root}/gate.pid.next' '${root}/gate.pid'`)) {
+            if (state.pidNextFile) { state.pidFile = state.pidNextFile; state.pidNextFile = undefined; }
           } else if (command.includes('test -x') && command.includes('/runtime')) {
             stdout = 'ok\n';
           } else if (command.includes('launchctl kickstart -k')) {
@@ -595,7 +744,7 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
         return true;
       },
       openssh_forwardOutStreamLocal(_path: string, done: (error: Error | undefined, stream: Duplex & { close(): void }) => void) {
-        if (!state.liveGate) { done(new Error('ENOENT'), undefined!); return; }
+        if (!state.liveGate || state.gateError) { done(new Error(state.gateError ? 'ETIMEDOUT' : 'ENOENT'), undefined!); return; }
         const stream = Object.assign(new Duplex({
           emitClose: false,
           read() {},
@@ -603,6 +752,7 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
             cb();
             const text = chunk.toString();
             const route = /^GET (\S+) HTTP/.exec(text)?.[1];
+            let statusLine = 'HTTP/1.0 200 OK';
             let payload: unknown = {};
             if (route === '/api/gate') {
               payload = {
@@ -612,10 +762,20 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
                 ...(state.liveGate!.pid ? { pid: state.liveGate!.pid } : {}),
               };
             } else if (route === '/api/monitor') {
-              payload = { servers: [{ sessions: state.busy ? [{ state: 'running' }] : [] }] };
+              if (state.monitorError) {
+                statusLine = 'HTTP/1.0 500 Internal Server Error';
+                payload = { error: 'monitor failed' };
+              } else {
+                payload = {
+                  servers: [{
+                    ...(state.compacting ? { compacting: true } : {}),
+                    sessions: state.busy ? [{ state: 'running' }] : [],
+                  }],
+                };
+              }
             }
             const body = JSON.stringify(payload);
-            const response = `HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n${body}`;
+            const response = `${statusLine}\r\nContent-Type: application/json\r\n\r\n${body}`;
             setImmediate(() => {
               stream.push(response);
               stream.push(null);
@@ -852,11 +1012,142 @@ fi
       rmSync(launchdState);
       const orphan = await inspectSocketOwner(ssh, root, socket, true);
       expect(orphan).toEqual({ state: 'gate', pids: [4242], release, launchdManaged: false });
+
+      // 3. lsof finds nothing while launchctl still reports a live account Gate PID (e.g. unreachable/mid-startup):
+      const livePid = process.pid;
+      writeFileSync(join(binDir, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      writeFileSync(join(binDir, 'ps'), `#!/bin/sh
+wide=0
+while [ "$#" -gt 0 ]; do [ "$1" = "-ww" ] && wide=1; shift; done
+line="  ${uid} ${longCmd}"
+if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" | cut -c1-79; fi
+`, { mode: 0o755 });
+      writeFileSync(launchdState, `${livePid}\n`);
+      const launchdOnly = await inspectSocketOwner(ssh, root, socket, true);
+      expect(launchdOnly).toEqual({ state: 'gate', pids: [livePid], release, launchdManaged: true });
     } finally {
       ssh.end();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  it('covers macOS unreachable, compacting/monitor-error busy, stopped auto-start, and write-pid-then-exit recovery', async () => {
+    const { dir, release: newRelease } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    try {
+      // 1. Temporarily unreachable live Mac Gate -> MUST NOT run launchctl kickstart -k!
+      for (const [inspectOutput, pattern] of [
+        ['gate 4200 oldmac6666666666 launchd\n', /is running on .* did not respond/],
+        ['unknown\n', /Could not verify whether an account Gate is running/],
+        ['unrelated 5555\n', /Refusing to start account Gate while unrelated process/],
+      ] as const) {
+        const unreachState: MacMockState = {
+          releaseFile: 'oldmac6666666666',
+          pidFile: '4200',
+          token: 'mac-tok',
+          liveGate: { instanceId: 'mac-1' },
+          gateError: true,
+          busy: false,
+          inspectOutput,
+          kickstartCalls: 0,
+          bootstrapCalls: 0,
+          orphanStopCalls: 0,
+          pruned: [],
+          releases: new Set(['oldmac6666666666']),
+        };
+        await expect(deployAccountGate(createMacSshMock(unreachState), { cacheDir: dir, known: { token: 'mac-tok' } }))
+          .rejects.toThrow(pattern);
+        expect(unreachState.kickstartCalls).toBe(0);
+        expect(unreachState.orphanStopCalls).toBe(0);
+        expect(unreachState.releaseFile).toBe('oldmac6666666666');
+        expect(unreachState.pidFile).toBe('4200');
+      }
+
+      // 2. Compacting or unreadable /api/monitor -> treated as busy, no kickstart.
+      for (const extra of [{ compacting: true }, { monitorError: true }] as const) {
+        const busyState: MacMockState = {
+          releaseFile: 'oldmac7777777777',
+          pidFile: '4700',
+          token: 'mac-tok',
+          liveGate: { instanceId: 'mac-1' },
+          busy: false,
+          ...extra,
+          inspectOutput: 'gate 4700 oldmac7777777777 launchd\n',
+          kickstartCalls: 0,
+          bootstrapCalls: 0,
+          orphanStopCalls: 0,
+          pruned: [],
+          releases: new Set(['oldmac7777777777']),
+        };
+        const res = await deployAccountGate(createMacSshMock(busyState), { cacheDir: dir, known: { token: 'mac-tok' } });
+        expect(res.outdated).toBe(true);
+        expect(busyState.kickstartCalls).toBe(0);
+      }
+
+      // 3. Confirmed stopped (inspectOutput = none) -> auto-starts cleanly.
+      const stoppedState: MacMockState = {
+        releaseFile: 'oldmac8888888888',
+        pidFile: '4800',
+        token: 'mac-tok',
+        liveGate: undefined,
+        busy: false,
+        inspectOutput: 'none\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac8888888888', newRelease]),
+        onKickstart() {
+          stoppedState.pidNextFile = '4900';
+          stoppedState.liveGate = { instanceId: 'mac-1', release: newRelease, pid: 4900 };
+        },
+      };
+      const started = await deployAccountGate(createMacSshMock(stoppedState), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(started.release).toBe(newRelease);
+      expect(started.restarted).toBe(true);
+      expect(stoppedState.releaseFile).toBe(newRelease);
+      expect(stoppedState.pidFile).toBe('4900');
+      expect(stoppedState.releaseNextFile).toBeUndefined();
+      expect(stoppedState.pidNextFile).toBeUndefined();
+
+      // 4. Exits immediately after writing gate.pid.next -> official gate.pid & release untouched, retry recovers!
+      const exitAfterPidState: MacMockState = {
+        releaseFile: 'oldmac9999999999',
+        pidFile: '5000',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' },
+        busy: false,
+        inspectOutput: 'gate 5000 oldmac9999999999 launchd\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac9999999999', newRelease]),
+        onKickstart() {
+          // New process writes staged gate.pid.next then exits before serving /api/gate.
+          exitAfterPidState.pidNextFile = '5001';
+          exitAfterPidState.liveGate = undefined;
+          exitAfterPidState.inspectOutput = 'none\n';
+        },
+      };
+      await expect(deployAccountGate(createMacSshMock(exitAfterPidState), { cacheDir: dir, known: { token: 'mac-tok' }, startupTimeoutMs: 600 }))
+        .rejects.toThrow(/did not start/);
+      expect(exitAfterPidState.releaseFile).toBe('oldmac9999999999');
+      expect(exitAfterPidState.pidFile).toBe('5000');
+      expect(exitAfterPidState.releaseNextFile).toBeUndefined();
+      expect(exitAfterPidState.pidNextFile).toBeUndefined();
+
+      // Next retry sees stopped (none), starts cleanly, and updates official release & gate.pid.
+      exitAfterPidState.onKickstart = () => {
+        exitAfterPidState.pidNextFile = '5002';
+        exitAfterPidState.liveGate = { instanceId: 'mac-1', release: newRelease, pid: 5002 };
+      };
+      const recovered = await deployAccountGate(createMacSshMock(exitAfterPidState), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(recovered.release).toBe(newRelease);
+      expect(exitAfterPidState.releaseFile).toBe(newRelease);
+      expect(exitAfterPidState.pidFile).toBe('5002');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

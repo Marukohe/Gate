@@ -281,9 +281,10 @@ async function identify(ssh: Client, socket: string, token: string): Promise<{ i
 }
 
 // The tool-level flag survives visibility filters. Older account Gates only report session states.
-type AccountMonitor = { servers: { compacting?: boolean; sessions?: { state?: string }[] }[] };
-export function accountBusy({ servers }: AccountMonitor) {
-  return servers.some(server => server.compacting || server.sessions?.some(session => session.state === 'running' || session.state === 'waiting'));
+type AccountMonitor = { servers?: { compacting?: boolean; sessions?: { state?: string }[] }[] };
+export function accountBusy(monitor: AccountMonitor | undefined) {
+  if (!Array.isArray(monitor?.servers)) return true;
+  return monitor.servers.some(server => server.compacting || server.sessions?.some(session => session.state === 'running' || session.state === 'waiting'));
 }
 async function busy(ssh: Client, socket: string, token: string) {
   return accountBusy(await socketJson<AccountMonitor>(ssh, socket, token, '/api/monitor', 15_000));
@@ -467,30 +468,13 @@ inspect_mac_socket() {
   root="$1"
   sock="$2"
   label="$3"
-  [ -e "$sock" ] || { echo none; return 0; }
-  [ -S "$sock" ] || { echo unknown; return 0; }
-  lsof_bin=$(command -v lsof 2>/dev/null || true)
-  [ -n "$lsof_bin" ] || [ ! -x /usr/sbin/lsof ] || lsof_bin=/usr/sbin/lsof
-  [ -n "$lsof_bin" ] || { echo unknown; return 0; }
-
-  real_dir=$(cd "$(dirname "$sock")" 2>/dev/null && pwd -P || true)
-  real_sock="$sock"
-  [ -z "$real_dir" ] || real_sock="$real_dir/$(basename "$sock")"
-  pids=$("$lsof_bin" -nP -Fp -- "$sock" 2>/dev/null | sed -n 's/^p//p')
-  if [ -z "$pids" ] && [ "$real_sock" != "$sock" ]; then
-    pids=$("$lsof_bin" -nP -Fp -- "$real_sock" 2>/dev/null | sed -n 's/^p//p')
-  fi
-  [ -n "$pids" ] || { echo none; return 0; }
-
   my_uid=$(id -u)
   launchd_pid=$(launchctl print "gui/$my_uid/$label" 2>/dev/null | awk '$1 == "pid" && $2 == "=" && $3 ~ /^[0-9]+$/ { print $3; exit }')
-  seen=""
-  for p in $pids; do
-    case "$p" in ''|*[!0-9]*) continue ;; esac
-    case " $seen " in *" $p "*) continue ;; esac
-    seen="$seen $p"
+
+  classify_mac_pid() {
+    p="$1"
     line=$(ps -ww -o uid=,command= -p "$p" 2>/dev/null || true)
-    [ -n "$line" ] || continue
+    [ -n "$line" ] || return 1
     parsed=$(printf '%s\\n' "$line" | GATE_UID="$my_uid" GATE_PRE="$root/releases/" GATE_SUF="/server/dist/index.js" awk '
       {
         if ($1 != ENVIRON["GATE_UID"]) { print "unrelated"; exit }
@@ -524,7 +508,46 @@ inspect_mac_socket() {
         printf 'unrelated %s\\n' "$p"
         ;;
     esac
+  }
+
+  if [ ! -e "$sock" ]; then
+    if [ -n "$launchd_pid" ] && kill -0 "$launchd_pid" 2>/dev/null; then
+      classify_mac_pid "$launchd_pid" || echo unknown
+      return 0
+    fi
+    echo none
+    return 0
+  fi
+  [ -S "$sock" ] || { echo unknown; return 0; }
+  lsof_bin=$(command -v lsof 2>/dev/null || true)
+  [ -n "$lsof_bin" ] || [ ! -x /usr/sbin/lsof ] || lsof_bin=/usr/sbin/lsof
+  [ -n "$lsof_bin" ] || { echo unknown; return 0; }
+
+  real_dir=$(cd "$(dirname "$sock")" 2>/dev/null && pwd -P || true)
+  real_sock="$sock"
+  [ -z "$real_dir" ] || real_sock="$real_dir/$(basename "$sock")"
+  pids=$("$lsof_bin" -nP -Fp -- "$sock" 2>/dev/null | sed -n 's/^p//p')
+  if [ -z "$pids" ] && [ "$real_sock" != "$sock" ]; then
+    pids=$("$lsof_bin" -nP -Fp -- "$real_sock" 2>/dev/null | sed -n 's/^p//p')
+  fi
+  if [ -z "$pids" ]; then
+    if [ -n "$launchd_pid" ] && kill -0 "$launchd_pid" 2>/dev/null; then
+      classify_mac_pid "$launchd_pid" || echo unknown
+      return 0
+    fi
+    echo none
+    return 0
+  fi
+
+  seen=""
+  matched=0
+  for p in $pids; do
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    case " $seen " in *" $p "*) continue ;; esac
+    seen="$seen $p"
+    if classify_mac_pid "$p"; then matched=1; fi
   done
+  [ "$matched" = "1" ] || echo unknown
 }
 `;
 
@@ -643,12 +666,20 @@ if [ -z "\${SHELL:-}" ]; then
   export SHELL="\${SHELL:-/bin/sh}"
 fi
 release="\${1:-}"
-[ -n "$release" ] || release=$(cat ${quote(root + '/release.next')} 2>/dev/null || true)
-[ -n "$release" ] || release=$(cat ${quote(root + '/release')} 2>/dev/null || true)
+pid_file="\${2:-}"
+if [ -z "$release" ]; then
+  if [ -f ${quote(root + '/release.next')} ]; then
+    release=$(cat ${quote(root + '/release.next')} 2>/dev/null || true)
+    [ -n "$pid_file" ] || pid_file=${quote(root + '/gate.pid.next')}
+  else
+    release=$(cat ${quote(root + '/release')} 2>/dev/null || true)
+    [ -n "$pid_file" ] || pid_file=${quote(root + '/gate.pid')}
+  fi
+fi
 [ -n "$release" ] || { echo 'Missing account Gate release.' >&2; exit 1; }
 runtime=${quote(runtimeBin)}
 [ -x "$runtime" ] || runtime=${quote(root + '/releases/')}"$release/runtime"
-exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=1 GATE_ACCOUNT_RELEASE="$release" GATE_PID_FILE=${quote(root + '/gate.pid')} GATE_PREVIEW_PORT=off \\
+exec env GATE_DATA_DIR=${quote(data)} GATE_SOCKET=${quote(socket)} GATE_ACCOUNT=1 GATE_ACCOUNT_RELEASE="$release" GATE_PID_FILE="$pid_file" GATE_PREVIEW_PORT=off \\
   "$runtime" --smol ${quote(root + '/releases/')}"$release/server/dist/index.js" >>${quote(root + '/gate.log')} 2>&1
 `;
 }
@@ -681,16 +712,23 @@ export async function deployAccountGate(
   const recordedRelease = await execRemote(ssh, `cat ${quote(posix.join(root, 'release'))} 2>/dev/null || true`);
   const recordedPid = await execRemote(ssh, `cat ${quote(posix.join(root, 'gate.pid'))} 2>/dev/null || true`);
   const saved = options.known?.token || await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
-  const current = saved ? await identify(ssh, socket, saved).catch(() => undefined) : undefined;
+  let current: { instanceId: string; release?: string; pid?: number } | undefined;
+  let identifyError: Error | undefined;
+  if (saved) {
+    try { current = await identify(ssh, socket, saved); } catch (error) { identifyError = error as Error; }
+  }
 
   let owner: SocketOwner | undefined;
   let actualRelease = '';
   let actualPid: number | undefined;
+  const nextReleaseFile = posix.join(root, 'release.next');
+  const nextPidFile = posix.join(root, 'gate.pid.next');
+  const cleanupStaged = () => execRemote(ssh, `rm -f ${quote(nextPidFile)}${mac ? ` ${quote(nextReleaseFile)}` : ''}`).catch(() => {});
 
   if (current) {
     if (current.release === release) {
       await syncMetadata(ssh, root, recordedRelease, recordedPid, release, current.pid).catch(() => {});
-      if (mac) await execRemote(ssh, `rm -f ${quote(posix.join(root, 'release.next'))}`).catch(() => {});
+      await cleanupStaged();
       return { socket, token: saved, instanceId: current.instanceId, release };
     }
     owner = await inspectSocketOwner(ssh, root, socket, mac, current.pid);
@@ -698,7 +736,7 @@ export async function deployAccountGate(
     actualRelease = verifiedRelease || (recordedRelease && recordedRelease !== release ? recordedRelease : '');
     actualPid = owner.state === 'gate' ? owner.pids[0] : current.pid;
     await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, actualPid).catch(() => {});
-    if (mac) await execRemote(ssh, `rm -f ${quote(posix.join(root, 'release.next'))}`).catch(() => {});
+    await cleanupStaged();
     if (await busy(ssh, socket, saved).catch(() => true)) {
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
     }
@@ -707,6 +745,19 @@ export async function deployAccountGate(
     }
     if (owner.state !== 'gate') {
       throw new Error(`Could not identify the account Gate process listening on ${socket}.`);
+    }
+  } else {
+    // Before starting or restarting, verify no live account Gate or unidentifiable process owns the socket.
+    owner = await inspectSocketOwner(ssh, root, socket, mac);
+    if (owner.state === 'gate') {
+      const detail = identifyError ? `: ${identifyError.message}` : '';
+      throw new Error(`Account Gate (pid ${owner.pids.join(', ')}) is running on ${socket} but did not respond${detail}. Leaving it untouched to retry later.`);
+    }
+    if (owner.state === 'unrelated') {
+      throw new Error(`Refusing to start account Gate while unrelated process (${owner.pids.join(', ')}) is listening on ${socket}.`);
+    }
+    if (owner.state !== 'none') {
+      throw new Error(`Could not verify whether an account Gate is running on ${socket}. Leaving it untouched to retry later.`);
     }
   }
 
@@ -780,8 +831,8 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
     }
   }
 
-  const nextReleaseFile = posix.join(root, 'release.next');
   try {
+    await execRemote(ssh, `rm -f ${quote(nextPidFile)}`).catch(() => {});
     if (mac) {
       await writeRemoteAtomic(ssh, nextReleaseFile, release);
       const plist = posix.join(posix.dirname(posix.dirname(root)), 'Library/LaunchAgents', accountLabel + '.plist');
@@ -800,7 +851,7 @@ domain="gui/$(id -u)"
 if launchctl print "$domain/${accountLabel}" >/dev/null 2>&1; then launchctl kickstart -k "$domain/${accountLabel}"
 else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
     } else {
-      await execRemote(ssh, `setsid -f ${quote(start)} ${quote(release)} </dev/null >/dev/null 2>&1`);
+      await execRemote(ssh, `setsid -f ${quote(start)} ${quote(release)} ${quote(nextPidFile)} </dev/null >/dev/null 2>&1`);
     }
 
     let token = '';
@@ -823,10 +874,10 @@ else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
         await writeRemoteAtomic(ssh, posix.join(root, 'release'), release);
       }
       if (started.pid) {
-        const currentPid = await execRemote(ssh, `cat ${quote(posix.join(root, 'gate.pid'))} 2>/dev/null || true`).catch(() => '');
-        if (currentPid !== String(started.pid)) {
-          await writeRemoteAtomic(ssh, posix.join(root, 'gate.pid'), `${started.pid}\n`).catch(() => {});
-        }
+        await writeRemoteAtomic(ssh, posix.join(root, 'gate.pid'), `${started.pid}\n`);
+        await execRemote(ssh, `rm -f ${quote(nextPidFile)}`).catch(() => {});
+      } else {
+        await execRemote(ssh, `[ -f ${quote(nextPidFile)} ] && mv -f ${quote(nextPidFile)} ${quote(posix.join(root, 'gate.pid'))} || true`).catch(() => {});
       }
       const keepPrevious = actualRelease || (recordedRelease && recordedRelease !== release ? recordedRelease : release);
       // Keep the release that was running before as a rollback point and remove older ones.
@@ -839,7 +890,7 @@ done`, [posix.join(root, 'releases'), release, keepPrevious]).catch(() => {});
     const details = [failure?.message, log].filter(Boolean).join(' ');
     throw new Error(`The account Gate did not start. ${details}`.trim());
   } catch (error) {
-    if (mac) await execRemote(ssh, `rm -f ${quote(nextReleaseFile)}`).catch(() => {});
+    await cleanupStaged();
     throw error;
   }
 }
