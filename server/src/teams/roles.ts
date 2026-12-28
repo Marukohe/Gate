@@ -162,11 +162,25 @@ export interface HireDraft {
   permanent: boolean;
 }
 
+export function uniqueHandle(base: string, taken: Iterable<string>): string {
+  const used = new Set(Array.from(taken, (name) => name.toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
+  const root = base.replace(/-\d+$/, '') || base;
+  let suffix = 2;
+  let candidate = `${root.slice(0, Math.max(1, 40 - String(suffix).length - 1))}-${suffix}`;
+  while (used.has(candidate.toLowerCase())) {
+    suffix++;
+    candidate = `${root.slice(0, Math.max(1, 40 - String(suffix).length - 1))}-${suffix}`;
+  }
+  return candidate;
+}
+
 export function resolveHire(
   action: { preset?: string; role?: string; title?: string; duty?: string; permanent?: boolean },
   allMembers: TeamMember[],
   activeMembers: TeamMember[],
   lead: TeamMember,
+  reservedHandles: Iterable<string> = [],
 ): HireDraft | undefined {
   const byPreset = findRolePreset(action.preset);
   const baseRole = (['developer', 'reviewer', 'tester'] as const).find((value) => value === action.role?.toLowerCase());
@@ -177,11 +191,7 @@ export function resolveHire(
     ?? activeMembers.find((entry) => entry.role === 'developer')
     ?? lead;
   const baseHandle = preset ? preset.handle : role;
-  let handle = baseHandle;
-  let suffix = 2;
-  while (allMembers.some((entry) => entry.handle.toLowerCase() === handle.toLowerCase())) {
-    handle = `${baseHandle}-${suffix++}`;
-  }
+  const handle = uniqueHandle(baseHandle, [...allMembers.map((entry) => entry.handle), ...reservedHandles]);
   const customTitle = action.title?.replace(/[\0\r\n]+/g, ' ').trim().slice(0, ROLE_TITLE_MAX) || undefined;
   const title = customTitle ?? preset?.title;
   const duty = action.duty?.trim().slice(0, 500) || preset?.duty || role;

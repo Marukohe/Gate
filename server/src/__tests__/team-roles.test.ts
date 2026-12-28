@@ -532,4 +532,162 @@ describe('team roles in prompts, hire, and workflow', () => {
     expect(item.review).toBe(true);
     expect(store.member(item.assigneeId)?.title).toBe('UX designer');
   });
+
+  it('keeps workflow role priority over custom titles when addressing to:developer and never redirects to a reviewer titled Developer', async () => {
+    const team = store.createTeam('PriorityTeam', 'Build safely', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Plan and report', serverId: 'claude', cwd: '/repo' },
+      // Reviewer intentionally listed BEFORE developer and given custom title "Developer".
+      { handle: 'rev', role: 'reviewer', title: 'Developer', duty: 'Review code', serverId: 'codex', cwd: '/repo' },
+      { handle: 'dev', role: 'developer', duty: 'Implement features', serverId: 'claude', cwd: '/repo' },
+      { handle: 'qa', role: 'tester', duty: 'Final check', serverId: 'codex', cwd: '/repo' },
+    ]);
+    const [, rev, dev] = store.members(team.id);
+
+    let phase: 'normal' | 'paused-dev' = 'normal';
+    let leadTurns = 0;
+    let pausedLeadTurns = 0;
+    const seen: string[] = [];
+    const transport = new FakeTransport((turn) => {
+      if (phase === 'paused-dev') {
+        if (turn.handle === 'lead') {
+          pausedLeadTurns++;
+          if (pausedLeadTurns === 1) {
+            return {
+              say: 'Trying to assign.',
+              actions: [
+                { type: 'plan', title: 'Second task', understanding: 'Check fallback' },
+                { type: 'assign', key: 'second', to: 'developer', title: 'Second', detail: 'Should not go to reviewer' },
+              ],
+            };
+          }
+          return { say: 'No developer available.', actions: [{ type: 'finish' }] };
+        }
+        return { say: 'Ok.', actions: [] };
+      }
+      seen.push(turn.handle);
+      if (turn.handle === 'lead') {
+        leadTurns++;
+        if (leadTurns === 1) {
+          return {
+            say: 'Assigning to developer.',
+            actions: [
+              { type: 'plan', title: 'Add flag', understanding: 'Implement flag' },
+              { type: 'assign', key: 'flag', to: 'developer', title: 'Add flag', detail: 'Write code and tests' },
+            ],
+          };
+        }
+        return { say: 'Flag added.', actions: [{ type: 'report', text: 'Done.' }] };
+      }
+      if (turn.handle === 'dev') return { say: 'Implemented.', actions: [{ type: 'done', summary: 'Added flag', evidence: ['tests pass'], unverified: [] }] };
+      if (turn.handle === 'rev') return { say: 'Reviewed.', actions: [{ type: 'approve', evidence: ['diff ok'], unverified: [] }] };
+      if (turn.handle === 'qa') return { say: 'Checked.', actions: [{ type: 'approve', evidence: ['smoke ok'], unverified: [] }] };
+      return { say: 'Ok.', actions: [] };
+    });
+
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    engine.say(team, 'Add a feature flag');
+    await runUntilQuiet(engine);
+
+    const [task] = store.tasks(team.id);
+    const [item] = store.items(task.id);
+    expect(item.assigneeId).toBe(dev.id);
+    expect(item.assigneeId).not.toBe(rev.id);
+    expect(item.review).toBe(true);
+    expect(seen).toEqual(['lead', 'dev', 'rev', 'qa', 'lead']);
+    expect(task.phase).toBe('done');
+
+    // Even when no unpaused developer exists, to:developer must NOT match a reviewer whose custom title is "Developer".
+    store.updateMember(dev.id, { paused: true });
+    phase = 'paused-dev';
+    engine.say(team, 'Do another dev task');
+    await runUntilQuiet(engine);
+
+    const task2 = store.tasks(team.id)[1];
+    expect(store.items(task2.id)).toHaveLength(0);
+    expect(pausedLeadTurns).toBe(2); // Nudged because no available developer existed.
+  });
+
+  it('reserves distinct handles for simultaneous permanent hires and resolves approval-window handle conflicts without dropping hires', async () => {
+    const team = store.createTeam('ScaleTeam', 'Expand team', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/repo' },
+      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/repo' },
+    ]);
+
+    let leadStep = 0;
+    const leadPrompts: string[] = [];
+    const transport = new FakeTransport((turn) => {
+      if (turn.handle === 'lead') {
+        leadPrompts.push(turn.prompt);
+        leadStep++;
+        if (leadStep === 1) {
+          return {
+            say: 'Proposing two UX designers.',
+            actions: [
+              { type: 'plan', title: 'Design hiring', understanding: 'Add two designers' },
+              { type: 'hire', preset: 'ux-designer', duty: 'Website design' },
+              { type: 'hire', preset: 'ux-designer', duty: 'Mobile design' },
+            ],
+          };
+        }
+        if (leadStep === 3) {
+          return {
+            say: 'Now proposing two marketers.',
+            actions: [
+              { type: 'hire', preset: 'marketing', duty: 'Product site' },
+              { type: 'hire', preset: 'marketing', duty: 'Launch notes' },
+            ],
+          };
+        }
+        return { say: 'Noted.', actions: [] };
+      }
+      return { say: 'Ready.', actions: [] };
+    });
+
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    engine.say(team, 'We need both web and mobile UX designers');
+    await runUntilQuiet(engine);
+
+    // Both pending ux-designer proposals must have distinct reserved handles.
+    const designQs = store.openQuestions(team.id);
+    expect(designQs).toHaveLength(2);
+    expect(designQs.map((q) => q.payload.hire?.handle)).toEqual(['designer', 'designer-2']);
+
+    // Approve both sequentially -> both join the permanent roster.
+    engine.answer(designQs[0].id, 'Approve');
+    engine.answer(designQs[1].id, 'Approve');
+    await runUntilQuiet(engine);
+
+    const designers = store.members(team.id).filter((m) => m.title === 'UX designer');
+    expect(designers).toHaveLength(2);
+    expect(designers.map((m) => ({ handle: m.handle, duty: m.duty, role: m.role }))).toEqual([
+      { handle: 'designer', duty: 'Website design', role: 'developer' },
+      { handle: 'designer-2', duty: 'Mobile design', role: 'developer' },
+    ]);
+
+    // Trigger two simultaneous marketing proposals, then create a handle conflict during the approval window.
+    const marketingQs = store.openQuestions(team.id);
+    expect(marketingQs).toHaveLength(2);
+    expect(marketingQs.map((q) => q.payload.hire?.handle)).toEqual(['marketing', 'marketing-2']);
+
+    // Someone manually adds @marketing before the user approves either proposal.
+    store.addMember(team.id, {
+      handle: 'marketing', role: 'developer', title: 'Marketing', duty: 'Manual hire', serverId: 'claude', cwd: '/repo',
+    });
+
+    // Approving the first proposal must NOT drop it and must NOT steal @marketing-2 from the second open proposal.
+    engine.answer(marketingQs[0].id, 'Approve');
+    engine.answer(marketingQs[1].id, 'Approve');
+    await runUntilQuiet(engine);
+
+    const marketers = store.members(team.id).filter((m) => m.title === 'Marketing');
+    expect(marketers.map((m) => ({ handle: m.handle, duty: m.duty }))).toEqual([
+      { handle: 'marketing', duty: 'Manual hire' },
+      { handle: 'marketing-3', duty: 'Product site' },
+      { handle: 'marketing-2', duty: 'Launch notes' },
+    ]);
+
+    const sysTexts = store.messages(team.id, 100).filter((m) => m.kind === 'system').map((m) => m.text);
+    expect(sysTexts.some((t) => t.includes('@marketing-3 joined the team as Marketing (proposed as @marketing): Product site'))).toBe(true);
+    expect(leadPrompts.some((p) => p.includes('joined as @marketing-3 because @marketing was already taken'))).toBe(true);
+  });
 });
