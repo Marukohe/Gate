@@ -202,7 +202,7 @@ function previousProfile(value?: string): Profile | undefined {
   } catch { /* Unknown or legacy format. Send the whole profile once. */ }
 }
 
-function mentions(entry: TeamMessage, member: TeamMember, members: TeamMember[]) {
+export function mentions(entry: TeamMessage, member: TeamMember, members: TeamMember[] = []) {
   if (entry.to === member.id || entry.payload.asked?.some(person => person.id === member.id)) return true;
   if (entry.kind !== 'message') return false;
   // As in the group chat, Chinese prose may immediately follow a name. Prefer a longer
@@ -253,8 +253,18 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   const name = (id?: string) => id === 'user' ? 'the user' : id === 'gate' ? 'Gate' : `@${members.find((entry) => entry.id === id)?.handle ?? 'former member'}`;
   const recipients = ({ to, payload }: TeamMessage) => payload.asked?.map(({ id }) => id) ?? (to ? [to] : []);
   const describeImages = (count?: number) => count ? `[${count} image${count === 1 ? '' : 's'}]` : '';
+  const addressed = (entry: TeamMessage) => mentions(entry, member, members);
   const entryText = (entry: TeamMessage) => {
-    const body = entry.from === 'user' && entry.taskId === task.id ? entry.text : entry.text.replace(/\s+/g, ' ').trim().slice(0, 400);
+    let body = entry.text;
+    if (!(entry.from === 'user' && entry.taskId === task.id) && !addressed(entry)) {
+      body = body.replace(/\s+/g, ' ').trim().slice(0, 400);
+    } else if (body.length > 8000) {
+      const chars = Array.from(body);
+      if (chars.length > 8000) {
+        const where = entry.taskId ? `task #${context.taskNumber(entry.taskId)}, ` : '';
+        body = chars.slice(0, 8000).join('') + `… (Full message in group chat, ${where}message #${entry.id})`;
+      }
+    }
     const images = describeImages(entry.payload.images?.length);
     return [body, images].filter(Boolean).join(' ');
   };
@@ -348,7 +358,6 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   const lead = member.role === 'lead';
   const since = Math.max(discussion[task.id] ?? 0, lead || !told.discussion ? message : 0);
   const readAhead = new Set(told.readAhead);
-  const addressed = (entry: TeamMessage) => mentions(entry, member, members);
   const news = (entry: TeamMessage) => !readAhead.has(entry.id) && entry.from !== member.id && entry.id !== delivery.replyTo &&
     entry.kind !== 'handoff' && !(entry.kind === 'system' && isHandbookRecord(entry.text)) &&
     !(fullRequest && entry.from === 'user' && entry.taskId === task.id) && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(entry.kind)) &&

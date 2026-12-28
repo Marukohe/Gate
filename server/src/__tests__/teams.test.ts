@@ -3249,6 +3249,62 @@ exec ${quote(nativeGit)} "$@"
       expect(transport.turns.at(-1)!.prompt).toContain('Lead still sees B');
     });
 
+    it('keeps late mentions and user instructions through 8000 characters with a reference beyond that', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport = new FakeTransport(() => ({ say: 'OK' }));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Export', { memberIds: [dev.id] });
+      await settle(subject);
+      const other = store.createTask(team.id, 'Other', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const post = (id: string, text: string, from = reviewer.id) =>
+        store.addMessage({ teamId: team.id, taskId: id, from, kind: 'message', text });
+      const late = 'x'.repeat(600) + '\n@dev Use CSV only';
+      post(other.id, late);
+      post(taskId, 'y'.repeat(400) + 'ordinary tail');
+      const exact = '📦'.repeat(7999) + '好';
+      post(taskId, exact, 'user');
+      const cut = post(other.id, '@dev ' + 'z'.repeat(7994) + '界hidden tail');
+      const update = post(taskId, 'u'.repeat(8000) + 'user tail', 'user');
+      subject.say(team, 'Status?', { taskId, memberIds: [dev.id] });
+      await settle(subject);
+      const prompt = transport.turns.at(-1)!.prompt;
+      expect(prompt).toContain(late);
+      expect(prompt).toContain('y'.repeat(400));
+      expect(prompt).toContain(exact);
+      expect(prompt).toContain(`界… (Full message in group chat, task #${other.number}, message #${cut.id})`);
+      expect(prompt).toContain(`u… (Full message in group chat, task #${store.task(taskId)!.number}, message #${update.id})`);
+      expect(prompt).not.toMatch(/ordinary tail|hidden tail|user tail/);
+    });
+
+    it('matches accented mentions in JavaScript across tasks without matching shorter handles', async () => {
+      const [, , reviewer] = store.members(team.id);
+      const eva = store.addMember(team.id, { ...members[1], handle: 'éva' });
+      const ev = store.addMember(team.id, { ...members[1], handle: 'ev' });
+      const other = store.createTask(team.id, 'Other', 40);
+      store.updateTask(other.id, { phase: 'done' });
+      const post = (text: string) => store.addMessage({ teamId: team.id, taskId: other.id, from: reviewer.id, kind: 'message', text });
+      for (let i = 0; i < 65; i++) post('Unrelated @dev');
+      post('@Éva Check the plan');
+      post('＠éva请核对');
+      post('@eva Longer handle');
+      post('@EV Exact match');
+      const transport = new FakeTransport(() => ({ say: 'OK' }));
+      const subject = engine(transport);
+      const chat = async (id: string) => {
+        subject.say(team, 'Status?', { memberIds: [id] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+      const accented = await chat(eva.id);
+      expect(accented).toContain('@Éva Check the plan');
+      expect(accented).toContain('＠éva请核对');
+      expect(accented).not.toMatch(/Longer handle|Exact match|Unrelated/);
+      const short = await chat(ev.id);
+      expect(short).toContain('@EV Exact match');
+      expect(short).not.toMatch(/Longer handle|Check the plan|请核对|Unrelated/);
+    });
+
     it('delivers user updates before a full batch of mentions and keeps overflow across turns', async () => {
       const [, dev, reviewer] = store.members(team.id);
       const transport = new FakeTransport(turn => turn.handle === 'lead' ? { actions: [{ type: 'finish' }] } : { say: 'OK' });

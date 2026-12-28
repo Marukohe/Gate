@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { encodeImageDataUrl, type DecodedImage } from '../images.js';
 import { createHandbook } from './handbook.js';
+import { mentions } from './protocol.js';
 import type { GateSqlite } from '../sqlite.js';
 import { isDirectTeamMessage, ROUTINE_SYSTEM_TEXT } from '../team-visibility.js';
 import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWorkspace } from '../types.js';
@@ -606,12 +607,21 @@ export function createTeamStore(db: GateSqlite) {
     noticesAfter: (teamId: string, id: number, memberId: string) =>
       all(message, `SELECT * FROM team_messages WHERE teamId = ? AND id > ? AND kind = 'notify'
         AND recipient = ? ORDER BY id LIMIT 60`, teamId, id, memberId),
-    // Read addressed updates oldest first so the cursor can stop at a partial batch.
-    addressedAfter: (teamId: string, id: number, member: TeamMember) =>
-      all(message, `SELECT * FROM team_messages WHERE teamId = ? AND id > ? AND
+    // SQLite lower() misses non-ASCII case pairs. Filter candidates with the prompt's
+    // matcher before limiting the batch. The prompt also checks longer active handles.
+    addressedAfter(teamId: string, id: number, member: TeamMember) {
+      const candidates = db.prepare(`SELECT * FROM team_messages WHERE teamId = ? AND id > ? AND
         (recipient = ? OR EXISTS (SELECT 1 FROM json_each(payload, '$.asked') WHERE json_extract(value, '$.id') = ?)
-          OR (kind = 'message' AND (instr(lower(text), ?) OR instr(lower(text), ?))))
-        ORDER BY id LIMIT 60`, teamId, id, member.id, member.id, '@' + member.handle.toLowerCase(), '＠' + member.handle.toLowerCase()),
+          OR (kind = 'message' AND (instr(text, '@') OR instr(text, '＠'))))
+        ORDER BY id`);
+      const result: TeamMessage[] = [];
+      for (const row of candidates.iterate(teamId, id, member.id, member.id)) {
+        const entry = message(row as Row);
+        if (mentions(entry, member)) result.push(entry);
+        if (result.length === 60) break;
+      }
+      return result;
+    },
     // Direct plans must reach the lead even when the normal group history window has rolled past them.
     directStarts: (teamId: string, after: number) => all((row) => row as unknown as DirectStart,
       `SELECT p.id, t.number, m.handle, i.key, i.title FROM team_messages p
