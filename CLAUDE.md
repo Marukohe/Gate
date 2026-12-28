@@ -134,6 +134,10 @@ keep other project workflows out.
   one turn at a time. Put team work into a session the user created only when the user names it for that member
   (`PUT /teams/:id/members/:member/session`); keep its name and wait while it is busy. Introduce the team, rules and reply format once;
   later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
+  Only the lead edits handbook entries in agent replies. Persist member suggestions and return decisions on normal turns.
+  Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
+  validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit
+  as a routine system message. See [Team handbook](docs/session-monitor.md#team-handbook) and `server/src/teams/handbook.ts`.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
   actions: dependencies, review, rejected rounds, doubts, the final check and the report.
   Only a user message addressed to a single non-lead member lets that member use `start` in chat. Gate queues a separate
@@ -144,6 +148,11 @@ keep other project workflows out.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it
   with "Accept the result" on the failed-check question. Keep group follow-ups separate and carry the pending
   decision through clarifications so the lead can still request an independent recheck.
+  For [small changes](docs/session-monitor.md#small-changes), `small:true` on assign or start requires an independent
+  review against the complete user request. After all items finish, reuse that approval only for a single file assignment
+  whose clean integrated Git tree matches the reviewed commit. A new request, override, unresolved doubt, extra file
+  assignment or reviewer `finalCheck` reason requires the separate check. Promote the original approval in place and
+  use its evidence and verification gaps in the report. Otherwise keep the existing final check flow.
   Choose a final checker on each affected machine. Prefer uninvolved members before comparing workload.
   For automatic reviews and final checks, prefer an idle member with no queue, then the shortest backlog, then role.
   Only transfer an unsent automatic check to an idle member, once, updating the original handoff and delivery together.
@@ -211,10 +220,18 @@ keep other project workflows out.
   With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment
   `detail`, `summary`, `evidence` and `unverified`. Fetch a full assignment from `GET /teams/:id/items/:item` on demand.
   A `delta: true` response includes the next version and `messages` (possibly empty). Upsert complete changed
-  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team` and `activity`
+  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team`, `activity` and `backlog`
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
+  Any team turn may include `{"type":"later","title":"...","text":"..."}` to record an unrelated follow-up in
+  `team_backlog` (`server/src/teams/backlog.ts`) without waking anyone, affecting task completion, or counting as Needs you
+  (deduplicated per team against open titles; required work stays in the task and unverified checks stay in `unverified`).
+  The lead sees open backlog entries (capped to the 10 most recent with total count) on new-request and report turns and may
+  close done or duplicate entries with `{"type":"later","entry":n,"text":"reason"}`, never start them. `GET /teams`
+  advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
+  `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
+  finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
   `GET /teams` includes active permanent members as `members?: { id, handle, role, order }[]`. Avatar colors use the
   zero-based position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
