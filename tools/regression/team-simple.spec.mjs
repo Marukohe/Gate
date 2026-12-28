@@ -365,6 +365,53 @@ test('long logs and long runs of work fold, and several workers share one line',
   await expect(now.getByRole('listitem')).toHaveCount(3);
 });
 
+test('the faces of working members keep their distance, open and folded', async ({ page, gate }) => {
+  await gate.open(page);
+  await startSimple(page, gate);
+  const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1), handles = ['Mira', 'Kai', 'Rae', 'Tess', 'June', 'Otto'];
+  const { id } = store.createTeam('Busy', 'Ship', handles.map((handle, index) => ({ handle, role: index ? 'developer' : 'lead', duty: '', serverId, cwd: '/repo' })));
+  store.updateTeam(id, { paused: true });
+  const members = store.members(id), task = store.createTask(id, 'Faster refunds', 40);
+  store.addMessage({ teamId: id, taskId: task.id, from: members[0].id, kind: 'message', text: 'Everybody is on it.', payload: {} });
+  const activity = members.map(({ id: memberId }) => ({ memberId, taskId: task.id, state: 'running', serverId, sessionId: `session-${memberId}`, doing: 'editing' }));
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path.endsWith(`/teams/${id}`)) {
+      const json = res.json.bind(res);
+      res.json = (body) => json({ ...body, activity });
+    }
+    next();
+  };
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Busy/ }).click();
+  const folded = page.getByRole('button', { name: '6 working', exact: true }), list = page.getByRole('list', { name: 'Working now' });
+  // Every circle, with its ring when it has one.
+  const circles = (scope) => scope.locator('.team-avatar').evaluateAll((all) => all.map((element) => {
+    const box = element.getBoundingClientRect(), ring = getComputedStyle(element, '::after');
+    const out = element.dataset.active ? -parseFloat(ring.top) : 0;
+    return { x: box.x + box.width / 2, left: box.left, right: box.right, top: box.top - out, bottom: box.bottom + out, width: box.width };
+  }));
+  for (const [width, height] of [[1440, 40], [390, 44]]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(folded).toBeVisible();
+    const [above] = await circles(chat(page).locator('article').filter({ hasText: 'Everybody is on it.' }));
+    const row = await circles(folded);
+    expect(row).toHaveLength(6);
+    expect(row[0].x).toBeCloseTo(above.x, 1);
+    row.slice(1).forEach((face, index) => expect(face.left - row[index].right).toBeGreaterThanOrEqual(3.9));
+    const label = await folded.getByText('6 working').evaluate((element) => ({ height: element.getBoundingClientRect().height, over: element.scrollWidth - element.clientWidth }));
+    expect(label.height).toBeLessThan(24);
+    expect(label.over).toBeLessThanOrEqual(0);
+    expect((await folded.boundingBox()).height).toBeCloseTo(height, 1);
+    await folded.click();
+    await expect(list.getByRole('listitem')).toHaveCount(6);
+    await expect(list.locator('.team-avatar[data-active]')).toHaveCount(6);
+    const faces = await circles(list);
+    faces.forEach((face) => { expect(face.x).toBeCloseTo(above.x, 1); expect(face.width).toBe(24); });
+    faces.slice(1).forEach((face, index) => expect(face.top - faces[index].bottom).toBeGreaterThanOrEqual(12));
+    expect((await list.getByRole('button').first().boundingBox()).height).toBeCloseTo(height, 1);
+    await folded.click();
+  }
+});
+
 test('a waiting question stays in reach in simple mode, whatever task is chosen', async ({ page, gate }) => {
   await gate.open(page);
   await startSimple(page, gate);

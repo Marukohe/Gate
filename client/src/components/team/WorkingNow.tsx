@@ -23,7 +23,7 @@ export function Elapsed({ from }: { from?: number }) {
 function Entry({ entry, context, simple }: { entry: TeamActivity; context: RowContext; simple: boolean }) {
   const member = context.members.get(entry.memberId), item = entry.itemId ? context.items.get(entry.itemId) : undefined;
   const running = entry.state === 'running';
-  const face = <span className="flex w-7 shrink-0 justify-center"><MemberAvatar member={member} index={context.order.get(entry.memberId)} active={running} size="size-7" /></span>;
+  const face = <span className="flex w-7 shrink-0 justify-center"><MemberAvatar member={member} index={context.order.get(entry.memberId)} active={running} size="size-6" /></span>;
   const open = () => context.onOpenSession(entry.serverId, entry.sessionId!);
   if (simple && running) {
     const content = <>{face}<span className="min-w-0 flex-1 break-words"><strong className="font-medium text-foreground">{member?.handle}</strong> is {doingText(entry, item)}</span>
@@ -44,7 +44,7 @@ export function WorkingNow({ live, waiting, context, simple }: { live: TeamActiv
   const many = simple && live.length > 3;
   return <div className={simple ? 'mt-[1.375rem] border-t pt-2' : 'mt-[1.375rem]'}>
     {many && <button type="button" aria-expanded={open} className="team-working" onClick={() => setOpen(!open)}>
-      <span className="team-faces">{live.slice(0, 6).map((entry, index) => <MemberAvatar key={index} member={context.members.get(entry.memberId)} index={context.order.get(entry.memberId)} size="size-5" />)}</span>
+      <span className="team-working-faces">{live.slice(0, 6).map((entry, index) => <MemberAvatar key={index} member={context.members.get(entry.memberId)} index={context.order.get(entry.memberId)} size="size-5" />)}</span>
       <span className="min-w-0 flex-1 font-medium text-foreground">{live.length} working</span>{open ? <ChevronDown aria-hidden="true" className="size-3.5" /> : <ChevronRight aria-hidden="true" className="size-3.5" />}</button>}
     {(!many || open || waiting.length > 0) && <ul aria-label="Working now" className="space-y-1">
       {[...many && !open ? [] : live, ...waiting].map((entry, index) => <Entry key={`${entry.state}:${entry.memberId}:${entry.taskId}:${entry.itemId}:${index}`} entry={entry} context={context} simple={simple} />)}
