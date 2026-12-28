@@ -597,6 +597,9 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
   background: oklch(0.9 0.06 var(--team-hue)); color: oklch(0.38 0.1 var(--team-hue));
 }
 .dark .team-avatar { background: oklch(0.34 0.07 var(--team-hue)); color: oklch(0.88 0.07 var(--team-hue)); }
+/* A cat has its own colours, so it needs a stronger ground than a letter. Only the ground says who it is. */
+.team-avatar[data-cat] { background: oklch(0.86 0.075 var(--team-hue)) center / 100% no-repeat; }
+.dark .team-avatar[data-cat] { background-color: oklch(0.5 0.09 var(--team-hue)); }
 .team-avatar[data-active]::after {
   content: ''; position: absolute; inset: -3px; border-radius: 9999px; border: 2px solid var(--status-running);
 }
@@ -688,7 +691,7 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 .team-roster-add { display: flex; width: 100%; min-height: 2.875rem; align-items: center; gap: 1.25rem; padding: 0 0.875rem 0 1.375rem; color: var(--muted-foreground); font-size: 0.875rem; }
 .team-roster-add:disabled { opacity: 0.5; }
 .team-member-fields { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.875rem 0.75rem; align-items: start; }
-.team-role { display: flex; min-height: 3.25rem; flex-direction: column; justify-content: flex-start; padding: 0.4375rem 0.625rem; border-radius: 0.5rem; text-align: left; }
+.team-role { display: flex; min-height: 3.5rem; align-items: center; gap: 0.75rem; padding: 0.4375rem 0.625rem; border-radius: 0.5rem; text-align: left; }
 .team-role[aria-pressed="true"] { background: var(--row-selected); }
 .team-pick { display: flex; min-height: 2.75rem; align-items: center; gap: 0.75rem; padding: 0.25rem 0.625rem; border-radius: 0.5rem; cursor: pointer; }
 :is(.team-roster-row, .team-roster-add, .team-role):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }

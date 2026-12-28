@@ -79,7 +79,8 @@ test('simple mode shows what concerns the user, folds the rest into lines and hi
   }
   await expect(lines(page)).toHaveCount(2);
   const work = lines(page).first(), summary = work.locator('summary');
-  await expect(summary).toHaveText(/^KRKai and Rae went 2 rounds on Refund API · Approved$/);
+  await expect(summary).toHaveText(/^Kai and Rae went 2 rounds on Refund API · Approved$/);
+  expect(await summary.locator('.team-avatar').evaluateAll((all) => all.map(({ dataset }) => dataset.cat))).toEqual(['developer', 'reviewer']);
   await expect(lines(page).nth(1).locator('summary')).toContainText('A concern was settled');
   // Gate's own notes and the steps are in the details of the plan.
   await expect(row(page, said.plan).locator('summary').first()).toHaveText('2 steps, 1 done');
