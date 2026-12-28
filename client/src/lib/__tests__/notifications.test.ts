@@ -20,6 +20,15 @@ const makeItem = (overrides: Partial<AttentionSession['session']> = {}): Attenti
 });
 
 describe('detectSessionNotice', () => {
+  it('ignores compaction but still notifies for the next real turn even without an idle snapshot between them', () => {
+    const compact = snapshotOf(makeItem({ compacting: true }));
+    expect(detectSessionNotice(compact, makeItem({ state: 'idle' }))).toBeNull();
+    expect(detectSessionNotice(compact, makeItem({ state: 'saved' }))).toBeNull();
+    const next = makeItem();
+    expect(detectSessionNotice(compact, next)).toBeNull();
+    expect(detectSessionNotice(snapshotOf(next), makeItem({ state: 'idle' }))?.kind).toBe('completed');
+  });
+
   it('fires a completed notice when a running session finishes to idle or saved', () => {
     const running = snapshotOf(makeItem({ state: 'running' }));
     const idleNotice = detectSessionNotice(running, makeItem({ state: 'idle', updatedAt: 2000 }));

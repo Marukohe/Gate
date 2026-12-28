@@ -38,6 +38,8 @@ export interface GateUpdateStatus {
 export interface Session {
   id: string; name: string; cwd: string; projectPath?: string; preview: string; updatedAt: number;
   state: SessionState; canInput: boolean;
+  /** Native maintenance is busy, but does not represent a user task. */
+  compacting?: boolean;
   model?: string; effort?: string; serviceTier?: string | null; attentionReason?: string;
 }
 export interface SessionCapabilities { rename: boolean; images: boolean; steer: boolean; models: boolean; effort: boolean; selectModel?: boolean; interrupt: boolean; usage?: boolean; todos?: boolean; fork?: boolean; compact?: boolean; sideQuestion?: boolean }
@@ -71,6 +73,8 @@ export interface MonitorTool {
   platform?: string;
 }
 export interface MonitorServer {
+  /** Keep account updates from interrupting even a hidden session. */
+  compacting?: boolean;
   installableTools?: MonitorTool[];
   id: string; name: string; host: string; username: string;
   port?: number; createdAt?: number;

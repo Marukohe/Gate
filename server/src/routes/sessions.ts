@@ -74,7 +74,7 @@ function sameSnap(a: DetailSnap, b: DetailSnap): boolean {
   const sa = a.session, sb = b.session;
   if (sa.id !== sb.id || sa.name !== sb.name || sa.cwd !== sb.cwd || sa.projectPath !== sb.projectPath ||
       sa.preview !== sb.preview || sa.state !== sb.state || sa.updatedAt !== sb.updatedAt ||
-      sa.canInput !== sb.canInput || sa.model !== sb.model || sa.effort !== sb.effort ||
+      sa.canInput !== sb.canInput || sa.compacting !== sb.compacting || sa.model !== sb.model || sa.effort !== sb.effort ||
       sa.serviceTier !== sb.serviceTier || sa.attentionReason !== sb.attentionReason) return false;
   if (a.items.length !== b.items.length) return false;
   for (let i = 0; i < a.items.length; i++) {

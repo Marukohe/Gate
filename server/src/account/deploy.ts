@@ -280,10 +280,13 @@ async function identify(ssh: Client, socket: string, token: string): Promise<{ i
   return { instanceId: gate.instanceId, release, pid };
 }
 
-// A running account Gate is restarted for a new build only while no conversation is running or waiting.
+// The tool-level flag survives visibility filters. Older account Gates only report session states.
+type AccountMonitor = { servers: { compacting?: boolean; sessions?: { state?: string }[] }[] };
+export function accountBusy({ servers }: AccountMonitor) {
+  return servers.some(server => server.compacting || server.sessions?.some(session => session.state === 'running' || session.state === 'waiting'));
+}
 async function busy(ssh: Client, socket: string, token: string) {
-  const { servers } = await socketJson<{ servers: { sessions?: { state?: string }[] }[] }>(ssh, socket, token, '/api/monitor', 15_000);
-  return servers.some((server) => server.sessions?.some((session) => session.state === 'running' || session.state === 'waiting'));
+  return accountBusy(await socketJson<AccountMonitor>(ssh, socket, token, '/api/monitor', 15_000));
 }
 
 function runSh(ssh: Client, script: string, args: string[] = [], timeout = 20_000) {

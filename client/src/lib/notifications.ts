@@ -6,6 +6,7 @@ export type SessionNoticeKind = 'attention' | 'completed';
 export interface SessionSnapshot {
   state: SessionState;
   attention: string;
+  compacting?: boolean;
 }
 
 export interface SessionNotice extends AttentionSession {
@@ -20,7 +21,7 @@ export const attentionLabel = (item: AttentionSession) =>
   needsAttention(item.session) ? item.session.attentionReason || item.session.state : '';
 
 export function snapshotOf(item: AttentionSession): SessionSnapshot {
-  return { state: item.session.state, attention: attentionLabel(item) };
+  return { state: item.session.state, attention: attentionLabel(item), compacting: item.session.compacting };
 }
 
 // Edge-triggered transitions only: first observation and unknown/reconnecting states never alert.
@@ -28,7 +29,7 @@ export function detectSessionNotice(
   before: SessionSnapshot | undefined,
   item: AttentionSession,
 ): SessionNotice | null {
-  if (item.session.state === 'unknown' || !before) return null;
+  if (item.session.state === 'unknown' || item.session.compacting || !before) return null;
   const after = snapshotOf(item);
   if (after.attention && before.attention !== after.attention) {
     const message = item.session.attentionReason || (item.session.state === 'error' ? 'Session error' : 'Waiting for you');
@@ -39,7 +40,7 @@ export function detectSessionNotice(
       message,
     };
   }
-  if (before.state === 'running' && (after.state === 'idle' || after.state === 'saved') && !after.attention) {
+  if (!before.compacting && before.state === 'running' && (after.state === 'idle' || after.state === 'saved') && !after.attention) {
     return {
       ...item,
       kind: 'completed',

@@ -20,7 +20,7 @@ export function sameSession(a: Session, b: Session): boolean {
   return a === b || (
     a.id === b.id && a.name === b.name && a.cwd === b.cwd && a.projectPath === b.projectPath &&
     a.preview === b.preview && a.state === b.state && a.updatedAt === b.updatedAt &&
-    a.canInput === b.canInput && a.model === b.model && a.effort === b.effort &&
+    a.canInput === b.canInput && a.compacting === b.compacting && a.model === b.model && a.effort === b.effort &&
     a.serviceTier === b.serviceTier && a.attentionReason === b.attentionReason
   );
 }
