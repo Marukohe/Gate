@@ -138,6 +138,11 @@ keep other project workflows out.
   Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
   validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit
   as a routine system message. See [Team handbook](docs/session-monitor.md#team-handbook) and `server/src/teams/handbook.ts`.
+  Keep the lead's group overview. Other members receive task-local discussion and direct mentions. Keep a separate
+  discussion cursor per task, send roster changes only, and cap cross-task notices at 300 characters with a reference.
+  Use `assign` with `key` and `add` to append requirements on unfinished work. Store the complete detail. Derive
+  supplements from the acknowledged session snapshot at send time. Restore full requirements for a new introduction,
+  a visible compaction boundary, review and final checks.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
   actions: dependencies, review, rejected rounds, doubts, the final check and the report.
   Only a user message addressed to a single non-lead member lets that member use `start` in chat. Gate queues a separate

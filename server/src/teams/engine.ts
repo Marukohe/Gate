@@ -585,7 +585,11 @@ export class TeamEngine {
       task = this.store.task(task.id)!;
       if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued') return;
       const patch = await this.remotePatch(task, member, delivery);
-      const told = existing?.told ?? {};
+      // A native summary after the last team prompt invalidates what the session remembers.
+      // Keep the delivery cursors and adopted-session flag when requesting a fresh introduction.
+      const history = existingState?.items ?? [];
+      const compacted = history.findLastIndex(i => i.kind === 'user' && i.text.startsWith(COMPACT_PREFIX)) > history.findLastIndex(teamPrompt);
+      const told = { ...existing?.told, ...(compacted && { turns: 0 }) };
       const settings = JSON.stringify([member.model ?? '', member.effort ?? '']);
       const taskMessages = this.store.taskMessages(task.id);
       const allImageIds = taskMessages.flatMap(({ payload }) => payload.images?.map(({ id }) => id) ?? []);
@@ -602,9 +606,11 @@ export class TeamEngine {
         directRequest: !!this.directRequest(delivery, member),
         directStarts: member.role === 'lead' ? this.store.directStarts(team.id, Math.max(told.message ?? 0, told.lastDirectStart ?? 0)) : undefined,
         backlog: member.role === 'lead' ? this.store.backlog.open(team.id) : undefined,
-        items: this.store.items(task.id), messages: this.store.messagesAfter(team.id, told.message ?? 0, 60), taskMessages, told, settings,
+        items: this.store.items(task.id), taskMessages, told, settings,
+        messages: member.role === 'lead' ? this.store.messagesAfter(team.id, told.message ?? 0, 60)
+          : this.store.addressedAfter(team.id, told.message ?? 0, member),
         imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
-        taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: this.otherTasks(task) });
+        taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: member.role === 'lead' ? this.otherTasks(task) : [] });
       if (this.dropRemovedTurn(delivery) || this.store.member(member.id)?.paused || this.store.team(team.id)?.paused ||
           this.reportHeld(delivery) || !this.store.claim(delivery.id)) return;
       if (smallReview && delivery.itemId) this.store.startSmallReview(delivery.itemId, userRequests(taskMessages));
@@ -1300,6 +1306,21 @@ export class TeamEngine {
     for (const action of actions) {
       const target = this.find(members, action.to, lead.id);
       const existing = this.store.items(task.id).find(({ key }) => key === action.key);
+      if (action.add) {
+        if (!existing || !members.some(m => m.id === existing.assigneeId) || existing.status === 'done' || existing.status === 'dropped' ||
+            (action.to && target?.id !== existing.assigneeId) || (action.title && action.title !== existing.title)) {
+          problems.push(`Use "add" only on an unfinished assignment with the same owner and title ("${action.key}").`);
+          continue;
+        }
+        // A partial plan can be sent back for correction. Repeating its successful addition is a no-op.
+        if (existing.detail.endsWith('\n\n' + action.add)) continue;
+        this.closeBlocked(task.id, existing.id);
+        interrupted.push(...this.amendItemWork(existing, this.store.itemWork(existing.id) ?? undefined));
+        this.store.updateItem(existing.id, { detail: existing.detail + '\n\n' + action.add, status: 'waiting', reviewerId: undefined });
+        if (this.store.smallReview(existing.id)) this.store.setSmall(existing.id, true);
+        if (!items.includes(existing.id)) items.push(existing.id);
+        continue;
+      }
       if (!action.key || !action.title) { problems.push('Every assignment needs a key and a title.'); continue; }
       if (!target) { problems.push(`There is no available member "${action.to ?? ''}" for "${action.key}".`); continue; }
       const missing = action.after.filter((key) => !known.has(key) || key === action.key);
@@ -1693,10 +1714,6 @@ export class TeamEngine {
   private progress(task: TeamTask, last?: Delivery) {
     const items = this.store.items(task.id).filter(({ status }) => status !== 'dropped');
     const members = this.store.members(task.teamId, true);
-    const workspaceHead = (member: TeamMember) => {
-      const done = items.filter((entry) => entry.commit && entry.status === 'done');
-      return done.some((entry) => members.find(({ id }) => id === entry.assigneeId)?.serverId === member.serverId);
-    };
     for (const item of items) {
       const before = item.after.map((key) => items.find((entry) => entry.key === key)).filter((entry): entry is TeamItem => !!entry);
       if (item.status !== 'waiting' || before.some(({ status }) => status !== 'done')) continue;
@@ -1714,12 +1731,10 @@ export class TeamEngine {
         this.post(task, last.assigneeId === assignee.id ? 'gate' : last.assigneeId, 'handoff', `[${last.key}] is ready. Next: ${item.title}`, { to: assignee.id, itemId: item.id });
       }
       const request = this.store.directPlan(task, item)?.payload.replyTo;
-      this.deliver(task, assignee, 'work', [work?.ready
+      // Resolve requirements and prerequisite results at send time, against the actual session.
+      this.deliver(task, assignee, 'work', work?.ready
         ? `Continue your assignment [${item.key}] ${item.title} in the same branch and worktree. Keep your existing changes and apply the updated requirements.`
-        : `Your assignment [${item.key}] ${item.title}`, item.detail,
-        before.length ? `Finished before you:\n${before.map((entry) => `- [${entry.key}] ${entry.summary ?? entry.title}${entry.commit ? ` (commit ${entry.commit.slice(0, 10)})` : ''}`).join('\n')}` : '',
-        before.some(({ commit }) => commit) && !workspaceHead(assignee) ? 'That work is on another machine, so its files may not be in your working directory.' : '',
-      ].filter(Boolean).join('\n\n'), { itemId: item.id, replyTo: request });
+        : `Your assignment [${item.key}] ${item.title}`, { itemId: item.id, replyTo: request });
     }
     const current = this.store.items(task.id).filter(({ status }) => status !== 'dropped');
     if (!current.length || current.some(({ status }) => status !== 'done')) return;
