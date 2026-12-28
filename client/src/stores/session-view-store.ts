@@ -18,17 +18,34 @@ export interface ScrollAnchor {
   offset: number;
   historyVersion?: string;
 }
+export interface SideChatEntry {
+  id: string;
+  question: string;
+  response?: string;
+  fallbackNotice?: string;
+  error?: string;
+  cancelled?: boolean;
+}
 interface ViewState {
   text: string; model: string; effort: string; serviceTier: string; busy: boolean;
   detail: SessionDetail | null; scrollTop: number; follow: boolean;
   scrollAnchor?: ScrollAnchor;
   shellRuns: ShellRun[];
+  sideChatAvailable: boolean;
+  sideChatDisabled: boolean;
+  sideChatAsking: boolean;
+  sideChatDraft: string;
+  sideChat: SideChatEntry[];
   pending: PendingMessage[];
   images: ImageAttachment[];
   attachedFiles: FileAttachment[];
   files?: { directory: string; file: string | null; line?: number };
 }
-export const emptyView: ViewState = { text: '', model: '', effort: '', serviceTier: '', busy: false, detail: null, scrollTop: 0, follow: true, shellRuns: [], pending: [], images: [], attachedFiles: [] };
+export const emptyView: ViewState = {
+  text: '', model: '', effort: '', serviceTier: '', busy: false, detail: null, scrollTop: 0, follow: true,
+  shellRuns: [], sideChatAvailable: false, sideChatDisabled: false, sideChatAsking: false, sideChatDraft: '', sideChat: [],
+  pending: [], images: [], attachedFiles: [],
+};
 export const MAX_CACHED_DETAILS = 8;
 
 // In-memory only: preserve a visit without writing conversations or drafts into browser storage.
@@ -41,6 +58,8 @@ export const useSessionViewStore = create<{
   drafts: Record<string, ConversationDraft>; updateDraft: (key: string, patch: Partial<ConversationDraft>) => void;
   clearDraft: (key: string) => void;
   shellRun: (key: string, run: ShellRun) => void;
+  sideChatEntry: (key: string, entry: SideChatEntry) => void;
+  clearSideChat: (key: string) => void;
 }>((set) => ({ views: {}, detailOrder: [], drafts: {},
   updateDraft: (key, patch) => set((state) => ({
     drafts: { ...state.drafts, [key]: { ...emptyDraft, ...state.drafts[key], ...patch } },
@@ -67,4 +86,12 @@ export const useSessionViewStore = create<{
   const exists = view.shellRuns.some((item) => item.id === run.id);
   return { views: { ...state.views, [key]: { ...view, shellRuns: exists
     ? view.shellRuns.map((item) => item.id === run.id ? run : item) : [...view.shellRuns, run] } } };
+}), sideChatEntry: (key, entry) => set((state) => {
+  const view = state.views[key] ?? emptyView;
+  const exists = view.sideChat.some((item) => item.id === entry.id);
+  return { views: { ...state.views, [key]: { ...view, sideChat: exists
+    ? view.sideChat.map((item) => item.id === entry.id ? entry : item) : [...view.sideChat, entry] } } };
+}), clearSideChat: (key) => set((state) => {
+  const view = state.views[key] ?? emptyView;
+  return { views: { ...state.views, [key]: { ...view, sideChat: [] } } };
 }) }));

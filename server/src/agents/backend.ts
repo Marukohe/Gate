@@ -1,4 +1,4 @@
-import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, ToolDefinition, UsageBucket } from '../types.js';
+import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, SideQuestionResult, SideQuestionTurn, ToolDefinition, UsageBucket } from '../types.js';
 
 // Draft Git actions have a selected directory before a native session exists.
 export type ShellTarget = string | { cwd: string };
@@ -24,13 +24,15 @@ export interface AgentBackend {
   create(serverId: string, cwd: string): Promise<Session>;
   // Copies a native conversation into a new native session. The source session is left unchanged.
   fork?(serverId: string, sessionId: string): Promise<Session>;
-  // Compacts a native conversation in place when the tool supports native compaction.
+  // Compacts a native conversation in place when explicitly requested for a supporting tool.
   compact?(serverId: string, sessionId: string, signal?: AbortSignal): Promise<void>;
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   // Switch the native model now when its other settings depend on the active model.
   selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;
   accountUsage?(serverId: string): Promise<UsageBucket[]>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string): Promise<unknown>;
+  // Ephemeral side question (/btw) that answers using session context without interrupting or mutating history.
+  sideQuestion?(serverId: string, sessionId: string, question: string, history?: SideQuestionTurn[], signal?: AbortSignal): Promise<SideQuestionResult>;
   startTrackedTurn?(serverId: string, sessionId: string, prompt: string, images?: string[]): Promise<{ turnId: string }>;
   turnProgress?(serverId: string, sessionId: string, turnId: string): Promise<TurnProgress | null>;
   rename?(serverId: string, sessionId: string, name: string): Promise<void>;

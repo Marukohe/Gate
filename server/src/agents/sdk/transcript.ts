@@ -25,6 +25,18 @@ function imageUrl(block: any) {
 
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 
+export function isTaskNotificationMessage(message: any): boolean {
+  if (!message || message.type !== 'user') return false;
+  if (message.origin?.kind === 'task-notification') return true;
+  const content = message.message?.content;
+  const text = typeof content === 'string'
+    ? content.trim()
+    : Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && typeof content[0].text === 'string'
+      ? content[0].text.trim()
+      : '';
+  return text.startsWith('<task-notification>') && text.endsWith('</task-notification>');
+}
+
 export class Transcript {
   items: Item[] = [];
   private index = new Map<string, number>();
@@ -54,7 +66,7 @@ export class Transcript {
   }
 
   setContextTokens(tokens: number) {
-    if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) this.contextTokens = tokens;
+    if (Number.isSafeInteger(tokens) && tokens > 0) this.contextTokens = tokens;
   }
 
   private countUsage(message: any) {
@@ -77,9 +89,13 @@ export class Transcript {
     const content = message.message?.content;
     let changed = false;
     if (message.type === 'user') {
-      // Claude Code injects skill instructions and internal prompts as synthetic/meta user messages.
+      // Claude Code injects skill instructions, task notifications and internal prompts as user messages.
       // Keep any tool_result blocks they might carry, but never display injected prompts as user input.
-      const synthetic = Boolean(message.isSynthetic || message.isMeta || message.sourceToolUseID);
+      const synthetic = Boolean(
+        message.isSynthetic || message.isMeta || message.sourceToolUseID ||
+        message.promptSource === 'system' || message.rowSource === 'harness' ||
+        isTaskNotificationMessage(message),
+      );
       if (typeof content === 'string') {
         if (synthetic || !content.trim()) return false;
         this.set({ id: uuid, kind: 'user', text: limit(content, 200_000) });

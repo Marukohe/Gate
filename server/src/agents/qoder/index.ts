@@ -18,6 +18,7 @@ function promptError(message: string) {
 const loadSdk = () => import('../sdk/vendor/qoder.js') as Promise<SdkModule>;
 const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
   tool,
+  supportsSideQuestion: true,
   load,
   options: (sdk, executable, env) => ({
     pathToQoderCLIExecutable: executable.file, env, auth: sdk.qodercliAuth(),

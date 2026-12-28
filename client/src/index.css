@@ -213,7 +213,10 @@
   }
 
   /* Table scroll mode — horizontal scroll, no wrap */
-  .table-scroll {
+  .table-scroll,
+  .table-wrap {
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
     overflow-x: auto;
   }
   .table-scroll table {
@@ -225,6 +228,9 @@
   }
 
   /* Table wrap mode — cells wrap text, no scroll */
+  .table-wrap {
+    overflow-x: hidden;
+  }
   .table-wrap table {
     width: 100%;
     table-layout: fixed;
@@ -235,13 +241,25 @@
   }
 
   table {
-    border-collapse: collapse;
+    border-collapse: separate;
+    border-spacing: 0;
     font-size: 0.875em;
   }
   th, td {
-    border: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
     padding: 0.375em 0.625em;
     text-align: left;
+  }
+  th:last-child, td:last-child {
+    border-right: 0;
+  }
+  tbody tr:last-child td,
+  tbody tr:last-child th,
+  thead:last-child tr:last-child th,
+  table > tr:last-child td,
+  table > tr:last-child th {
+    border-bottom: 0;
   }
   th {
     font-weight: 600;
@@ -288,6 +306,14 @@
   display: flex; flex-shrink: 0; align-items: center; gap: 0.25rem;
   padding: max(0.5rem, env(safe-area-inset-top)) 0.65rem 0.5rem;
   border-bottom: 1px solid var(--border); background: var(--card);
+}
+/* Keep the title and navigation usable with the extra side-chat button. */
+.gate-workspace .gate-header { container: session-heading / inline-size; }
+@media (max-width: 409px) {
+  .gate-workspace .gate-header:has([aria-controls="session-sidechat"]) {
+    gap: 0.125rem; padding-inline: 0.375rem;
+    > [data-size="icon-sm"] { width: 1.75rem; }
+  }
 }
 @media (max-width: 359px) {
   .gate-workspace .gate-header { gap: 0.125rem; padding-inline: 0.375rem; }
