@@ -3896,7 +3896,7 @@ exec ${quote(nativeGit)} "$@"
     expect(transport.turns.filter(({ handle }) => handle.startsWith('dev'))).toHaveLength(1);
   });
 
-  it('counts starting deliveries toward the team concurrency limit', async () => {
+  it('keeps a starting member busy across overlapping ticks without blocking other members', async () => {
     let release!: () => void;
     const paused = new Promise<void>((resolve) => { release = resolve; });
     const all = store.members(team.id);
@@ -3909,23 +3909,24 @@ exec ${quote(nativeGit)} "$@"
     const read = transport.read.bind(transport);
     let blocked = 0;
     transport.read = async (...args) => {
-      if (++blocked <= 3) await paused;
+      blocked++;
+      await paused;
       return read(...args);
     };
     const workTask = store.createTask(team.id, 'Concurrent work', 40);
-    for (const [index, member] of all.entries()) {
+    for (const [index, member] of [...all, all[1]].entries()) {
       const item = store.addItem(workTask.id, { key: `k${index}`, title: `Task ${index}`, detail: '', assigneeId: member.id, after: [], review: false, files: false });
       store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Do ${index}` });
     }
     const t1 = subject.tick();
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(blocked).toBe(3);
     const t2 = subject.tick();
     await new Promise((resolve) => setTimeout(resolve, 10));
     release();
     await Promise.all([t1, t2]);
-    expect(blocked).toBe(3);
-    expect(transport.turns).toHaveLength(3);
+    expect(blocked).toBe(all.length);
+    expect(transport.turns.map(t => t.handle).sort()).toEqual(all.map(m => m.handle).sort());
+    expect(store.deliveries('queued')).toMatchObject([{ memberId: all[1].id, event: `Do ${all.length}` }]);
   });
 
   it('counts starting deliveries toward the task turn limit', async () => {
@@ -4960,7 +4961,7 @@ exec ${quote(nativeGit)} "$@"
     store.updateItem(built.id, { status: 'done' });
     const check = store.addDelivery({ teamId: team.id, taskId, memberId: tester.id, purpose: 'accept', event: 'Old check' });
     store.updateDelivery(check.id, { status: 'sending', superseded: true });
-    // Two unrelated workers and the pending send occupy all three work slots.
+    // Run unrelated work alongside the pending send.
     const other = store.createTask(team.id, 'Other work', 40);
     for (const member of [dev, reviewer]) {
       const item = store.addItem(other.id, { key: member.handle, title: 'Work', detail: '', assigneeId: member.id, after: [], review: false, files: false });
@@ -5000,33 +5001,28 @@ exec ${quote(nativeGit)} "$@"
     expect(store.taskMessages(taskId).at(-1)?.payload.evidence).toEqual(['Fresh check']);
   });
 
-  it('starts lead and chat turns even while three work turns occupy all team slots, while keeping a fourth work turn queued', async () => {
-    const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Build 2', serverId: 'codex', cwd: '/repo2' });
-    const dev3 = store.addMember(team.id, { handle: 'dev3', role: 'developer', duty: 'Build 3', serverId: 'codex', cwd: '/repo3' });
-    const dev4 = store.addMember(team.id, { handle: 'dev4', role: 'developer', duty: 'Build 4', serverId: 'codex', cwd: '/repo4' });
+  it('starts seven independent workers together and still answers lead and chat messages', async () => {
+    const workers = Array.from({ length: 7 }, (_, i) => store.addMember(team.id, {
+      handle: `worker${i}`, role: 'developer', duty: 'Build', serverId: 'codex', cwd: `/work${i}`,
+    }));
     const chatMember = store.addMember(team.id, { handle: 'helper', role: 'developer', duty: 'Help', serverId: 'codex', cwd: '/repo5' });
     const transport = new FakeTransport(() => undefined);
     const subject = engine(transport);
-    const [, dev] = store.members(team.id);
     const workTask = store.createTask(team.id, 'Parallel work', 40);
-    for (const [key, member] of [['w1', dev], ['w2', dev2], ['w3', dev3], ['w4', dev4]] as const) {
+    for (const member of workers) {
+      const key = member.handle;
       const item = store.addItem(workTask.id, { key, title: key, detail: '', assigneeId: member.id, after: [], review: false, files: false });
       store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Run ${key}` });
     }
     await subject.tick();
-    expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2', 'dev3']);
-    // A fourth work turn stays queued while 3 work slots are busy.
-    expect(store.deliveries('queued').map(({ memberId }) => memberId)).toEqual([dev4.id]);
+    expect(store.deliveries('running').map(d => d.memberId).sort()).toEqual(workers.map(m => m.id).sort());
 
-    // User messages to an idle lead and an idle member start immediately without waiting for the 3 work slots.
     subject.say(team, 'Quick question for lead');
     subject.say(team, 'Quick question for helper', { memberIds: [chatMember.id] });
     await subject.tick();
     expect(transport.turns.map(({ handle }) => handle)).toContain('lead');
     expect(transport.turns.map(({ handle }) => handle)).toContain('helper');
-    // The fourth work turn is still held by CONCURRENT_TURNS = 3.
-    expect(transport.turns.map(({ handle }) => handle)).not.toContain('dev4');
-    expect(store.deliveries('queued').map(({ memberId }) => memberId)).toEqual([dev4.id]);
+    expect(store.deliveries('running')).toHaveLength(workers.length + 2);
   });
 
   it('prioritizes user messages and answers ahead of automatic turns for the same member, preserves FIFO among user turns, and keeps order across restart', async () => {
@@ -5168,7 +5164,7 @@ exec ${quote(nativeGit)} "$@"
     }
   });
 
-  it('does not let a later chat message overtake a slot-blocked user-answer work turn for the same member', async () => {
+  it('starts a user answer while others work and keeps automatic work for that member queued until it finishes', async () => {
     const dev2 = store.addMember(team.id, { handle: 'dev2', role: 'developer', duty: 'Build 2', serverId: 'codex', cwd: '/repo2' });
     const dev3 = store.addMember(team.id, { handle: 'dev3', role: 'developer', duty: 'Build 3', serverId: 'codex', cwd: '/repo3' });
     const dev4 = store.addMember(team.id, { handle: 'dev4', role: 'developer', duty: 'Build 4', serverId: 'codex', cwd: '/repo4' });
@@ -5180,8 +5176,7 @@ exec ${quote(nativeGit)} "$@"
     });
     const subject = engine(transport);
 
-    // Fill all 3 team work slots with dev, dev2, dev3.
-    const workTask = store.createTask(team.id, 'Full slots', 40);
+    const workTask = store.createTask(team.id, 'Independent work', 40);
     for (const [key, member] of [['w1', dev], ['w2', dev2], ['w3', dev3]] as const) {
       const item = store.addItem(workTask.id, { key, title: key, detail: '', assigneeId: member.id, after: [], review: false, files: false });
       store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: item.id, memberId: member.id, purpose: 'work', event: `Run ${key}` });
@@ -5191,25 +5186,17 @@ exec ${quote(nativeGit)} "$@"
     await subject.tick();
     expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['dev', 'dev2', 'dev3']);
 
-    // User answers dev4's open question (queues user-priority work A), then sends @dev4 chat B.
+    // The answer takes priority over previously queued automatic work for dev4.
+    const next = store.addItem(workTask.id, { key: 'next', title: 'Next', detail: '', assigneeId: dev4.id, after: [], review: false, files: false });
+    store.addDelivery({ teamId: team.id, taskId: workTask.id, itemId: next.id, memberId: dev4.id, purpose: 'work', event: 'AUTO_B' });
     const q = store.addMessage({ teamId: team.id, taskId: workTask.id, itemId: dev4Item.id, from: dev4.id, to: 'user',
       kind: 'question', text: 'Use option X?', payload: { open: true } });
     subject.answer(q.id, 'ANSWER_WORK_A');
-    const { taskId: chatTask } = subject.say(team, 'CHAT_B', { memberIds: [dev4.id] });
-
+    expect(subject.activity(team.id).find(a => a.itemId === dev4Item.id)).toMatchObject({ state: 'queued', note: undefined });
     await subject.tick();
-    // CHAT_B must NOT jump ahead of ANSWER_WORK_A for dev4 while slots are full.
-    expect(dev4Turns).toEqual([]);
-    const dev4Queued = subject.activity(team.id).filter(({ memberId, state }) => memberId === dev4.id && state === 'queued');
-    expect(dev4Queued.find(({ taskId }) => taskId === workTask.id)?.note).toBe('is waiting for a team slot to open');
-    expect(dev4Queued.find(({ taskId }) => taskId === chatTask)?.note).toBe('has 1 message ahead');
-
-    // Free one work slot -> ANSWER_WORK_A runs first, then CHAT_B runs after ANSWER_WORK_A finishes.
-    const firstSession = [...transport.sessions.values()][0];
-    firstSession.busy = false;
-    firstSession.items.push({ id: 'w1-done', kind: 'assistant', text: '```gate-team\n{"say":"Done","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
+    expect(store.deliveries('running')).toHaveLength(4);
     await subject.tick();
-    await subject.tick();
+    expect(store.deliveries('queued')).toMatchObject([{ itemId: next.id }]);
     expect(dev4Turns).toHaveLength(1);
     expect(dev4Turns[0]).toContain('ANSWER_WORK_A');
 
@@ -5219,7 +5206,7 @@ exec ${quote(nativeGit)} "$@"
     await subject.tick();
     await subject.tick();
     expect(dev4Turns).toHaveLength(2);
-    expect(dev4Turns[1]).toContain('CHAT_B');
+    expect(dev4Turns[1]).toContain('AUTO_B');
   });
 
   it('restores priority and waiting notes for queued user-triggered deliveries when upgrading a legacy database', async () => {
@@ -5399,7 +5386,7 @@ exec ${quote(nativeGit)} "$@"
         INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, replyTo, status)
           VALUES ('d-direct-work', 't1', 'task3', 'item-dir', 'm-direct', 'work', 'Your assignment [direct-1] Build direct', 3, 'queued');
 
-        -- Fill 3 work slots with w1, w2, w3
+        -- Independent work on the same task
         INSERT INTO team_deliveries (id, teamId, taskId, itemId, memberId, purpose, event, status) VALUES
           ('d-w1', 't1', 'task3', 'item-w1', 'm-w1', 'work', 'Run w1', 'queued'),
           ('d-w2', 't1', 'task3', 'item-w2', 'm-w2', 'work', 'Run w2', 'queued'),
@@ -5421,16 +5408,15 @@ exec ${quote(nativeGit)} "$@"
         if (turn.handle === 'lead') { leadOrder.push(turn.prompt); return { say: 'Ok.', actions: [{ type: 'finish' }] }; }
         if (turn.handle === 'dev1') { dev1Order.push(turn.prompt); return { say: 'Ok.', actions: [{ type: 'done', evidence: ['ok'] }] }; }
         if (turn.handle === 'direct') { directStarted.push(turn.prompt); return undefined; }
-        return undefined; // keep w1, w2, w3 occupying all 3 work slots
+        return undefined;
       });
       const subject = new TeamEngine(upgraded, transport, () => {}, { pollInterval: 0, settleTime: 0 });
       const upgradedTeam = upgraded.team('t1')!;
 
-      // Start w1, w2, w3 to fill all 3 work slots.
       await subject.tick();
       expect(transport.turns.map(({ handle }) => handle).sort()).toEqual(['w1', 'w2', 'w3']);
 
-      // Send chat message B to paused devDirect, then unpause devDirect: B must start IMMEDIATELY even with 3 work slots full!
+      // The chat starts as soon as devDirect resumes.
       const { taskId: chatTask } = subject.say(upgradedTeam, 'DIRECT_CHAT_B', { memberIds: ['m-direct'] });
       expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-direct' && taskId === chatTask)?.note)
         .toBe('is paused and will read your message once resumed');
@@ -5453,15 +5439,12 @@ exec ${quote(nativeGit)} "$@"
       expect(leadOrder.map((p) => p.includes('The acceptance check by @tester failed') ? 'ACC_RETRY' : 'LEAD_B'))
         .toEqual(['ACC_RETRY', 'LEAD_B']);
 
-      // Free one work slot and send chat B to paused dev1: review retry stays ahead of B with paused note, then runs before B!
+      // The review retry stays ahead of chat B when dev1 resumes.
       expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-dev1' && taskId === 'task1')?.note)
         .toBe('is paused and will read your message once resumed');
       const { taskId: dev1B } = subject.say(upgradedTeam, 'DEV1_MSG_B', { memberIds: ['m-dev1'] });
       expect(subject.activity('t1').find(({ memberId, taskId }) => memberId === 'm-dev1' && taskId === dev1B)?.note)
         .toBe('is paused (1 message ahead)');
-      const w1Session = [...transport.sessions.values()].find(({ handle }) => handle === 'w1')!;
-      w1Session.busy = false;
-      w1Session.items.push({ id: 'w1-done', kind: 'assistant', text: '```gate-team\n{"say":"Done","actions":[{"type":"done","evidence":["ok"]}]}\n```' });
       upgraded.updateMember('m-dev1', { paused: false });
       for (let i = 0; i < 10; i++) {
         await subject.tick(Date.now() + 60_000 * i);

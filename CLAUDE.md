@@ -164,11 +164,10 @@ keep other project workflows out.
   After three rejected reviews the lead can revise, reassign, drop or accept another member's disputed work with a
   reason. Preserve the exception in the report. Ask the user if the lead is stuck, the lead authored the disputed
   change, another rejection follows three lead decisions, or the final check fails six times. Keep user approval for
-  permanent hires, lead doubts and turn extensions. Wait for disconnected machines and busy sessions. Limit turns per task,
-  parallel `work`/`review`/`accept`/`report` turns per team (3 at a time) and review rounds. `lead` and `chat` turns neither
-  count toward nor wait for those 3 team slots, while each member still runs one turn at a time and shared workspaces remain
-  serialized. Persisted delivery `priority` puts turns triggered by user messages or answers ahead of automatic turns for the
-  same member (preserving FIFO among user turns across restarts without interrupting a running turn). `GET /teams/:id`
+  permanent hires, lead doubts and turn extensions. Wait for disconnected machines and busy sessions. Limit turns per task
+  and review rounds. Independent members can run in parallel without a team-wide cap. Keep one turn per member
+  at a time and serialize writes to shared workspaces. Persisted delivery `priority` puts user messages and answers
+  ahead of automatic turns for the same member, preserving FIFO across restarts without interrupting a running turn. `GET /teams/:id`
   immediately attaches a grammatical `note` to waiting user-triggered `activity` entries (finishing `#N`, messages ahead,
   paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; running
   `activity` entries also include an optional `doing` category (`reading`, `editing`, `searching`, `testing`, `running`,

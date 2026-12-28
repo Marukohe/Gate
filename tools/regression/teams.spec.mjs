@@ -3047,7 +3047,6 @@ test('user messages reply immediately while three workers run and show live wait
   const sendBtn = page.getByRole('button', { name: /^Send to/ });
   const log = page.getByRole('log', { name: 'Group messages' });
 
-  // Start 3 concurrent worker turns to fill all 3 team work slots.
   await input.fill('Kick off three workers');
   await sendBtn.click();
   const working = page.getByRole('list', { name: 'Working now' });
