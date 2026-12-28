@@ -32,7 +32,7 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
 
   return <Popover.Root>
     <Popover.Trigger asChild>
-      <Button variant="outline" size="xs" className="h-7 shrink-0 font-normal transition-colors" aria-label="Usage"
+      <Button variant="outline" size="xs" className="h-7 min-w-[5.625rem] shrink-0 font-normal tabular-nums transition-colors" aria-label="Usage"
         title={weekly ? `Weekly quota: ${weekly}` : 'Usage'}>
         {weekly ? `7d ${weekly}` : <><Gauge />Usage</>}
       </Button>

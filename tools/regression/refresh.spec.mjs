@@ -1,0 +1,236 @@
+import { expect } from 'playwright/test';
+import { test } from './gate.mjs';
+
+test.use({ serviceWorkers: 'block' });
+
+async function recordPositions(page, selectors) {
+  await page.addInitScript(selectors => {
+    const positions = window.positions = Object.fromEntries(selectors.map(selector => [selector, []]));
+    const frame = () => {
+      for (const selector of selectors) {
+        const node = document.querySelector(selector);
+        const seen = positions[selector];
+        if (!node?.getClientRects().length || getComputedStyle(node).visibility !== 'visible') {
+          if (seen.length && seen.at(-1) !== 'hidden') seen.push('hidden');
+          continue;
+        }
+        const { x, y, width } = node.getBoundingClientRect();
+        const rect = [x, y, width].join(',');
+        if (seen.at(-1) !== rect) seen.push(rect);
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }, selectors);
+}
+
+async function expectStable(page) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  for (const [key, positions] of Object.entries(await page.evaluate(() => window.positions))) {
+    expect.soft(positions, key).toHaveLength(1);
+  }
+}
+
+for (const [lag, count] of [[300, 2], [950, 2], [950, 0], [950, 6]]) test(`${count} teams arriving ${lag} ms after the monitor do not move sessions or counts`, async ({ page, gate }) => {
+  await gate.open(page);
+  const teams = Array.from({ length: count }, (_, i) => ({
+    id: 'team-' + i, name: 'Team ' + i, members: [], needsUser: 1, activeTasks: 1, running: 0,
+  }));
+  let monitorReady;
+  const monitor = new Promise(resolve => { monitorReady = resolve; });
+  await page.route('**/api/monitor', async route => {
+    await route.fulfill({ response: await route.fetch() });
+    monitorReady();
+  });
+  await page.route('**/api/teams', async route => {
+    await monitor;
+    await new Promise(resolve => setTimeout(resolve, lag));
+    await route.fulfill({ json: { teams, sessions: [] } });
+  });
+  await recordPositions(page, ['.monitor-session', '.status-filter[aria-label="Running"]', '[aria-label="Session status"]']);
+  await page.reload();
+  const list = page.getByRole('navigation', { name: 'Teams' });
+  const last = list.getByText(count ? 'Team ' + (count - 1) : 'Set up your first team', { exact: true });
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+  await expect(page.locator('.monitor-session').first()).toBeVisible();
+  await expectStable(page);
+});
+
+test('sessions remain usable when a team request hangs or an older server has no teams', async ({ page, gate }) => {
+  await gate.open(page);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/teams', async route => {
+    await pending;
+    await route.fulfill({ status: 404, json: {} });
+  });
+  const request = page.waitForRequest('**/api/teams');
+  await page.reload();
+  await request;
+  const session = page.locator('.monitor-session').first();
+  try {
+    await expect(session).toBeVisible({ timeout: 2500 });
+  } finally {
+    release();
+  }
+  await page.reload();
+  await expect(session).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button')).toHaveCount(1);
+});
+
+for (const width of [1440, 390]) {
+  for (const simpleMode of [true, false]) test(`late ${simpleMode ? 'simple' : 'full'} mode and composer settings keep the conversation still at ${width}px`, async ({ page, gate }) => {
+    await gate.open(page);
+    await page.setViewportSize({ width, height: 844 });
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+    await page.route('**/api/monitor', async route => {
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+      await delay(850);
+      await route.fulfill({ json: { ...await response.json(), simpleMode } });
+    });
+    await page.route(gate.sessionUrl, async route => {
+      const response = await route.fetch();
+      const detail = await response.json();
+      detail.session.model = 'compact';
+      detail.items.unshift({ id: 'tool', kind: 'tool', text: 'Hidden command', title: 'Command' });
+      await route.fulfill({ json: detail });
+    });
+    await page.route(gate.serverUrl + '/models?*', async route => {
+      await delay(1100);
+      await route.fulfill({ json: { models: [{ id: 'compact', name: 'Full model name', efforts: [] }] } });
+    });
+    await page.route(gate.sessionUrl + '/schedules', async route => {
+      await delay(200);
+      await route.fulfill({ status: 204, headers: { allow: 'POST' } });
+    });
+    await page.route(gate.serverUrl + '/usage', async route => {
+      await delay(400);
+      await route.fulfill({ json: { buckets: [{ id: 'codex', windows: [{ usedPercent: 37, durationMinutes: 10080 }] }] } });
+    });
+    await recordPositions(page, ['header h1', '[data-message-id="previous"]', 'textarea', '[aria-label="Model"]', 'button[aria-label="Usage"]']);
+    await page.addInitScript(() => {
+      const frame = () => {
+        if (document.querySelector('[data-message-id="tool"]')?.getClientRects().length) window.toolVisible = true;
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.reload();
+    await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+    await expect(page.locator(`[data-simple-mode=${simpleMode}]`)).toBeVisible();
+    await expect(page.getByLabel('Model', { exact: true })).toHaveText('Full model name');
+    await expect(page.getByLabel('Schedule prompt', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('Usage', { exact: true })).toHaveText('7d 63% left');
+    await expectStable(page);
+    expect(await page.evaluate(() => !!window.toolVisible)).toBe(!simpleMode);
+  });
+
+  for (const short of [true, false]) test(`simple-mode history prefill keeps the visible tail on the same pixel, ${short ? 'short' : 'long'} page at ${width}px`, async ({ page, gate }) => {
+    await gate.open(page);
+    await page.setViewportSize({ width, height: 844 });
+    await page.route('**/api/monitor', async route => {
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+      await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
+    });
+    await page.route(gate.sessionUrl, async route => {
+      const detail = await (await route.fetch()).json();
+      if (!short) detail.items.unshift({ id: 'long', kind: 'assistant', text: 'Long paragraph.\n\n'.repeat(60) });
+      await route.fulfill({ json: { ...detail, nextCursor: 'older' } });
+    });
+    await page.route(gate.sessionUrl + '?cursor=older', async route => {
+      // Leave enough frames for the first page to paint before inserting fractional-height text.
+      await new Promise(resolve => setTimeout(resolve, 280));
+      const items = Array.from({ length: short ? 18 : 1 }, (_, i) => ({ id: 'earlier-' + i, kind: 'assistant', text: 'Earlier paragraph ' + i }));
+      await route.fulfill({ json: { items } });
+    });
+    await recordPositions(page, ['[data-message-id="previous"]']);
+    await page.reload();
+    await expect(page.getByText('Earlier paragraph 0', { exact: true })).toBeVisible();
+    await expect(page.getByText('Existing history', { exact: true })).toBeInViewport();
+    await expectStable(page);
+  });
+}
+
+test('an unsupported schedule probe does not reflow a mobile draft', async ({ page, gate }) => {
+  await gate.open(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  let typed;
+  const draftReady = new Promise(resolve => { typed = resolve; });
+  await page.route(gate.sessionUrl + '/schedules', async route => {
+    await draftReady;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await route.fulfill({ status: 404, json: {} });
+  });
+  const response = page.waitForResponse(gate.sessionUrl + '/schedules');
+  await page.reload();
+  const input = page.getByLabel('Message', { exact: true });
+  await input.fill('test words are typed here now');
+  const before = await input.boundingBox();
+  typed();
+  await response;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.getByLabel('Schedule prompt', { exact: true })).toHaveCount(0);
+  expect(await input.boundingBox()).toEqual(before);
+});
+
+test('a team list recovering from an initial 503 leaves visible sessions in place', async ({ page, gate }) => {
+  await gate.open(page);
+  let failed = false;
+  let recover;
+  const ready = new Promise(resolve => { recover = resolve; });
+  await page.route('**/api/teams', async route => {
+    if (!failed) {
+      failed = true;
+      return route.fulfill({ status: 503, json: {} });
+    }
+    await ready;
+    const teams = ['Shop', 'Docs'].map(name => ({ id: name, name, members: [], needsUser: 0, activeTasks: 0, running: 0 }));
+    await route.fulfill({ json: { teams, sessions: [] } });
+  });
+  await recordPositions(page, ['.monitor-session']);
+  const unavailable = page.waitForResponse(response => response.url().endsWith('/api/teams') && response.status() === 503);
+  await page.reload();
+  await unavailable;
+  try {
+    await expect(page.locator('.monitor-session').first()).toBeVisible({ timeout: 2500 });
+    await expectStable(page);
+  } finally {
+    recover();
+  }
+  // Trigger the normal team-list refresh without waiting for the 15-second poll.
+  for (const socket of gate.sockets.clients) socket.send(JSON.stringify({ type: 'team', serverId: '', teamId: 'Shop' }));
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('Docs')).toBeInViewport();
+  await expectStable(page);
+});
+
+test('a stalled monitor cannot hide received dialogue or expose tool output', async ({ page, gate }) => {
+  await gate.open(page);
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/monitor', async route => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    await stalled;
+    await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
+  });
+  await page.route(gate.sessionUrl, async route => {
+    const detail = await (await route.fetch()).json();
+    detail.items.unshift({ id: 'tool', kind: 'tool', text: 'Hidden command', title: 'Command' });
+    await route.fulfill({ json: detail });
+  });
+  await recordPositions(page, ['[data-message-id="previous"]']);
+  await page.reload();
+  const history = page.getByText('Existing history', { exact: true });
+  try {
+    await expect(page.getByLabel('Message', { exact: true })).toBeEnabled();
+    await expect(history).toBeInViewport({ timeout: 2500 });
+    await expect(page.locator('[data-message-id="tool"]')).toHaveCount(0);
+    await expectStable(page);
+  } finally {
+    release();
+  }
+  await expect(page.locator('.monitor-session').first()).toBeVisible();
+  await expect(history).toBeInViewport();
+  await expect(page.locator('[data-message-id="tool"]')).toHaveCount(0);
+  await expectStable(page);
+});
