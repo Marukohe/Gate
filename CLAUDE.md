@@ -395,6 +395,16 @@ keep other project workflows out.
   ACP forks stay open in the agent; reuse the source's loaded items instead of calling `session/load`.
   Continue in new task reads a bounded, deterministic excerpt from native history pages on the owning Gate. It prefills
   that server group's draft in the source cwd. Gate never stores the excerpt or writes to the source session.
+- Advertise `supportsSuggestions` only for adapters with an isolated, tool-free query. Route
+  `POST /api/servers/:id/suggest` through the existing Gateway and account forwards. Run once in a fresh temporary
+  directory, archive the ID before submitting and never persist a native session or retry an uncertain write.
+- Claude Code and Codex advertise `capabilities.compact` and expose `POST /api/servers/:id/sessions/:thread/compact`
+  for explicit in-place native compaction (`/compact` on Claude Code, `thread/compact/start` polled via
+  `thread/turns/list` without interrupting and bounded by an 80-second total deadline on Codex), forwarded through
+  Gateways to the owning account Gate. Normal conversations never trigger compaction automatically.
+  Explicit compaction stays busy until the native turn stops. Preserve the optional session and tool
+  'compacting' flags through forwarding. Exclude maintenance from browser and APNs completion notices
+  and APNs Live Activity starts. Check the tool flag before account upgrades even if a session is hidden.
 - Codex session renaming uses native `thread/name/set`; names belong to Codex and are shared with terminal clients.
 - Codex model and reasoning pickers read native `model/list`, including supported/default efforts, and pass optional `model`/`effort`
   to `turn/start`. `turn/steer` cannot change either setting. Current values come from native thread metadata.
