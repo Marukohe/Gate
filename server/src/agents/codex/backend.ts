@@ -345,33 +345,52 @@ export class CodexService extends EventEmitter implements AgentBackend {
   }
   async compact(serverId: string, threadId: string, signal?: AbortSignal) {
     if (signal?.aborted) throw new Error('Codex compaction was canceled before starting.');
+    const deadline = Date.now() + this.compactTimeoutMs;
     const entry = this.entry(serverId);
-    const rpc = await this.subscribe(entry, threadId);
-    if (signal?.aborted) throw new Error('Codex compaction was canceled before starting.');
     if (entry.compacting.has(threadId)) throw new Error('Compaction is already running.');
     entry.compacting.add(threadId);
+    const withinDeadline = <T>(work: Promise<T>, allowAbort = false): Promise<T> => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        void work.catch(() => {});
+        return Promise.reject(new Error('Codex compaction timed out.'));
+      }
+      if (allowAbort && signal?.aborted) {
+        void work.catch(() => {});
+        return Promise.reject(new Error('Codex compaction was canceled before starting.'));
+      }
+      let timer: NodeJS.Timeout | undefined;
+      let onAbort: (() => void) | undefined;
+      return Promise.race([
+        work.catch((error: unknown) => {
+          if (Date.now() >= deadline - 5 && /timed out/i.test((error as Error)?.message ?? '')) {
+            throw new Error('Codex compaction timed out.');
+          }
+          throw error;
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('Codex compaction timed out.')), remaining);
+          timer.unref?.();
+          if (allowAbort && signal) {
+            onAbort = () => reject(new Error('Codex compaction was canceled before starting.'));
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        }),
+      ]).finally(() => {
+        clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      });
+    };
     try {
-      const deadline = Date.now() + this.compactTimeoutMs;
-      const requestWithin = <T>(method: string, params: object): Promise<T> => {
+      const rpc = await withinDeadline(this.subscribe(entry, threadId), true);
+      const requestWithin = <T>(method: string, params: object, allowAbort = false): Promise<T> => {
         const remaining = deadline - Date.now();
         if (remaining <= 0) return Promise.reject(new Error('Codex compaction timed out.'));
-        let timer: NodeJS.Timeout | undefined;
-        return Promise.race([
-          rpc.request<T>(method, params, remaining).catch((error: unknown) => {
-            if (Date.now() >= deadline - 5 && /timed out/i.test((error as Error)?.message ?? '')) {
-              throw new Error('Codex compaction timed out.');
-            }
-            throw error;
-          }),
-          new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => reject(new Error('Codex compaction timed out.')), remaining);
-            timer.unref?.();
-          }),
-        ]).finally(() => clearTimeout(timer));
+        return withinDeadline(rpc.request<T>(method, params, remaining), allowAbort);
       };
       const before = await requestWithin<{ data?: { id?: string; status?: string }[] }>('thread/turns/list', {
         threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
-      });
+      }, true);
       const latest = before?.data?.[0];
       if (latest?.status === 'inProgress') throw new Error('Wait until the current turn finishes before compacting.');
       if (signal?.aborted) throw new Error('Codex compaction was canceled before starting.');

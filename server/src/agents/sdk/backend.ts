@@ -505,11 +505,13 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
             const waiter = entry.compacting.get(id);
             if (waiter) waiter.failed = typeof message.compact_error === 'string' && message.compact_error ? message.compact_error : 'Compaction failed.';
           } else if (message.subtype === 'compact_boundary') {
-            const postTokens = Number(message.compact_metadata?.post_tokens);
-            if (Number.isFinite(postTokens) && postTokens > 0) cache.transcript.setContextTokens(postTokens);
             const waiter = entry.compacting.get(id);
-            if (waiter) waiter.sawBoundary = true;
-            this.publish(entry, id);
+            if (waiter) {
+              const postTokens = Number(message.compact_metadata?.post_tokens);
+              if (Number.isFinite(postTokens) && postTokens > 0) cache.transcript.setContextTokens(postTokens);
+              waiter.sawBoundary = true;
+              this.publish(entry, id);
+            }
           }
           continue;
         }
