@@ -52,6 +52,18 @@ group('Simple mode of the group chat', () => {
     expect(line([message('reject', back, { round: 2 }), message('done', work), message('approve', back)])).toBe('Kai and Rae went 3 rounds on Page|Approved');
   });
 
+  it('updates a small review in place to show one final verdict without a separate handoff', () => {
+    const done = message('done', { itemId: 'label' });
+    const review = message('approve', { itemId: 'label', from: 'rae', to: 'kai' });
+    const update = createArranger();
+    expect(kinds(update([done, review], true))).toEqual(['approved']);
+    const approved = { ...review, payload: { acceptance: true, check: 1, checks: 1 } };
+    const rows = update([done, approved], true);
+    expect(rows.flatMap(row => row.line ? [verdict(row.line)] : []).filter(Boolean)).toEqual(['Final check passed']);
+    expect(contents(rows)).toEqual([done.id, review.id]);
+    expect(kinds(update([done, review], true))).toEqual(['approved']);
+  });
+
   it('says that the final check passed only when nothing can be missing', () => {
     expect(kinds(arrange([handoff(1)]))).toEqual(['check-started']);
     expect(kinds(arrange([handoff(1), passed(1)]))).toEqual(['check-passed']);

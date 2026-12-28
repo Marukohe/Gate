@@ -33,7 +33,7 @@ export interface Delivery {
   checkMessage?: number; checkEndpoint?: string;
   // A superseded send still occupies its slot until its outcome is known.
   superseded?: boolean;
-  // A superseded check with permission to retry waits for machine lookup, never for resending its old prompt.
+  // A recheck reads machine or Git state only. Never send its prompt to a member.
   status: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'dropped' | 'recheck';
   serverId?: string; sessionId?: string; startedAt?: number;
 }
@@ -153,6 +153,10 @@ export function createTeamStore(db: GateSqlite) {
     files INTEGER NOT NULL DEFAULT 1, autoReview INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'waiting', rounds INTEGER NOT NULL DEFAULT 0, reviewerId TEXT, summary TEXT, base TEXT, "commit" TEXT,
     evidence TEXT NOT NULL DEFAULT '[]', unverified TEXT NOT NULL DEFAULT '[]', UNIQUE (taskId, key)
+  );
+  CREATE TABLE IF NOT EXISTS team_small_reviews (
+    itemId TEXT PRIMARY KEY REFERENCES team_items(id) ON DELETE CASCADE,
+    requests TEXT, approval INTEGER
   );
   CREATE TABLE IF NOT EXISTS team_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT, itemId TEXT,
@@ -494,6 +498,17 @@ export function createTeamStore(db: GateSqlite) {
     updateItem(id: string, { after, autoReview = false, ...values }: Partial<TeamItem> & { autoReview?: boolean }) {
       patch('team_items', id, { ...values, ...(after && { dependsOn: after }), ...('reviewerId' in values && { autoReview }) });
     },
+    // Keep the opt-in and the exact user messages shown to this reviewer private to the scheduler.
+    setSmall(id: string, small: boolean) {
+      if (small) run('INSERT OR REPLACE INTO team_small_reviews (itemId) VALUES (?)', id);
+      else run('DELETE FROM team_small_reviews WHERE itemId = ?', id);
+    },
+    smallReview: (id: string) => one(row => ({ requests: row.requests, approval: row.approval }),
+      'SELECT requests, approval FROM team_small_reviews WHERE itemId = ?', id),
+    startSmallReview: (id: string, requests: string) =>
+      run('UPDATE team_small_reviews SET requests = ?, approval = NULL WHERE itemId = ?', requests, id),
+    approveSmall: (id: string, approval: number) =>
+      run('UPDATE team_small_reviews SET approval = ? WHERE itemId = ? AND requests IS NOT NULL', approval, id),
     autoReview: (id: string) => !!db.prepare('SELECT 1 FROM team_items WHERE id = ? AND autoReview').get(id),
     itemWork: (itemId: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE itemId = ? AND active = 1', itemId),
     work: (id: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE id = ?', id),

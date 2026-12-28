@@ -160,7 +160,7 @@ describe('team engine', () => {
   const settle = async (subject: TeamEngine, limit = 60) => {
     for (let i = 0; i < limit; i++) {
       await subject.tick(Date.now() + 60_000 * i);
-      if (!store.deliveries('queued', 'sending', 'running').length && !store.merges().some(({ merge }) => !merge?.paused)) return;
+      if (!store.deliveries('queued', 'sending', 'running', 'recheck').length && !store.merges().some(({ merge }) => !merge?.paused)) return;
     }
     throw new Error('The team did not settle.');
   };
@@ -1100,6 +1100,134 @@ describe('team engine', () => {
           expect(task().phase).toBe('done');
         });
       }
+    });
+
+    describe('small changes', () => {
+      const request = 'Round the mention corners';
+      const change = { ...assignment('corners', 'dev'), small: true };
+      const checked = { type: 'approve', evidence: ['Checked corners'], unverified: ['No tablet'] };
+      const pack = { ...assignment('package', 'tester', ['corners']), files: false };
+      const check = () => store.taskMessages(task().id).filter(m => m.kind === 'approve');
+      const result = () => store.taskMessages(task().id).findLast(m => m.kind === 'report')?.payload;
+      const setup = (options: { direct?: boolean; packaging?: boolean; small?: boolean; second?: boolean } = {}) => {
+        const transport = new GitTransport(turn => {
+          if (isAccept(turn)) return { actions: [{ type: 'approve', evidence: ['Independent check'] }] };
+          if (isReport(turn)) return report;
+          if (turn.prompt.includes('The user wrote to you directly')) {
+            return { actions: [{ type: 'start', title: 'Corners', detail: 'Round corners', files: true, small: true }] };
+          }
+          if (turn.handle === 'lead') {
+            if (turn.prompt.includes('have not agreed')) return { actions: [{ type: 'accept', key: 'corners', text: 'Reviewed dispute' }] };
+            const doubt = store.openMessages(task().id, 'doubt')[0];
+            if (doubt) return { actions: [{ type: 'resolve', doubt: doubt.id, text: 'Settled.' }] };
+            if (turn.prompt.includes('The user added')) return options.second
+              ? plan(assignment('other', 'tester', ['corners'])) : { say: 'Noted.' };
+            const extra = options.packaging ? [pack] : [];
+            return plan({ ...change, small: options.small ?? true, review: options.small === false }, ...extra);
+          }
+          if (turn.handle === 'reviewer') return undefined;
+          if (turn.handle === 'tester') {
+            if (options.second) file(work('other').directory, 'other', 'unreviewed');
+            return done;
+          }
+          const item = store.items(task().id)[0];
+          file(work(item.key).directory, 'corners', 'round ' + item.rounds);
+          return done;
+        });
+        const subject = engine(transport);
+        subject.say(team, request, options.direct ? { memberIds: [store.members(team.id)[1].id] } : {});
+        return { transport, subject };
+      };
+
+      it('uses one independent review after packaging and restart, even with review:false', async () => {
+        const { subject, transport } = setup({ packaging: true });
+        await until(subject, () => transport.turns.some(t => t.handle === 'reviewer'));
+        expect(transport.turns.at(-1)?.prompt).toContain(request);
+        expect(transport.turns.at(-1)?.prompt).toContain('finalCheck');
+        expect(transport.turns.some(t => t.handle === 'tester')).toBe(false);
+        transport.finish('reviewer', { actions: [checked] });
+        await until(subject, () => transport.turns.some(t => t.handle === 'tester'));
+        expect(task().phase).toBe('working');
+        await until(subject, () => store.deliveries('recheck').length);
+        expect(check()[0].payload.acceptance).toBeUndefined();
+        store = createTeamStore(db);
+        const restarted = engine(transport);
+        await until(restarted, () => task().phase === 'reporting');
+        await settle(engine(transport));
+        expect(task().phase).toBe('done');
+        expect(transport.turns.map(t => t.handle)).toEqual(['lead', 'dev', 'reviewer', 'tester', 'lead']);
+        expect(check()).toMatchObject([{ payload: { acceptance: true, checks: 1 } }]);
+        expect(result()).toMatchObject({ evidence: checked.evidence, unverified: checked.unverified });
+      });
+
+      it('reviews a direct start again after rejection with the original words and additions', async () => {
+        const earlier = store.addMessage({ teamId: team.id, from: 'user', kind: 'message', text: 'Keep the font size' });
+        const { subject, transport } = setup({ direct: true });
+        const reviews = () => transport.turns.filter(t => t.handle === 'reviewer');
+        await until(subject, () => reviews().length === 1);
+        // merge_into can move an older message into this task while review is running.
+        store.updateMessage(earlier.id, { taskId: task().id });
+        subject.say(team, 'Also in dark mode', { taskId: task().id });
+        transport.finish('reviewer', { actions: [{ type: 'reject', reasons: ['Fix dark mode'] }] });
+        await until(subject, () => reviews().length === 2);
+        expect(reviews()[1].prompt).toContain(request);
+        expect(reviews()[1].prompt).toContain('Also in dark mode');
+        expect(reviews()[1].prompt).toContain('Keep the font size');
+        transport.finish('reviewer', { actions: [checked] });
+        await settle(engine(transport));
+        expect(transport.turns.filter(isAccept)).toHaveLength(0);
+        expect(check()).toMatchObject([{ payload: { acceptance: true, commit: store.items(task().id)[0].commit } }]);
+        expect(result()?.evidence).toEqual(checked.evidence);
+      });
+
+      it('requires a separate check when the original author becomes the reviewer after reassignment', async () => {
+        const { subject, transport } = setup();
+        await until(subject, () => transport.turns.some(t => t.handle === 'reviewer'));
+        // A previously active worktree remains in the task history after an assignment changes hands.
+        const prior = work('corners');
+        store.updateWork(prior.id, { active: false });
+        const reviewer = store.members(team.id)[2];
+        store.addWork({ ...prior, id: 'old-author', memberId: reviewer.id });
+        store.updateWork('old-author', { active: false });
+        store.updateWork(prior.id, { active: true });
+        transport.finish('reviewer', { actions: [checked] });
+        await settle(subject);
+        expect(transport.turns.filter(isAccept)).toHaveLength(1);
+        expect(result()?.evidence).toEqual(['Independent check']);
+      });
+
+      it.each(['ordinary', 'requested', 'changed tree', 'dirty after packaging', 'follow-up', 'late request', 'doubt', 'second item', 'overruled'])(
+        'keeps the independent check for %s', async reason => {
+          const { subject, transport } = setup({ small: reason !== 'ordinary', second: reason === 'second item', packaging: reason === 'dirty after packaging' });
+          await until(subject, () => transport.turns.some(t => t.handle === 'reviewer'));
+          const taskId = task().id;
+          if (reason === 'changed tree') file(summary().directory, 'extra', 'not reviewed');
+          if (reason === 'follow-up') subject.say(team, 'Also in dark mode', { taskId });
+          if (reason === 'overruled') {
+            for (let round = 1; round <= 3; round++) {
+              transport.finish('reviewer', { actions: [{ type: 'reject', reasons: ['Not approved'] }] });
+              if (round < 3) await until(subject, () => transport.turns.filter(t => t.handle === 'reviewer').length > round);
+            }
+          } else {
+            transport.finish('reviewer', { actions: [{ ...checked, ...(reason === 'requested' && { finalCheck: 'Touches login' }) },
+              ...(reason === 'doubt' ? [{ type: 'doubt', text: 'One more concern' }] : [])] });
+          }
+          if (reason === 'dirty after packaging') {
+            await until(subject, () => store.deliveries('recheck').length);
+            writeFileSync(join(summary().directory, 'unexpected'), 'dirty');
+          }
+          if (reason === 'late request' || reason === 'second item') {
+            await until(subject, () => transport.turns.some(isReport));
+            subject.say(team, 'Also in dark mode', { taskId });
+          }
+          await settle(subject);
+          expect(check().filter(m => m.payload.acceptance)).toHaveLength(1);
+          expect(transport.turns.filter(isAccept)).toHaveLength(1);
+          expect(result()?.evidence).toEqual(['Independent check']);
+          if (reason === 'requested') expect(check()[0].text).toContain('Touches login');
+          if (reason === 'second item') expect(store.items(taskId)).toHaveLength(2);
+          if (reason === 'overruled') expect(result()?.unverified?.join(' ')).toContain('Reviewed dispute');
+        });
     });
 
     it('runs separate Git worktrees concurrently and starts dependents on the integrated commits', async () => {
@@ -6600,6 +6728,9 @@ describe('team replies', () => {
       .toMatchObject({ say: 'new', actions: [{ type: 'done', evidence: ['one'] }] });
     expect(parseReply('nothing', 'work')).toHaveProperty('problem');
     expect(parseReply(block('{oops'), 'work')).toHaveProperty('problem');
+    expect(parseReply(block('{"actions":[{"type":"approve","finalCheck":" "}]}'), 'review')).toHaveProperty('problem');
+    expect(parseReply(block('{"actions":[{"type":"assign","small":"false"}]}'), 'lead'))
+      .toMatchObject({ actions: [expect.not.objectContaining({ small: true })] });
     expect(parseReply(block('{"actions":[{"type":"assign"}]}'), 'work')).toEqual({ problem: expect.stringContaining('done, ask') });
   });
 });
