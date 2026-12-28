@@ -274,7 +274,7 @@ const ServerSection = memo(function ServerSection({
   return <section aria-label={`${name} sessions`} className="server-group">
     {/* A status filter lists what matches on each server without its repositories. */}
     {filtering ? <div className="sidebar-section-header"><h2 aria-label={`Matching sessions on ${name}`} className="flex min-w-0 gap-2"><span className="truncate">{server.name}</span>{gateway}</h2></div> : null}
-    <div className="sidebar-box">
+    <div className={filtering ? 'sidebar-box' : 'server-body'}>
     {!filtering && <div className="server-group-header" data-expanded={expanded || undefined}>
       <h2 className="min-w-0 flex-1">
         <button type="button" className="server-group-toggle" aria-expanded={expanded} aria-controls={contentId}
@@ -321,7 +321,7 @@ const ServerSection = memo(function ServerSection({
         return <ProjectSessions key={project.path} project={project} selectedKey={projectSelected} filtering={filtering} stale={stale} onOpen={onOpen} />;
       })}
       {!server.connections.length && installable.map(account =>
-        <Button key={account.id} variant="outline" size="sm" className="my-2 ml-[2.1875rem] shadow-none" onClick={() => onInstall(account.id)}>
+        <Button key={account.id} variant="outline" size="sm" className="my-2 ml-9 shadow-none" onClick={() => onInstall(account.id)}>
           <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
         </Button>)}
       {!server.connections.length && !installable.length && !problem.down && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
@@ -353,7 +353,7 @@ const ProjectSessions = memo(function ProjectSessions({ project, selectedKey, fi
   const expanded = filtering || (expandedOverride ?? (hasActive || selectedKey !== null));
   const visible = expanded ? project.sessions : [];
   const total = project.sessions.length;
-  return <div className="project-group" role="group" aria-label={`Project ${project.path || project.name}`}>
+  return <div className="project-group" data-folded={!expanded || undefined} role="group" aria-label={`Project ${project.path || project.name}`}>
     {!filtering && <h3>
       <button type="button" className="project-heading" title={project.path || 'Directory unavailable'}
         aria-controls={sessionsId}
@@ -361,7 +361,7 @@ const ProjectSessions = memo(function ProjectSessions({ project, selectedKey, fi
         aria-label={`${expanded ? 'Collapse sessions in' : 'Show all sessions in'} ${project.name}${project.context ? ` (${project.context})` : ''}`}
         onClick={() => setExpandedOverride(!expanded)}>
         <span className="glyph-slot">{expanded ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />}</span>
-        <span className="min-w-0 flex-1 truncate font-semibold">{project.name}
+        <span className="project-name min-w-0 flex-1 truncate">{project.name}
           {project.context && <span className="ml-1.5 text-xs font-normal text-muted-foreground">· {project.context}</span>}
         </span>
         <span className="row-status">{expanded ? total : stale ? 'Status unavailable'

@@ -100,6 +100,60 @@ const contrast = (locator) => locator.evaluate((node) => {
   return (high + 0.05) / (low + 0.05);
 });
 
+test('repositories are separate boxes below their server, and headings that stick hide the rows below', async ({ page, gate }) => {
+  await withBusyServer(page, ({ snapshot, first }) => {
+    first.sessions = first.sessions.slice(0, 60).map((session, i) => ({ ...session, state: 'running', cwd: `/srv/repo-${i % 3}`, projectPath: `/srv/repo-${i % 3}` }));
+    snapshot.pinnedSessions = [0, 1].map((i) => JSON.stringify([first.id, first.sessions[i].id]));
+  });
+  await gate.open(page);
+  for (const dark of [false, true]) {
+    await page.evaluate((value) => { localStorage.setItem('gate-dark-mode', String(value)); localStorage.setItem('gate-theme', value ? 'dark' : 'light'); }, dark);
+    await page.reload();
+    await expect(page.locator('.project-group .session-row')).toHaveCount(60);
+    const look = await page.evaluate(() => {
+      const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      const light = (color) => {
+        context.fillStyle = color; context.fillRect(0, 0, 1, 1);
+        const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map((part) => (part /= 255) <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const boxes = [...document.querySelectorAll('.project-sessions')];
+      const names = [...document.querySelectorAll('.server-title > .truncate, .project-name, .monitor-session > .truncate')].map((node) => node.getBoundingClientRect().x);
+      const row = document.querySelectorAll('.project-sessions .session-row')[1];
+      const line = getComputedStyle(row, '::after');
+      const fill = getComputedStyle(boxes[0]);
+      const [low, high] = [light(line.borderTopColor), light(fill.backgroundColor)].sort((a, b) => a - b);
+      return { names: [...new Set(names)], boxes: boxes.map((box) => { const style = getComputedStyle(box); return [style.borderTopWidth, style.borderTopLeftRadius, style.boxShadow].join(); }),
+        apart: boxes[1].parentElement.querySelector('.project-name').getBoundingClientRect().top - boxes[0].getBoundingClientRect().bottom,
+        server: getComputedStyle(document.querySelector('.server-body')).borderTopWidth,
+        contrast: (high + 0.05) / (low + 0.05), lineStart: row.getBoundingClientRect().x + parseFloat(line.left), ground: getComputedStyle(document.querySelector('.gate-sidebar')).backgroundColor === fill.backgroundColor };
+    });
+    expect(look.names).toHaveLength(1);
+    expect(look.lineStart).toBe(look.names[0]);
+    expect(look.contrast).toBeGreaterThanOrEqual(1.33);
+    expect(look).toMatchObject({ boxes: Array(3).fill('1px,8px,none'), server: '0px', ground: false });
+    expect(look.apart).toBeGreaterThanOrEqual(12);
+  }
+  // In the middle of the first and of a later repository, only headings are painted down to the rows.
+  for (const index of [0, 1]) {
+    const heading = page.locator('.project-group > h3').nth(index);
+    const found = await heading.evaluate((node) => {
+      const list = node.closest('.sidebar-list'), header = document.querySelector('.server-group-header');
+      list.scrollTop += node.nextElementSibling.getBoundingClientRect().top - list.getBoundingClientRect().top + 200;
+      const top = list.getBoundingClientRect().top, bottom = node.getBoundingClientRect().bottom, x = node.getBoundingClientRect().x + 60;
+      const through = [];
+      for (let y = top + 0.5; y < bottom; y += 0.5) if (!document.elementFromPoint(x, y)?.closest('.server-group-header, .project-group > h3')) through.push(y - top);
+      return { through, header: header.getBoundingClientRect().top - top, joined: node.getBoundingClientRect().top - header.getBoundingClientRect().bottom };
+    });
+    expect(found).toEqual({ through: [], header: 0, joined: 0 });
+  }
+  // Folded repositories in a row take no more room than session rows.
+  await page.locator('.project-heading').evaluateAll((nodes) => nodes.forEach((node) => node.click()));
+  await expect(page.locator('.project-group .session-row')).toHaveCount(0);
+  const tops = await page.locator('.project-heading').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top));
+  expect([tops[1] - tops[0], tops[2] - tops[1]]).toEqual([34, 34]);
+});
+
 test('session rows keep a mark for every state and names do not move when it changes', async ({ page, gate }) => {
   let state = 'idle', lost = false;
   await withBusyServer(page, ({ snapshot, first }) => {
@@ -155,6 +209,7 @@ test('each tool keeps its own readable tag colour in rows, pins and the attentio
         const tag = list.locator('.tool-tag', { hasText: new RegExp(`^${name}$`) }).first();
         await expect(tag).toBeVisible();
         expect(await contrast(tag)).toBeGreaterThanOrEqual(4.5);
+        expect(await tag.evaluate((node) => { const { fontSize, fontWeight, lineHeight, padding } = getComputedStyle(node); return [fontSize, fontWeight, lineHeight, padding].join(); })).toBe('10px,500,10px,2px 6px');
         found[name] = await tag.evaluate((node) => { const { color, backgroundColor, borderTopColor, boxShadow } = getComputedStyle(node); return [color, backgroundColor, borderTopColor, boxShadow].join(); });
       }
       expect(new Set(Object.values(found)).size).toBe(names.length);
@@ -401,7 +456,7 @@ test('row buttons appear under the pointer and the keyboard focus without moving
 
 test('frames keep their width when the list starts to scroll, and hidden sessions lead to the filters', async ({ page, gate }) => {
   await gate.open(page);
-  const box = page.locator('.server-group .sidebar-box').first();
+  const box = page.locator('.project-sessions').first();
   const { width, x } = await box.boundingBox();
   await withPeerServer(page);
   await expect(page.locator('.server-group')).toHaveCount(2, { timeout: 15_000 });
@@ -503,6 +558,8 @@ test.describe('on a touch screen', () => {
     const button = row.getByRole('button', { name: /^Actions for / });
     const { width, height } = await button.boundingBox();
     expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
+    expect((await page.locator('.project-heading').first().boundingBox()).height).toBeGreaterThanOrEqual(44);
+    expect(await row.locator('.tool-tag').evaluate((node) => getComputedStyle(node).fontSize)).toBe('10px');
     await expect(row.getByRole('button')).toHaveCount(2);
     await button.press('Enter');
     await expect(page.getByRole('menuitem', { name: 'Archive' })).toBeVisible();

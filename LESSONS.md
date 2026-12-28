@@ -18,8 +18,8 @@
   Store server collapse by the gateway-qualified SSH endpoint. Keep child folders mounted and let filters reveal
   matches without rewriting the saved server preference.
   Repository names should stand out above smaller, regular-weight session names; keep path hints secondary.
-  Put one frame around each server. Use slim separators and a selection fill inside it.
-  WebKit drops 1px inset shadows at fractional pixel ratios; draw separators as borders and include them in the row height.
+  Frame each repository's sessions, not the server. Keep both names outside on the grey ground, and use slim separators and a selection fill inside.
+  WebKit drops 1px inset shadows at fractional pixel ratios; draw separators as borders.
   Use `overflow: clip` on cards with sticky headings; `hidden` turns the card into the scroller and stops them sticking.
 - Keep quick status filters above the monitor's component lifetime so returning from chat preserves the choice.
   Summary counts use the visible server snapshot before quick status filtering; filtered results expand automatically.
