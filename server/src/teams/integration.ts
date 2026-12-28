@@ -13,13 +13,55 @@ function oid(value: string) {
 
 export const integrationKey = ({ endpoint, directory }: TeamWorkspace) => JSON.stringify([endpoint, directory]);
 
+export interface ConflictResolutionCheck {
+  valid: boolean;
+  conflictTree?: string;
+  conflictFiles: string[];
+  extraFiles: string[];
+  unchangedConflictFiles: string[];
+}
+
+function unquoteGitPath(value: string) {
+  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) return value;
+  const bytes: number[] = [];
+  const inner = value.slice(1, -1);
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] !== '\\' || i + 1 >= inner.length) {
+      bytes.push(...Buffer.from(inner[i], 'utf8'));
+      continue;
+    }
+    const next = inner[++i];
+    if (next >= '0' && next <= '7') {
+      const oct = inner.slice(i, i + 3);
+      if (/^[0-7]{3}$/.test(oct)) { bytes.push(parseInt(oct, 8)); i += 2; continue; }
+    }
+    const map: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '\\': 92, '"': 34 };
+    if (next in map) bytes.push(map[next]);
+    else bytes.push(...Buffer.from(next, 'utf8'));
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parseStageFiles(details: string[]): string[] {
+  const files: string[] = [];
+  for (const line of details) {
+    if (!line.trim()) break;
+    const tab = line.indexOf('\t');
+    if (tab >= 0) {
+      const file = unquoteGitPath(line.slice(tab + 1));
+      if (file && !files.includes(file)) files.push(file);
+    }
+  }
+  return files;
+}
+
 export class IntegrationGit {
   constructor(private readonly transport: TeamTransport, private readonly work: MemberWork) {}
 
   private async run(directory: string, command: string, allowOne = false) {
     if (!this.work.sessionId) throw new Error('The native session for this assignment is unavailable.');
     const script = `export LC_ALL=C
-git_here() { git -C ${quote(directory)} -c core.hooksPath=/dev/null "$@"; }
+git_here() { git -C ${quote(directory)} -c core.hooksPath=/dev/null -c core.quotepath=false "$@"; }
 ${command}`;
     // The account's login shell supplies the environment. POSIX sh owns the script and its cleanup traps.
     const result = await this.transport.shell(this.work.serverId, this.work.sessionId, `exec /bin/sh -c ${quote(script)}`);
@@ -92,31 +134,76 @@ git_here rev-parse "$head^{tree}" ${quote(oid(commit) + '^{tree}')}`);
     return oid(current) === oid(reviewed);
   }
 
+  private async mergeTree(directory: string, before: string, source: string) {
+    let result = await this.run(directory, `git_here merge-tree --write-tree ${quote(oid(before))} ${quote(oid(source))}`, true)
+      .catch((error: Error) => {
+        if (!unsupportedMergeTree.test(error.message)) throw error;
+        return this.detachedMerge(directory, before, source);
+      });
+    if (result.exitCode === 1 && !result.stdout && unsupportedMergeTree.test(result.stderr)) {
+      result = await this.detachedMerge(directory, before, source);
+    }
+    const [firstLine, ...details] = result.stdout.split('\n');
+    const first = firstLine.trim();
+    if (result.exitCode === 1) {
+      if (first.startsWith('conflict ')) {
+        const tree = oid(first.slice('conflict '.length).trim());
+        const conflictFiles = [...new Set(details.map((line) => unquoteGitPath(line.trim())).filter(Boolean))];
+        return { conflicted: true as const, tree, conflictFiles, details: details.join('\n').trim().slice(0, 2000) };
+      }
+      if (first === 'conflict') {
+        const conflictFiles = [...new Set(details.map((line) => unquoteGitPath(line.trim())).filter(Boolean))];
+        return { conflicted: true as const, tree: undefined, conflictFiles, details: details.join('\n').trim().slice(0, 2000) };
+      }
+      const tree = oid(first);
+      const conflictFiles = parseStageFiles(details);
+      return { conflicted: true as const, tree, conflictFiles, details: details.join('\n').trim().slice(0, 2000) };
+    }
+    return { conflicted: false as const, tree: oid(first), conflictFiles: [] as string[], details: '' };
+  }
+
   async prepare(before: string, source: string, title: string) {
     const path = this.work.workspace.directory;
     const ancestor = await this.run(path, `git_here merge-base --is-ancestor ${quote(oid(source))} ${quote(oid(before))}`, true);
     if (ancestor.exitCode === 0) return { target: before };
-    let result = await this.run(path, `git_here merge-tree --write-tree ${quote(before)} ${quote(source)}`, true)
-      .catch((error: Error) => {
-        if (!unsupportedMergeTree.test(error.message)) throw error;
-        return this.detachedMerge(before, source);
-      });
-    if (result.exitCode === 1 && !result.stdout && unsupportedMergeTree.test(result.stderr)) {
-      result = await this.detachedMerge(before, source);
+    const merged = await this.mergeTree(path, before, source);
+    if (merged.conflicted) {
+      return { conflict: merged.details, conflictFiles: merged.conflictFiles, conflictTree: merged.tree };
     }
-    const [tree, ...details] = result.stdout.split('\n');
-    if (result.exitCode === 1) {
-      if (tree !== 'conflict') oid(tree);
-      return { conflict: details.join('\n').trim().slice(0, 2000) };
-    }
-    oid(tree);
-    const prepared = await this.run(path, `git_here commit-tree ${quote(tree)} -p ${quote(before)} -p ${quote(source)} -m ${quote(title)}`);
+    const prepared = await this.run(path, `git_here commit-tree ${quote(merged.tree)} -p ${quote(before)} -p ${quote(source)} -m ${quote(title)}`);
     return { target: oid(prepared.stdout.trim()) };
   }
 
-  private detachedMerge(before: string, source: string) {
+  async inspectConflictResolution(
+    acceptedCommit: string,
+    conflictBase: string,
+    head: string,
+    base: string,
+  ): Promise<ConflictResolutionCheck> {
+    const dir = this.work.directory;
+    const ancestor = await this.run(dir, `
+git_here merge-base --is-ancestor ${quote(oid(acceptedCommit))} ${quote(oid(head))} || { printf 'invalid\\n'; exit 0; }
+git_here merge-base --is-ancestor ${quote(oid(conflictBase))} ${quote(oid(head))} || { printf 'invalid\\n'; exit 0; }
+printf 'ok\\n'`);
+    if (ancestor.stdout.trim() !== 'ok') return { valid: false, conflictFiles: [], extraFiles: [], unchangedConflictFiles: [] };
+
+    const merged = await this.mergeTree(dir, base, acceptedCommit);
+    const conflictTree = merged.tree;
+    if (!conflictTree) return { valid: false, conflictFiles: [], extraFiles: [], unchangedConflictFiles: [] };
+    const diff = await this.run(dir, `git_here diff --name-only ${quote(conflictTree)} ${quote(oid(head))}`);
+    const changed = diff.stdout.split('\n').map((line) => unquoteGitPath(line.trim())).filter(Boolean);
+    const changedSet = new Set(changed);
+    const conflictSet = new Set(merged.conflictFiles);
+    const extraFiles = changed.filter((file) => !conflictSet.has(file));
+    const unchangedConflictFiles = merged.conflictFiles.filter((file) => !changedSet.has(file));
+    return { valid: true, conflictTree, conflictFiles: merged.conflictFiles, extraFiles, unchangedConflictFiles };
+  }
+
+  private detachedMerge(directory: string, before: string, source: string) {
     // Older Git can merge in a detached checkout without touching the integration branch.
-    return this.run(this.work.workspace.directory, `scratch=$(mktemp -d "\${TMPDIR:-/tmp}/gate-team-merge.XXXXXXXX") || exit $?
+    // Staging the conflicted worktree and writing its tree preserves both conflict markers and
+    // clean auto-merges identically to `git merge-tree --write-tree`.
+    return this.run(directory, `scratch=$(mktemp -d "\${TMPDIR:-/tmp}/gate-team-merge.XXXXXXXX") || exit $?
 stage="$scratch/worktree"
 cleanup() {
   code=$?
@@ -128,13 +215,15 @@ cleanup() {
 trap cleanup 0
 trap 'exit 2' HUP INT TERM
 git_here worktree add --detach -- "$stage" ${quote(before)} >&2 || exit 2
-git_stage() { git -C "$stage" -c core.hooksPath=/dev/null -c rerere.enabled=false "$@"; }
+git_stage() { git -C "$stage" -c core.hooksPath=/dev/null -c core.quotepath=false -c rerere.enabled=false "$@"; }
 if git_stage merge --no-commit --no-ff --no-autostash --no-overwrite-ignore ${quote(source)} >&2; then
   git_stage write-tree || exit 2
 else
   unmerged=$(git_stage diff --name-only --diff-filter=U) || exit 2
   [ -n "$unmerged" ] || exit 2
-  printf '%s\\n%s\\n' conflict "$unmerged"
+  git_stage add -A >&2 || exit 2
+  tree=$(git_stage write-tree) || exit 2
+  printf 'conflict %s\\n%s\\n' "$tree" "$unmerged"
   exit 1
 fi`, true);
   }
