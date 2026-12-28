@@ -828,6 +828,112 @@ describe('lead-accepted conflict review retention', () => {
     expect(readFileSync(join(summary().directory, zhFile), 'utf8')).toBe('resolved zh\n');
   });
 
+  it.each([
+    { gitMode: 'modern' as const, deleter: 'a' as const, withExtra: false, remote: true },
+    { gitMode: 'legacy' as const, deleter: 'a' as const, withExtra: false, remote: true },
+    { gitMode: 'modern' as const, deleter: 'b' as const, withExtra: false, remote: true },
+    { gitMode: 'legacy' as const, deleter: 'b' as const, withExtra: false, remote: true },
+    { gitMode: 'modern' as const, deleter: 'a' as const, withExtra: true, remote: true },
+    { gitMode: 'legacy' as const, deleter: 'a' as const, withExtra: true, remote: true },
+    { gitMode: 'modern' as const, deleter: 'a' as const, withExtra: true, remote: false },
+  ])('includes modify/delete conflicts kept as modified ($gitMode git, deleter=$deleter, extra=$withExtra, remote=$remote)', async ({ gitMode, deleter, withExtra, remote }) => {
+    if (remote) {
+      const reviewer = store.members(teamId).find((m) => m.handle === 'reviewer')!;
+      store.updateMember(reviewer.id, { serverId: 's2' });
+    }
+    const oldMergeTreeErr = { stdout: '', stderr: 'fatal: unknown rev --write-tree\n', exitCode: 128, timedOut: false, truncated: false };
+    let calls = 0;
+    let reviewPrompt = '';
+
+    const transport = new RealGitTransport((turn) => {
+      if (isAccept(turn)) return approve;
+      if (turn.handle === 'lead') {
+        if (isReport(turn)) return report;
+        if (turn.prompt.includes('have not agreed')) return { actions: [{ type: 'accept', key: 'b', text: 'Modify/delete accepted' }] };
+        return {
+          actions: [
+            { type: 'assign', key: 'a', to: 'dev', title: 'A', detail: 'Update A', review: false },
+            { type: 'assign', key: 'b', to: 'tester', title: 'B', detail: 'Update B', review: true },
+          ],
+        };
+      }
+      if (turn.handle === 'reviewer') {
+        calls++;
+        if (calls <= 3) return { actions: [{ type: 'reject', reasons: [`Dispute ${calls}`] }] };
+        reviewPrompt = turn.prompt;
+        return approve;
+      }
+      if (turn.handle === 'tester' && turn.prompt.includes('conflicted')) {
+        const dir = workByKey('b').directory;
+        const merge = runSh(dir, `git merge --no-edit ${summary().branch}`);
+        expect(merge.exitCode).toBe(1);
+        // Resolve modify/delete conflict by keeping the modified side verbatim!
+        git(dir, 'add', 'common.txt');
+        if (withExtra) {
+          writeFileSync(join(dir, 'extra.txt'), 'extra edit alongside modify-delete\n');
+          git(dir, 'add', 'extra.txt');
+        }
+        git(dir, 'commit', '-m', 'Keep modified common.txt');
+        return done('Kept modified common.txt.');
+      }
+      if (turn.handle === 'tester' && turn.prompt.includes('returned [b]')) {
+        commitFile(workByKey('b').directory, 'disputed.txt', `md-${calls}\n`);
+        return done(`Try ${calls}`);
+      }
+      return undefined;
+    });
+    if (gitMode === 'legacy') {
+      const origShell = transport.shell.bind(transport);
+      transport.shell = async (serverId, sessionId, command) => command.includes('git_here merge-tree --write-tree')
+        ? oldMergeTreeErr
+        : origShell(serverId, sessionId, command);
+    }
+
+    const engine = makeEngine(transport);
+    engine.say(store.team(teamId)!, `Modify/delete conflict (${gitMode}, deleter=${deleter})`);
+    await until(engine, () => store.deliveries('running').filter((d) => d.purpose === 'work').length === 2);
+
+    if (deleter === 'a') {
+      git(workByKey('a').directory, 'rm', 'common.txt');
+      git(workByKey('a').directory, 'commit', '-m', 'Delete common.txt in A');
+    } else {
+      commitFile(workByKey('a').directory, 'common.txt', 'from A\n');
+    }
+    transport.finish('dev', done('A'));
+    await until(engine, () => itemByKey('a').status === 'done');
+
+    if (deleter === 'b') {
+      git(workByKey('b').directory, 'rm', 'common.txt');
+      writeFileSync(join(workByKey('b').directory, 'disputed.txt'), 'disputed\n');
+      git(workByKey('b').directory, 'add', 'disputed.txt');
+      git(workByKey('b').directory, 'commit', '-m', 'Delete common.txt in B');
+    } else {
+      writeFileSync(join(workByKey('b').directory, 'common.txt'), 'from B\n');
+      writeFileSync(join(workByKey('b').directory, 'disputed.txt'), 'disputed\n');
+      git(workByKey('b').directory, 'add', 'common.txt', 'disputed.txt');
+      git(workByKey('b').directory, 'commit', '-m', 'Modify common.txt in B');
+    }
+    transport.finish('tester', done('B'));
+
+    await settle(engine);
+    expect(reviewPrompt).toContain('Review ONLY the merge conflict resolution (common.txt)');
+    if (withExtra) {
+      expect(reviewPrompt).toContain('Changes outside the conflict were also detected (extra.txt)');
+    } else {
+      expect(reviewPrompt).not.toContain('Changes outside the conflict were also detected');
+    }
+    if (remote) {
+      expect(reviewPrompt).toContain('diff --git a/common.txt b/common.txt');
+      expect(reviewPrompt).toContain(deleter === 'a' ? '+from B' : '+from A');
+      if (withExtra) expect(reviewPrompt).toContain('diff --git a/extra.txt b/extra.txt');
+      expect(reviewPrompt).not.toContain('diff --git a/disputed.txt b/disputed.txt');
+    } else {
+      expect(reviewPrompt).toContain('Conflict files matching the merge tree (common.txt)');
+      expect(reviewPrompt).toContain(" -- 'common.txt'");
+    }
+    expect(readFileSync(join(summary().directory, 'common.txt'), 'utf8')).toBe(deleter === 'a' ? 'from B\n' : 'from A\n');
+  });
+
   it('upgrades an existing database without team_lead_acceptances cleanly', () => {
     const existingDb = openSqlite(':memory:');
     try {

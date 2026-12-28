@@ -92,6 +92,7 @@ export interface LeadAcceptance {
   conflictFiles?: string[];
   conflictTree?: string;
   extraFiles?: string[];
+  unchangedConflictFiles?: string[];
 }
 
 export interface MemberWork {
@@ -181,7 +182,7 @@ export function createTeamStore(db: GateSqlite) {
   CREATE TABLE IF NOT EXISTS team_lead_acceptances (
     itemId TEXT PRIMARY KEY REFERENCES team_items(id) ON DELETE CASCADE,
     "commit" TEXT NOT NULL, reason TEXT NOT NULL, leadId TEXT NOT NULL, summary TEXT,
-    conflictBase TEXT, conflictFiles TEXT, conflictTree TEXT, extraFiles TEXT
+    conflictBase TEXT, conflictFiles TEXT, conflictTree TEXT, extraFiles TEXT, unchangedConflictFiles TEXT
   );
   CREATE TABLE IF NOT EXISTS team_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT, itemId TEXT,
@@ -219,6 +220,10 @@ export function createTeamStore(db: GateSqlite) {
   CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId);
   CREATE TABLE IF NOT EXISTS team_migrations (name TEXT PRIMARY KEY)`);
   ensureMemberTitleColumn(db);
+  const acceptanceColumns = (db.prepare('PRAGMA table_info(team_lead_acceptances)').all() as { name: string }[]).map((column) => column.name);
+  if (!acceptanceColumns.includes('unchangedConflictFiles')) {
+    db.exec('ALTER TABLE team_lead_acceptances ADD COLUMN unchangedConflictFiles TEXT');
+  }
   const deliveryColumns = (db.prepare('PRAGMA table_info(team_deliveries)').all() as { name: string }[]).map((column) => column.name);
   if (!deliveryColumns.includes('superseded')) {
     db.exec('ALTER TABLE team_deliveries ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0');
@@ -549,16 +554,18 @@ export function createTeamStore(db: GateSqlite) {
       ...(row.conflictFiles !== null ? { conflictFiles: json<string[]>(row.conflictFiles, []) } : {}),
       ...(row.conflictTree !== null ? { conflictTree: String(row.conflictTree) } : {}),
       ...(row.extraFiles !== null ? { extraFiles: json<string[]>(row.extraFiles, []) } : {}),
+      ...(row.unchangedConflictFiles !== null ? { unchangedConflictFiles: json<string[]>(row.unchangedConflictFiles, []) } : {}),
     }), 'SELECT * FROM team_lead_acceptances WHERE itemId = ?', id),
     setLeadAcceptance: (id: string, value: LeadAcceptance) => run(
       `INSERT OR REPLACE INTO team_lead_acceptances
-        (itemId, "commit", reason, leadId, summary, conflictBase, conflictFiles, conflictTree, extraFiles)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (itemId, "commit", reason, leadId, summary, conflictBase, conflictFiles, conflictTree, extraFiles, unchangedConflictFiles)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, value.commit, value.reason, value.leadId, value.summary ?? null,
       value.conflictBase ?? null,
       value.conflictFiles ? JSON.stringify(value.conflictFiles) : null,
       value.conflictTree ?? null,
       value.extraFiles ? JSON.stringify(value.extraFiles) : null,
+      value.unchangedConflictFiles ? JSON.stringify(value.unchangedConflictFiles) : null,
     ),
     clearLeadAcceptance: (id: string) => run('DELETE FROM team_lead_acceptances WHERE itemId = ?', id),
     autoReview: (id: string) => !!db.prepare('SELECT 1 FROM team_items WHERE id = ? AND autoReview').get(id),

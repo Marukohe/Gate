@@ -18,6 +18,7 @@ export interface ConflictResolutionCheck {
   conflictTree?: string;
   conflictFiles: string[];
   extraFiles: string[];
+  unchangedConflictFiles: string[];
 }
 
 function unquoteGitPath(value: string) {
@@ -184,16 +185,18 @@ git_here rev-parse "$head^{tree}" ${quote(oid(commit) + '^{tree}')}`);
 git_here merge-base --is-ancestor ${quote(oid(acceptedCommit))} ${quote(oid(head))} || { printf 'invalid\\n'; exit 0; }
 git_here merge-base --is-ancestor ${quote(oid(conflictBase))} ${quote(oid(head))} || { printf 'invalid\\n'; exit 0; }
 printf 'ok\\n'`);
-    if (ancestor.stdout.trim() !== 'ok') return { valid: false, conflictFiles: [], extraFiles: [] };
+    if (ancestor.stdout.trim() !== 'ok') return { valid: false, conflictFiles: [], extraFiles: [], unchangedConflictFiles: [] };
 
     const merged = await this.mergeTree(dir, base, acceptedCommit);
     const conflictTree = merged.tree;
-    if (!conflictTree) return { valid: false, conflictFiles: [], extraFiles: [] };
+    if (!conflictTree) return { valid: false, conflictFiles: [], extraFiles: [], unchangedConflictFiles: [] };
     const diff = await this.run(dir, `git_here diff --name-only ${quote(conflictTree)} ${quote(oid(head))}`);
     const changed = diff.stdout.split('\n').map((line) => unquoteGitPath(line.trim())).filter(Boolean);
+    const changedSet = new Set(changed);
     const conflictSet = new Set(merged.conflictFiles);
     const extraFiles = changed.filter((file) => !conflictSet.has(file));
-    return { valid: true, conflictTree, conflictFiles: merged.conflictFiles, extraFiles };
+    const unchangedConflictFiles = merged.conflictFiles.filter((file) => !changedSet.has(file));
+    return { valid: true, conflictTree, conflictFiles: merged.conflictFiles, extraFiles, unchangedConflictFiles };
   }
 
   private detachedMerge(directory: string, before: string, source: string) {

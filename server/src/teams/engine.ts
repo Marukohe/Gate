@@ -765,10 +765,25 @@ export class TeamEngine {
     const conflictReview = accepted?.conflictBase ? accepted : undefined;
     const focus = conflictReview ? [...new Set([...(conflictReview.conflictFiles ?? []), ...(conflictReview.extraFiles ?? [])])] : [];
     const focusArgs = focus.length ? ' -- ' + focus.map(quote).join(' ') : '';
+    const unchanged = conflictReview?.unchangedConflictFiles ?? [];
     const gitPrefix = `git -C ${quote(workspace.directory)} -c core.quotepath=false --no-pager`;
     let command: string;
-    if (conflictReview?.conflictTree) {
+    if (conflictReview?.conflictTree && !unchanged.length) {
       command = `${gitPrefix} diff ${quote(conflictReview.conflictTree)} ${quote(item.commit!)}`;
+    } else if (conflictReview?.conflictTree) {
+      const missingArgs = ' -- ' + unchanged.map(quote).join(' ');
+      const parts = [
+        'set -e',
+        `dt=$(${gitPrefix} diff ${quote(conflictReview.conflictTree)} ${quote(item.commit!)})`,
+        'if [ -n "$dt" ]; then printf \'%s\\n\' "$dt"; fi',
+        `d1=$(${gitPrefix} diff ${quote(conflictReview.commit)} ${quote(item.commit!)}${missingArgs})`,
+        `if [ -n "$d1" ]; then printf '=== Conflict files matching merge tree — diff against accepted commit %s ===\\n%s\\n' ${quote(conflictReview.commit.slice(0, 10))} "$d1"; fi`,
+        ...(item.base ? [
+          `d2=$(${gitPrefix} diff ${quote(item.base)} ${quote(item.commit!)}${missingArgs})`,
+          `if [ -n "$d2" ]; then printf '=== Conflict files matching merge tree — diff against integration branch %s ===\\n%s\\n' ${quote(item.base.slice(0, 10))} "$d2"; fi`,
+        ] : []),
+      ];
+      command = `exec /bin/sh -c ${quote(parts.join('\n'))}`;
     } else if (conflictReview) {
       const parts = [
         'set -e',
@@ -992,7 +1007,7 @@ export class TeamEngine {
               accepted.conflictBase,
               inspected.head,
               inspected.base,
-            ).catch(() => ({ valid: false, conflictFiles: [], extraFiles: [] }));
+            ).catch(() => ({ valid: false, conflictFiles: [], extraFiles: [], unchangedConflictFiles: [] }));
           }
         } catch (error) {
           if (!superseded()) {
@@ -1529,6 +1544,7 @@ export class TeamEngine {
           conflictFiles: conflictCheck.conflictFiles.length ? conflictCheck.conflictFiles : accepted.conflictFiles,
           conflictTree: conflictCheck.conflictTree,
           extraFiles: conflictCheck.extraFiles,
+          unchangedConflictFiles: conflictCheck.unchangedConflictFiles,
         });
       } else {
         this.store.clearLeadAcceptance(item.id);
@@ -1578,11 +1594,20 @@ export class TeamEngine {
         ? `Changes outside the conflict were also detected (${conflictReview.extraFiles.join(', ')}). Review those outside-conflict changes normally and reject if they have problems.`
         : 'If you notice any changes outside the conflict, review those extra changes normally.',
     ].join('\n') : '';
+    const unchanged = conflictReview?.unchangedConflictFiles ?? [];
+    const missingArgs = unchanged.length ? ` -- ${unchanged.map(quote).join(' ')}` : '';
     const change = commit && workspace
       ? this.sameMachine(author.serverId, reviewer.serverId)
         ? conflictReview?.conflictTree
-          ? `Change (conflict resolution${conflictReview.extraFiles?.length ? ' and outside-conflict edits' : ''}): git diff ${conflictReview.conflictTree} ${commit} in ${workspace.directory}\n` +
-            `Full branch diff (for context): git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
+          ? [
+              `Change (conflict resolution${conflictReview.extraFiles?.length ? ' and outside-conflict edits' : ''}): git diff ${conflictReview.conflictTree} ${commit} in ${workspace.directory}`,
+              ...(unchanged.length ? [
+                `Conflict files matching the merge tree (${unchanged.join(', ')}) — compare against both sides:\n` +
+                `  git diff ${conflictReview.commit}..${commit}${missingArgs} in ${workspace.directory}\n` +
+                `  git diff ${item.base ?? `${commit}~1`}..${commit}${missingArgs} in ${workspace.directory}`,
+              ] : []),
+              `Full branch diff (for context): git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`,
+            ].join('\n')
           : conflictReview
             ? `Change (conflict resolution vs accepted commit): git diff ${conflictReview.commit}..${commit}${focus.length ? ` -- ${focus.map(quote).join(' ')}` : ''} in ${workspace.directory}\n` +
               `Change (conflict resolution vs integration branch): git diff ${item.base ?? `${commit}~1`}..${commit}${focus.length ? ` -- ${focus.map(quote).join(' ')}` : ''} in ${workspace.directory}`
@@ -2200,6 +2225,7 @@ export class TeamEngine {
                 conflictFiles: prepared.conflictFiles,
                 conflictTree: prepared.conflictTree,
                 extraFiles: undefined,
+                unchangedConflictFiles: undefined,
               });
             }
             this.post(task, 'gate', 'system', `Integration conflict for [${item.key}]. @${this.handle(work.memberId)} will resolve it on ${work.branch}.`,
