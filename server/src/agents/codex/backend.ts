@@ -59,7 +59,9 @@ type Entry = { settings: Server; signature: string; controller: AbortController;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
   settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
   subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
-  compacting: Set<string>;
+  // A timed-out write may still be running natively. Keep it quiet until a fresh idle observation.
+  compacting: Map<string, 'checking' | 'active' | 'settling'>;
+  compactRevision: number;
   requests: Map<string, { request: Request; message: RpcMessage }> };
 type Connector = typeof connectCodex;
 const COMPACT_TIMEOUT_MS = 80_000;
@@ -84,7 +86,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false,
-        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map(), compacting: new Set() });
+        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map(), compacting: new Map(), compactRevision: 0 });
     }
   }
   private entry(id: string) {
@@ -162,9 +164,30 @@ export class CodexService extends EventEmitter implements AgentBackend {
       this.publish({ serverId, threadId, type: 'changed' });
     }
   }
+  hasActiveWork(id?: string) {
+    return id ? !!this.entries.get(id)?.compacting.size : [...this.entries.values()].some(entry => entry.compacting.size);
+  }
+  private sessionStatus(entry: Entry, session: Session): Session {
+    const phase = entry.compacting.get(session.id);
+    // Do not relabel a user turn that was already running when the idle check started.
+    if (phase && (phase !== 'checking' || session.state === 'idle' || session.state === 'saved')) {
+      return { ...session, state: 'running', compacting: true };
+    }
+    return withQuestion(session, entry.questions.get(session.id));
+  }
+  private finishCompact(entry: Entry, threadId: string) {
+    entry.compacting.delete(threadId);
+    // A cached active row or an older thread/list must not reappear as an ordinary running turn.
+    entry.compactRevision++;
+    entry.checkedAt = 0;
+    const session = entry.sessions.find(s => s.id === threadId);
+    if (session?.state === 'running') session.state = 'idle';
+    this.publish({ serverId: entry.settings.id, threadId, type: 'changed' });
+  }
   async refresh(id: string) {
     const entry = this.entry(id);
     if (entry.refreshing) return entry.refreshing;
+    const revision = entry.compactRevision;
     entry.refreshing = (async () => {
       try {
         const rpc = await this.connection(entry);
@@ -197,16 +220,30 @@ export class CodexService extends EventEmitter implements AgentBackend {
           entry.projectsCheckedAt = Date.now();
         }
         if (entry.rpc !== rpc) throw new Error('Disconnected from Codex; reconnecting automatically.');
+        if (revision !== entry.compactRevision) return;
         const nextSessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) ?? session.cwd }));
         let questionsCleared = false;
+        let settled = false;
         for (const session of nextSessions) {
+          if (entry.compacting.get(session.id) === 'settling' && session.state !== 'running' && session.state !== 'unknown') {
+            entry.compacting.delete(session.id);
+            settled = true;
+          }
           if (session.state !== 'running' && entry.questions.get(session.id) === true) {
             entry.questions.set(session.id, false);
             questionsCleared = true;
           }
         }
         const nextHasMore = truncated || Boolean(cursor);
-        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || questionsCleared;
+        if (!nextHasMore) {
+          for (const [threadId, phase] of entry.compacting) {
+            if (phase === 'settling' && !seenIds.has(threadId)) {
+              entry.compacting.delete(threadId);
+              settled = true;
+            }
+          }
+        }
+        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || questionsCleared || settled;
         entry.sessions = nextSessions;
         entry.hasMore = nextHasMore; entry.error = undefined;
         if (changed) this.rev++;
@@ -214,7 +251,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
         const message = (error as Error).message;
         if (entry.error !== message) { entry.error = message; this.rev++; }
       }
-      finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; }
+      finally { entry.checkedAt = revision === entry.compactRevision ? Date.now() : 0; entry.refreshing = undefined; }
     })();
     return entry.refreshing;
   }
@@ -228,9 +265,9 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (Date.now() - entry.checkedAt > 3000) void this.refresh(entry.settings.id);
       return { id: entry.settings.id, name: entry.settings.name, host: entry.settings.host, username: entry.settings.username,
         port: entry.settings.port, createdAt: entry.settings.createdAt,
-        tool: 'codex', toolName: 'Codex',
+        tool: 'codex', toolName: 'Codex', ...(entry.compacting.size > 0 && { compacting: true }),
         state: entry.error ? 'error' : entry.rpc ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
-        sessions: entry.sessions.map(s => entry.error ? { ...s, state: 'unknown' as const } : withQuestion(s, entry.questions.get(s.id))) };
+        sessions: entry.sessions.map(s => entry.error ? { ...s, state: 'unknown' as const } : this.sessionStatus(entry, s)) };
     }) };
   }
   private async subscribe(entry: Entry, threadId: string) {
@@ -281,6 +318,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
   async detail(serverId: string, threadId: string, cursor?: string): Promise<SessionDetail> {
     const entry = this.entry(serverId);
     const rpc = await this.subscribe(entry, threadId);
+    const settling = entry.compacting.get(threadId) === 'settling';
+    const revision = entry.compactRevision;
     const [thread, history, turns] = await Promise.all([
       rpc.request('thread/read', { threadId }),
       rpc.request('thread/items/list', { threadId, limit: 50, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }),
@@ -299,7 +338,12 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const items: Item[] = history.data.map((v: any) => itemFromCodex(v.item)).filter(Boolean).reverse();
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
-    return { session: withQuestion({ ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) }, entry.questions.get(threadId)), items,
+    const session = { ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) };
+    if (settling && revision === entry.compactRevision && entry.compacting.get(threadId) === 'settling'
+        && !activeTurnId && session.state !== 'running' && session.state !== 'unknown') {
+      this.finishCompact(entry, threadId);
+    }
+    return { session: this.sessionStatus(entry, session), items,
       toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true, compact: true },
       usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: activeTurnId,
@@ -403,7 +447,9 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const deadline = Date.now() + this.compactTimeoutMs;
     const entry = this.entry(serverId);
     if (entry.compacting.has(threadId)) throw new Error('Compaction is already running.');
-    entry.compacting.add(threadId);
+    entry.compacting.set(threadId, 'checking');
+    this.publish({ serverId, threadId, type: 'changed' });
+    let finished = false;
     const withinDeadline = <T>(work: Promise<T>, allowAbort = false): Promise<T> => {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
@@ -450,6 +496,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (latest?.status === 'inProgress') throw new Error('Wait until the current turn finishes before compacting.');
       if (signal?.aborted) throw new Error('Codex compaction was canceled before starting.');
       const previousTurnId = typeof latest?.id === 'string' ? latest.id : undefined;
+      entry.compacting.set(threadId, 'active');
+      this.publish({ serverId, threadId, type: 'changed' });
       await requestWithin('thread/compact/start', { threadId });
       // Never interrupt Codex compaction; let the short turn finish even if a user message arrives.
       const pollMs = Math.min(COMPACT_POLL_MS, Math.max(5, Math.floor(this.compactTimeoutMs / 4)));
@@ -468,6 +516,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
         const hasInProgress = list.some((turn) => turn?.status === 'inProgress');
         const sawNewTurn = typeof newest?.id === 'string' && newest.id !== previousTurnId;
         if (sawNewTurn && !hasInProgress) {
+          finished = true;
           if (newest.status === 'completed') return;
           throw new Error(newest.error?.message || 'Codex compaction failed.');
         }
@@ -487,7 +536,16 @@ export class CodexService extends EventEmitter implements AgentBackend {
         });
       }
     } finally {
-      entry.compacting.delete(threadId);
+      if (finished) this.finishCompact(entry, threadId);
+      else {
+        if (entry.compacting.get(threadId) === 'checking') entry.compacting.delete(threadId);
+        else {
+          entry.compacting.set(threadId, 'settling');
+          entry.compactRevision++;
+          entry.checkedAt = 0;
+        }
+        this.publish({ serverId, threadId, type: 'changed' });
+      }
     }
   }
   async fork(serverId: string, threadId: string) {
@@ -528,6 +586,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (turnId && (model || effort || serviceTier)) throw new Error('Model settings can only be changed between turns');
     const entry = this.entry(serverId);
     const rpc = await this.subscribe(entry, threadId);
+    if (entry.compacting.get(threadId) === 'settling') await this.refresh(serverId);
+    if (entry.compacting.has(threadId)) throw new Error('Wait for compaction to finish before sending a message.');
     // Writes are never replayed on reconnect; the native backend arbitrates concurrent clients.
     const input = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => ({ type: 'image', url }))];
     const response = await rpc.request(turnId ? 'turn/steer' : 'turn/start', { threadId, input,

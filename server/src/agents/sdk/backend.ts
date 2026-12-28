@@ -94,6 +94,8 @@ type Live = { query: SdkQuery; inbox: Inbox; model?: string; effort?: string; id
 type CompactWaiter = { turnId: string; sawBoundary: boolean; failed?: string; resolve: () => void; reject: (error: Error) => void };
 type Cache = {
   transcript: Transcript; version: string; loadedAt: number; lastAccessedAt: number; turnId: string | null;
+  // A timeout can release the waiter before the native turn actually stops.
+  compacting?: boolean;
   userTurn?: boolean; sawAssistant?: boolean; pendingTaskNotification?: boolean;
   contextWindow?: number; resultTokens?: number; live?: { at: number; usage?: Partial<SessionUsage> }; dirty: boolean; unsent?: boolean;
 };
@@ -280,7 +282,9 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const { id, name, host, username, port, createdAt } = entry.settings;
       return { id, name, host, username, port, createdAt, tool: this.flavor.tool.id, toolName: this.flavor.tool.name, statusNote,
         state: entry.error ? 'error' : entry.listed ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
-        sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
+        ...([...entry.cache.values()].some(cache => cache.compacting) && { compacting: true }),
+        sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state,
+          ...(entry.cache.get(session.id)?.compacting && { compacting: true }) })) };
     }) };
   }
 
@@ -341,7 +345,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const saved = this.settings?.get(serverId, id);
     const model = saved?.model ?? (session.model && entry.aliases.get(session.model));
     const effort = saved?.effort ?? entry.live.get(id)?.effort;
-    return { session: { ...session, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
+    return { session: { ...session, ...(cache.compacting && { compacting: true }), ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, items: items.slice(start, end), nextCursor: start ? String(start) : null,
       turnId: cache.turnId, requests: [...entry.requests.values()].map((pending) => pending.request).filter((request) => request.threadId === id),
       historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: this.usage(cache),
       capabilities: { rename: !!(await this.module()).renameSession, images: true, steer: false, models: true, effort: true,
@@ -601,6 +605,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     }
     recordBounded(entry.finished, turnId, { sessionId: id, progress });
     cache.turnId = null;
+    delete cache.compacting;
     cache.userTurn = false;
     cache.sawAssistant = false;
     cache.pendingTaskNotification = false;
@@ -623,6 +628,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     const entry = this.entry(serverId);
     const cache = await this.load(entry, id);
     cache.lastAccessedAt = Date.now();
+    if (cache.compacting) throw new Error('Wait for compaction to finish before asking a side question.');
     const existing = entry.live.get(id);
     const saved = this.settings?.get(serverId, id);
     // Reuse an already-open live process without changing model/effort so an active turn is never disrupted.
@@ -716,6 +722,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     if (cache.turnId || entry.compacting.has(id)) throw new Error('Wait until the current turn finishes before compacting.');
     const active = randomUUID();
     cache.turnId = active;
+    cache.compacting = true;
     cache.userTurn = false;
     cache.sawAssistant = false;
     cache.pendingTaskNotification = false;
@@ -724,13 +731,16 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     session.state = 'running';
     let live: Live;
     const saved = this.settings?.get(serverId, id);
-    try { live = await this.live(entry, id, saved?.model, saved?.effort); }
-    catch (error) { cache.turnId = null; session.state = 'idle'; this.publish(entry, id); throw error; }
-    if (signal?.aborted) {
+    this.publish(entry, id);
+    try {
+      live = await this.live(entry, id, saved?.model, saved?.effort);
+      if (signal?.aborted) throw new Error('Compaction was interrupted.');
+    } catch (error) {
       cache.turnId = null;
-      session.state = 'idle';
+      delete cache.compacting;
+      this.session(entry, id).state = 'idle';
       this.publish(entry, id);
-      throw new Error('Compaction was interrupted.');
+      throw error;
     }
     clearTimeout(live.idle);
     live.idle = undefined;
@@ -765,7 +775,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
           };
           signal.addEventListener('abort', onAbort, { once: true });
         }
-        session.updatedAt = Date.now();
+        this.session(entry, id).updatedAt = Date.now();
         live.inbox.push({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: [{ type: 'text', text: '/compact' }] }, parent_tool_use_id: null });
         this.publish(entry, id);
       });

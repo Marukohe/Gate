@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events';
 import type { Server as HttpServer } from 'node:http';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { accountBusy } from '../account/deploy.js';
 import { createClaudeBackend } from '../agents/claude/index.js';
 import { CodexService } from '../agents/codex/backend.js';
 import { CodexRpc } from '../agents/codex/connection.js';
@@ -46,10 +47,17 @@ async function listen(app: express.Express) {
 }
 
 describe('Native session compact API on main', () => {
+  it('still checks running and waiting on account Gates without compaction flags', () => {
+    for (const state of ['idle', 'running', 'waiting']) {
+      expect(accountBusy({ servers: [{ sessions: [{ state }] }] })).toBe(state !== 'idle');
+    }
+  });
+
   it('supports Claude /compact, updates contextTokens from compact_boundary, handles abort/timeout/failure, and omits compact on unsupported flavors', async () => {
     const pushed: any[] = [];
     let failCompact = false;
     let holdCompact = false;
+    let delayStop = false;
     let interrupts = 0;
     let wakeCompact: (() => void) | undefined;
     let compactReceived: (() => void) | undefined;
@@ -85,6 +93,7 @@ describe('Native session compact API on main', () => {
       return Object.assign(gen, {
         interrupt: async () => {
           interrupts++;
+          if (delayStop) return;
           wakeCompact?.();
           wakeCompact = undefined;
         },
@@ -122,6 +131,7 @@ describe('Native session compact API on main', () => {
     await expect(claude.compact('c1', session.id)).rejects.toThrow('Nothing to compact');
     const afterFail = await claude.detail('c1', session.id);
     expect(afterFail.session.state).toBe('idle');
+    expect(afterFail.session.compacting).toBeUndefined();
     expect(afterFail.items.some((item) => item.kind === 'notice')).toBe(false);
     failCompact = false;
 
@@ -131,10 +141,27 @@ describe('Native session compact API on main', () => {
     const ac = new AbortController();
     const abortP = claude.compact('c1', session.id, ac.signal);
     await receivedP;
+    const active = (await claude.detail('c1', session.id)).session;
+    await expect(claude.input('c1', session.id, 'Too early')).rejects.toThrow('running turn');
+    const tool = claude.monitor().servers[0];
+    const monitored = tool.sessions.find(row => row.id === session.id);
+    expect(accountBusy({ servers: [{ ...tool, sessions: [] }] })).toBe(true);
     ac.abort();
     await expect(abortP).rejects.toThrow();
     expect(interrupts).toBe(1);
+    expect(active).toMatchObject({ state: 'running', compacting: true });
+    expect(monitored).toMatchObject({ state: 'running', compacting: true });
+    expect((await claude.detail('c1', session.id)).session.compacting).toBeUndefined();
     expect((await claude.detail('c1', session.id)).turnId).toBeNull();
+
+    // The timeout releases the caller before Claude has acknowledged the stop.
+    delayStop = true;
+    (claude as any).compactTimeoutMs = 50;
+    await expect(claude.compact('c1', session.id)).rejects.toThrow('timed out');
+    expect((await claude.detail('c1', session.id)).session).toMatchObject({ state: 'running', compacting: true });
+    wakeCompact?.();
+    await vi.waitFor(async () => expect((await claude.detail('c1', session.id)).turnId).toBeNull());
+    expect((await claude.detail('c1', session.id)).session.compacting).toBeUndefined();
 
     // Non-compact SDK flavor (like Qoder) does not advertise compact and rejects calls.
     const other = new SdkBackend({
@@ -256,9 +283,6 @@ describe('Native session compact API on main', () => {
         if (method === 'thread/turns/list') return { data: turnsList };
         if (method === 'thread/compact/start') {
           turnsList = [{ id: 'tc-remote', status: 'inProgress' }, ...turnsList];
-          setTimeout(() => {
-            turnsList = [{ id: 'tc-remote', status: 'completed' }, ...turnsList.slice(1)];
-          }, 15);
           return {};
         }
         return {};
@@ -275,7 +299,7 @@ describe('Native session compact API on main', () => {
     // Peer / account Gate exposing /api/monitor and /api/servers/:id/sessions/:thread[/compact].
     const peerDb = createDb(':memory:');
     dbs.push(peerDb);
-    const codex = new CodexService(async () => fakeRpc, 500);
+    const codex = new CodexService(async () => fakeRpc, 3_000);
     const peerAgents = new AgentService([{ tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' }, createBackend: () => codex }], 'codex');
     services.push(peerAgents);
     peerAgents.sync([localServer('local-codex', 'codex')]);
@@ -312,8 +336,14 @@ describe('Native session compact API on main', () => {
 
     const parentApp = express();
     parentApp.use(express.json());
+    parentApp.get('/api/monitor', async (_req, res) => { res.json(await gateways.monitor(true)); });
     parentApp.use('/api', gateways.router());
     const parent = await listen(parentApp);
+    const outerDb = createDb(':memory:');
+    dbs.push(outerDb);
+    outerDb.saveGateway({ id: 'outer', instanceId: 'outer-1', name: 'Parent', url: 'http://127.0.0.1:' + parent.port, token: 'tok' });
+    const outer = new Gateways(outerDb, () => {});
+    gatewaysList.push(outer);
 
     // Parent forwards session detail (including capabilities.compact) and POST /compact to peer Gate.
     const detailRes = await fetch(`http://127.0.0.1:${parent.port}/api/servers/local-codex/sessions/th-remote`);
@@ -321,11 +351,64 @@ describe('Native session compact API on main', () => {
     const detail = await detailRes.json() as { capabilities?: { compact?: boolean } };
     expect(detail.capabilities?.compact).toBe(true);
 
-    const compactRes = await fetch(`http://127.0.0.1:${parent.port}/api/servers/local-codex/sessions/th-remote/compact`, { method: 'POST' });
+    const compactRequest = fetch(`http://127.0.0.1:${parent.port}/api/servers/local-codex/sessions/th-remote/compact`, { method: 'POST' });
+    await vi.waitFor(() => expect(requests).toContain('thread/compact/start'), { interval: 5 });
+    const active = await outer.monitor();
+    expect(peerAgents.busy).toBe(true);
+    expect(accountBusy({ servers: [{ ...active.servers[0], sessions: [] }] })).toBe(true);
+    expect(await peerAgents.scheduleAvailability('local-codex', 'th-remote')).toBe('busy');
+    await expect(peerAgents.input('local-codex', 'th-remote', 'Too early')).rejects.toThrow('compaction');
+    await expect(peerAgents.input('local-codex', 'th-remote', 'Steer', 'tc-remote')).rejects.toThrow('compaction');
+    const detailDuring = await fetch('http://127.0.0.1:' + parent.port + '/api/servers/local-codex/sessions/th-remote');
+    turnsList[0].status = 'completed';
+    const compactRes = await compactRequest;
+    expect(peerAgents.busy).toBe(false);
+    expect(active.servers[0].sessions[0]).toMatchObject({ state: 'running', compacting: true });
+    expect(await detailDuring.json()).toMatchObject({ session: { state: 'running', compacting: true } });
+    const idle = await outer.monitor();
+    expect(idle.servers[0].sessions[0].compacting).toBeUndefined();
+    expect(accountBusy(idle)).toBe(false);
     expect(compactRes.status).toBe(200);
     expect(await compactRes.json()).toEqual({ compacted: true });
     expect(requests).toContain('thread/compact/start');
     expect(requests).not.toContain('turn/interrupt');
+  });
+
+  it('keeps late Codex cleanup marked until idle, then allows the next normal turn', async () => {
+    let state = 'idle';
+    let turns: { id: string; status: string }[] = [];
+    const rpc = Object.assign(new EventEmitter(), {
+      request: async (method: string) => {
+        if (method === 'thread/list') return { data: [{ id: 'th', status: { type: state } }] };
+        if (method === 'thread/turns/list') return { data: turns };
+        if (method === 'thread/compact/start') {
+          state = 'active';
+          turns = [{ id: 'compact', status: 'inProgress' }];
+        }
+        if (method === 'turn/start') state = 'active';
+        return {};
+      },
+      projectPaths: async (dirs: string[]) => dirs,
+      close: () => {},
+    }) as unknown as CodexRpc;
+    const backend = new CodexService(async () => rpc, 60);
+    backend.sync([localServer('cx', 'codex')]);
+    const current = async () => {
+      await backend.refresh('cx');
+      return backend.monitor().servers[0].sessions[0];
+    };
+    try {
+      await current();
+      await expect(backend.compact('cx', 'th')).rejects.toThrow('timed out');
+      expect(await current()).toMatchObject({ state: 'running', compacting: true });
+      await expect(backend.input('cx', 'th', 'Busy')).rejects.toThrow('compaction');
+      turns[0].status = 'failed';
+      state = 'idle';
+      await backend.input('cx', 'th', 'Next');
+      const next = await current();
+      expect(next.state).toBe('running');
+      expect(next.compacting).toBeUndefined();
+    } finally { backend.close(); }
   });
 
   it('never triggers automatic compaction on normal high-token conversations when /compact is not requested', async () => {

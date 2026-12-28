@@ -68,7 +68,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const isSide = supportsSideQuestion && isBtwCommand;
   const displayRename = detail?.renameScope === 'display';
   const canRename = capabilities?.rename !== false || displayRename;
-  const runningInputBlocked = !!detail?.turnId && capabilities?.steer === false;
+  const runningInputBlocked = !!detail?.session.compacting || (!!detail?.turnId && capabilities?.steer === false);
   const [error, setError] = useState(initialError);
   const [refreshError, setRefreshError] = useState('');
   const bannerError = error || refreshError;
@@ -125,7 +125,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const latestDetail = useRef(detail);
   const snapshot = useRef<Snapshot<SessionDetail> | undefined>(undefined);
   useEffect(() => { latestDetail.current = detail; }, [detail]);
-  const sideChatDisabled = offline || !detail?.session.canInput;
+  const sideChatDisabled = offline || !detail?.session.canInput || !!detail.session.compacting;
   useEffect(() => {
     update(key, { sideChatAvailable: supportsSideQuestion, sideChatDisabled });
   }, [key, sideChatDisabled, supportsSideQuestion, update]);
@@ -357,7 +357,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     const command = isShell ? text.trimStart().slice(1).trim() : '';
     const side = supportsSideQuestion ? parseSideCommand(text) : { isSide: false, question: '' };
     if (side.isSide) {
-      if (hasAttachments || offline || !detail?.session.canInput || sideChatAsking) return;
+      if (hasAttachments || sideChatDisabled || sideChatAsking) return;
       update(key, { text: '' });
       onOpenSideChat(side.question || undefined);
       return;
@@ -585,6 +585,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
         </div>
         {modelsReady && modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
+          : detail?.session.compacting ? <span>Wait for context compaction to finish.</span>
           : runningInputBlocked ? <span>{supportsSideQuestion ? 'Wait for this turn to finish, stop it, or type /btw for a side question.' : 'Wait for this turn to finish, or stop it to send another message.'}</span>
             : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort || speedOverride ? <span>Applies to your next message</span> : null}
       </div>}
@@ -623,7 +624,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           }}><CalendarClock /></Button>}
         {!isShell && !isSide && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
         <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : isSide ? 'Ask side question' : detail?.turnId ? 'Send update' : 'Send message'}
-          disabled={offline || !detail?.session.canInput || (isSide ? hasAttachments || sideChatAsking : busy || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments))}>{isShell ? <Terminal /> : isSide ? <MessageCircleQuestion /> : <ArrowUp />}</Button>
+          disabled={offline || !detail?.session.canInput || (isSide ? hasAttachments || sideChatDisabled || sideChatAsking : busy || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments))}>{isShell ? <Terminal /> : isSide ? <MessageCircleQuestion /> : <ArrowUp />}</Button>
         </div>
       </form>
     </div></div>

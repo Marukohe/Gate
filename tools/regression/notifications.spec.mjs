@@ -40,6 +40,29 @@ test('settings notification toggles and task completion alerts work in foregroun
   expect(afterTest).toBe(1);
   await page.keyboard.press('Escape');
 
+  // This tab is in the background, so an ordinary completion would produce a desktop notification.
+  await page.evaluate(() => { window.__hidden = true; });
+  const request = gate.native.request.bind(gate.native);
+  gate.native.request = (method, params) => {
+    if (method !== 'thread/compact/start') return request(method, params);
+    gate.native.thread.status = { type: 'active' };
+    gate.native.turns = [{ id: 'compact', status: 'inProgress' }];
+    gate.native.peer.emit('event', { method: 'turn/started', params: { threadId: gate.native.thread.id } });
+    return {};
+  };
+  const compact = page.request.post(gate.sessionUrl + '/compact');
+  const running = page.getByRole('button', { name: 'Running sessions', exact: true });
+  await expect(running).toContainText('1');
+  await expect(page.getByText('Wait for context compaction to finish.')).toBeVisible();
+  gate.native.thread.status = { type: 'idle' };
+  gate.native.turns[0].status = 'completed';
+  gate.native.peer.emit('event', { method: 'turn/completed', params: { threadId: gate.native.thread.id } });
+  expect((await compact).ok()).toBeTruthy();
+  await expect(running).toContainText('0');
+  await expect(page.getByText('Wait for context compaction to finish.')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__notifications.length)).toBe(1);
+  await page.evaluate(() => { window.__hidden = false; });
+
   // Start a turn so the current session transitions idle -> running.
   await page.getByLabel('Message', { exact: true }).fill('Run background check');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
