@@ -28,7 +28,7 @@ export const SessionHeader = memo(function SessionHeader({
   target, open, onOpenChange, detail, offline, serverName, sessionKeyValue,
   canRename, savingName, handoff, onFork, onContinue, onOpenTodos, onOpenRename,
 }: SessionHeaderProps) {
-  if (!target) return null;
+  if (!target || !detail) return null;
   const capabilities = detail?.capabilities;
   return createPortal(<Popover.Root open={open} onOpenChange={onOpenChange}>
     <div className="relative flex min-w-0 items-center gap-1.5 rounded-md px-1 py-1.5">

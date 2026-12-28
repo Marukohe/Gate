@@ -181,9 +181,9 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
         const listLabel = kind === 'waiting' ? 'Sessions and teams needing you' : 'Running sessions';
         return <Popover.Root key={kind} open={panel === kind} onOpenChange={(value) => setPanel(value ? kind : null)}>
           <Popover.Trigger asChild><button ref={kind === 'waiting' ? waitingButton : undefined} type="button" aria-label={listLabel} title={listLabel}
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] font-semibold hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring sm:px-2 sm:text-xs monitor-${kind}`}>
+            className={`inline-flex items-center gap-0.5 rounded-md px-0.5 py-1.5 text-[11px] sm:gap-1 font-semibold hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring sm:px-2 sm:text-xs monitor-${kind}`}>
             {kind === 'waiting' ? <CircleAlert className="size-3.5 sm:hidden" aria-hidden="true" /> : <Activity className="size-3.5 sm:hidden" aria-hidden="true" />}
-            <span className="sr-only sm:not-sr-only">{label}</span><span className="tabular-nums">{error || !servers ? '—' : items.length + groups.length}</span>
+            <span className="sr-only sm:not-sr-only">{label}</span><span className="min-w-[2ch] text-left tabular-nums">{error || !servers ? '—' : items.length + groups.length}</span>
           </button></Popover.Trigger>
           <Popover.Portal><Popover.Content align="end" sideOffset={12} collisionPadding={16}
             aria-label={listLabel} className="z-50 w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg outline-none">

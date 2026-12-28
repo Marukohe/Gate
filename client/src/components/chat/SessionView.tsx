@@ -8,6 +8,7 @@ import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardFiles, formatFileSize, readFileBase64, readImages, stageFiles } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '@shared/images';
 import { useEvents } from '@/hooks/use-events';
+import { useInitialWait } from '@/hooks/use-initial-wait';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
 import { FolderPicker } from './FolderPicker';
@@ -114,7 +115,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [detail, key, pending, timeline, update]);
   const showWorking = simpleMode && !offline && detail?.session.state === 'running' &&
     !needsAttention(detail.session) && detail.requests.length === 0;
-  const supportsSchedules = useScheduleSupport(base, !!detail && !offline);
+  // The first monitor response decides whether to include tool output in the timeline.
+  const loadingMode = useMonitorStore(state => !state.servers && !state.error);
+  const waitForMode = useInitialWait(!!detail && loadingMode);
+  const supportsSchedules = useScheduleSupport(base, !offline);
   const [historyLoad, setHistoryLoad] = useState<'prefill' | 'older' | null>(null);
   const [prefilledHistory, setPrefilledHistory] = useState<{ version?: string } | null>(null);
   const loadingOlder = historyLoad !== null;
@@ -167,6 +171,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, []);
   const anchorRestoreInFlight = useRef(false);
   const olderPending = useRef(false);
+  const historyContent = useRef<HTMLDivElement>(null);
+  const prefillHeight = useRef<number | null>(null);
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
   const follow = useRef(saved.follow);
   const latestDetail = useRef(detail);
@@ -250,6 +256,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const defaultEffort = draftModel ? selectedModel?.defaultEffort : detail?.session.effort;
   const effortOverride = selectedEffort || (model && efforts.some((option) => option.id === defaultEffort) ? defaultEffort : undefined);
   const modelsReady = !!detail && !offline;
+  const waitForModels = useInitialWait(!!detail && !modelRevision && loadingModels && !models.length && !modelError);
   useEffect(() => {
     if (!modelsReady) return;
     const controller = new AbortController();
@@ -392,6 +399,14 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   useLayoutEffect(() => {
     const node = viewport.current;
     if (!node || !visible || !node.clientHeight) return;
+    if (prefillHeight.current !== null && historyContent.current) {
+      // scrollTop rounds to pixels. Keep the height added above the viewport integral
+      // so a background history fill cannot nudge the last message by a fraction.
+      const content = historyContent.current;
+      const added = content.getBoundingClientRect().height - prefillHeight.current;
+      content.style.marginTop = `${Math.round(added) - added}px`;
+      prefillHeight.current = null;
+    }
     if (prepend.current) {
       const { anchor, offset, top, height } = prepend.current;
       // Keep the visible message fixed even if streaming also changed content below it.
@@ -428,7 +443,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor]);
+  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode]);
   useEffect(() => {
     const target = restoringAnchor?.anchor;
     if (!target || !detail || !visible || offline || anchorRestoreInFlight.current) return;
@@ -634,6 +649,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } finally {
       if (sameHistory() && (items.length || cursor !== history.nextCursor)) {
         const node = viewport.current;
+        if (prefill && follow.current && node?.clientHeight && historyContent.current) {
+          prefillHeight.current = historyContent.current.getBoundingClientRect().height;
+        }
         if (node?.clientHeight && !follow.current) {
           const edge = node.getBoundingClientRect().top;
           const anchor = [...node.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.getBoundingClientRect().bottom > edge);
@@ -700,7 +718,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       lastScrollAnchor.current = follow.current ? undefined : captureScrollAnchor(node, latestDetail.current?.historyVersion) ?? lastScrollAnchor.current;
       // One request per entry, not per scroll tick. Failed pages require explicit retry.
       if (scrollingUp && enteredTop && !historyError && !shouldPrefill) void older();
-    }}><div data-simple-mode={simpleMode} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
+    }}><div ref={historyContent} hidden={waitForMode} data-simple-mode={simpleMode} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
       {detail?.nextCursor && (!simpleMode || historyError || ((!shouldPrefill || offline) && historyLoad !== 'prefill')) &&
         <div className="text-center"><Button variant="ghost" size="sm" className="transition-none disabled:opacity-100"
         aria-busy={loadingOlder} disabled={loadingOlder || offline} onClick={() => void older()}>
@@ -708,7 +726,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle className={`size-3.5 ${loadingOlder ? 'motion-safe:animate-spin' : ''}`} />
         </span>Earlier messages</Button>
         {historyError && <p role="alert" className="mt-1 break-words text-xs text-destructive">{historyError}</p>}</div>}
-      <ConversationItems items={visibleItems} toolName={detail?.toolName} shellRuns={shellRuns} simpleMode={simpleMode}
+      <ConversationItems items={waitForMode ? undefined : visibleItems} toolName={detail?.toolName} shellRuns={shellRuns} simpleMode={simpleMode}
         streaming={!offline && (detail?.session.state === 'running' || !!detail?.turnId)} fileEndpoint={`/api${base}/file`} />
       {showWorking &&
         <div role="status" aria-label="AI is working" className="my-3 flex items-center gap-2 px-4 text-xs text-muted-foreground">
@@ -733,7 +751,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       {directoryError ? null : isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
         <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
         : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <div className="flex min-w-0 max-w-full items-center gap-2">
+        <div className={`flex min-w-0 max-w-full items-center gap-2 ${!detail || waitForModels ? 'invisible' : ''}`}>
           {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
             className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setModel}
             disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
@@ -767,7 +785,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           : runningInputBlocked ? <span>Wait for this turn to finish, or stop it to send another message.</span>
             : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort || speedOverride ? <span>Applies to your next message</span> : null}
       </div>}
-      <form onSubmit={send} className="space-y-2"
+      <form onSubmit={send} className={`space-y-2 ${!detail && !bannerError ? 'invisible' : ''}`}
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
         onDrop={(event) => { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
         {hasAttachments && <div aria-label="Attachments" className="flex items-center gap-2 overflow-x-auto py-1">
@@ -796,6 +814,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         <SessionMessageInput viewKey={key} ref={messageInput} disabled={busy || !detail?.session.canInput || offline} />
+        {/* Reserve the schedule button while probing without delaying typing. */}
+        {supportsSchedules === undefined && <span aria-hidden="true" className="size-10 shrink-0" />}
         {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
           disabled={busy || offline || !detail?.session.canInput || isShell || hasAttachments} onClick={() => {
             if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });

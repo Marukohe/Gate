@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { Archive, ArrowUpCircle, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Filter, ChevronRight, Pin, Plus, Server as ServerIcon, Settings2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Menu, MenuContent, MenuItem, MenuTrigger, MenuSeparator } from '@/components/ui/menu';
+import { useInitialWait } from '@/hooks/use-initial-wait';
 import { post } from '@/lib/api';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
@@ -85,6 +86,8 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
   const serversTrigger = useRef<HTMLButtonElement>(null);
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
+  const loadingTeams = useTeamStore(state => state.teams === null);
+  const waitForTeams = useInitialWait(!!teams && !!servers && loadingTeams && !error);
   // A team counts once, however many questions it has.
   const waitingTeams = useTeamStore((state) => state.teams?.filter((team) => team.needsUser).length ?? 0);
   const groups = useMemo(() => groupServers(servers ?? []), [servers]);
@@ -150,16 +153,16 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
           return <button key={label} type="button" className="status-filter" aria-label={label} data-active={known && count > 0 || undefined}
             aria-pressed={statusFilter === tone} onClick={() => onStatusFilter(statusFilter === tone ? null : tone)}>
             <span className="glyph-slot"><span aria-hidden="true" className={`monitor-dot monitor-${known && count ? tone : 'none'}`} /></span>
-            <span>{label}</span><span className="tabular-nums">{known ? count : '—'}</span></button>;
+            <span>{label}</span><span className="min-w-4 text-left tabular-nums">{known ? count : '—'}</span></button>;
         })}
       </div>
     </div>
     {teams}
-    <nav ref={listRef} aria-label="Server sessions" className="sidebar-list" data-has-switcher={showSwitcher || undefined}>
+    {!waitForTeams && <nav ref={listRef} aria-label="Server sessions" className="sidebar-list" data-has-switcher={showSwitcher || undefined}>
     <PinnedSessions groups={groups} visibleGroups={statusFiltered} current={current} stale={!!error}
       choosing={choosingPins} onChoosing={setChoosingPins} onFocusFallback={() => serversTrigger.current?.focus()} onOpen={openSession} />
     <div ref={serversStart} />
-    {servers?.length !== 0 && <div className="sidebar-section-header servers-heading">
+    {!!servers?.length && <div className="sidebar-section-header servers-heading">
       <Menu>
         <MenuTrigger asChild><button ref={serversTrigger} type="button" className="servers-trigger" disabled={!groups.length}
           aria-label={activeServer ? `Servers, showing ${serverLabel(activeServer)}` : 'Servers'} title="Show one server, collapse all or choose pinned sessions">
@@ -207,7 +210,7 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
         : (activeServer ? `No sessions need your attention on ${activeServer.name}.` : 'No sessions need your attention.')}</p>
       {activeServer && statusFiltered.length > 0 && <Button variant="ghost" size="sm" className="mt-2" onClick={() => selectServer(null)}>Show all servers</Button>}
     </div>}
-    </nav>
+    </nav>}
   {installAccount && <Suspense fallback={null}><AiTools accountId={installAccount} onClose={() => setInstallAccount(undefined)} /></Suspense>}
   {filteringServer && <Suspense fallback={null}><SessionFilters connections={filteringServer.connections} serverName={serverLabel(filteringServer)}
     onClose={() => setFilterServer(null)} onChanged={refresh} /></Suspense>}
