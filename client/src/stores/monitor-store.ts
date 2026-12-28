@@ -1,14 +1,13 @@
 import { create } from 'zustand';
 import { api, post, readSnapshot, type Snapshot } from '@/lib/api';
-import { readStoredKeys, toggleStoredKey } from './ui-store';
+import { readPreference, readStoredKeys, toggleStoredKey } from './ui-store';
 import type { GatewayStatus, MonitorServer } from '@shared/types';
 
 const legacyPins = 'gate-pinned-sessions';
-// The simple mode setting belongs to the Gate. A conversation waits this long for it, then opens in the mode this browser
-// last saw, or in simple mode. The remembered value is only a hint: a full or blocked storage must not matter.
+// The Gate owns this preference. Distinguish an actual saved choice from the
+// safe fallback so a session can open immediately when it already has a hint.
 const modeWait = 1200;
 const lastMode = 'gate-simple-mode';
-const rememberedMode = () => { try { return localStorage.getItem(lastMode) !== 'false'; } catch { return true; } };
 const rememberMode = (simpleMode: boolean) => { try { localStorage.setItem(lastMode, String(simpleMode)); } catch { /* Only a hint. */ } };
 // A read that never ends would also hold up every later one.
 const readLimit = 15_000;
@@ -18,7 +17,7 @@ type Monitor = { servers: MonitorServer[]; gateways?: GatewayStatus[]; simpleMod
 export const useMonitorStore = create<{
   servers: MonitorServer[] | null; gateways: GatewayStatus[]; error: string;
   // `modeReady` turns true when the Gate has told the mode, or when a conversation should no longer wait for that.
-  simpleMode: boolean; modeReady: boolean; savingSimpleMode: boolean;
+  simpleMode: boolean; modeReady: boolean; hasRememberedMode: boolean; savingSimpleMode: boolean;
   saveSimpleMode: (enabled: boolean) => Promise<void>;
   pinnedSessions: string[]; savingPins: boolean; pinError: string;
   toggleSessionPin: (key: string) => Promise<void>;
@@ -28,6 +27,7 @@ export const useMonitorStore = create<{
   let snapshot: Snapshot<Monitor> | undefined;
   let sharedPins = false;
   let pinRevision = 0;
+  const initialMode = readPreference(lastMode);
   let modeKnown = false;
   let modeTimer: ReturnType<typeof setTimeout> | undefined;
   const learnMode = (simpleMode: boolean) => {
@@ -37,7 +37,8 @@ export const useMonitorStore = create<{
     return { simpleMode, modeReady: true };
   };
   return {
-    servers: null, gateways: [], error: '', simpleMode: rememberedMode(), modeReady: false, savingSimpleMode: false,
+    servers: null, gateways: [], error: '', simpleMode: initialMode !== 'false', modeReady: false,
+    hasRememberedMode: initialMode === 'true' || initialMode === 'false', savingSimpleMode: false,
     pinnedSessions: [], savingPins: false, pinError: '',
     toggleSessionPin: async (key) => {
       const { servers, pinnedSessions, savingPins } = get();

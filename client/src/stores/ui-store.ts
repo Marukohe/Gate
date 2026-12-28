@@ -1,8 +1,13 @@
 import { create } from 'zustand';
 import { clampSidebarWidth, sidebarLimits, type SidebarWidths } from '@/lib/sidebar-widths';
 
+// Accessing localStorage itself can throw before the session has even mounted.
+export function readPreference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
 type Theme = 'system' | 'light' | 'dark';
-const stored = localStorage.getItem('gate-dark-mode');
+const stored = readPreference('gate-dark-mode');
 const initialTheme: Theme = stored === 'true' ? 'dark' : stored === 'false' ? 'light' : 'system';
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 const isDark = (theme: Theme) => theme === 'system' ? systemTheme.matches : theme === 'dark';
@@ -80,15 +85,15 @@ export const useUIStore = create<{
     localStorage.setItem('gate-skipped-tool-updates', JSON.stringify(next));
     return { skippedToolUpdates: next };
   }),
-  pinnedRows: clampPinnedRows(Number(localStorage.getItem('gate-pinned-rows') ?? pinnedRowLimits.default)),
+  pinnedRows: clampPinnedRows(Number(readPreference('gate-pinned-rows') ?? pinnedRowLimits.default)),
   setPinnedRows: (rows) => set({ pinnedRows: clampPinnedRows(rows) }),
   savePinnedRows: () => localStorage.setItem('gate-pinned-rows', String(get().pinnedRows)),
-  desktopNotifications: localStorage.getItem('gate-desktop-notifications') === 'true',
+  desktopNotifications: readPreference('gate-desktop-notifications') === 'true',
   setDesktopNotifications: (desktopNotifications) => {
     localStorage.setItem('gate-desktop-notifications', String(desktopNotifications));
     set({ desktopNotifications });
   },
-  notificationSound: localStorage.getItem('gate-notification-sound') === 'true',
+  notificationSound: readPreference('gate-notification-sound') === 'true',
   setNotificationSound: (notificationSound) => {
     localStorage.setItem('gate-notification-sound', String(notificationSound));
     set({ notificationSound });
@@ -96,13 +101,13 @@ export const useUIStore = create<{
   sidebarWidths: readSidebarWidths(),
   setSidebarWidths: (widths) => set({ sidebarWidths: widths }),
   saveSidebarWidths: () => localStorage.setItem('gate-sidebar-widths', JSON.stringify(get().sidebarWidths)),
-  fileWrap: localStorage.getItem('gate-file-wrap') === 'true',
+  fileWrap: readPreference('gate-file-wrap') === 'true',
   toggleFileWrap: () => set((state) => {
     const fileWrap = !state.fileWrap;
     localStorage.setItem('gate-file-wrap', String(fileWrap));
     return { fileWrap };
   }),
-  sidebarOpen: localStorage.getItem('gate-sidebar-open') !== 'false',
+  sidebarOpen: readPreference('gate-sidebar-open') !== 'false',
   setSidebarOpen: (sidebarOpen) => {
     localStorage.setItem('gate-sidebar-open', String(sidebarOpen));
     set({ sidebarOpen });

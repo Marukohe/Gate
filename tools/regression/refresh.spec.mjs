@@ -82,6 +82,7 @@ test('sessions remain usable when a team request hangs or an older server has no
 for (const width of [1440, 390]) {
   for (const simpleMode of [true, false]) test(`late ${simpleMode ? 'simple' : 'full'} mode and composer settings keep the conversation still at ${width}px`, async ({ page, gate }) => {
     await gate.open(page);
+    await page.addInitScript(() => localStorage.removeItem('gate-simple-mode'));
     await page.setViewportSize({ width, height: 844 });
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.route('**/api/monitor', async route => {
@@ -128,6 +129,8 @@ for (const width of [1440, 390]) {
 
   for (const short of [true, false]) test(`simple-mode history prefill keeps the visible tail on the same pixel, ${short ? 'short' : 'long'} page at ${width}px`, async ({ page, gate }) => {
     await gate.open(page);
+    // The setup visit used full mode. This case measures a history fill within simple mode.
+    await page.addInitScript(() => localStorage.setItem('gate-simple-mode', 'true'));
     await page.setViewportSize({ width, height: 844 });
     await page.route('**/api/monitor', async route => {
       const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
@@ -204,8 +207,13 @@ test('a team list recovering from an initial 503 leaves visible sessions in plac
   await expectStable(page);
 });
 
-test('a stalled monitor cannot hide received dialogue or expose tool output', async ({ page, gate }) => {
+for (const storage of ['empty', 'blocked']) test(`a stalled monitor cannot hide received dialogue or expose tool output with ${storage} storage`, async ({ page, gate }) => {
   await gate.open(page);
+  await page.addInitScript(storage => {
+    if (storage === 'blocked') {
+      Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Blocked', 'SecurityError'); } });
+    } else localStorage.removeItem('gate-simple-mode');
+  }, storage);
   let release;
   const stalled = new Promise(resolve => { release = resolve; });
   await page.route('**/api/monitor', async route => {
@@ -233,4 +241,125 @@ test('a stalled monitor cannot hide received dialogue or expose tool output', as
   await expect(history).toBeInViewport();
   await expect(page.locator('[data-message-id="tool"]')).toHaveCount(0);
   await expectStable(page);
+});
+
+async function interleavedHistory(page, gate) {
+  await page.route(gate.sessionUrl, async route => {
+    const detail = await (await route.fetch()).json();
+    detail.items = Array.from({ length: 64 }, (_, i) => [
+      { id: 'tool-' + i, kind: 'tool', title: 'Command ' + i, text: 'Output' },
+      { id: 'text-' + i, kind: 'assistant', text: 'Paragraph ' + i },
+    ]).flat();
+    await route.fulfill({ json: detail });
+  });
+}
+
+async function readAt(page, id) {
+  const row = page.locator(`[data-message-id="${id}"]`);
+  await row.evaluate(el => {
+    const node = el.closest('[aria-label="Conversation"]');
+    node.scrollTop += el.getBoundingClientRect().top - node.getBoundingClientRect().top + 7;
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  return row.evaluate(el => el.getBoundingClientRect().top);
+}
+
+async function expectAt(page, id, y) {
+  const row = page.locator(`[data-message-id="${id}"]`);
+  expect(Math.abs((await row.boundingBox()).y - y), id).toBeLessThan(1);
+  await expect(row).toBeInViewport();
+}
+
+test('remembered full mode shows tool rows on the first frame before a late monitor', async ({ page, gate }) => {
+  await gate.open(page);
+  await interleavedHistory(page, gate);
+  await recordPositions(page, ['[data-message-id="text-63"]', '[data-message-id="tool-63"]']);
+  await page.addInitScript(() => {
+    localStorage.setItem('gate-simple-mode', 'false');
+    const request = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await request(...args);
+      if (new URL(response.url).pathname === '/api/monitor') {
+        await new Promise(resolve => setTimeout(resolve, 850));
+        window.monitorReturned = true;
+      }
+      return response;
+    };
+    const frame = () => {
+      if (document.querySelector('[data-message-id="text-63"]')) {
+        window.firstFrame = { tool: !!document.querySelector('[data-message-id="tool-63"]'), waiting: !window.monitorReturned };
+      } else requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  await page.reload();
+  await expect(page.locator('[data-message-id="text-63"]')).toBeInViewport();
+  await page.waitForFunction(() => window.monitorReturned && window.firstFrame);
+  expect(await page.evaluate(() => window.firstFrame)).toEqual({ tool: true, waiting: true });
+  await expectStable(page);
+});
+
+for (const width of [1440, 390]) test(`a late full mode keeps the message being read at ${width}px`, async ({ page, gate }) => {
+  await gate.open(page);
+  await page.setViewportSize({ width, height: 844 });
+  await interleavedHistory(page, gate);
+  await page.addInitScript(() => localStorage.removeItem('gate-simple-mode'));
+  await page.route('**/api/monitor', async route => {
+    await new Promise(resolve => setTimeout(resolve, 3800));
+    await route.continue();
+  }, { times: 1 });
+  await page.reload();
+  await expect(page.locator('[data-simple-mode=true]')).toBeVisible({ timeout: 2700 });
+  const y = await readAt(page, 'text-30');
+  await expect(page.locator('[data-simple-mode=false]')).toBeVisible();
+  await expectAt(page, 'text-30', y);
+});
+
+test('a newer simple preference replaces the remembered full mode without losing the end', async ({ page, gate }) => {
+  await gate.open(page);
+  await interleavedHistory(page, gate);
+  await page.route('**/api/monitor', async route => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    await new Promise(resolve => setTimeout(resolve, 850));
+    await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
+  });
+  await page.reload();
+  const chat = page.getByRole('region', { name: 'Conversation' });
+  await expect(chat.locator('[data-message-id="tool-63"]')).toBeInViewport();
+  await expect(chat.locator('[data-simple-mode=true]')).toBeVisible();
+  await expect(chat.locator('[data-message-id="tool-63"]')).toHaveCount(0);
+  expect(await chat.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(1);
+});
+
+for (const width of [1440, 390]) test(`switching mode in Settings keeps the reading position, hidden rows and the end at ${width}px`, async ({ page, gate }) => {
+  await gate.open(page);
+  await page.setViewportSize({ width, height: 844 });
+  await interleavedHistory(page, gate);
+  await page.reload();
+  const chat = page.getByRole('region', { name: 'Conversation' });
+  await expect(chat.locator('[data-message-id="text-63"]')).toBeInViewport();
+  const toggle = async simple => {
+    if (width === 390) await page.getByRole('button', { name: 'Open sidebar' }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const control = page.getByRole('switch', { name: 'Simple mode' });
+    await control.click();
+    await expect(control).toHaveAttribute('aria-checked', String(simple));
+    await page.keyboard.press('Escape');
+    if (width === 390) await page.getByRole('button', { name: 'Close sidebar' }).click();
+    await expect(chat.locator(`[data-simple-mode=${simple}]`)).toBeVisible();
+  };
+  for (const mode of [true, false]) {
+    await toggle(mode);
+    expect(await chat.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(1);
+  }
+  const text = await readAt(page, 'text-30');
+  await toggle(true);
+  await expectAt(page, 'text-30', text);
+  await toggle(false);
+  await expectAt(page, 'text-30', text);
+  const tool = await readAt(page, 'tool-30');
+  await toggle(true);
+  await expectAt(page, 'text-30', (await chat.boundingBox()).y);
+  await toggle(false);
+  await expectAt(page, 'tool-30', tool);
 });
