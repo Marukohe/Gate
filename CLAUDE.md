@@ -216,7 +216,14 @@ keep other project workflows out.
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
-  `GET /teams` includes active permanent members as `members?: { id, handle, role, order }[]`. Avatar colors use the
+  `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]` and exposes
+  the 12 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
+  four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store specialized or custom display names in optional
+  `TeamMember.title` (up to 40 chars, upgraded on old databases with `ALTER TABLE team_members ADD COLUMN title TEXT`
+  without modifying existing rows). `PUT /teams/:id` preserves existing `title` when omitted by older clients and clears
+  it when sent as `""` or `null`. Member introductions and the lead's roster include `title` and `duty`, and the lead's
+  `hire` action accepts a preset ID or custom `title` (plus legacy `role` syntax) while keeping user approval for
+  permanent and developer-backed hires. Avatar colors use the
   zero-based position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
   Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.
@@ -366,7 +373,7 @@ keep other project workflows out.
 - `server/src/agents/sdk/`: shared Agent SDK backend, transcript conversion and the bundled SDK entry points.
 - `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
 - `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
-- `server/src/teams/`: team storage, reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
+- `server/src/teams/`: team storage, role presets (`roles.ts`), reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
 - `client/src/components/team/`: team list, group chat with its windowed message list, message cards and member editing.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.

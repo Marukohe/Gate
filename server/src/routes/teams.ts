@@ -6,6 +6,7 @@ import { HttpError } from '../http-error.js';
 import { decodeImageInputs } from '../images.js';
 import type { TeamEngine } from '../teams/engine.js';
 import { proposeTeam } from '../teams/propose.js';
+import { parseRoleTitle, TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import type { TeamTransport } from '../teams/transport.js';
 import type { FullTeamItem, TeamDelta, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary } from '../types.js';
 import { fastHash, filePath, sendCachedJson, text } from './helpers.js';
@@ -34,9 +35,11 @@ function memberInput(value: unknown): TeamMemberInput {
   if (!role) throw new Error('Choose a role for every member.');
   const cwd = filePath(source.cwd);
   if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
+  const hasTitle = 'title' in source && source.title !== undefined;
   return {
     id: source.id === undefined ? undefined : text(source.id, 'member ID', 100),
-    handle, role, cwd, duty: typeof source.duty === 'string' ? source.duty.trim().slice(0, 500) : '',
+    handle, role, ...(hasTitle && { title: parseRoleTitle(source.title) }),
+    cwd, duty: typeof source.duty === 'string' ? source.duty.trim().slice(0, 500) : '',
     serverId: text(source.serverId, 'tool connection', 300),
     model: source.model ? text(source.model, 'model', 200) : undefined, effort: source.effort ? text(source.effort, 'reasoning effort', 50) : undefined,
   };
@@ -69,8 +72,8 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const running = store.deliveries('sending', 'running');
     const teams: TeamSummary[] = store.teams().map((entry) => {
       const roster = rosters.get(entry.id) ?? [];
-      const members = roster.flatMap(({ id, handle, role, removed, taskId }, order) =>
-        removed || taskId ? [] : [{ id, handle, role, order }]);
+      const members = roster.flatMap(({ id, handle, role, title, duty, removed, taskId }, order) =>
+        removed || taskId ? [] : [{ id, handle, role, ...(title ? { title } : {}), ...(duty ? { duty } : {}), order }]);
       const latest = store.latestForUser(entry.id);
       const last = store.lastDirectMessage(entry.id);
       if (last && last.from !== 'user' && last.from !== 'gate') last.handle = roster.find(m => m.id === last.from)?.handle;
@@ -81,7 +84,10 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
         running: running.filter(d => d.teamId === entry.id).length,
         needsUser: store.openQuestions(entry.id).length };
     });
-    res.json({ teams, sessions: store.activeSessions(), images: true });
+    res.json({ teams, sessions: store.activeSessions(), images: true, roles: TEAM_ROLE_PRESETS });
+  });
+  router.get('/teams/roles', (_req, res) => {
+    res.json({ roles: TEAM_ROLE_PRESETS });
   });
   router.post('/teams/proposal', async (req, res) => {
     const selected: unknown = req.body?.projects;

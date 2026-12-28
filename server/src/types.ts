@@ -149,8 +149,11 @@ export interface VisibilitySettings { excludedDirectories: string[]; archivedSes
 export interface VisibilityOptions extends VisibilitySettings { directories: string[]; directoryScope?: 'account' | 'tool' }
 
 export type TeamRole = 'lead' | 'developer' | 'reviewer' | 'tester';
+export interface TeamRolePreset {
+  id: string; group: string; title: string; role: TeamRole; handle: string; duty: string; description: string;
+}
 export interface TeamMember {
-  id: string; teamId: string; handle: string; role: TeamRole; duty: string;
+  id: string; teamId: string; handle: string; role: TeamRole; title?: string; duty: string;
   serverId: string; cwd: string; model?: string; effort?: string;
   paused: boolean;
   // Set for a helper that only serves one task.
@@ -160,7 +163,7 @@ export interface TeamMember {
   // Former members stay listed so that earlier messages keep their names.
   removed?: boolean;
 }
-export type TeamMemberInput = Pick<TeamMember, 'handle' | 'role' | 'duty' | 'serverId' | 'cwd' | 'model' | 'effort'> & { id?: string };
+export type TeamMemberInput = Pick<TeamMember, 'handle' | 'role' | 'title' | 'duty' | 'serverId' | 'cwd' | 'model' | 'effort'> & { id?: string };
 export interface Team { id: string; name: string; goal: string; handbook: string; paused: boolean; createdAt: number }
 export type TeamTaskPhase = 'planning' | 'working' | 'accepting' | 'reporting' | 'done' | 'cancelled';
 export interface TeamWorkspace { serverId: string; endpoint: string; root: string; directory: string; branch: string | null; base: string | null }
@@ -195,7 +198,7 @@ export interface TeamMessagePayload {
   routine?: boolean;
   // On a failed final check question, a missing outcome also means uncertain.
   checkOutcome?: 'ended' | 'uncertain';
-  deliveryId?: string; itemId?: string; mergeId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string };
+  deliveryId?: string; itemId?: string; mergeId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; title?: string; duty: string; serverId: string; cwd: string };
   workspaces?: TeamWorkspace[]; replyTo?: number;
   // Questions one turn asked together. The member continues when all are answered.
   turn?: string;
@@ -218,7 +221,7 @@ export interface TeamActivity {
 export interface TeamSummary extends Team {
   running: number; needsUser: number; activeTasks: number;
   // Permanent members only. Order indexes the full TeamDetail roster for avatar colors.
-  members?: { id: string; handle: string; role: TeamRole; order: number }[];
+  members?: { id: string; handle: string; role: TeamRole; title?: string; duty?: string; order: number }[];
   // The newest message that is meant for the user.
   latest?: { id: number; kind: 'question' | 'report'; text: string };
   // The newest message shown directly in Simple mode.
