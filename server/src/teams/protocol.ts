@@ -23,8 +23,14 @@ const words = (value: unknown, max: number) => typeof value === 'string' ? value
 const list = (value: unknown) => (Array.isArray(value) ? value : typeof value === 'string' ? [value] : [])
   .map((entry) => words(entry, 1000)).filter((entry): entry is string => !!entry).slice(0, 20);
 const count = (value: unknown) => {
-  const number = Number(typeof value === 'string' ? value.replace(/^#/, '') : value);
-  return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim().replace(/^#/, '');
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const number = Number(trimmed);
+    return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+  }
+  return undefined;
 };
 
 export const hasReplyFence = (text: string) => /^[ \t]*`{3,}gate-team\b/m.test(text);
@@ -50,12 +56,18 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
     if (!source || !type || !allowed[purpose].includes(type)) {
       return { problem: `Action "${type ?? '?'}" is not available here. Use one of: ${allowed[purpose].join(', ')}.` };
     }
+    const entryId = count(source.entry);
+    const body = words(source.text, 8000);
+    if (type === 'later' && 'entry' in source && source.entry !== undefined) {
+      if (!entryId) return { problem: 'A "later" close action needs a positive integer "entry" number.' };
+      if (!body) return { problem: 'A "later" close action needs a non-empty "text" reason.' };
+    }
     const recipients = [...new Set(list(source.to).flatMap((entry) => entry.split(/[\s,，、]+/)).map((entry) => entry.replace(/^@/, '').slice(0, 80)).filter(Boolean))];
     parsed.push({
-      type, to: recipients[0], recipients, text: words(source.text, 8000), key: words(source.key, 40), title: words(source.title, 200),
+      type, to: recipients[0], recipients, text: body, key: words(source.key, 40), title: words(source.title, 200),
       detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
       files: typeof source.files === 'boolean' ? source.files : undefined,
-      understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), entry: count(source.entry), role: words(source.role, 40),
+      understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), entry: entryId, role: words(source.role, 40),
       duty: words(source.duty, 500), permanent: source.permanent === true, summary: words(source.summary, 4000),
       evidence: list(source.evidence), unverified: list(source.unverified), reasons: list(source.reasons), options: list(source.options).slice(0, 6),
     });

@@ -971,7 +971,9 @@ export class TeamEngine {
     }
 
     // Actions everybody can use alongside their main one.
-    applyBacklogActions(this.store.backlog, task, member, reply.actions);
+    const currentMember = members.find((entry) => entry.id === member.id);
+    const canCloseBacklog = !superseded && !!currentMember && !currentMember.removed && !currentMember.taskId && currentMember.role === 'lead';
+    applyBacklogActions(this.store.backlog, task, currentMember ?? member, reply.actions, canCloseBacklog);
     let askedUser = false;
     for (const action of reply.actions) {
       if (action.type === 'doubt' && action.text) say('doubt', action.text, { payload: { open: true } });
@@ -1210,7 +1212,7 @@ export class TeamEngine {
     }
     // A lead may request a fresh independent check without changing the item count.
     // A report or finish action does not authorize bypassing a failed check.
-    if (reply.say && !reply.actions.length) {
+    if (reply.say && !reply.actions.some(({ type }) => type !== 'later')) {
       const decision = this.finalDecision(task, delivery);
       if (decision) this.settle(decision, reply.say);
     }

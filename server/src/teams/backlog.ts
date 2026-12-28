@@ -122,8 +122,10 @@ export function createBacklogStore(db: GateSqlite) {
       return { entry: created, created: true };
     },
 
-    close(teamId: string, id: number, reason?: string): StoredBacklogEntry | undefined {
-      const text = reason?.trim().slice(0, 2000) || null;
+    close(teamId: string, id: number, reason: string): StoredBacklogEntry | undefined {
+      if (!Number.isSafeInteger(id) || id <= 0) return undefined;
+      const text = typeof reason === 'string' ? reason.trim().slice(0, 2000) : '';
+      if (!text) return undefined;
       return one(
         `UPDATE team_backlog SET status = 'done', closedReason = ?, updatedAt = ?
          WHERE teamId = ? AND id = ? AND status = 'open' RETURNING *`,
@@ -179,11 +181,15 @@ export function applyBacklogActions(
   task: TeamTask,
   member: TeamMember,
   actions: BacklogActionInput[],
+  canClose = !member.removed && !member.taskId && member.role === 'lead',
 ) {
   for (const action of actions) {
     if (action.type !== 'later') continue;
     if (action.entry !== undefined) {
-      if (member.role === 'lead') backlog.close(task.teamId, action.entry, action.text);
+      const reason = typeof action.text === 'string' ? action.text.trim() : '';
+      if (canClose && typeof action.entry === 'number' && Number.isSafeInteger(action.entry) && action.entry > 0 && reason) {
+        backlog.close(task.teamId, action.entry, reason);
+      }
       continue;
     }
     if (action.title) {

@@ -55,6 +55,15 @@ class FakeTransport implements TeamTransport {
     const session = this.sessions.get(sessionId)!;
     return { busy: session.busy, asking: false, turnId: session.busy ? 't' : null, items: session.items, cwd: session.cwd };
   }
+  complete(sessionId: string, reply: object | string) {
+    const session = this.sessions.get(sessionId)!;
+    session.busy = false;
+    session.items.push({
+      id: `a${session.items.length}`,
+      kind: 'assistant',
+      text: typeof reply === 'string' ? reply : `Notes.\n\n\`\`\`gate-team\n${JSON.stringify(reply)}\n\`\`\``,
+    });
+  }
   async interrupt() {}
   async rename() {}
   async shell() { return { stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false }; }
@@ -466,5 +475,193 @@ describe('team backlog HTTP API, delta caching, persistence, upgrade & cascade',
     restarted.teams.deleteTeam(teamA.id);
     expect(restarted.teams.backlog.all(teamA.id)).toEqual([]);
     expect(restarted.teams.backlog.open(teamB.id).map((e) => e.id)).toEqual([eB.id]);
+  });
+
+  it('rejects invalid entry numbers (including booleans) and missing reasons when closing backlog items', async () => {
+    for (const badEntry of [true, false, 0, -1, 1.5, null, 'abc', [1], '1.0']) {
+      const parsed = parseReply(
+        `\`\`\`gate-team\n${JSON.stringify({ say: 'Closing.', actions: [{ type: 'later', entry: badEntry, text: 'Duplicate' }] })}\n\`\`\``,
+        'lead',
+      );
+      expect('problem' in parsed).toBe(true);
+    }
+    for (const badText of [undefined, '', '   ', 123]) {
+      const action: Record<string, unknown> = { type: 'later', entry: 1 };
+      if (badText !== undefined) action.text = badText;
+      const parsed = parseReply(
+        `\`\`\`gate-team\n${JSON.stringify({ say: 'Closing.', actions: [action] })}\n\`\`\``,
+        'lead',
+      );
+      expect('problem' in parsed).toBe(true);
+    }
+
+    const { db } = tempDb();
+    const team = db.teams.createTeam('Gate', 'Build Gate', roster);
+    const dev = db.teams.members(team.id)[1];
+    const entry = db.teams.backlog.add({ teamId: team.id, title: 'Do not close accidentally', text: 'Important', memberId: dev.id }).entry;
+    expect(db.teams.backlog.close(team.id, entry.id, '   ')).toBeUndefined();
+    expect(db.teams.backlog.close(team.id, 0, 'Duplicate')).toBeUndefined();
+    expect(db.teams.backlog.get(team.id, entry.id)?.status).toBe('open');
+
+    // End-to-end: lead replies with boolean entry and then missing reason -> entry stays open and Gate nudges.
+    let turns = 0;
+    const transport = new FakeTransport(() => {
+      turns++;
+      if (turns === 1) return { say: 'Closing.', actions: [{ type: 'later', entry: true, text: '重复' }] };
+      if (turns === 2) return { say: 'Closing again.', actions: [{ type: 'later', entry: entry.id }] };
+      return { say: 'Done.', actions: [{ type: 'finish' }] };
+    });
+    const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    engine.say(team, 'Check backlog');
+    await runTicks(engine);
+
+    expect(turns).toBe(2); // First reply nudged; second reply also invalid so nudged once -> escalates without closing.
+    expect(db.teams.backlog.get(team.id, entry.id)?.status).toBe('open');
+  });
+
+  it('prevents a removed or demoted lead from closing backlog entries after team settings replace the lead', async () => {
+    const { db } = tempDb();
+    const team = db.teams.createTeam('Gate', 'Build Gate', roster);
+    const [oldLead, dev, rev] = db.teams.members(team.id);
+    const entry = db.teams.backlog.add({ teamId: team.id, title: 'Keep open after lead replacement', text: 'Details', memberId: dev.id }).entry;
+
+    let holdLead = true;
+    let leadSession = '';
+    const transport = new FakeTransport((turn) => {
+      if (holdLead && (turn.handle === 'lead' || turn.handle === 'newlead')) {
+        leadSession = turn.sessionId;
+        return undefined; // Keep lead's turn running while settings change.
+      }
+      return { say: 'Closing as current lead.', actions: [{ type: 'later', entry: entry.id, text: 'Resolved by new lead' }, { type: 'finish' }] };
+    });
+    const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    const base = await startApi(db, engine, transport);
+
+    engine.say(team, 'Review status');
+    await engine.tick();
+    expect(leadSession).toBeTruthy();
+
+    // Replace old lead via HTTP PUT /api/teams/:id while old lead's turn is still running.
+    const putRes = await fetch(`${base}/api/teams/${team.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        members: [
+          { handle: 'newlead', role: 'lead', duty: 'Lead now', serverId: 'claude', cwd: '/repo' },
+          { id: dev.id, handle: dev.handle, role: dev.role, duty: dev.duty, serverId: dev.serverId, cwd: dev.cwd },
+          { id: rev.id, handle: rev.handle, role: rev.role, duty: rev.duty, serverId: rev.serverId, cwd: rev.cwd },
+        ],
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    expect(db.teams.member(oldLead.id)?.removed).toBe(true);
+
+    // Old lead finishes its in-flight turn trying to close the backlog entry -> must NOT close.
+    transport.complete(leadSession, {
+      say: 'Closing entry.',
+      actions: [{ type: 'later', entry: entry.id, text: 'Duplicate' }, { type: 'finish' }],
+    });
+    await runTicks(engine);
+
+    expect(db.teams.backlog.get(team.id, entry.id)?.status).toBe('open');
+    const detail = await (await fetch(`${base}/api/teams/${team.id}`)).json() as TeamDetail;
+    expect(detail.backlog?.map((item) => item.id)).toEqual([entry.id]);
+
+    // The newly appointed active lead CAN close the entry.
+    holdLead = false;
+    engine.say(team, 'Close obsolete item');
+    await runTicks(engine);
+    expect(db.teams.backlog.get(team.id, entry.id)?.status).toBe('done');
+    expect(db.teams.backlog.open(team.id)).toEqual([]);
+
+    // Also verify a demoted (still non-removed) former lead cannot close an open entry.
+    const entry2 = db.teams.backlog.add({ teamId: team.id, title: 'Keep open after demotion', text: 'Details', memberId: dev.id }).entry;
+    const currentLead = db.teams.members(team.id).find((m) => m.role === 'lead')!;
+    holdLead = true;
+    leadSession = '';
+    engine.say(team, 'Check again');
+    await engine.tick();
+    expect(leadSession).toBeTruthy();
+
+    const demotePut = await fetch(`${base}/api/teams/${team.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        members: [
+          { id: currentLead.id, handle: currentLead.handle, role: 'developer', duty: currentLead.duty, serverId: currentLead.serverId, cwd: currentLead.cwd },
+          { id: dev.id, handle: dev.handle, role: 'lead', duty: dev.duty, serverId: dev.serverId, cwd: dev.cwd },
+          { id: rev.id, handle: rev.handle, role: rev.role, duty: rev.duty, serverId: rev.serverId, cwd: rev.cwd },
+        ],
+      }),
+    });
+    expect(demotePut.status).toBe(200);
+    expect(db.teams.member(currentLead.id)?.removed).toBeUndefined();
+    expect(db.teams.member(currentLead.id)?.role).toBe('developer');
+
+    transport.complete(leadSession, {
+      say: 'Closing entry.',
+      actions: [{ type: 'later', entry: entry2.id, text: 'Duplicate' }, { type: 'finish' }],
+    });
+    await runTicks(engine);
+    expect(db.teams.backlog.get(team.id, entry2.id)?.status).toBe('open');
+  });
+
+  it('lets lead settle a failed final check decision with say + later without stalling or re-waking lead', async () => {
+    const { db } = tempDb();
+    const team = db.teams.createTeam('Gate', 'Build Gate', [
+      ...roster,
+      { handle: 'qa', role: 'tester', duty: 'Final check', serverId: 'codex', cwd: '/repo' },
+    ]);
+
+    let leadTurns = 0;
+    let qaTurns = 0;
+    const seen: string[] = [];
+    const transport = new FakeTransport(({ handle, prompt }) => {
+      seen.push(handle);
+      if (handle === 'lead') {
+        leadTurns++;
+        if (leadTurns === 1) {
+          return {
+            say: 'Assigning work.',
+            actions: [
+              { type: 'plan', title: 'Fix bug', understanding: 'Fix and verify' },
+              { type: 'assign', key: 'fix', to: 'dev', title: 'Fix bug', detail: 'Apply fix', files: false, review: true },
+            ],
+          };
+        }
+        if (prompt.includes('rejected') || prompt.includes('final check')) {
+          // Request a fresh check via say AND record an unrelated backlog item via later.
+          return {
+            say: 'The first check hit a transient flake; please run a fresh check.',
+            actions: [{ type: 'later', title: 'Stabilize flaky fixture', text: 'Observed during check #1.' }],
+          };
+        }
+        return { say: 'Verified and complete.', actions: [{ type: 'report', text: 'All checks passed.' }] };
+      }
+      if (handle === 'dev') {
+        return { say: 'Fixed.', actions: [{ type: 'done', summary: 'Applied fix.', evidence: ['unit tests pass'], unverified: [] }] };
+      }
+      if (handle === 'rev') {
+        return { say: 'Approved.', actions: [{ type: 'approve', evidence: ['reviewed'], unverified: [] }] };
+      }
+      if (handle === 'qa') {
+        qaTurns++;
+        if (qaTurns === 1) {
+          return { say: 'Transient failure.', actions: [{ type: 'reject', reasons: ['Temporary port conflict'] }] };
+        }
+        return { say: 'Passed on recheck.', actions: [{ type: 'approve', evidence: ['recheck passed'], unverified: [] }] };
+      }
+      return { say: 'Ok.', actions: [] };
+    });
+
+    const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    const { taskId } = engine.say(team, 'Please fix the bug');
+    await runTicks(engine, 25);
+
+    expect(qaTurns).toBe(2);
+    expect(leadTurns).toBe(3); // 1: plan, 2: request recheck (+ later), 3: final report (no extra lead wake).
+    expect(seen).toEqual(['lead', 'dev', 'rev', 'qa', 'lead', 'qa', 'lead']);
+    expect(db.teams.task(taskId)?.phase).toBe('done');
+    expect(db.teams.backlog.open(team.id).map((e) => e.title)).toEqual(['Stabilize flaky fixture']);
   });
 });
