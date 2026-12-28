@@ -4,6 +4,9 @@ import { readStoredKeys, toggleStoredKey } from './ui-store';
 import type { GatewayStatus, MonitorServer } from '@shared/types';
 
 const legacyPins = 'gate-pinned-sessions';
+// The setting belongs to the Gate. Its last value starts a reload in the right mode, before the monitor answers.
+const lastSimpleMode = 'gate-simple-mode';
+const keepSimpleMode = (simpleMode: boolean) => { localStorage.setItem(lastSimpleMode, String(simpleMode)); return { simpleMode }; };
 type Pins = { pinnedSessions: string[] };
 type Monitor = { servers: MonitorServer[]; gateways?: GatewayStatus[]; simpleMode?: boolean; pinnedSessions?: string[] };
 
@@ -20,7 +23,7 @@ export const useMonitorStore = create<{
   let sharedPins = false;
   let pinRevision = 0;
   return {
-    servers: null, gateways: [], error: '', simpleMode: false, savingSimpleMode: false,
+    servers: null, gateways: [], error: '', simpleMode: localStorage.getItem(lastSimpleMode) === 'true', savingSimpleMode: false,
     pinnedSessions: [], savingPins: false, pinError: '',
     toggleSessionPin: async (key) => {
       const { servers, pinnedSessions, savingPins } = get();
@@ -59,7 +62,7 @@ export const useMonitorStore = create<{
         // Apply after any monitor read that could still contain the previous setting.
         await pending;
         snapshot = undefined;
-        set({ simpleMode });
+        set(keepSimpleMode(simpleMode));
       } finally { set({ savingSimpleMode: false }); }
     },
     refresh: () => {
@@ -87,7 +90,7 @@ export const useMonitorStore = create<{
           // A poll started before a pin write must not undo it or cache stale pins.
           const applyPins = revision === pinRevision && !get().savingPins;
           snapshot = applyPins && !(sharedPins && keys.length) ? next : undefined;
-          set({ servers, gateways: gateways ?? [], simpleMode: simpleMode ?? false, error: '',
+          set({ servers, gateways: gateways ?? [], ...keepSimpleMode(simpleMode ?? false), error: '',
             ...(applyPins ? { pinnedSessions: pins ?? keys, pinError } : {}) });
         })
         .catch((error: Error) => { if (pending === request) set({ error: error.message }); })
@@ -100,7 +103,7 @@ export const useMonitorStore = create<{
       snapshot = undefined;
       pinRevision++;
       sharedPins = false;
-      set({ servers: null, gateways: [], error: '', simpleMode: false, pinnedSessions: [], savingPins: false, pinError: '' });
+      set({ servers: null, gateways: [], error: '', pinnedSessions: [], savingPins: false, pinError: '' });
     },
   };
 });

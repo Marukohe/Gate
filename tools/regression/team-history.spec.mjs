@@ -101,6 +101,93 @@ test('a long group chat draws only the rows near the view and keeps every messag
   await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport();
 });
 
+test('what is read stays exactly where it first appeared while other rows are measured', async ({ page, gate }) => {
+  test.setTimeout(120_000);
+  const { post } = await longTeam(page, gate, 230);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // Row heights with fractions, and every frame with all rows in view.
+  await page.addInitScript(() => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = '[role=log] article:not([data-light]) { line-height: 1.637 !important; } [role=log] article:not([data-light]) p { line-height: 1.637 !important; margin-bottom: 7.3px; }';
+      document.head.append(style);
+    });
+    window.frames = [];
+    const frame = () => {
+      const log = document.querySelector('[role=log]'), scroller = log?.parentElement;
+      if (scroller?.clientHeight && log.querySelector('[data-message-id]')) {
+        const view = scroller.getBoundingClientRect(), at = {};
+        for (const row of log.querySelectorAll('[data-message-id]')) {
+          const box = row.getBoundingClientRect();
+          if (box.bottom > view.top && box.top < view.bottom) at[row.dataset.messageId] = box.top;
+        }
+        window.frames.push({ height: scroller.scrollHeight, at });
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  await page.goto(gate.origin);
+  await open(page, 230);
+  const clear = async (settled = 150) => { await wait(page, settled); await page.evaluate(() => { window.frames.length = 0; }); };
+  const still = async (what) => {
+    await wait(page, 2500);
+    const { moved, sizes, count } = await page.evaluate(() => {
+      let moved = 0, sizes = 0;
+      window.frames.forEach((now, index, all) => {
+        const before = all[index - 1];
+        if (!before) return;
+        if (now.height !== before.height) sizes++;
+        for (const id in now.at) if (id in before.at) moved = Math.max(moved, Math.abs(now.at[id] - before.at[id]));
+      });
+      return { moved, sizes, count: window.frames.length };
+    });
+    expect(count, what).toBeGreaterThan(20);
+    expect(moved, `${what}: movement`).toBe(0);
+    expect(sizes, `${what}: changes of the scroll size`).toBeLessThanOrEqual(1);
+  };
+  const scroll = (by) => chat(page).evaluate((log, by) => { log.parentElement.scrollTop += by; }, by);
+
+  await page.reload();
+  await still('reload at the end');
+  expect((await metrics(page)).gap).toBeLessThan(1);
+  await page.reload();
+  await expect(chat(page).getByText('Entry 230.')).toBeInViewport();
+  await scroll(-4000);
+  await clear();
+  await still('reload, then further up');
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await clear();
+  await still('another width');
+  await scroll(-1e6);
+  await clear();
+  await page.getByRole('button', { name: 'Show earlier messages', exact: true }).click();
+  await expect(chat(page).locator('[data-message-id]')).toHaveCount(230);
+  await clear();
+  await still('earlier messages');
+  await clear();
+  await post('Arrived below.');
+  await expect(chat(page).getByText('Arrived below.')).toHaveCount(1);
+  await still('a new message while reading');
+  await scroll(1e6);
+  await wait(page, 500);
+  await post('Arrived at the end.');
+  await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport();
+  await clear();
+  await still('a new message at the end');
+  // Simple mode is known before the monitor answers, so a reload does not show the full chat first.
+  const settled = page.waitForResponse((response) => response.request().method() === 'PUT' && response.ok());
+  await page.getByRole('button', { name: 'Simple mode', exact: true }).click();
+  await settled;
+  await clear();
+  await still('the other mode');
+  await page.route('**/api/monitor*', async (route) => { await wait(page, 800); await route.continue(); });
+  await page.reload();
+  await still('reload in simple mode');
+  expect((await metrics(page)).gap).toBeLessThan(1);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 test('a new message leaves the other rows alone, and settings, selection and focus keep their place', async ({ page, gate }) => {
   test.setTimeout(60_000);
   const { post } = await longTeam(page, gate, 120);
