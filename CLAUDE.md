@@ -212,10 +212,18 @@ keep other project workflows out.
   With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment
   `detail`, `summary`, `evidence` and `unverified`. Fetch a full assignment from `GET /teams/:id/items/:item` on demand.
   A `delta: true` response includes the next version and `messages` (possibly empty). Upsert complete changed
-  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team` and `activity`
+  messages, members, tasks and items by ID. Removed members have `removed: true`. Replace `team`, `activity` and `backlog`
   only when present. Update the full question list from changed question rows and `payload.open`, even outside
   loaded history. Older pages leave the version unchanged. A missing or expired cursor, including after a restart,
   yields a full snapshot. Revalidate the loaded range on reset. Coalesce event reads and preserve unchanged rows.
+  Any team turn may include `{"type":"later","title":"...","text":"..."}` to record an unrelated follow-up in
+  `team_backlog` (`server/src/teams/backlog.ts`) without waking anyone, affecting task completion, or counting as Needs you
+  (deduplicated per team against open titles; required work stays in the task and unverified checks stay in `unverified`).
+  The lead sees open backlog entries (capped to the 10 most recent with total count) on new-request and report turns and may
+  close done or duplicate entries with `{"type":"later","entry":n,"text":"reason"}`, never start them. `GET /teams`
+  advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
+  `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
+  finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
   `GET /teams` includes active permanent members as `members?: { id, handle, role, order }[]`. Avatar colors use the
   zero-based position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible

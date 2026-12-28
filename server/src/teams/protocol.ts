@@ -1,9 +1,10 @@
-import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
+import type { Team, TeamBacklogEntry, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
+import { formatLeadBacklog, LATER_GUIDE_LEAD, LATER_GUIDE_MEMBER } from './backlog.js';
 import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
   type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
-  understanding?: string; task?: number; doubt?: number; role?: string; duty?: string; permanent?: boolean;
+  understanding?: string; task?: number; doubt?: number; entry?: number; role?: string; duty?: string; permanent?: boolean;
   summary?: string; evidence: string[]; unverified: string[]; reasons: string[]; options: string[];
 }
 export interface TeamReply { say: string; actions: TeamAction[] }
@@ -11,11 +12,11 @@ export interface TeamReply { say: string; actions: TeamAction[] }
 // Automatic reports use the lead protocol but can be withdrawn without cancelling unrelated lead turns.
 type Protocol = Exclude<DeliveryPurpose, 'report'>;
 const allowed: Record<Protocol, string[]> = {
-  lead: ['plan', 'assign', 'drop', 'accept', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt'],
-  work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve'],
-  review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked'],
-  accept: ['approve', 'reject', 'doubt', 'blocked'],
-  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user'],
+  lead: ['plan', 'assign', 'drop', 'accept', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt', 'later'],
+  work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve', 'later'],
+  review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked', 'later'],
+  accept: ['approve', 'reject', 'doubt', 'blocked', 'later'],
+  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user', 'later'],
 };
 
 const words = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) || undefined : undefined;
@@ -54,7 +55,7 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
       type, to: recipients[0], recipients, text: words(source.text, 8000), key: words(source.key, 40), title: words(source.title, 200),
       detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
       files: typeof source.files === 'boolean' ? source.files : undefined,
-      understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), role: words(source.role, 40),
+      understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), entry: count(source.entry), role: words(source.role, 40),
       duty: words(source.duty, 500), permanent: source.permanent === true, summary: words(source.summary, 4000),
       evidence: list(source.evidence), unverified: list(source.unverified), reasons: list(source.reasons), options: list(source.options).slice(0, 6),
     });
@@ -69,7 +70,8 @@ const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
 - {"type":"ask","to":["handle"],"text":"..."} — ask one or more members. You are called again when all have answered.
 - {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
 - {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
-You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`;
+You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.
+${LATER_GUIDE_MEMBER}`;
 type Guide = Protocol | 'read';
 const guides: Record<Guide, string> = {
   read: `Do the work yourself, but do not change files. Put the complete result in "summary"; the group reads it there.
@@ -90,6 +92,7 @@ Actions:
 - {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
 - {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
 - {"type":"remember","text":"..."} — add a lasting agreement or lesson to the team handbook.
+${LATER_GUIDE_LEAD}
 - {"type":"merge_into","task":3} — the message continues that task, open or finished, instead of starting a new one.
 - {"type":"finish"} — the request is answered. The user reads the whole group, so after members answered, leave "say" empty or add only what is new. Do not repeat or summarize their answers unless the user asked for that.
 - {"type":"report","text":"..."} — the final result for the user, only when Gate asks you to report.`,
@@ -99,13 +102,16 @@ ${workActions}`,
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you checked and the result"],"unverified":["what you could not check"]}
 - {"type":"reject","reasons":["specific problem and where it is"]} — only for problems that must be fixed.
-You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt","text":"..."}.`,
+You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt","text":"..."}.
+${LATER_GUIDE_MEMBER}`,
   accept: `You did not build this. Decide whether the result does what the user asked for in their own words. Do not edit files. Run it, test it, and rely on what you observe rather than on reports.
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you ran and the result"],"unverified":["what you could not check"]}
-- {"type":"reject","reasons":["what does not match the request"]}`,
+- {"type":"reject","reasons":["what does not match the request"]}
+${LATER_GUIDE_MEMBER}`,
   chat: `Answer in "say". Run or read what you need to answer, but do not change files. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
-or {"type":"notify","to":"handle","text":"..."}.`,
+or {"type":"notify","to":"handle","text":"..."}.
+${LATER_GUIDE_MEMBER}`,
 };
 
 // Enough once the session has seen the full guide.
@@ -140,6 +146,7 @@ export interface PromptContext {
   imageNote?: string; sentImages?: string[]; notedImages?: string[];
   directRequest?: boolean;
   directStarts?: DirectStart[];
+  backlog?: TeamBacklogEntry[];
   otherTasks: (TeamTask & { result?: string })[];
 }
 
@@ -226,6 +233,8 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
         `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})` +
         (entry.result && (introduce || !told.tasks?.includes(entry.id)) ? `. Result: ${entry.result}` : '')).join('\n')}`);
     }
+    const backlogSection = delivery.purpose === 'report' || !told.tasks?.includes(task.id) ? formatLeadBacklog(context.backlog) : undefined;
+    if (backlogSection) parts.push(backlogSection);
   }
   // The event already brings the message that started this turn, and answers to the member's questions.
   const news = (entries: TeamMessage[]) => entries.filter((entry) => entry.from !== member.id && entry.id !== delivery.replyTo && entry.kind !== 'handoff' &&
