@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -202,6 +202,12 @@ describe('parseSocketOwner', () => {
     });
     expect(parseSocketOwner('gate 1234 abcdef1234567890\ngate 1235 0123456789abcdef\n', false)).toEqual({
       state: 'gate', pids: [1234, 1235], release: undefined, launchdManaged: undefined,
+    });
+    expect(parseSocketOwner('gate 1234 abcdef1234567890\nunknown\n', false)).toEqual({
+      state: 'unknown',
+    });
+    expect(parseSocketOwner('gate 6100 - launchd\n', true)).toEqual({
+      state: 'gate', pids: [6100], release: undefined, launchdManaged: true,
     });
   });
 
@@ -741,6 +747,61 @@ describe.runIf(process.platform === 'linux')('deployAccountGate on Linux with re
     } finally {
       trackPidFile(sb3.root);
       ssh3.end();
+    }
+  }, 25_000);
+
+  it('does not confuse a renamed target-release socket for a different legacy process listening on gate.sock', async () => {
+    const sb = makeSandbox();
+    const { release: targetA } = packTestArchive(sb.base, sb.archives, linuxTarget, { mode: 'legacy', instanceId: 'inst-target-A' }, 'renamed-target-A');
+    const otherB = 'legacyotherbbbbb';
+
+    // Start target release A on gate.sock, then rename gate.sock while keeping A alive,
+    // and start a different legacy release B on the original gate.sock path with gate.pid still pointing to A.
+    const { child: procA } = spawnReleaseProcess(sb.root, targetA, { mode: 'legacy', instanceId: 'inst-target-A' });
+    pidsToKill.add(procA.pid!);
+    await waitUntil(() => existsSync(join(sb.root, 'gate.sock')));
+    const pidA = procA.pid!;
+    renameSync(join(sb.root, 'gate.sock'), join(sb.root, 'gate.sock.old'));
+
+    const { child: procB } = spawnReleaseProcess(sb.root, otherB, { mode: 'legacy', instanceId: 'inst-other-B' });
+    pidsToKill.add(procB.pid!);
+    await waitUntil(() => existsSync(join(sb.root, 'gate.sock')));
+    // Point gate.pid to stale pidA and release to otherB (simulating stale pid file pointing to A).
+    writeFileSync(join(sb.root, 'gate.pid'), `${pidA}\n`);
+    writeFileSync(join(sb.root, 'release'), otherB);
+
+    vi.stubEnv('HOME', sb.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb.archives);
+    const ssh = connectLocal();
+    try {
+      await expect(deployAccountGate(ssh, { cacheDir: sb.cache, known: { token: 'test-token' }, startupTimeoutMs: 1_500 }))
+        .rejects.toThrow(/Could not verify the running release/);
+      // Neither process was stopped, and official release / gate.pid were NOT overwritten to targetA.
+      expect(isAlive(pidA)).toBe(true);
+      expect(isAlive(procB.pid!)).toBe(true);
+      expect(readFileSync(join(sb.root, 'release'), 'utf8').trim()).toBe(otherB);
+      expect(readFileSync(join(sb.root, 'gate.pid'), 'utf8').trim()).toBe(String(pidA));
+
+      // Also verify an unrelated process on live gate.sock is not hidden by stale gate.pid pointing to A.
+      try { process.kill(procB.pid!, 'SIGTERM'); } catch { /* ignore */ }
+      await waitUntil(() => !isAlive(procB.pid!));
+      rmSync(join(sb.root, 'gate.sock'), { force: true });
+      const unrelatedScript = join(sb.base, 'unrelated-server.mjs');
+      writeFileSync(unrelatedScript, buildTestServerSource({ mode: 'legacy', instanceId: 'inst-unrelated' }));
+      const unrelated = spawn(process.execPath, [unrelatedScript], {
+        env: { ...process.env, GATE_SOCKET: join(sb.root, 'gate.sock'), GATE_DATA_DIR: join(sb.root, 'data') },
+        stdio: 'ignore',
+      });
+      pidsToKill.add(unrelated.pid!);
+      await waitUntil(() => existsSync(join(sb.root, 'gate.sock')));
+
+      await expect(deployAccountGate(ssh, { cacheDir: sb.cache, known: { token: 'test-token' }, startupTimeoutMs: 1_500 }))
+        .rejects.toThrow(/Refusing to stop unrelated process/);
+      expect(isAlive(pidA)).toBe(true);
+      expect(isAlive(unrelated.pid!)).toBe(true);
+      expect(readFileSync(join(sb.root, 'release'), 'utf8').trim()).toBe(otherB);
+    } finally {
+      ssh.end();
     }
   }, 25_000);
 });
@@ -1400,6 +1461,83 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
         .rejects.toThrow(new RegExp(`responded with release oldmac0000000002 instead of ${legacyTarget}`));
       expect(mismatchState.releaseFile).toBe('oldmac0000000002');
       expect(mismatchState.pidFile).toBe('6400');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses to stop or kickstart macOS Gate when legacy /api/gate omits release and socket owner release cannot be verified', async () => {
+    const { dir, release: target } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    try {
+
+      // 1. Single Gate process whose command line does not yield a release ('gate 6100 - launchd').
+      const unknownRelState: MacMockState = {
+        releaseFile: 'oldmac0000000003',
+        pidFile: '6100',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' },
+        busy: false,
+        inspectOutput: 'gate 6100 - launchd\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac0000000003', target]),
+      };
+      await expect(deployAccountGate(createMacSshMock(unknownRelState), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/Could not verify the running release/);
+      expect(unknownRelState.kickstartCalls).toBe(0);
+      expect(unknownRelState.bootstrapCalls).toBe(0);
+      expect(unknownRelState.orphanStopCalls).toBe(0);
+      expect(unknownRelState.releaseFile).toBe('oldmac0000000003');
+      expect(unknownRelState.pidFile).toBe('6100');
+
+      // 2. Two Gate processes with different releases (one launchd-managed and one orphan).
+      const mixedRelState: MacMockState = {
+        releaseFile: 'oldmac1111111111',
+        pidFile: '6100',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' },
+        busy: false,
+        inspectOutput: `gate 6100 ${target} launchd\ngate 6101 oldmac2222222222\n`,
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac1111111111', 'oldmac2222222222', target]),
+      };
+      await expect(deployAccountGate(createMacSshMock(mixedRelState), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/Could not verify the running release/);
+      expect(mixedRelState.kickstartCalls).toBe(0);
+      expect(mixedRelState.bootstrapCalls).toBe(0);
+      expect(mixedRelState.orphanStopCalls).toBe(0);
+      expect(mixedRelState.releaseFile).toBe('oldmac1111111111');
+      expect(mixedRelState.pidFile).toBe('6100');
+
+      // 3. Stopped initially, then recovers mid-prep with unverifiable release -> refuses without kickstarting.
+      const midPrepUnverified: MacMockState = {
+        releaseFile: 'oldmac0000000004',
+        pidFile: '6199',
+        token: 'mac-tok',
+        liveGate: undefined,
+        busy: false,
+        inspectOutput: 'none\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac0000000004', target]),
+        onRuntimeCheck() {
+          midPrepUnverified.liveGate = { instanceId: 'mac-1' };
+          midPrepUnverified.inspectOutput = 'gate 6200 - launchd\n';
+        },
+      };
+      await expect(deployAccountGate(createMacSshMock(midPrepUnverified), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/Could not verify the running release/);
+      expect(midPrepUnverified.kickstartCalls).toBe(0);
+      expect(midPrepUnverified.bootstrapCalls).toBe(0);
+      expect(midPrepUnverified.orphanStopCalls).toBe(0);
+      expect(midPrepUnverified.releaseFile).toBe('oldmac0000000004');
+      expect(midPrepUnverified.pidFile).toBe('6199');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
