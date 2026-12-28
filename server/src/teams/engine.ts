@@ -11,7 +11,7 @@ import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type T
 import { checkScope, type Delivery, type MemberWork, type TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
 import { endpointOf, locksWorktreeContainer, type TeamTransport, type TurnState } from './transport.js';
-import { IntegrationGit, integrationKey } from './integration.js';
+import { IntegrationGit, integrationKey, type ConflictResolutionCheck } from './integration.js';
 import { restoreWorkspace, sessionFor, TeamCleanup } from './cleanup.js';
 import { hiddenTaskWorktree, withWorktreeContainerLock, worktreeContainerOf } from '../worktree-container.js';
 
@@ -761,7 +761,14 @@ export class TeamEngine {
     const workspace = work ?? this.workspaceOf(task, author);
     const source = work?.sessionId ? { serverId: work.serverId, sessionId: work.sessionId } : this.store.session(author.id);
     if (!workspace || !source) throw new Error("Could not locate the author's worktree or session for the cross-machine review.");
-    const range = item.base ? `diff ${quote(item.base)} ${quote(item.commit!)}` : `show ${quote(item.commit!)}`;
+    const accepted = this.store.leadAcceptance(item.id);
+    const conflictReview = accepted?.conflictBase ? accepted : undefined;
+    const focus = conflictReview ? [...new Set([...(conflictReview.conflictFiles ?? []), ...(conflictReview.extraFiles ?? [])])] : [];
+    const range = conflictReview?.conflictTree
+      ? `diff ${quote(conflictReview.conflictTree)} ${quote(item.commit!)}`
+      : conflictReview && item.base
+        ? `diff ${quote(item.base)} ${quote(item.commit!)}${focus.length ? ' -- ' + focus.map(quote).join(' ') : ''}`
+        : item.base ? `diff ${quote(item.base)} ${quote(item.commit!)}` : `show ${quote(item.commit!)}`;
     const result = await this.transport.shell(source.serverId, source.sessionId,
       `git -C ${quote(workspace.directory)} --no-pager ${range}`).catch(async (error) => {
       await this.endpoint(source.serverId);
@@ -953,6 +960,7 @@ export class TeamEngine {
     const task = this.store.task(delivery.taskId)!;
     const member = this.store.member(delivery.memberId)!;
     let inspected: Inspection | undefined;
+    let conflictCheck: ConflictResolutionCheck | undefined;
     const work = delivery.purpose === 'work' && delivery.itemId ? this.store.itemWork(delivery.itemId) : undefined;
     const superseded = () => {
       const item = delivery.itemId && this.store.item(delivery.itemId);
@@ -961,7 +969,18 @@ export class TeamEngine {
     if (delivery.purpose === 'work' && !this.readOnly(delivery) && !superseded()) {
       if (work && work.memberId === member.id) {
         try {
-          inspected = await new IntegrationGit(this.transport, { ...work, sessionId: delivery.sessionId }).inspect();
+          const git = new IntegrationGit(this.transport, { ...work, sessionId: delivery.sessionId });
+          inspected = await git.inspect();
+          const accepted = this.store.leadAcceptance(work.itemId);
+          if (accepted?.conflictBase && !inspected.dirty && inspected.head && inspected.base && inspected.head !== inspected.base) {
+            conflictCheck = await git.inspectConflictResolution(
+              accepted.commit,
+              accepted.conflictBase,
+              inspected.head,
+              inspected.base,
+              accepted.conflictFiles ?? [],
+            ).catch(() => ({ valid: false, conflictFiles: [], extraFiles: [] }));
+          }
         } catch (error) {
           if (!superseded()) {
             if (this.store.delivery(delivery.id)?.status === 'running') this.stuck(delivery, (error as Error).message);
@@ -989,7 +1008,7 @@ export class TeamEngine {
         if (delivery.purpose === 'chat' && !(this.directRequest(delivery, member) && hasReplyFence(raw))) {
           cancelled = this.apply(task, member, delivery, { say: short(raw, 1500), actions: [] }, inspected);
         } else this.nudge(task, member, delivery, parsed.problem, delivery.purpose === 'chat' ? '' : raw);
-      } else cancelled = this.apply(task, member, delivery, parsed, inspected);
+      } else cancelled = this.apply(task, member, delivery, parsed, inspected, false, conflictCheck);
       this.advance(this.store.task(task.id)!, delivery);
     });
     this.publish(delivery.teamId);
@@ -1005,7 +1024,7 @@ export class TeamEngine {
 
   // --- Replies ----------------------------------------------------------------------------------------------------
 
-  private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection, superseded = false) {
+  private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection, superseded = false, conflictCheck?: ConflictResolutionCheck) {
     const say = (kind: TeamMessageKind, text: string, options: Parameters<TeamEngine['post']>[4] = {}) =>
       this.post(task, member.id, kind, text, { itemId: delivery.itemId, delivery, ...options });
     const members = this.activeMembers(task.teamId, task.id);
@@ -1106,7 +1125,7 @@ export class TeamEngine {
     if (delivery.purpose === 'accept') return this.applyAcceptance(task, member, delivery, reply, main, say);
     if (!item) return [];
     if (delivery.purpose === 'review') this.applyReview(task, item, member, reply, main, say);
-    else this.applyDone(task, item, member, delivery, reply, main, inspected, say);
+    else this.applyDone(task, item, member, delivery, reply, main, inspected, conflictCheck, say);
     return [];
   }
 
@@ -1261,10 +1280,20 @@ export class TeamEngine {
           if (decision?.payload.open) this.settle(decision, reply.say || 'Dropped');
           this.closeBlocked(task.id, item.id);
           this.dropItemWork(item);
+          this.store.clearLeadAcceptance(item.id);
           this.store.updateItem(item.id, { status: 'dropped' });
         } else {
           const reason = LEAD_ACCEPTED + action.text;
           this.settle(decision!, reason);
+          this.store.setSmall(item.id, false);
+          if (item.commit) {
+            this.store.setLeadAcceptance(item.id, {
+              commit: item.commit,
+              reason: action.text!,
+              leadId: lead.id,
+              summary: item.summary,
+            });
+          }
           this.integrateApproved(item, [reason]);
           say('message', `[${item.key}] ${reason}`, { itemId: item.id });
         }
@@ -1374,16 +1403,20 @@ export class TeamEngine {
         // at send time. Keep its event and priority. An unanswered question will enqueue
         // that continuation when the user replies, so don't wake the author early either.
         const detail = existing.detail + '\n\n' + action.add;
-        const continuing = ['working', 'conflict'].includes(existing.status) && (
+        const hadAcceptance = !!this.store.leadAcceptance(existing.id);
+        const continuing = !hadAcceptance && ['working', 'conflict'].includes(existing.status) && (
           this.store.deliveries('queued').some(d => d.itemId === existing.id && d.purpose === 'work' && d.memberId === existing.assigneeId) ||
           this.store.openMessages(task.id, 'question').some(q => q.itemId === existing.id) ||
           this.store.openMessages(task.id, 'ask').some(q => q.itemId === existing.id && q.from === existing.assigneeId)
         );
-        if (continuing) this.store.updateItem(existing.id, { detail });
+        this.store.clearLeadAcceptance(existing.id);
+        const cleanedUnverified = existing.unverified.filter(note => !note.startsWith(LEAD_ACCEPTED));
+        const unverifiedPatch = cleanedUnverified.length !== existing.unverified.length ? { unverified: cleanedUnverified } : {};
+        if (continuing) this.store.updateItem(existing.id, { detail, ...unverifiedPatch });
         else {
           this.closeBlocked(task.id, existing.id);
           interrupted.push(...this.amendItemWork(existing, this.store.itemWork(existing.id) ?? undefined, true));
-          this.store.updateItem(existing.id, { detail, status: 'waiting', reviewerId: undefined });
+          this.store.updateItem(existing.id, { detail, status: 'waiting', reviewerId: undefined, ...unverifiedPatch });
         }
         if (this.store.smallReview(existing.id)) this.store.setSmall(existing.id, true);
         if (!items.includes(existing.id)) items.push(existing.id);
@@ -1402,11 +1435,14 @@ export class TeamEngine {
         review: small || (action.review ?? (continuing ? existing.review : files && target.role === 'developer')) };
       if (existing) {
         this.closeBlocked(task.id, existing.id);
+        this.store.clearLeadAcceptance(existing.id);
+        const cleanedUnverified = existing.unverified.filter(note => !note.startsWith(LEAD_ACCEPTED));
+        const unverifiedPatch = cleanedUnverified.length !== existing.unverified.length ? { unverified: cleanedUnverified } : {};
         if (continuing) interrupted.push(...this.amendItemWork(existing, work || undefined));
         else this.dropItemWork(existing);
         const retained = !continuing && work ? ` Previous work is on branch ${work.branch} in ${work.directory}${existing.commit ? ` at ${existing.commit}` : ''}.` : '';
         this.store.updateItem(existing.id, { ...values, detail: values.detail + retained, status: 'waiting',
-          reviewerId: undefined, ...(!continuing && work && { base: undefined, commit: undefined }) });
+          reviewerId: undefined, ...unverifiedPatch, ...(!continuing && work && { base: undefined, commit: undefined }) });
         items.push(existing.id);
       } else items.push(this.store.addItem(task.id, { key: action.key, ...values }).id);
       if (small || existing) this.store.setSmall(items.at(-1)!, small);
@@ -1455,7 +1491,8 @@ export class TeamEngine {
   }
 
   private applyDone(task: TeamTask, item: TeamItem, member: TeamMember, delivery: Delivery, reply: TeamReply, action: TeamAction,
-    inspected: Inspection | undefined, say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
+    inspected: Inspection | undefined, conflictCheck: ConflictResolutionCheck | undefined,
+    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage) {
     // The lead may have moved the item to somebody else during this turn.
     if (!['working', 'conflict'].includes(item.status) || item.assigneeId !== member.id) { if (reply.say) say('message', reply.say); return; }
     const work = this.store.itemWork(item.id);
@@ -1469,7 +1506,26 @@ export class TeamEngine {
     }
     const base = inspected?.base ?? item.base;
     const commit = inspected?.head && inspected.head !== base ? inspected.head : undefined;
-    const unverified = [...item.unverified.filter(note => note.startsWith(LEAD_ACCEPTED)), ...action.unverified, ...(inspected?.dirty ? ['Uncommitted changes remain in the working directory.'] : [])];
+    const accepted = this.store.leadAcceptance(item.id);
+    let keepAccepted = !accepted;
+    if (accepted) {
+      if (accepted.conflictBase && work && commit && conflictCheck?.valid) {
+        keepAccepted = true;
+        this.store.setLeadAcceptance(item.id, {
+          ...accepted,
+          conflictFiles: conflictCheck.conflictFiles.length ? conflictCheck.conflictFiles : accepted.conflictFiles,
+          conflictTree: conflictCheck.conflictTree,
+          extraFiles: conflictCheck.extraFiles,
+        });
+      } else {
+        this.store.clearLeadAcceptance(item.id);
+      }
+    }
+    const unverified = [
+      ...(keepAccepted ? item.unverified.filter(note => note.startsWith(LEAD_ACCEPTED)) : []),
+      ...action.unverified,
+      ...(inspected?.dirty ? ['Uncommitted changes remain in the working directory.'] : []),
+    ];
     const summary = action.summary || reply.say;
     this.closeBlocked(task.id, item.id);
     this.store.updateItem(item.id, { summary, base, commit, evidence: action.evidence, unverified });
@@ -1498,13 +1554,38 @@ export class TeamEngine {
   }
   private reviewEvent(task: TeamTask, item: TeamItem, author: TeamMember, reviewer: TeamMember, summary: string, commit: string | undefined, evidence: string[]) {
     const workspace = this.store.itemWork(item.id) ?? this.workspaceOf(task, author);
+    const accepted = this.store.leadAcceptance(item.id);
+    const conflictReview = accepted?.conflictBase ? accepted : undefined;
+    const focus = conflictReview ? [...new Set([...(conflictReview.conflictFiles ?? []), ...(conflictReview.extraFiles ?? [])])] : [];
+    const leadNote = conflictReview ? [
+      `Lead decision on [${item.key}]: @${this.handle(conflictReview.leadId)} already accepted commit ${conflictReview.commit.slice(0, 10)}${conflictReview.summary ? ` (${conflictReview.summary})` : ''} over earlier review objections.`,
+      `Reason: ${conflictReview.reason}`,
+      `Review scope: Review ONLY the merge conflict resolution${conflictReview.conflictFiles?.length ? ` (${conflictReview.conflictFiles.join(', ')})` : ''}. Do NOT reject for the already-accepted disputed part or re-litigate the lead's decision. New problems introduced while resolving the conflict may still be rejected normally.`,
+      conflictReview.extraFiles?.length
+        ? `Changes outside the conflict were also detected (${conflictReview.extraFiles.join(', ')}). Review those outside-conflict changes normally and reject if they have problems.`
+        : 'If you notice any changes outside the conflict, review those extra changes normally.',
+    ].join('\n') : '';
+    const change = commit && workspace
+      ? this.sameMachine(author.serverId, reviewer.serverId)
+        ? conflictReview?.conflictTree
+          ? `Change (conflict resolution${conflictReview.extraFiles?.length ? ' and outside-conflict edits' : ''}): git diff ${conflictReview.conflictTree} ${commit} in ${workspace.directory}\n` +
+            `Full branch diff (for context): git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
+          : conflictReview
+            ? `Change (conflict resolution): git diff ${conflictReview.commit}..${commit}${focus.length ? ` -- ${focus.map(quote).join(' ')}` : ''} in ${workspace.directory}\n` +
+              `Full branch diff (for context): git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
+            : `Change: git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
+        : conflictReview
+          ? `Change: conflict resolution on commit ${commit.slice(0, 10)} (building on accepted commit ${conflictReview.commit.slice(0, 10)}) on ${this.machines.get(author.serverId) ?? 'another machine'}. You are on a different machine, so the conflict-resolution patch is attached. Ask @${author.handle} to run what you cannot, and list it under unverified.`
+          : `Change: commit ${commit.slice(0, 10)} on ${this.machines.get(author.serverId) ?? 'another machine'}. You are on a different machine, so the patch is attached. Ask @${author.handle} to run what you cannot, and list it under unverified.`
+      : 'There is no commit for this item. Check the described result directly.';
+    const roundNote = item.rounds
+      ? conflictReview
+        ? `This is round ${item.rounds + 1} of the conflict-resolution review. Check that the earlier conflict-resolution problems are fixed.`
+        : `This is round ${item.rounds + 1}. Check that the earlier problems are fixed.`
+      : '';
     return [`Review [${item.key}] ${item.title} by @${author.handle}.`, `Assignment: ${item.detail}`, `Reported: ${summary}`,
       evidence.length ? `Reported checks:\n${evidence.map((entry) => `- ${entry}`).join('\n')}` : 'No checks were reported.',
-      commit && workspace ? this.sameMachine(author.serverId, reviewer.serverId)
-        ? `Change: git diff ${item.base ?? `${commit}~1`}..${commit} in ${workspace.directory}`
-        : `Change: commit ${commit.slice(0, 10)} on ${this.machines.get(author.serverId) ?? 'another machine'}. You are on a different machine, so the patch is attached. Ask @${author.handle} to run what you cannot, and list it under unverified.`
-        : 'There is no commit for this item. Check the described result directly.',
-      item.rounds ? `This is round ${item.rounds + 1}. Check that the earlier problems are fixed.` : ''].filter(Boolean).join('\n\n');
+      leadNote, change, roundNote].filter(Boolean).join('\n\n');
   }
 
   private applyReview(task: TeamTask, item: TeamItem, member: TeamMember, reply: TeamReply, action: TeamAction,
@@ -2094,15 +2175,33 @@ export class TeamEngine {
         const prepared = await git.prepare(before, job.commit, `Merge team task #${task.number} [${item.key}]`);
         if (!active()) { this.integrationFinished(work, false); return; }
         if (prepared.conflict !== undefined) {
+          const accepted = this.store.leadAcceptance(item.id);
           this.store.transaction(() => {
             this.store.updateWork(work.id, { merge: undefined });
-            this.store.updateItem(item.id, { status: 'conflict', reviewerId: undefined });
+            this.store.updateItem(item.id, { status: 'conflict', reviewerId: undefined, ...(accepted ? { rounds: 0 } : {}) });
+            if (accepted) {
+              this.store.setLeadAcceptance(item.id, {
+                ...accepted,
+                commit: job.commit,
+                conflictBase: before,
+                conflictFiles: prepared.conflictFiles,
+                conflictTree: prepared.conflictTree,
+                extraFiles: undefined,
+              });
+            }
             this.post(task, 'gate', 'system', `Integration conflict for [${item.key}]. @${this.handle(work.memberId)} will resolve it on ${work.branch}.`,
               { itemId: item.id });
             const author = this.store.member(work.memberId);
             if (author && !author.removed) {
-              this.deliver(task, author, 'work', `Integration of [${item.key}] conflicted. In your worktree ${work.directory} on branch ${work.branch}, ` +
-                `merge ${work.workspace.branch}, resolve the conflicts, test and commit. Report done for a new review.\n${prepared.conflict}`, { itemId: item.id });
+              const prompt = accepted
+                ? `Integration of [${item.key}] conflicted. In your worktree ${work.directory} on branch ${work.branch}, ` +
+                  `merge ${work.workspace.branch}, resolve the conflicts, test and commit. Report done to review the conflict resolution.\n` +
+                  `Note: @${this.handle(accepted.leadId)} already accepted your disputed change (${job.commit.slice(0, 10)}) with reason: ${accepted.reason}\n` +
+                  `Only resolve the merge conflict; do not rework the already-accepted disputed part. Keep ${job.commit.slice(0, 10)} as an ancestor (use git merge, not rebase or reset). Any changes outside the conflict will be reviewed normally.\n` +
+                  `${prepared.conflict}`
+                : `Integration of [${item.key}] conflicted. In your worktree ${work.directory} on branch ${work.branch}, ` +
+                  `merge ${work.workspace.branch}, resolve the conflicts, test and commit. Report done for a new review.\n${prepared.conflict}`;
+              this.deliver(task, author, 'work', prompt, { itemId: item.id });
             } else this.advance(task);
           });
           this.publish(task.teamId);
@@ -2151,7 +2250,10 @@ export class TeamEngine {
     this.mergeRetry.delete(work.id);
     this.store.transaction(() => {
       this.store.updateWork(work.id, { merge: undefined });
-      if (merged) this.store.updateItem(work.itemId, { status: 'done' });
+      if (merged) {
+        this.store.clearLeadAcceptance(work.itemId);
+        this.store.updateItem(work.itemId, { status: 'done' });
+      }
       this.advance(task);
     });
     this.publish(task.teamId);

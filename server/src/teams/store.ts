@@ -83,6 +83,17 @@ export interface MergeJob {
   paused?: boolean;
 }
 
+export interface LeadAcceptance {
+  commit: string;
+  reason: string;
+  leadId: string;
+  summary?: string;
+  conflictBase?: string;
+  conflictFiles?: string[];
+  conflictTree?: string;
+  extraFiles?: string[];
+}
+
 export interface MemberWork {
   id: string;
   taskId: string;
@@ -166,6 +177,11 @@ export function createTeamStore(db: GateSqlite) {
   CREATE TABLE IF NOT EXISTS team_small_reviews (
     itemId TEXT PRIMARY KEY REFERENCES team_items(id) ON DELETE CASCADE,
     requests TEXT, approval INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS team_lead_acceptances (
+    itemId TEXT PRIMARY KEY REFERENCES team_items(id) ON DELETE CASCADE,
+    "commit" TEXT NOT NULL, reason TEXT NOT NULL, leadId TEXT NOT NULL, summary TEXT,
+    conflictBase TEXT, conflictFiles TEXT, conflictTree TEXT, extraFiles TEXT
   );
   CREATE TABLE IF NOT EXISTS team_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT, itemId TEXT,
@@ -524,6 +540,27 @@ export function createTeamStore(db: GateSqlite) {
       run('UPDATE team_small_reviews SET requests = ?, approval = NULL WHERE itemId = ?', requests, id),
     approveSmall: (id: string, approval: number) =>
       run('UPDATE team_small_reviews SET approval = ? WHERE itemId = ? AND requests IS NOT NULL', approval, id),
+    leadAcceptance: (id: string) => one((row): LeadAcceptance => ({
+      commit: String(row.commit),
+      reason: String(row.reason),
+      leadId: String(row.leadId),
+      ...(row.summary !== null ? { summary: String(row.summary) } : {}),
+      ...(row.conflictBase !== null ? { conflictBase: String(row.conflictBase) } : {}),
+      ...(row.conflictFiles !== null ? { conflictFiles: json<string[]>(row.conflictFiles, []) } : {}),
+      ...(row.conflictTree !== null ? { conflictTree: String(row.conflictTree) } : {}),
+      ...(row.extraFiles !== null ? { extraFiles: json<string[]>(row.extraFiles, []) } : {}),
+    }), 'SELECT * FROM team_lead_acceptances WHERE itemId = ?', id),
+    setLeadAcceptance: (id: string, value: LeadAcceptance) => run(
+      `INSERT OR REPLACE INTO team_lead_acceptances
+        (itemId, "commit", reason, leadId, summary, conflictBase, conflictFiles, conflictTree, extraFiles)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, value.commit, value.reason, value.leadId, value.summary ?? null,
+      value.conflictBase ?? null,
+      value.conflictFiles ? JSON.stringify(value.conflictFiles) : null,
+      value.conflictTree ?? null,
+      value.extraFiles ? JSON.stringify(value.extraFiles) : null,
+    ),
+    clearLeadAcceptance: (id: string) => run('DELETE FROM team_lead_acceptances WHERE itemId = ?', id),
     autoReview: (id: string) => !!db.prepare('SELECT 1 FROM team_items WHERE id = ? AND autoReview').get(id),
     itemWork: (itemId: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE itemId = ? AND active = 1', itemId),
     work: (id: string) => one(memberWork, 'SELECT * FROM team_member_work WHERE id = ?', id),

@@ -13,6 +13,29 @@ function oid(value: string) {
 
 export const integrationKey = ({ endpoint, directory }: TeamWorkspace) => JSON.stringify([endpoint, directory]);
 
+export interface ConflictResolutionCheck {
+  valid: boolean;
+  conflictTree?: string;
+  conflictFiles: string[];
+  extraFiles: string[];
+}
+
+function parseConflictFiles(tree: string, details: string[]): string[] {
+  if (tree === 'conflict') {
+    return [...new Set(details.map((line) => line.trim()).filter(Boolean))];
+  }
+  const files: string[] = [];
+  for (const line of details) {
+    if (!line.trim()) break;
+    const tab = line.indexOf('\t');
+    if (tab >= 0) {
+      const file = line.slice(tab + 1);
+      if (file && !files.includes(file)) files.push(file);
+    }
+  }
+  return files;
+}
+
 export class IntegrationGit {
   constructor(private readonly transport: TeamTransport, private readonly work: MemberWork) {}
 
@@ -106,12 +129,76 @@ git_here rev-parse "$head^{tree}" ${quote(oid(commit) + '^{tree}')}`);
     }
     const [tree, ...details] = result.stdout.split('\n');
     if (result.exitCode === 1) {
-      if (tree !== 'conflict') oid(tree);
-      return { conflict: details.join('\n').trim().slice(0, 2000) };
+      const conflictTree = tree !== 'conflict' ? oid(tree) : undefined;
+      return {
+        conflict: details.join('\n').trim().slice(0, 2000),
+        conflictFiles: parseConflictFiles(tree, details),
+        conflictTree,
+      };
     }
     oid(tree);
     const prepared = await this.run(path, `git_here commit-tree ${quote(tree)} -p ${quote(before)} -p ${quote(source)} -m ${quote(title)}`);
     return { target: oid(prepared.stdout.trim()) };
+  }
+
+  async inspectConflictResolution(
+    acceptedCommit: string,
+    conflictBase: string,
+    head: string,
+    base: string,
+    fallbackConflictFiles: string[] = [],
+  ): Promise<ConflictResolutionCheck> {
+    const dir = this.work.directory;
+    const ancestor = await this.run(dir, `
+git_here merge-base --is-ancestor ${quote(oid(acceptedCommit))} ${quote(oid(head))} || { printf 'invalid\\n'; exit 0; }
+git_here merge-base --is-ancestor ${quote(oid(conflictBase))} ${quote(oid(head))} || { printf 'invalid\\n'; exit 0; }
+printf 'ok\\n'`);
+    if (ancestor.stdout.trim() !== 'ok') return { valid: false, conflictFiles: [], extraFiles: [] };
+
+    let mergeTree: ShellResult | undefined;
+    try {
+      const result = await this.run(dir, `git_here merge-tree --write-tree ${quote(oid(base))} ${quote(oid(acceptedCommit))}`, true);
+      if (!(result.exitCode === 1 && !result.stdout && unsupportedMergeTree.test(result.stderr))) {
+        mergeTree = result;
+      }
+    } catch (error) {
+      if (!unsupportedMergeTree.test((error as Error).message)) throw error;
+    }
+
+    if (mergeTree) {
+      const [treeLine, ...details] = mergeTree.stdout.split('\n');
+      const conflictTree = oid(treeLine.trim());
+      const conflictFiles = mergeTree.exitCode === 1 ? parseConflictFiles(conflictTree, details) : [];
+      const diff = await this.run(dir, `git_here -c core.quotepath=false diff --name-only ${quote(conflictTree)} ${quote(oid(head))}`);
+      const changed = diff.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+      const conflictSet = new Set(conflictFiles);
+      const extraFiles = changed.filter((file) => !conflictSet.has(file));
+      return { valid: true, conflictTree, conflictFiles, extraFiles };
+    }
+
+    // Fallback for older Git without `merge-tree --write-tree`: compare against the common ancestor.
+    const names = async (from: string, to: string) => {
+      const res = await this.run(dir, `git_here -c core.quotepath=false diff --name-only ${quote(oid(from))} ${quote(oid(to))}`);
+      return new Set(res.stdout.split('\n').map((line) => line.trim()).filter(Boolean));
+    };
+    const base0 = oid((await this.run(dir, `git_here merge-base ${quote(oid(base))} ${quote(oid(acceptedCommit))}`)).stdout.trim());
+    const [inA, inB, diffA, diffB] = await Promise.all([
+      names(base0, acceptedCommit),
+      names(base0, base),
+      names(acceptedCommit, head),
+      names(base, head),
+    ]);
+    const conflictSet = new Set(fallbackConflictFiles);
+    const extraFiles: string[] = [];
+    for (const file of new Set([...diffA, ...diffB])) {
+      if (conflictSet.has(file)) continue;
+      if ((inA.has(file) && !inB.has(file) && diffA.has(file)) ||
+          (inB.has(file) && !inA.has(file) && diffB.has(file)) ||
+          (!inA.has(file) && !inB.has(file))) {
+        extraFiles.push(file);
+      }
+    }
+    return { valid: true, conflictFiles: [...conflictSet], extraFiles };
   }
 
   private detachedMerge(before: string, source: string) {
