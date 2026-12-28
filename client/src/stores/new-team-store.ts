@@ -14,6 +14,8 @@ interface Draft {
   name: string; nameEdited: boolean;
   projects: TeamProject[]; projectsEdited: boolean;
   members: MemberDraft[];
+  /** The members came from matching repository names, without AI. */
+  matched: boolean;
   /** Why no repository fits, or which one lost its owner. */
   reason: string;
   /** Where members without their own directory start. */
@@ -25,7 +27,7 @@ interface Draft {
   notice: string; error: string;
 }
 const empty: Draft = {
-  step: 'goal', goal: '', askedGoal: '', name: '', nameEdited: false, projects: [], projectsEdited: false, members: [], reason: '',
+  step: 'goal', goal: '', askedGoal: '', name: '', nameEdited: false, projects: [], projectsEdited: false, members: [], matched: false, reason: '',
   machine: '', directory: '', job: undefined, failure: undefined, busy: undefined, notice: '', error: '',
 };
 
@@ -37,6 +39,26 @@ export const agentServers = (servers: MonitorServer[] | null) =>
 export const suggestionTools = (servers: MonitorServer[] | null): SuggestionTool[] => agentServers(servers)
   .filter(({ supportsSuggestions }) => supportsSuggestions).sort((a, b) => rank(a.tool) - rank(b.tool))
   .map(({ id, tool, toolName, name }) => ({ serverId: id, tool: tool!, toolName: toolName ?? tool!, serverName: name }));
+
+const names = (all: string[]) => {
+  const unique = [...new Set(all)];
+  return unique.length > 3 ? `${unique.slice(0, 2).join(', ')} and ${unique.length - 2} more` : list(unique);
+};
+/** Why Gate can only match repository names, and what helps. Undefined while a tool can plan a team or nothing is known. */
+export function suggestionGap(servers: MonitorServer[] | null): string | undefined {
+  if (!servers || suggestionTools(servers).length) return undefined;
+  const old = agentServers(servers).filter(({ tool }) => preference.includes(tool!)).sort((a, b) => rank(a.tool) - rank(b.tool));
+  if (!old.length) return 'AI suggestions need Claude Code or Codex, and neither is connected. Connect one of them to a server to use AI.';
+  const toolsOf = (from: MonitorServer[]) => names(from.map(({ tool, toolName }) => toolName ?? tool!));
+  const serversOf = (from: MonitorServer[]) => names(from.map(({ name }) => name));
+  const own = old.filter(({ gatewayId }) => !gatewayId), linked = old.filter(({ gatewayId }) => gatewayId);
+  // A server's Gate follows the Gate that set it up, which for a linked Gate is that one.
+  const gate = names(linked.map(({ gatewayName, name }) => gatewayName ?? name));
+  return [
+    own.length && `Gate on ${serversOf(own)} is too old to ask ${toolsOf(own)}. It updates by itself once no conversation is running there.`,
+    linked.length && `${toolsOf(linked)} ${new Set(linked.map(({ tool }) => tool)).size > 1 ? 'are' : 'is'} connected through ${gate}, where Gate is too old for AI suggestions. Update it there, and Gate on ${serversOf(linked)} follows once no conversation is running.`,
+  ].filter(Boolean).join(' ');
+}
 
 const chosen = (projects: TeamProject[]) => projects.filter(({ suggested }) => suggested).map(({ key }) => key);
 const list = (names: string[]) => names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
@@ -90,12 +112,12 @@ export const useNewTeamStore = create<Draft & {
     });
   };
 
-  const show = (proposal: TeamProposal, again: boolean, notice = '') => {
+  const show = (proposal: TeamProposal, again: boolean, notice = '', matched = proposal.source !== 'ai') => {
     const draft = get(), kept = again ? draft.members.filter(({ keep }) => keep) : [];
     const members = place(adoptRows(proposal.members, again ? draft.members : []), proposal.projects);
     if (again) notice = `Members updated.${kept.length ? ` ${list(kept.map(({ handle }) => handle))} stayed as you left ${kept.length > 1 ? 'them' : 'it'}.` : ''}${notice && ` ${notice}`}`;
     set({
-      step: 'review', askedGoal: draft.goal, members, projects: proposal.projects, reason: proposal.reason ?? '', notice, error: '',
+      step: 'review', askedGoal: draft.goal, members, matched, projects: proposal.projects, reason: proposal.reason ?? '', notice, error: '',
       job: undefined, failure: undefined, busy: undefined, ...(!draft.nameEdited && { name: proposal.name }),
       machine: again && draft.machine ? draft.machine : machineFor(members),
     });
@@ -168,7 +190,7 @@ export const useNewTeamStore = create<Draft & {
             notice = 'Your repositories stayed too.';
           } catch (error) { notice = `Your choice of repositories could not be kept: ${message(error)}`; }
         }
-        if (current()) show(proposal, again, notice);
+        if (current()) show(proposal, again, notice, !job);
       } catch (error) {
         if (current()) set({ job: undefined, failure: { text: message(error), again, tool: get().job?.tool, goal } });
       } finally {
@@ -188,7 +210,7 @@ export const useNewTeamStore = create<Draft & {
         const proposal = await post<TeamProposal>('/teams/proposal', { goal: goal || 'New team', ...(!(failure?.proposal && goal) && { projects: [] }) });
         if (token !== run) return;
         if (failure?.proposal && goal) matched(proposal);
-        else show({ ...proposal, name: goal ? proposal.name : '', reason: '' }, false);
+        else show({ ...proposal, name: goal ? proposal.name : '', reason: '' }, false, '', false);
       } catch (error) { if (token === run) set({ busy: undefined, error: message(error) }); }
     },
     setProjects: async (keys) => {

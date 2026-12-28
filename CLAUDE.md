@@ -215,6 +215,8 @@ keep other project workflows out.
   See docs/team-suggestions.md for the request and response fields.
   The new-team draft lives in `new-team-store.ts` (browser memory) and survives navigation. A start, cancel or reset invalidates
   earlier answers, so repeated clicks run once. A failed suggestion offers retry, another capable tool or setting up by hand.
+  While no connected tool can plan a team, the goal and a name-matched review say why: Gate too old (name the linked Gate or the
+  server) or neither Claude Code nor Codex connected. `suggestionGap` derives this from the monitor. A failed request keeps its own text.
   New team and Team settings share `MemberEditor`: settings beside the list from 720px of its own width, otherwise in a dialog.
   Read role presets from `GET /teams`, never copy them into the client. Without them (older Gate) offer the four workflow roles.
   Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
