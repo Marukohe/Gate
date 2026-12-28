@@ -256,8 +256,10 @@ unverified points into the report. The team does not receive a duplicate check r
 The lead follows the whole group. Other members get discussion for the current task and messages addressed
 to them. Switching tasks leaves unseen discussion in the original task. Reviews omit group discussion.
 Final checks include only the current task’s discussion. Both leave mentions from other tasks for the next ordinary turn.
-Updates from the user on the current task take priority over mentions from other tasks. Discussion that
-did not fit stays unread until a later turn. A long notice from a different task includes the first 300
+Members receive all user updates on the current task, plus up to five recent ordinary messages.
+Gate skips older ordinary discussion and carries pending mentions forward in order. A review leaves the
+discussion unread. Periodic introductions and compaction keep the reading positions for every task,
+including mentions already delivered out of order. A long notice from a different task includes the first 300
 Unicode characters, the task number and the group message number. The full notice stays in chat.
 A notice by itself starts no turn.
 

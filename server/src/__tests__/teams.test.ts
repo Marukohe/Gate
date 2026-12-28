@@ -3272,12 +3272,12 @@ exec ${quote(nativeGit)} "$@"
       }
       expect(prompts[0]).toContain(request);
       expect(prompts.slice(1).join('')).not.toContain(request);
-      for (const [prefix, count] of [['@dev pending', 15], ['local', 16]] as const) {
-        for (let i = 0; i < count; i++) expect(prompts.join('').split(`${prefix}-${i}.`)).toHaveLength(2);
-      }
+      for (let i = 0; i < 15; i++) expect(prompts.join('').split(`@dev pending-${i}.`)).toHaveLength(2);
+      expect(prompts[0].match(/local-\d+\./g)).toEqual(['local-11.', 'local-12.', 'local-13.', 'local-14.', 'local-15.']);
+      expect(prompts.slice(1).join('')).not.toContain('local-');
     });
 
-    it('does not repeat an update already included in the full request while catching up on earlier messages', async () => {
+    it('does not repeat an update already included in the full request alongside recent discussion', async () => {
       const [, dev, reviewer] = store.members(team.id);
       const transport = new FakeTransport(() => ({ say: 'OK' }));
       const subject = engine(transport);
@@ -3289,10 +3289,58 @@ exec ${quote(nativeGit)} "$@"
       store.addMessage({ teamId: team.id, taskId, from: 'user', kind: 'message', text: 'Please include totals' });
       await settle(subject);
       expect(transport.turns.at(-1)!.prompt).toContain('Please include totals');
+      expect(transport.turns.at(-1)!.prompt).toContain('Use the fixture');
       subject.say(team, 'Status?', { taskId, memberIds: [dev.id] });
       await settle(subject);
-      expect(transport.turns.at(-1)!.prompt).toContain('Use the fixture');
-      expect(transport.turns.at(-1)!.prompt).not.toContain('Please include totals');
+      expect(transport.turns.at(-1)!.prompt).not.toMatch(/Please include totals|Use the fixture/);
+    });
+
+    it('restores the assignment without replaying 45 read messages on reintroduction or compaction', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      store.updateTeam(team.id, { handbook: '- Ask before release' });
+      const transport = new FakeTransport(turn => turn.handle === 'lead'
+        ? plan({ key: 'ios', title: 'Layout', to: 'dev', detail: 'Check spacing and rotation', files: false })
+        : { actions: [{ type: 'ask_user', text: 'Next size?' }] });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Fix the layout');
+      await settle(subject);
+      const resume = async () => {
+        subject.answer(store.openMessages(taskId, 'question')[0].id, 'Small');
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+      for (let batch = 0; batch < 9; batch++) {
+        for (let i = 0; i < 5; i++) store.addMessage({ teamId: team.id, taskId, from: reviewer.id,
+          kind: 'message', text: `old discussion ${batch}-${i}` });
+        expect((await resume()).match(/old discussion/g)).toHaveLength(5);
+      }
+      for (const mode of ['periodic', 'compact']) {
+        const session = store.session(dev.id)!;
+        if (mode === 'periodic') store.saveSession(dev.id, { ...session, told: { ...session.told, turns: 20 } });
+        else transport.sessions.get(session.sessionId)!.items.push({ id: 'boundary', kind: 'user',
+          text: 'This session is being continued from a previous conversation that ran out of context.' });
+        const prompt = await resume();
+        for (const text of ['Members:', 'Ask before release', 'Fix the layout', 'Check spacing and rotation']) expect(prompt).toContain(text);
+        expect(prompt).not.toContain('old discussion');
+        expect(await resume()).not.toContain('old discussion');
+      }
+    });
+
+    it('leaves discussion unread during review and remembers the user request it showed', async () => {
+      const [, dev, reviewer] = store.members(team.id);
+      const transport: FakeTransport = new FakeTransport(turn => turn.handle === 'reviewer' && turn.prompt.includes('Catch up')
+        ? { say: 'Noted' } : happy(() => transport)(turn));
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Review this export');
+      store.addMessage({ teamId: team.id, taskId, from: dev.id, kind: 'message', text: 'A note for later' });
+      await settle(subject);
+      const review = transport.turns.find(t => t.handle === 'reviewer')!.prompt;
+      expect(review).toContain('Review this export');
+      expect(review).not.toContain('A note for later');
+      subject.say(team, 'Catch up', { memberIds: [reviewer.id], taskId });
+      await settle(subject);
+      expect(transport.turns.at(-1)!.prompt).toContain('A note for later');
+      expect(transport.turns.at(-1)!.prompt).not.toContain('Review this export');
     });
 
     it('does not mark cross-task mentions read during a final check', async () => {
@@ -3312,6 +3360,8 @@ exec ${quote(nativeGit)} "$@"
       expect(check.handle).toBe('tester');
       expect(check.prompt).toContain(local);
       expect(check.prompt).not.toContain(note);
+      const saved = store.session(tester.id)!;
+      store.saveSession(tester.id, { ...saved, told: { ...saved.told, turns: 20 } });
       subject.say(team, 'Update', { memberIds: [tester.id] });
       await settle(subject);
       expect(transport.turns.at(-1)!.prompt).toContain(note);
@@ -3331,14 +3381,21 @@ exec ${quote(nativeGit)} "$@"
       const transport: FakeTransport = new FakeTransport(turn => turn.handle === 'tester' && !isAccept(turn)
         ? { say: 'Understood' } : happy(() => transport)(turn));
       const subject = engine(transport);
-      subject.say(team, 'Add export');
+      const { taskId: current } = subject.say(team, 'Add export');
       await settle(subject);
       expect(transport.turns.find(isAccept)!.prompt).toContain('Check the API');
+      store.addMessage({ teamId: team.id, taskId: current, from: 'user', kind: 'message', text: '@tester New requirement' });
       const seen: string[] = [];
       for (let i = 0; i < 5; i++) {
-        subject.say(team, 'Update', { memberIds: [tester.id], taskId: i === 1 ? other.id : undefined });
+        if (i === 2) {
+          const saved = store.session(tester.id)!;
+          transport.sessions.get(saved.sessionId)!.items.push({ id: 'boundary', kind: 'user',
+            text: 'This session is being continued from a previous conversation that ran out of context.' });
+        }
+        subject.say(team, 'Update', { memberIds: [tester.id], taskId: i === 0 ? current : i === 1 ? other.id : undefined });
         await settle(subject);
         const prompt = transport.turns.at(-1)!.prompt;
+        expect(prompt.includes('@tester New requirement')).toBe(i === 0);
         expect(prompt).not.toContain('Check the API');
         seen.push(...prompt.match(/@tester note-\d+\./g) ?? []);
       }

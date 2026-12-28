@@ -12,11 +12,10 @@ export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | '
 export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
-  // Bound these snapshots to the current introduction. Advance only after a successful send.
+  // Assignment snapshots expire on reintroduction, reading positions last for the session.
   assignments?: Record<string, { length: number; hash: string }>;
   discussion?: Record<string, number>;
-  // Task updates read ahead of older messages that did not fit in the same prompt.
-  discussionAhead?: Record<string, number[]>;
+  // User messages or mentions seen before their discussion or group cursor caught up.
   readAhead?: number[];
   lastNotice?: number;
   tasks: string[]; directory: string; message: number; settings: string;

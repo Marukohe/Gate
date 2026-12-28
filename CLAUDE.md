@@ -140,6 +140,8 @@ keep other project workflows out.
   as a routine system message. See [Team handbook](docs/session-monitor.md#team-handbook) and `server/src/teams/handbook.ts`.
   Keep the lead's group overview. Other members receive task-local discussion and direct mentions. Keep a separate
   discussion cursor per task, send roster changes only, and cap cross-task notices at 300 characters with a reference.
+  Preserve reading positions through reintroduction and compaction. Send all user updates and carry pending
+  mentions forward. Include only the latest five ordinary messages. Reviews leave discussion unread.
   Use `assign` with `key` and `add` to append requirements on unfinished work. Store the complete detail. Derive
   supplements from the acknowledged session snapshot at send time. Restore full requirements for a new introduction,
   a visible compaction boundary, review and final checks.
