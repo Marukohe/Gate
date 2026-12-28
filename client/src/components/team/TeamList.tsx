@@ -6,6 +6,7 @@ import { playNotificationChime, sendBrowserNotification } from '@/lib/notificati
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import type { TeamSummary } from '@shared/types';
+import { warmCats } from './cats';
 import { shortDate } from './labels';
 import { TeamAvatar } from './TeamAvatar';
 
@@ -34,6 +35,11 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
     const poll = setInterval(() => { if (!document.hidden) void refresh(); }, 15_000);
     return () => { clearInterval(poll); clearTimeout(timer.current); };
   }, [refresh]);
+  useEffect(() => {
+    if (!teams) return;
+    const wait = setTimeout(() => void warmCats(teams.flatMap(({ members }) => members ?? []), useTeamStore.getState().roles), 300);
+    return () => clearTimeout(wait);
+  }, [teams]);
   const seen = useRef<Map<string, number> | null>(null);
   useEffect(() => {
     if (!teams) return;

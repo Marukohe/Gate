@@ -1,12 +1,14 @@
 import type { CSSProperties } from 'react';
-import type { TeamMember } from '@shared/types';
+import { useTeamStore } from '@/stores/team-store';
+import { catOf, catUrl, type CatMember } from './cats';
 import { hueOf } from './mentions';
 
-export function MemberAvatar({ member, index = 0, active, size = 'size-8' }: { member?: Pick<TeamMember, 'handle'>; index?: number; active?: boolean; size?: string }) {
-  const small = size === 'size-5';
-  const handle = member?.handle ?? '?';
-  // ServerA and ServerC become SA and SC.
-  const letters = (small ? [...handle][0] : /^([A-Z])[a-z]+.*([A-Z\d])/.exec(handle)?.slice(1).join('') ?? [...handle].slice(0, 2).join('')).toUpperCase();
-  return <span aria-hidden="true" className={`team-avatar relative inline-flex shrink-0 items-center justify-center rounded-full ${small || size === 'size-7' ? 'text-[10px]' : 'text-[11px]'} font-semibold ${size}`}
-    style={{ '--team-hue': hueOf(index) } as CSSProperties} data-active={active || undefined}>{letters}</span>;
+/** The cat of a member's role on the member's own colour. The name beside it says who it is. */
+export function MemberAvatar({ member, index = 0, active, size = 'size-8' }: { member?: CatMember; index?: number; active?: boolean; size?: `size-${5 | 6 | 7 | 8 | 9 | 10}` }) {
+  const cat = useTeamStore(({ roles, teams, listFailed }) =>
+    // Until the presets arrive a titled member keeps the plain colour, rather than showing another cat first.
+    member && (roles || teams || listFailed || !member.title) ? catOf(member, roles) : undefined);
+  const url = cat && catUrl(cat, size === 'size-5' || size === 'size-6');
+  return <span aria-hidden="true" className={`team-avatar relative inline-flex shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${size}`}
+    style={{ '--team-hue': hueOf(index), ...(url && { backgroundImage: `url("${url}")` }) } as CSSProperties} data-cat={cat} data-active={active || undefined}>{!member && '?'}</span>;
 }

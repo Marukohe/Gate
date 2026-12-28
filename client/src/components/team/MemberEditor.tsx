@@ -69,6 +69,7 @@ export function MemberEditor(props: EditorProps) {
     const at = liveMembers?.findIndex(({ id }) => id === member.id) ?? -1;
     return at >= 0 ? at : (liveMembers?.length ?? 0) + members.filter(({ id }) => !id || !liveMembers).indexOf(member);
   };
+  const nextColour = (liveMembers?.length ?? 0) + members.filter(({ id }) => !id || !liveMembers).length;
   const toRow = (event?: Event) => {
     const key = focusRow.current;
     if (!key) return;
@@ -128,7 +129,7 @@ export function MemberEditor(props: EditorProps) {
       <div className="min-h-0 overflow-y-auto overscroll-contain p-4">{fields}</div>
       <div className="border-t px-4 py-2.5"><Button type="button" className="w-full" onClick={() => setSheet(false)}>Done</Button></div>
     </DialogContent></Dialog>}
-    {picker && <RolePicker member={picker === 'role' ? selected : undefined} lead={lead} onPick={pick} onClose={() => setPicker(null)} onClosed={toRow} />}
+    {picker && <RolePicker member={picker === 'role' ? selected : undefined} index={picker === 'role' && selected ? colour(selected) : nextColour} lead={lead} onPick={pick} onClose={() => setPicker(null)} onClosed={toRow} />}
   </div>;
 }
 

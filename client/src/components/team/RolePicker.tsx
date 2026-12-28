@@ -7,6 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useTeamStore } from '@/stores/team-store';
 import type { TeamRole } from '@shared/types';
 import { roleLabel } from './labels';
+import { MemberAvatar } from './MemberAvatar';
 import { basicRoles, type MemberDraft, type RoleChoice } from './roster';
 
 const workKinds = [
@@ -16,8 +17,10 @@ const workKinds = [
 ];
 
 /** The roles a member can have. Without a member, picking one adds somebody. */
-export function RolePicker({ member, lead, onPick, onClose, onClosed }: {
-  member?: MemberDraft; lead?: MemberDraft; onPick: (choice: RoleChoice) => void; onClose: () => void; onClosed?: (event: Event) => void;
+export function RolePicker({ member, index, lead, onPick, onClose, onClosed }: {
+  member?: MemberDraft;
+  /** Colour of the member, or of the one to be added. */
+  index: number; lead?: MemberDraft; onPick: (choice: RoleChoice) => void; onClose: () => void; onClosed?: (event: Event) => void;
 }) {
   const served = useTeamStore((state) => state.roles), presets = served ?? basicRoles;
   const [custom, setCustom] = useState(false);
@@ -45,8 +48,9 @@ export function RolePicker({ member, lead, onPick, onClose, onClosed }: {
               <div className="grid gap-0.5 sm:grid-cols-2">{entries.map((preset) => <button key={preset.id} type="button" className="team-role"
                 aria-pressed={member ? preset.role === member.role && preset.title === roleLabel(member) : undefined}
                 onClick={() => onPick({ role: preset.role, title: served && preset.title, handle: preset.handle, duty: preset.duty })}>
-                <span className="block text-sm font-semibold">{preset.title}</span>
-                <span className="block text-xs text-muted-foreground">{preset.role === 'lead' && lead && lead !== member ? `${lead.handle} becomes a developer` : preset.description}</span>
+                <MemberAvatar member={preset} index={index} size="size-10" />
+                <span className="min-w-0"><span className="block text-sm font-semibold">{preset.title}</span>
+                  <span className="block text-xs text-muted-foreground">{preset.role === 'lead' && lead && lead !== member ? `${lead.handle} becomes a developer` : preset.description}</span></span>
               </button>)}</div></section>;
           })}
         </div>
