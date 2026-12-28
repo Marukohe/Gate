@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { DecodedImage } from '../images.js';
 import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
 import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from '../agents/activity.js';
+import { applyBacklogActions } from './backlog.js';
 import { imageCountLabel, planTurnImages } from './images.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
 import { checkScope, type Delivery, type MemberWork, type TeamStore } from './store.js';
@@ -290,7 +291,7 @@ export class TeamEngine {
 
   // --- User input -------------------------------------------------------------------------------------------------
 
-  say(team: Team, text: string, options: { taskId?: string; memberIds?: string[]; images?: DecodedImage[] } = {}) {
+  say(team: Team, text: string, options: { taskId?: string; memberIds?: string[]; images?: DecodedImage[]; publish?: boolean } = {}) {
     const task = options.taskId ? this.store.task(options.taskId) : undefined;
     if (options.taskId && task?.teamId !== team.id) throw new Error('Task not found.');
     const members = this.activeMembers(team.id, task?.id);
@@ -318,7 +319,7 @@ export class TeamEngine {
       }
       return { message, taskId: current.id };
     });
-    this.publish(team.id);
+    if (options.publish !== false) this.publish(team.id);
     return { message, taskId };
   }
 
@@ -606,6 +607,7 @@ export class TeamEngine {
       const { prompt, told: next } = buildPrompt({ smallReview: !!smallReview, handbook, team: this.store.team(team.id)!, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
         directRequest: !!this.directRequest(delivery, member),
         directStarts: member.role === 'lead' ? this.store.directStarts(team.id, Math.max(told.message ?? 0, told.lastDirectStart ?? 0)) : undefined,
+        backlog: member.role === 'lead' ? this.store.backlog.open(team.id) : undefined,
         items: this.store.items(task.id), messages: this.store.messagesAfter(team.id, told.message ?? 0, 60), taskMessages, told, settings,
         imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
         taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: this.otherTasks(task) });
@@ -992,6 +994,9 @@ export class TeamEngine {
     }
 
     // Actions everybody can use alongside their main one.
+    const currentMember = members.find((entry) => entry.id === member.id);
+    const canCloseBacklog = !superseded && !!currentMember && !currentMember.removed && !currentMember.taskId && currentMember.role === 'lead';
+    applyBacklogActions(this.store.backlog, task, currentMember ?? member, reply.actions, canCloseBacklog);
     let askedUser = false;
     for (const action of reply.actions) {
       if (action.type === 'suggest' && action.text) this.store.handbook.suggest(task, member, action.text);
@@ -1231,7 +1236,7 @@ export class TeamEngine {
     }
     // A lead may request a fresh independent check without changing the item count.
     // A report or finish action does not authorize bypassing a failed check.
-    if (reply.say && !reply.actions.length) {
+    if (reply.say && !reply.actions.some(({ type }) => type !== 'later')) {
       const decision = this.finalDecision(task, delivery);
       if (decision) this.settle(decision, reply.say);
     }

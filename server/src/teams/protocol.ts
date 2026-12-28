@@ -1,5 +1,6 @@
 import { handbookActions, handbookGuide, handbookPrompt, isHandbookRecord, parseHandbookAction, suggestGuide, type HandbookInbox } from './handbook.js';
-import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
+import type { Team, TeamBacklogEntry, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
+import { formatLeadBacklog, LATER_GUIDE_LEAD, LATER_GUIDE_MEMBER } from './backlog.js';
 import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
@@ -13,19 +14,25 @@ export interface TeamReply { say: string; actions: TeamAction[] }
 // Automatic reports use the lead protocol but can be withdrawn without cancelling unrelated lead turns.
 type Protocol = Exclude<DeliveryPurpose, 'report'>;
 const allowed: Record<Protocol, string[]> = {
-  lead: ['plan', 'assign', 'drop', 'accept', 'ask', 'ask_user', 'hire', 'resolve', ...handbookActions, 'merge_into', 'finish', 'report', 'doubt'],
-  work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve', 'suggest'],
-  review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked', 'suggest'],
-  accept: ['approve', 'reject', 'doubt', 'blocked', 'suggest'],
-  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user', 'suggest'],
+  lead: ['plan', 'assign', 'drop', 'accept', 'ask', 'ask_user', 'hire', 'resolve', ...handbookActions, 'merge_into', 'finish', 'report', 'doubt', 'later'],
+  work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve', 'suggest', 'later'],
+  review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked', 'suggest', 'later'],
+  accept: ['approve', 'reject', 'doubt', 'blocked', 'suggest', 'later'],
+  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user', 'suggest', 'later'],
 };
 
 const words = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) || undefined : undefined;
 const list = (value: unknown) => (Array.isArray(value) ? value : typeof value === 'string' ? [value] : [])
   .map((entry) => words(entry, 1000)).filter((entry): entry is string => !!entry).slice(0, 20);
 const count = (value: unknown) => {
-  const number = Number(typeof value === 'string' ? value.replace(/^#/, '') : value);
-  return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim().replace(/^#/, '');
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const number = Number(trimmed);
+    return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+  }
+  return undefined;
 };
 
 export const hasReplyFence = (text: string) => /^[ \t]*`{3,}gate-team\b/m.test(text);
@@ -53,13 +60,19 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
     }
     const handbook = type === 'suggest' || handbookActions.includes(type) ? parseHandbookAction(type, source) : undefined;
     if (handbook && 'problem' in handbook) return handbook;
+    const entryId = type === 'later' ? count(source.entry) : undefined;
+    const body = words(source.text, 8000);
+    if (type === 'later' && 'entry' in source && source.entry !== undefined) {
+      if (!entryId) return { problem: 'A "later" close action needs a positive integer "entry" number.' };
+      if (!body) return { problem: 'A "later" close action needs a non-empty "text" reason.' };
+    }
     const finalCheck = purpose === 'review' && type === 'approve' ? words(source.finalCheck, 1000) : undefined;
     if (purpose === 'review' && type === 'approve' && source.finalCheck !== undefined && !finalCheck) {
       return { problem: 'To require a separate final check, give a reason in "finalCheck", otherwise omit it.' };
     }
     const recipients = [...new Set(list(source.to).flatMap((entry) => entry.split(/[\s,，、]+/)).map((entry) => entry.replace(/^@/, '').slice(0, 80)).filter(Boolean))];
     parsed.push({
-      type, to: recipients[0], recipients, ...(handbook ?? { text: words(source.text, 8000) }), key: words(source.key, 40), title: words(source.title, 200),
+      type, to: recipients[0], recipients, ...(handbook ?? { text: body, ...(entryId !== undefined && { entry: entryId }) }), key: words(source.key, 40), title: words(source.title, 200),
       detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
       ...((type === 'assign' || type === 'start') && source.small === true && { small: true }),
       ...(finalCheck && { finalCheck }),
@@ -82,7 +95,8 @@ const workActions = `Finish the turn with one of done, ask, ask_user or blocked:
 - {"type":"ask","to":["handle"],"text":"..."} — ask one or more members. You are called again when all have answered.
 - {"type":"ask_user","text":"...","options":["..."]} — only for decisions that belong to the user.
 - {"type":"blocked","text":"why you cannot continue"} — goes to the lead.
-You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.`;
+You may add {"type":"notify","to":"handle","text":"..."} when your change affects somebody, and {"type":"doubt","text":"..."} for a concern that must be settled before delivery.
+${LATER_GUIDE_MEMBER}`;
 type Guide = Protocol | 'read';
 const guides: Record<Guide, string> = {
   read: `Do the work yourself, but do not change files. Put the complete result in "summary"; the group reads it there.
@@ -104,6 +118,7 @@ Actions:
 - {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
 - {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
 ${handbookGuide}
+${LATER_GUIDE_LEAD}
 - {"type":"merge_into","task":3} — the message continues that task, open or finished, instead of starting a new one.
 - {"type":"finish"} — the request is answered. The user reads the whole group, so after members answered, leave "say" empty or add only what is new. Do not repeat or summarize their answers unless the user asked for that.
 - {"type":"report","text":"..."} — the final result for the user, only when Gate asks you to report.`,
@@ -113,13 +128,16 @@ ${workActions}`,
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you checked and the result"],"unverified":["what you could not check"]}
 - {"type":"reject","reasons":["specific problem and where it is"]} — only for problems that must be fixed.
-You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt","text":"..."}.`,
+You may instead {"type":"ask","to":"handle","text":"..."}, or add {"type":"doubt","text":"..."}.
+${LATER_GUIDE_MEMBER}`,
   accept: `You did not build this. Decide whether the result does what the user asked for in their own words. Do not edit files. Run it, test it, and rely on what you observe rather than on reports.
 Finish with approve or reject:
 - {"type":"approve","evidence":["what you ran and the result"],"unverified":["what you could not check"]}
-- {"type":"reject","reasons":["what does not match the request"]}`,
+- {"type":"reject","reasons":["what does not match the request"]}
+${LATER_GUIDE_MEMBER}`,
   chat: `Answer in "say". Run or read what you need to answer, but do not change files. You may add {"type":"doubt","text":"..."} for a concern that must be settled before delivery,
-or {"type":"notify","to":"handle","text":"..."}.`,
+or {"type":"notify","to":"handle","text":"..."}.
+${LATER_GUIDE_MEMBER}`,
 };
 
 // Enough once the session has seen the full guide.
@@ -155,6 +173,7 @@ export interface PromptContext {
   handbook: HandbookInbox;
   directRequest?: boolean; smallReview?: boolean;
   directStarts?: DirectStart[];
+  backlog?: TeamBacklogEntry[];
   otherTasks: (TeamTask & { result?: string })[];
 }
 
@@ -244,6 +263,8 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
         `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})` +
         (entry.result && (introduce || !told.tasks?.includes(entry.id)) ? `. Result: ${entry.result}` : '')).join('\n')}`);
     }
+    const backlogSection = delivery.purpose === 'report' || !told.tasks?.includes(task.id) ? formatLeadBacklog(context.backlog) : undefined;
+    if (backlogSection) parts.push(backlogSection);
   }
   // The event already brings the message that started this turn, and answers to the member's questions.
   const news = (entries: TeamMessage[]) => entries.filter((entry) => entry.from !== member.id && entry.id !== delivery.replyTo && entry.kind !== 'handoff' &&

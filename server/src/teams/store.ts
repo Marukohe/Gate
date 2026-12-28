@@ -4,6 +4,7 @@ import { createHandbook } from './handbook.js';
 import type { GateSqlite } from '../sqlite.js';
 import { isDirectTeamMessage, ROUTINE_SYSTEM_TEXT } from '../team-visibility.js';
 import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWorkspace } from '../types.js';
+import { createBacklogStore } from './backlog.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | 'report';
@@ -366,6 +367,7 @@ export function createTeamStore(db: GateSqlite) {
   }
 
   let txDepth = 0;
+  const backlog = createBacklogStore(db);
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -425,6 +427,7 @@ export function createTeamStore(db: GateSqlite) {
         try { return work(); } finally { txDepth--; }
       })();
     },
+    backlog,
     teams: () => all(team, 'SELECT * FROM teams ORDER BY createdAt'),
     team: (id: string) => one(team, 'SELECT * FROM teams WHERE id = ?', id),
     createTeam(name: string, goal: string, members: TeamMemberInput[]) {
@@ -484,7 +487,10 @@ export function createTeamStore(db: GateSqlite) {
         id, teamId, number, title, request, turnLimit, Date.now());
       return store.task(id)!;
     },
-    updateTask: (id: string, values: Partial<TeamTask>) => patch('team_tasks', id, values),
+    updateTask(id: string, values: Partial<TeamTask>) {
+      patch('team_tasks', id, values);
+      if (values.phase === 'done') backlog.completeForTask(id);
+    },
     items: (taskId: string) => all(item, 'SELECT * FROM team_items WHERE taskId = ? ORDER BY rowid', taskId),
     teamItems: (teamId: string) => all(item, `SELECT i.* FROM team_tasks t JOIN team_items i ON i.taskId = t.id
       WHERE t.teamId = ? ORDER BY t.number, i.rowid`, teamId),
