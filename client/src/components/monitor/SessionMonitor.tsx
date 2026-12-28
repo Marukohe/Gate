@@ -86,8 +86,12 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
   const serversTrigger = useRef<HTMLButtonElement>(null);
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
-  const loadingTeams = useTeamStore(state => state.teams === null && !state.listFailed);
-  const { waiting: waitForTeams, expired: lateTeams } = useInitialWait(!!teams && !!servers && loadingTeams && !error);
+  const loadingTeams = useTeamStore(state => state.teams === null);
+  const listFailed = useTeamStore(state => state.listFailed);
+  // A failed first read needs the same space as a slow one, even after the retry succeeds.
+  const { waiting: waitForTeams, expired: lateTeams } = useInitialWait(
+    !!teams && !!servers && loadingTeams && !error, listFailed ? 0 : 450,
+  );
   // A team counts once, however many questions it has.
   const waitingTeams = useTeamStore((state) => state.teams?.filter((team) => team.needsUser).length ?? 0);
   const groups = useMemo(() => groupServers(servers ?? []), [servers]);

@@ -8,6 +8,7 @@ import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardFiles, formatFileSize, readFileBase64, readImages, stageFiles } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '@shared/images';
 import { useEvents } from '@/hooks/use-events';
+import { useInitialWait } from '@/hooks/use-initial-wait';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
 import { FolderPicker } from './FolderPicker';
@@ -83,9 +84,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const hasAttachments = images.length > 0 || attachedFiles.length > 0;
-  // Do not guess the initial display mode. If the monitor fails, show the
-  // conversation without tool output until the Gate can confirm its preference.
-  const waitForMode = useMonitorStore(state => !state.servers && !state.error);
+  // Give the initial preference a chance to arrive, then show dialogue without
+  // exposing tools while the monitor is unavailable. Keep listening for recovery.
+  const loadingMode = useMonitorStore(state => !state.servers && !state.error);
+  const { waiting: waitForMode } = useInitialWait(loadingMode, 1200);
   const simpleMode = useMonitorStore(state => state.servers === null || state.simpleMode);
   const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);

@@ -173,3 +173,64 @@ test('an unsupported schedule probe does not reflow a mobile draft', async ({ pa
   await expect(page.getByLabel('Schedule prompt', { exact: true })).toHaveCount(0);
   expect(await input.boundingBox()).toEqual(before);
 });
+
+test('a team list recovering from an initial 503 leaves visible sessions in place', async ({ page, gate }) => {
+  await gate.open(page);
+  let failed = false;
+  let recover;
+  const ready = new Promise(resolve => { recover = resolve; });
+  await page.route('**/api/teams', async route => {
+    if (!failed) {
+      failed = true;
+      return route.fulfill({ status: 503, json: {} });
+    }
+    await ready;
+    const teams = ['Shop', 'Docs'].map(name => ({ id: name, name, members: [], needsUser: 0, activeTasks: 0, running: 0 }));
+    await route.fulfill({ json: { teams, sessions: [] } });
+  });
+  await recordPositions(page, ['.monitor-session']);
+  const unavailable = page.waitForResponse(response => response.url().endsWith('/api/teams') && response.status() === 503);
+  await page.reload();
+  await unavailable;
+  try {
+    await expect(page.locator('.monitor-session').first()).toBeVisible({ timeout: 2500 });
+    await expectStable(page);
+  } finally {
+    recover();
+  }
+  // Trigger the normal team-list refresh without waiting for the 15-second poll.
+  for (const socket of gate.sockets.clients) socket.send(JSON.stringify({ type: 'team', serverId: '', teamId: 'Shop' }));
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('Docs')).toBeInViewport();
+  await expectStable(page);
+});
+
+test('a stalled monitor cannot hide received dialogue or expose tool output', async ({ page, gate }) => {
+  await gate.open(page);
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/monitor', async route => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    await stalled;
+    await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
+  });
+  await page.route(gate.sessionUrl, async route => {
+    const detail = await (await route.fetch()).json();
+    detail.items.unshift({ id: 'tool', kind: 'tool', text: 'Hidden command', title: 'Command' });
+    await route.fulfill({ json: detail });
+  });
+  await recordPositions(page, ['[data-message-id="previous"]']);
+  await page.reload();
+  const history = page.getByText('Existing history', { exact: true });
+  try {
+    await expect(page.getByLabel('Message', { exact: true })).toBeEnabled();
+    await expect(history).toBeInViewport({ timeout: 2500 });
+    await expect(page.locator('[data-message-id="tool"]')).toHaveCount(0);
+    await expectStable(page);
+  } finally {
+    release();
+  }
+  await expect(page.locator('.monitor-session').first()).toBeVisible();
+  await expect(history).toBeInViewport();
+  await expect(page.locator('[data-message-id="tool"]')).toHaveCount(0);
+  await expectStable(page);
+});
