@@ -132,8 +132,8 @@ describe('TeamCompactor rules and eligibility', () => {
     expect(isEligibleForCompaction({ purpose: 'lead', priority: 0, nudged: false, event: 'This is a new request.' })).toBe(false);
   });
 
-  it('resets told introduction fields while preserving adopted, settings, message, and lastDirectStart', () => {
-    expect(resetToldAfterCompact({
+  it('resets told introduction fields while preserving adopted, settings, message, lastDirectStart, discussion, readAhead, and lastNotice', () => {
+    const input = {
       turns: 12,
       team: 'old-team',
       guides: ['work'],
@@ -142,15 +142,25 @@ describe('TeamCompactor rules and eligibility', () => {
       settings: '["opus","high"]',
       message: 42,
       lastDirectStart: 39,
+      discussion: 41,
+      readAhead: [45, 48],
+      lastNotice: 40,
       images: ['img1'],
       notedImages: ['img2'],
       adopted: true,
-    })).toEqual({
+    } as Record<string, unknown>;
+    const reset = resetToldAfterCompact(input as any) as Record<string, unknown>;
+    expect(reset).toEqual({
       adopted: true,
       settings: '["opus","high"]',
       message: 42,
       lastDirectStart: 39,
+      discussion: 41,
+      readAhead: [45, 48],
+      lastNotice: 40,
     });
+    // Preserved readAhead array is cloned rather than aliased.
+    expect(reset.readAhead).not.toBe(input.readAhead);
   });
 
   it('tracks threshold, suppresses immediate retry after failure, and re-enables once tokens drop below threshold', async () => {
@@ -369,7 +379,18 @@ describe('TeamEngine pre-turn compaction', () => {
     transport.turns.length = 0;
     devPrompts.length = 0;
     transport.sessions.get(sessionId)!.contextTokens = 180_000;
-    store.saveSession(dev.id, { serverId: 'claude', cwd: '/repo', sessionId, told: { turns: 6, team: 'old', tasks: ['old'], message: 0 } });
+    store.saveSession(dev.id, {
+      serverId: 'claude',
+      cwd: '/repo',
+      sessionId,
+      told: { turns: 6, team: 'old', tasks: ['old'], message: 0, discussion: 12, readAhead: [15], lastNotice: 11 } as any,
+    });
+    const savedToldHistory: Record<string, unknown>[] = [];
+    const origSaveSession = store.saveSession.bind(store);
+    store.saveSession = (memberId, session) => {
+      if (memberId === dev.id) savedToldHistory.push({ ...(session.told as Record<string, unknown>) });
+      return origSaveSession(memberId, session);
+    };
 
     let releaseCompact!: () => void;
     let compactStarted!: () => void;
@@ -400,6 +421,8 @@ describe('TeamEngine pre-turn compaction', () => {
     expect(devPrompts[0]).toContain('Urgent user question');
     expect(devPrompts[0]).toContain('Team handbook:\n- Rule Alpha.');
     expect(devPrompts[1]).toContain('Your assignment [bg] Background');
+    // Post-compact saved told preserved read-position fields (discussion, readAhead, lastNotice) while resetting turns/team/tasks.
+    expect(savedToldHistory[0]).toEqual({ message: 0, discussion: 12, readAhead: [15], lastNotice: 11 });
   });
 
   it('continues the turn normally when compaction fails without retrying or marking the member stuck', async () => {
@@ -1174,8 +1197,10 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-lock', turn: { id: 'older-compact', status: 'completed', items: [{ id: 'c-old-2', type: 'contextCompaction', status: 'completed' }] } } });
     resolveStart!({ turnId: 'real-compact-2' });
     await new Promise((r) => setTimeout(r, 5));
-    rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-lock', turn: { id: 'real-compact-2', status: 'failed', error: { message: 'real-compact-2 failed' } } } });
-    await expect(p).rejects.toThrow('real-compact-2 failed');
+    // An unattributed contextCompaction without turnId also cannot satisfy a locked compaction turn.
+    rpcEvents.emit('event', { method: 'item/completed', params: { threadId: 'th-lock', item: { id: 'c-anon', type: 'contextCompaction', status: 'completed' } } });
+    rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-lock', turn: { id: 'real-compact-2', status: 'completed' } } });
+    await expect(p).rejects.toThrow('did not report a compaction summary');
     codex.close();
   });
 });

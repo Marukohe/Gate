@@ -21,13 +21,19 @@ export function isEligibleForCompaction(delivery: Pick<Delivery, 'purpose' | 'pr
   }
 }
 
+const PRESERVED_AFTER_COMPACT = ['settings', 'message', 'lastDirectStart', 'discussion', 'readAhead', 'lastNotice'] as const;
+
 export function resetToldAfterCompact(told: Partial<Told>): Partial<Told> {
-  return {
-    ...(told.adopted && { adopted: true }),
-    ...(told.settings && { settings: told.settings }),
-    ...(told.message && { message: told.message }),
-    ...(told.lastDirectStart && { lastDirectStart: told.lastDirectStart }),
-  };
+  const source = told as Record<string, unknown>;
+  const kept: Record<string, unknown> = {};
+  if (told.adopted) kept.adopted = true;
+  for (const key of PRESERVED_AFTER_COMPACT) {
+    const value = source[key];
+    if (value === undefined) continue;
+    if (key === 'settings' && !value) continue;
+    kept[key] = Array.isArray(value) ? [...value] : value;
+  }
+  return kept as Partial<Told>;
 }
 
 export interface CompactCheckState {

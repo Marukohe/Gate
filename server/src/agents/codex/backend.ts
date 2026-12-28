@@ -440,13 +440,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (waiter.aborted) void entry.rpc?.request('turn/interrupt', { threadId, turnId: compactTurnId }).catch(() => {});
       return;
     }
-    // Event omitted turnId: only associate when unambiguous for the active compaction turn.
-    if (waiter.lockedTurnId) {
-      if (waiter.pendingStarted.has(waiter.lockedTurnId) || isStart) {
-        if (succeeded) waiter.sawCompaction = true;
-      }
-      return;
-    }
+    // Event omitted turnId: reject when locked to an explicit turn ID, and only associate when unambiguous.
+    if (waiter.lockedTurnId) return;
     if (waiter.turnId) {
       if (succeeded) waiter.sawCompaction = true;
       return;
