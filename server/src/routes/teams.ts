@@ -5,13 +5,16 @@ import type { Database } from '../db.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs } from '../images.js';
 import type { TeamEngine } from '../teams/engine.js';
-import { proposeTeam } from '../teams/propose.js';
+import { adjustProjects, proposeTeam } from '../teams/propose.js';
+import { ProposalJobs } from '../teams/proposal-jobs.js';
+import { visibleSessions } from '../visibility.js';
 import { parseRoleTitle, TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import type { TeamTransport } from '../teams/transport.js';
-import type { FullTeamItem, TeamDelta, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary } from '../types.js';
+import type { FullTeamItem, ProposedMember, TeamDelta, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary } from '../types.js';
 import { fastHash, filePath, sendCachedJson, text } from './helpers.js';
 
 const roles: TeamRole[] = ['lead', 'developer', 'reviewer', 'tester'];
+const MAX_MEMBERS = 20;
 const PAGE = 200;
 const VERSION = 'X-Gate-Team-Version';
 // Keep small fingerprints only. The activity includes live progress that can
@@ -44,8 +47,25 @@ function memberInput(value: unknown): TeamMemberInput {
     model: source.model ? text(source.model, 'model', 200) : undefined, effort: source.effort ? text(source.effort, 'reasoning effort', 50) : undefined,
   };
 }
+function draftMembers(value: unknown, max: number): ProposedMember[] {
+  if (!Array.isArray(value) || value.length > max) throw new Error('Invalid proposal members.');
+  const members = value.map(row => {
+    // A draft may still need a directory or a connection. Creating a team remains strict.
+    const member = memberInput({ ...row, cwd: row?.cwd === '' ? '/' : row?.cwd,
+      serverId: row?.serverId === '' ? 'pending' : row?.serverId });
+    return { ...member, cwd: row.cwd, serverId: row.serverId === '' ? '' : member.serverId, keep: row.keep === true,
+      ...(typeof row.reason === 'string' && { reason: row.reason.slice(0, 500) }),
+      ...(typeof row.projectKey === 'string' && { projectKey: row.projectKey }) };
+  });
+  if (new Set(members.map(m => m.handle.toLowerCase())).size !== members.length ||
+      members.filter(m => m.role === 'lead').length > 1 || (members.length === max && !members.some(m => m.role === 'lead'))) {
+    throw new Error('Keep distinct members and leave room for one lead.');
+  }
+  return members;
+}
+
 function memberList(value: unknown) {
-  if (!Array.isArray(value) || value.length < 2 || value.length > 20) throw new Error('A team needs between 2 and 20 members.');
+  if (!Array.isArray(value) || value.length < 2 || value.length > MAX_MEMBERS) throw new Error('A team needs between 2 and 20 members.');
   const members = value.map(memberInput);
   if (new Set(members.map(({ handle }) => handle.toLowerCase())).size !== members.length) throw new Error('Every member needs a different name.');
   if (members.filter(({ role }) => role === 'lead').length !== 1) throw new Error('A team needs exactly one lead.');
@@ -89,10 +109,39 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
   router.get('/teams/roles', (_req, res) => {
     res.json({ roles: TEAM_ROLE_PRESETS });
   });
+  const servers = async () => (await transport.servers()).map(server => {
+    if (!db.getServer(server.id)) return server; // Remote monitors already apply their own visibility rules.
+    const { settings, archivedIds } = db.cachedVisibility(server.id);
+    return { ...server, sessions: visibleSessions(server.sessions, settings, archivedIds) };
+  });
+  const jobs = new ProposalJobs({ servers, suggest: transport.suggest?.bind(transport) });
+  router.post('/teams/proposals', (req, res) => {
+    const goal = text(req.body?.goal, 'team goal', 4000);
+    const serverId = req.body.serverId === undefined ? undefined : text(req.body.serverId, 'tool connection', 300);
+    res.status(202).json(jobs.start(goal, serverId, draftMembers(req.body.keep ?? [], 6)));
+  });
+  router.route('/teams/proposals/:job').get((req, res) => {
+    const job = jobs.get(req.params.job);
+    if (!job) throw new HttpError(404, 'Suggestion expired.');
+    res.set('Cache-Control', 'no-store').json(job);
+  }).delete((req, res) => {
+    const job = jobs.get(req.params.job, true);
+    if (!job) throw new HttpError(404, 'Suggestion expired.');
+    res.json(job);
+  });
+  // This endpoint is also used by older clients and checkbox changes. Never start an AI turn here.
   router.post('/teams/proposal', async (req, res) => {
-    const selected: unknown = req.body?.projects;
-    res.json(proposeTeam(await transport.servers(), text(req.body?.goal, 'team goal', 4000),
-      Array.isArray(selected) ? selected.filter((key): key is string => typeof key === 'string') : undefined));
+    const goal = text(req.body?.goal, 'team goal', 4000);
+    const { projects, previousProjects, members } = req.body;
+    const proposal = proposeTeam(await servers(), goal, Array.isArray(projects) ? projects : undefined);
+    const result = Array.isArray(projects) && Array.isArray(previousProjects) && Array.isArray(members)
+      ? adjustProjects(proposal, goal, previousProjects, draftMembers(members, MAX_MEMBERS)) : proposal;
+    // The returned draft must still fit on the next checkbox change, including space for a lead.
+    const needsLead = !result.members.some(m => m.role === 'lead');
+    if (result.members.length + Number(needsLead) > MAX_MEMBERS) {
+      throw new HttpError(400, 'A team can have at most 20 members including the lead. Deselect a repository or remove a member first.');
+    }
+    res.json(result);
   });
   router.post('/teams', (req, res) => {
     const created = store.createTeam(text(req.body?.name, 'team name', 80), text(req.body?.goal, 'team goal', 4000), memberList(req.body?.members));

@@ -207,6 +207,12 @@ keep other project workflows out.
   Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
   Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
   question answers settle `payload.answer` to `""` so clients localize the label cleanly.
+  Only an explicit POST /teams/proposals may request AI team suggestions. Use the owning Gate's isolated suggestion
+  capability in a temporary directory, with every tool disabled. Archive the session in Gate before submitting.
+  Never reuse an ordinary coding turn or replay an uncertain send. Resolve model output against visible candidates.
+  Jobs expire after five minutes, stop after 60 seconds, and never restart. Keep POST /teams/proposal rule-only for
+  legacy clients and repository selection changes. Preserve edited members and leave unmatched directories blank.
+  See docs/team-suggestions.md for the request and response fields.
   Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.
   Send `X-Gate-Team-Version: 0` for a full snapshot with an opaque `version`, then echo it on each refresh.
   With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment

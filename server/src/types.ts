@@ -74,6 +74,7 @@ export interface MonitorServer {
   port?: number; createdAt?: number;
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;
   tool?: string; toolName?: string; statusNote?: string;
+  supportsSuggestions?: boolean;
   supportsUsage?: boolean;
   supportsImages?: boolean;
   gatewayId?: string; gatewayName?: string;
@@ -240,7 +241,16 @@ export interface TeamDelta {
 }
 export type TeamRead = (TeamDetail & { version?: string }) | TeamDelta;
 export interface TeamProject {
-  key: string; serverName: string; path: string; name: string; suggested: boolean;
+  key: string; serverName: string; path: string; name: string; suggested: boolean; reason?: string;
   tools: { serverId: string; tool: string; toolName: string }[];
 }
-export interface TeamProposal { name: string; members: TeamMemberInput[]; projects: TeamProject[] }
+export type ProposedMember = TeamMemberInput & { reason?: string; projectKey?: string; keep?: boolean };
+export interface TeamProposal {
+  name: string; members: ProposedMember[]; projects: TeamProject[];
+  source?: 'ai' | 'rules'; reason?: string; fallback?: 'unavailable' | 'timeout' | 'error' | 'invalid';
+}
+export interface TeamProposalJob {
+  id: string; status: 'running' | 'done' | 'cancelled';
+  tool?: { serverId: string; tool: string; toolName: string; serverName: string };
+  proposal?: TeamProposal;
+}

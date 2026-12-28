@@ -6270,10 +6270,13 @@ describe('team proposal', () => {
       server('acc', 'ssh')];
     const proposal = proposeTeam(servers, 'Gate 的服务端和 iOS 客户端');
     expect(proposal.members.map(({ handle, role, serverId, cwd }) => [handle, role, serverId, cwd])).toEqual([
-      ['lead', 'lead', 'c2', '/w/gate-mobile'], ['gate-mobile', 'developer', 'c2', '/w/gate-mobile'], ['gate', 'developer', 'c2', '/w/gate'],
+      ['lead', 'lead', 'c2', '/w/gate-mobile'], ['gate-mobile', 'developer', 'c2', '/w/gate-mobile'], ['gate-2', 'developer', 'c2', '/w/gate'],
       ['reviewer', 'reviewer', 'c1', '/w/gate-mobile'], ['tester', 'tester', 'c2', '/w/gate-mobile'],
     ]);
-    expect(proposeTeam(servers, 'something new').members[0].cwd).toBe('/w/other');
-    expect(proposeTeam(servers, 'x', [JSON.stringify(['["","h",22,"u"]', '/w/gate'])]).name).toBe('gate');
+    const unmatched = proposeTeam(servers, 'Optimize the JavaScript Virtual Machine - v8');
+    expect(unmatched.projects.some(p => p.suggested)).toBe(false);
+    expect(unmatched.reason).toContain('No matching');
+    expect(unmatched.members.map(m => m.cwd)).toEqual(['', '']);
+    expect(proposeTeam(servers, 'x', [JSON.stringify(['["","h",22,"u"]', '/w/gate'])]).name).toBe('x');
   });
 });
