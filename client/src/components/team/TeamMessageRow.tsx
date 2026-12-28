@@ -10,7 +10,7 @@ import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-a
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
 import type { TeamItem, TeamItemStatus, TeamMember, TeamMessage, TeamTask, TeamWorkspace } from '@shared/types';
-import { itemStatusNames } from './labels';
+import { itemStatusNames, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { hueOf, initialOf, splitMentions } from './mentions';
 import { openParts } from './open-parts';
@@ -31,7 +31,7 @@ export interface RowContext {
 
 // A click anywhere on data-mention starts a message to that member. The group view handles it.
 function MentionTag({ member, index, text }: { member: TeamMember; index?: number; text: string }) {
-  return <button type="button" className="team-mention" data-mention={member.handle} title={`Write to ${member.handle}`}
+  return <button type="button" className="team-mention" data-mention={member.handle} title={`Write to ${member.handle}, ${roleLabel(member)}`}
     style={{ '--team-hue': hueOf(index) } as CSSProperties}><span className="team-at" data-initial={initialOf(member)}>{text.slice(0, 1)}</span>{text.slice(1)}</button>;
 }
 
@@ -195,7 +195,7 @@ function rowFacts({ message, previous, context, showTask, highlighted, simple, a
   for (const item of items) if (item) members.push(item.assigneeId, item.reviewerId);
   const task = message.taskId ? context.tasks.get(message.taskId) : undefined;
   return JSON.stringify([message, previous && [previous.from, previous.taskId, previous.createdAt, previous.kind], simple, alert, routine?.map(({ id }) => id), context.docked, showTask, highlighted, context.supportsImages, context.names.id,
-    task && [task.number, task.title], members.map((id) => id && [context.members.get(id)?.handle, context.members.get(id)?.role, context.order.get(id)]),
+    task && [task.number, task.title], members.map((id) => id && [context.members.get(id)?.handle, context.members.get(id)?.role, context.members.get(id)?.title, context.order.get(id)]),
     items.map((item) => item && [item.title, item.status, item.rounds, item.after, context.working.has(item.id)])]);
 }
 const sameRow = (before: RowProps, after: RowProps) => (before.message === after.message && before.context === after.context
@@ -311,13 +311,13 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   // Several remarks in a row read as one.
   const joined = simple && kind === 'message' && previous?.kind === 'message' && previous.from === from && sameTask && !showTime;
   return <article className={joined ? 'pt-2' : 'pt-[1.375rem]'} data-kind={kind} data-message-id={message.id}><div className={`flex min-w-0 gap-3 rounded-sm transition-colors ${highlighted ? 'bg-muted/70 shadow-[0_0_0_0.5rem] shadow-muted/70' : ''}`}>
-    {joined ? <span className="w-7 shrink-0" /> : sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}`}>
+    {joined ? <span className="w-7 shrink-0" /> : sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}, ${roleLabel(sender)}`}>
       <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" /></button> : <GateMark variant="avatar" />}
     <div className="min-w-0 flex-1">
       {!joined && <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 sm:gap-x-2">
           <span className="team-name text-[0.8125rem] font-semibold" style={sender && { '--team-hue': hueOf(context.order.get(from)) } as CSSProperties}>{sender?.handle ?? 'Gate'}</span>
-          {directed.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}`} className="max-w-full break-all text-left hover:text-foreground">{member.handle}</button>)}</span>}
+          {directed.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}, ${roleLabel(member)}`} className="max-w-full break-all text-left hover:text-foreground">{member.handle}</button>)}</span>}
           {badge}{taskTag}
           {showTime && <time className="text-xs whitespace-nowrap text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}
         </div>
