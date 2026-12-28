@@ -556,29 +556,34 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     other.close();
   });
 
-  it('triggers thread/compact/start in CodexService, exposes POST /compact route, and forwards via TeamTransport', async () => {
+  it('triggers thread/compact/start in CodexService, polls thread/turns/list without interrupting, exposes POST /compact route, and forwards via TeamTransport', async () => {
     const rpcEvents = new EventEmitter();
     let inProgress = false;
     let compactStatus: 'completed' | 'failed' = 'completed';
+    let turnSeq = 0;
+    let turnsList: { id: string; status: string; error?: { message: string } }[] = [];
     const requests: string[] = [];
     const fakeRpc = Object.assign(rpcEvents, {
       request: async (method: string, params?: any) => {
         requests.push(method);
         if (method === 'thread/read') return { thread: { id: params.threadId, cwd: '/tmp', status: { type: 'idle' } } };
         if (method === 'thread/items/list') return { data: [], nextCursor: null };
-        if (method === 'thread/turns/list') return { data: inProgress ? [{ id: 't-active', status: 'inProgress' }] : [] };
+        if (method === 'thread/turns/list') return { data: inProgress ? [{ id: 't-active', status: 'inProgress' }] : turnsList };
         if (method === 'thread/compact/start') {
-          queueMicrotask(() => {
-            rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc1', status: 'inProgress' } } });
-            rpcEvents.emit('event', { method: 'item/started', params: { threadId: params.threadId, item: { id: 'c1', type: 'contextCompaction' } } });
-            rpcEvents.emit('event', { method: 'item/completed', params: { threadId: params.threadId, item: { id: 'c1', type: 'contextCompaction' } } });
-            rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'tc1', status: compactStatus, ...(compactStatus === 'failed' && { error: { message: 'compact boom' } }) } } });
-          });
+          const id = `tc-${++turnSeq}`;
+          turnsList = [{ id, status: 'inProgress' }, ...turnsList];
+          setTimeout(() => {
+            turnsList = [
+              { id, status: compactStatus, ...(compactStatus === 'failed' && { error: { message: 'compact boom' } }) },
+              ...turnsList.slice(1),
+            ];
+          }, 15);
           return {};
         }
         return {};
       },
       send: async () => {},
+      projectPaths: async (dirs: string[]) => dirs,
       listDirectory: async () => ({ entries: [], truncated: false }),
       listFolders: async () => ({ path: '/', folders: [], truncated: false }),
       readFile: async () => Buffer.alloc(0),
@@ -586,7 +591,7 @@ describe('Claude SDK, Codex, session route, and transport native compact support
       close: () => {},
     }) as unknown as CodexRpc;
 
-    const codex = new CodexService(async () => fakeRpc);
+    const codex = new CodexService(async () => fakeRpc, 200);
     const agents = new AgentService([{ tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' }, createBackend: () => codex }], 'codex');
     agents.sync([localServer('x1', 'codex')]);
 
@@ -613,7 +618,7 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     const detail = await agents.detail('x1', 'th-1');
     expect(detail.capabilities?.compact).toBe(true);
 
-    // Route triggers thread/compact/start and returns 200.
+    // Route triggers thread/compact/start and returns 200 once the new turn finishes.
     const okRes = await fetch(`http://127.0.0.1:${port}/servers/x1/sessions/th-1/compact`, { method: 'POST' });
     expect(okRes.status).toBe(200);
     expect(requests).toContain('thread/compact/start');
@@ -629,6 +634,7 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     const failRes = await fetch(`http://127.0.0.1:${port}/servers/x1/sessions/th-1/compact`, { method: 'POST' });
     expect(failRes.status).toBe(400);
     compactStatus = 'completed';
+    expect(requests).not.toContain('turn/interrupt');
 
     // TeamTransport.read exposes usage & canCompact, and TeamTransport.compact calls gateways.call first.
     rpcEvents.emit('event', { method: 'thread/tokenUsage/updated', params: { threadId: 'th-1', tokenUsage: { last: { totalTokens: 162_000 }, total: { totalTokens: 400_000 } } } });
@@ -641,6 +647,7 @@ describe('Claude SDK, Codex, session route, and transport native compact support
 
     await transport.compact!('x1', 'th-1');
     expect(callMock).toHaveBeenLastCalledWith('x1', '/sessions/th-1/compact', {}, undefined);
+    expect(requests).not.toContain('turn/interrupt');
     agents.close();
   });
 
@@ -915,7 +922,7 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     agents.close();
   });
 
-  it('keeps the work delivery queued when Codex compaction times out while still in progress, and sends once idle', async () => {
+  it('never sends turn/interrupt on Codex timeout or rejection, waits until idle, and continues the task cleanly', async () => {
     const store = createStore();
     const team = store.createTeam('Gate', 'Build Gate', [
       { handle: 'lead', role: 'lead', duty: 'Coordinate', serverId: 'codex', cwd: '/repo' },
@@ -925,6 +932,7 @@ describe('Claude SDK, Codex, session route, and transport native compact support
 
     const rpcEvents = new EventEmitter();
     let compactRunning = false;
+    let rejectStart = false;
     const interruptedTurns: string[] = [];
     const sentInputs: string[] = [];
     const historyItems: any[] = [];
@@ -937,11 +945,8 @@ describe('Claude SDK, Codex, session route, and transport native compact support
           return { data: compactRunning ? [{ id: 'tc-slow', status: 'inProgress' }] : [{ id: 't-prev', status: 'completed' }] };
         }
         if (method === 'thread/compact/start') {
+          if (rejectStart) throw new Error('Codex rejected compaction');
           compactRunning = true;
-          queueMicrotask(() => {
-            rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-slow', status: 'inProgress' } } });
-            rpcEvents.emit('event', { method: 'item/started', params: { threadId: params.threadId, turnId: 'tc-slow', item: { id: 'cc-slow', type: 'contextCompaction' } } });
-          });
           return {};
         }
         if (method === 'turn/interrupt') {
@@ -995,182 +1000,90 @@ describe('Claude SDK, Codex, session route, and transport native compact support
 
     await engine.tick();
 
-    // Timed out while compaction turn is still inProgress -> interrupted, NOT sent, delivery stays queued.
-    expect(interruptedTurns).toContain('tc-slow');
+    // Timed out while compaction turn is still inProgress -> NEVER interrupts Codex, does NOT send while busy, delivery stays queued.
+    expect(interruptedTurns).toEqual([]);
     expect(sentInputs).toHaveLength(0);
     expect(store.delivery(delivery.id)?.status).toBe('queued');
     expect(store.task(task.id)?.phase).toBe('working');
 
-    // Once Codex finishes stopping compaction, the work turn proceeds cleanly.
+    // Once Codex finishes compaction naturally, the work turn proceeds cleanly.
     compactRunning = false;
-    rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-timeout', turn: { id: 'tc-slow', status: 'interrupted' } } });
     for (let i = 0; i < 8 && store.item(item.id)?.status !== 'done'; i++) {
       await engine.tick(Date.now() + 1000 * (i + 1));
       await new Promise((r) => setTimeout(r, 10));
     }
+    expect(interruptedTurns).toEqual([]);
     expect(sentInputs).toHaveLength(1);
     expect(sentInputs[0]).toContain('Your assignment [cx1]');
     expect(store.item(item.id)?.status).toBe('done');
+
+    // When thread/compact/start is rejected, the next fresh assignment still proceeds cleanly without interrupting.
+    rejectStart = true;
+    rpcEvents.emit('event', { method: 'thread/tokenUsage/updated', params: { threadId: 'th-timeout', tokenUsage: { last: { totalTokens: 240_000 }, total: { totalTokens: 700_000 } } } });
+    const t2 = store.createTask(team.id, 'Codex reject task', 20);
+    store.updateTask(t2.id, { phase: 'working' });
+    const i2 = store.addItem(t2.id, { key: 'cx2', title: 'Codex work 2', detail: 'Do work 2', assigneeId: dev.id, after: [], review: false, files: false });
+    store.updateItem(i2.id, { status: 'working' });
+    store.addDelivery({ teamId: team.id, taskId: t2.id, itemId: i2.id, memberId: dev.id, purpose: 'work', event: 'Your assignment [cx2] Codex work 2' });
+    for (let i = 0; i < 8 && store.item(i2.id)?.status !== 'done'; i++) {
+      await engine.tick(Date.now() + 10_000 + 1000 * i);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(interruptedTurns).toEqual([]);
+    expect(sentInputs).toHaveLength(2);
+    expect(sentInputs[1]).toContain('Your assignment [cx2]');
+    expect(store.item(i2.id)?.status).toBe('done');
     agents.close();
   });
 
-  it('ignores stale Codex turn/completed events from prior turns and requires real compaction evidence', async () => {
-    const rpcEvents = new EventEmitter();
-    let scenario: 'stale-then-fail' | 'no-evidence' | 'stale-then-success' = 'stale-then-fail';
-    const fakeRpc = Object.assign(rpcEvents, {
-      request: async (method: string, params?: any) => {
-        if (method === 'thread/turns/list') return { data: [{ id: 't-prev', status: 'completed' }] };
-        if (method === 'thread/compact/start') {
-          queueMicrotask(() => {
-            if (scenario === 'stale-then-fail') {
-              // Late completion of previous normal turn arrives BEFORE compaction turn/started.
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 't-prev', status: 'completed' } } });
-              // Even an unrelated older turn completed before turn/started must be ignored.
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 't-older', status: 'completed' } } });
-              // Real compaction turn starts and fails.
-              rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-real', status: 'inProgress' } } });
-              rpcEvents.emit('event', { method: 'item/started', params: { threadId: params.threadId, turnId: 'tc-real', item: { id: 'c1', type: 'contextCompaction' } } });
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'tc-real', status: 'failed', error: { message: 'real compact failed' } } } });
-            } else if (scenario === 'no-evidence') {
-              rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-empty', status: 'inProgress' } } });
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'tc-empty', status: 'completed' } } });
-            } else {
-              // Late previous turn completion, then real compaction turn with contextCompaction item succeeds.
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 't-prev', status: 'completed' } } });
-              rpcEvents.emit('event', { method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'tc-ok', status: 'inProgress' } } });
-              rpcEvents.emit('event', { method: 'item/completed', params: { threadId: params.threadId, turnId: 'tc-ok', item: { id: 'c2', type: 'contextCompaction', status: 'completed' } } });
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'tc-ok', status: 'completed' } } });
-            }
-          });
-          return {};
-        }
-        return {};
-      },
-      send: async () => {},
-      listDirectory: async () => ({ entries: [], truncated: false }),
-      listFolders: async () => ({ path: '/', folders: [], truncated: false }),
-      readFile: async () => Buffer.alloc(0),
-      shell: async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false }),
-      close: () => {},
-    }) as unknown as CodexRpc;
+  it('never interrupts Codex compaction or concurrent user turns, and delivers a queued team user message first once Codex finishes', async () => {
+    const store = createStore();
+    const team = store.createTeam('Gate', 'Build Gate', [
+      { handle: 'lead', role: 'lead', duty: 'Coordinate', serverId: 'codex', cwd: '/repo' },
+      { handle: 'dev', role: 'developer', duty: 'Implement', serverId: 'codex', cwd: '/repo' },
+    ]);
+    store.updateTeam(team.id, { handbook: '- Rule Codex.' });
+    const [, dev] = store.members(team.id);
 
-    const codex = new CodexService(async () => fakeRpc, 200);
-    codex.sync([localServer('x2', 'codex')]);
-
-    scenario = 'stale-then-fail';
-    await expect(codex.compact('x2', 'th-stale')).rejects.toThrow('real compact failed');
-
-    scenario = 'no-evidence';
-    await expect(codex.compact('x2', 'th-stale')).rejects.toThrow('did not report a compaction summary');
-
-    scenario = 'stale-then-success';
-    await expect(codex.compact('x2', 'th-stale')).resolves.toBeUndefined();
-    codex.close();
-  });
-
-  it('never interrupts a concurrent normal Codex turn when compaction is canceled before confirmation', async () => {
     const rpcEvents = new EventEmitter();
     const interruptedTurns: string[] = [];
-    let resolveCompactStart: ((value: any) => void) | undefined;
-    let rejectCompactStart: ((error: Error) => void) | undefined;
-    let activeTurns: any[] = [{ id: 't-prev', status: 'completed' }];
+    const sentInputs: string[] = [];
+    const historyItems: any[] = [];
+    let turnsList: { id: string; status: string }[] = [{ id: 't-prev', status: 'completed' }];
+    let compactStarted!: () => void;
+    const compactStartedP = new Promise<void>((r) => { compactStarted = r; });
 
     const fakeRpc = Object.assign(rpcEvents, {
       request: async (method: string, params?: any) => {
-        if (method === 'thread/turns/list') return { data: activeTurns };
+        if (method === 'thread/read') {
+          const busy = turnsList.some((t) => t.status === 'inProgress');
+          return { thread: { id: params.threadId, cwd: '/repo', status: { type: busy ? 'active' : 'idle' } } };
+        }
+        if (method === 'thread/items/list') return { data: historyItems, nextCursor: null };
+        if (method === 'thread/turns/list') return { data: turnsList };
         if (method === 'thread/compact/start') {
-          return await new Promise((resolve, reject) => {
-            resolveCompactStart = resolve;
-            rejectCompactStart = reject;
-          });
+          turnsList = [{ id: 'tc-1', status: 'inProgress' }, ...turnsList];
+          compactStarted();
+          return {};
         }
         if (method === 'turn/interrupt') {
           interruptedTurns.push(params.turnId);
           return {};
         }
-        return {};
-      },
-      send: async () => {},
-      projectPaths: async (dirs: string[]) => dirs,
-      listDirectory: async () => ({ entries: [], truncated: false }),
-      listFolders: async () => ({ path: '/', folders: [], truncated: false }),
-      readFile: async () => Buffer.alloc(0),
-      shell: async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false }),
-      close: () => {},
-    }) as unknown as CodexRpc;
-
-    const codex = new CodexService(async () => fakeRpc, 80);
-    const agents = new AgentService([{
-      tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
-      createBackend: () => codex,
-    }], 'codex');
-    agents.sync([localServer('x3', 'codex')]);
-
-    // Case 1: compact/start is still unconfirmed while a normal user turn starts and compaction is canceled, then rejected.
-    const ac1 = new AbortController();
-    const p1 = agents.compact('x3', 'th-race', ac1.signal);
-    for (let i = 0; i < 20 && !rejectCompactStart; i++) await new Promise((r) => setTimeout(r, 5));
-    activeTurns = [{ id: 'u-normal', status: 'inProgress', items: [{ id: 'um-1', type: 'userMessage' }] }];
-    rpcEvents.emit('event', { method: 'turn/started', params: { threadId: 'th-race', turn: { id: 'u-normal', status: 'inProgress' } } });
-    ac1.abort();
-    await new Promise((r) => setTimeout(r, 20));
-    rejectCompactStart!(new Error('Thread is busy with another turn'));
-    await expect(p1).rejects.toThrow();
-    expect(interruptedTurns).toEqual([]);
-
-    // Case 2: compact/start resolves with {}, but only a normal turn (without contextCompaction) is running when canceled.
-    resolveCompactStart = undefined;
-    rejectCompactStart = undefined;
-    activeTurns = [{ id: 't-prev', status: 'completed' }];
-    const ac2 = new AbortController();
-    const p2 = agents.compact('x3', 'th-race', ac2.signal);
-    for (let i = 0; i < 20 && !resolveCompactStart; i++) await new Promise((r) => setTimeout(r, 5));
-    resolveCompactStart!({});
-    await new Promise((r) => setTimeout(r, 5));
-    activeTurns = [{ id: 'u-normal-2', status: 'inProgress', items: [{ id: 'um-2', type: 'userMessage' }] }];
-    rpcEvents.emit('event', { method: 'turn/started', params: { threadId: 'th-race', turn: { id: 'u-normal-2', status: 'inProgress' } } });
-    ac2.abort();
-    await expect(p2).rejects.toThrow('interrupted');
-    expect(interruptedTurns).toEqual([]);
-
-    // Case 3: once a turn is confirmed as contextCompaction, aborting interrupts ONLY that compaction turn.
-    resolveCompactStart = undefined;
-    rejectCompactStart = undefined;
-    activeTurns = [{ id: 't-prev', status: 'completed' }];
-    const ac3 = new AbortController();
-    const p3 = agents.compact('x3', 'th-race', ac3.signal);
-    for (let i = 0; i < 20 && !resolveCompactStart; i++) await new Promise((r) => setTimeout(r, 5));
-    resolveCompactStart!({});
-    await new Promise((r) => setTimeout(r, 5));
-    rpcEvents.emit('event', { method: 'turn/started', params: { threadId: 'th-race', turn: { id: 'tc-confirmed', status: 'inProgress' } } });
-    rpcEvents.emit('event', { method: 'item/started', params: { threadId: 'th-race', turnId: 'tc-confirmed', item: { id: 'cc-1', type: 'contextCompaction' } } });
-    ac3.abort();
-    rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-race', turn: { id: 'tc-confirmed', status: 'interrupted' } } });
-    await expect(p3).rejects.toThrow();
-    expect(interruptedTurns).toEqual(['tc-confirmed']);
-    agents.close();
-  });
-
-  it('locks onto the explicit Codex compaction turn ID and ignores older contextCompaction completions before real-compact fails', async () => {
-    const rpcEvents = new EventEmitter();
-    let mode: 'after-ack' | 'before-ack' = 'after-ack';
-    let resolveStart: ((value: any) => void) | undefined;
-
-    const fakeRpc = Object.assign(rpcEvents, {
-      request: async (method: string, params?: any) => {
-        if (method === 'thread/turns/list') return { data: [{ id: 't-prev', status: 'completed' }] };
-        if (method === 'thread/compact/start') {
-          if (mode === 'after-ack') {
-            queueMicrotask(() => {
-              // Older compaction turn finishes AFTER real-compact was explicitly returned.
-              rpcEvents.emit('event', { method: 'item/completed', params: { threadId: params.threadId, turnId: 'older-compact', item: { id: 'c-old', type: 'contextCompaction', status: 'completed' } } });
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'older-compact', status: 'completed', items: [{ id: 'c-old', type: 'contextCompaction', status: 'completed' }] } } });
-              // Then real-compact actually fails!
-              rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: params.threadId, turn: { id: 'real-compact', status: 'failed', error: { message: 'real-compact failed' } } } });
-            });
-            return { turn: { id: 'real-compact' } };
-          }
-          return await new Promise((resolve) => { resolveStart = resolve; });
+        if (method === 'turn/start') {
+          const text = params.input?.[0]?.text ?? '';
+          const isLead = text.includes('You are @lead,');
+          if (!isLead) sentInputs.push(text);
+          const reply = isLead
+            ? { say: 'Reported.', actions: [{ type: 'report', text: 'Done.' }] }
+            : text.includes('Urgent Codex question')
+              ? { say: 'Answered user first.', actions: [] }
+              : { say: 'Codex bg done.', actions: [{ type: 'done', summary: 'Finished', evidence: ['ok'], unverified: [] }] };
+          historyItems.unshift(
+            { item: { id: `a-${sentInputs.length}-${isLead ? 'l' : 'd'}`, type: 'agentMessage', text: `\`\`\`gate-team\n${JSON.stringify(reply)}\n\`\`\`` } },
+            { item: { id: `u-${sentInputs.length}-${isLead ? 'l' : 'd'}`, type: 'userMessage', content: [{ type: 'text', text }] } },
+          );
+          return { turn: { id: `tw-${sentInputs.length}` } };
         }
         return {};
       },
@@ -1183,24 +1096,52 @@ describe('Claude SDK, Codex, session route, and transport native compact support
       close: () => {},
     }) as unknown as CodexRpc;
 
-    const codex = new CodexService(async () => fakeRpc, 200);
-    codex.sync([localServer('x4', 'codex')]);
+    const codex = new CodexService(async () => fakeRpc, 500);
+    const agents = new AgentService([{
+      tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
+      createBackend: () => codex,
+    }], 'codex');
+    agents.sync([localServer('codex', 'codex')]);
+    await agents.detail('codex', 'th-user');
+    rpcEvents.emit('event', { method: 'thread/tokenUsage/updated', params: { threadId: 'th-user', tokenUsage: { last: { totalTokens: 175_000 }, total: { totalTokens: 500_000 } } } });
+    store.saveSession(dev.id, { serverId: 'codex', cwd: '/repo', sessionId: 'th-user', told: { turns: 5, team: 'old', tasks: ['old'], message: 0 } });
 
-    mode = 'after-ack';
-    await expect(codex.compact('x4', 'th-lock')).rejects.toThrow('real-compact failed');
+    const gateways = { call: async () => undefined, monitor: async () => ({ servers: [] }) } as unknown as Gateways;
+    const transport = createTeamTransport(agents, gateways);
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 5, settleTime: 0 });
 
-    // Even when older-compact completion arrives while thread/compact/start is still in flight:
-    mode = 'before-ack';
-    const p = codex.compact('x4', 'th-lock');
-    for (let i = 0; i < 20 && !resolveStart; i++) await new Promise((r) => setTimeout(r, 5));
-    rpcEvents.emit('event', { method: 'item/completed', params: { threadId: 'th-lock', turnId: 'older-compact', item: { id: 'c-old-2', type: 'contextCompaction', status: 'completed' } } });
-    rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-lock', turn: { id: 'older-compact', status: 'completed', items: [{ id: 'c-old-2', type: 'contextCompaction', status: 'completed' }] } } });
-    resolveStart!({ turnId: 'real-compact-2' });
-    await new Promise((r) => setTimeout(r, 5));
-    // An unattributed contextCompaction without turnId also cannot satisfy a locked compaction turn.
-    rpcEvents.emit('event', { method: 'item/completed', params: { threadId: 'th-lock', item: { id: 'c-anon', type: 'contextCompaction', status: 'completed' } } });
-    rpcEvents.emit('event', { method: 'turn/completed', params: { threadId: 'th-lock', turn: { id: 'real-compact-2', status: 'completed' } } });
-    await expect(p).rejects.toThrow('did not report a compaction summary');
-    codex.close();
+    const task = store.createTask(team.id, 'Codex bg task', 20);
+    store.updateTask(task.id, { phase: 'working' });
+    const item = store.addItem(task.id, { key: 'cbg', title: 'Codex bg', detail: 'Background work', assigneeId: dev.id, after: [], review: false, files: false });
+    store.updateItem(item.id, { status: 'working' });
+    store.addDelivery({ teamId: team.id, taskId: task.id, itemId: item.id, memberId: dev.id, purpose: 'work', event: 'Your assignment [cbg] Codex bg' });
+
+    const compactTick = engine.tick();
+    await compactStartedP;
+
+    // A user message arrives in team chat AND a concurrent user normal turn runs in the same session.
+    // Neither triggers turn/interrupt on Codex!
+    engine.say(team, 'Urgent Codex question', { memberIds: [dev.id] });
+    turnsList = [{ id: 'u-direct', status: 'inProgress' }, { id: 'tc-1', status: 'completed' }, { id: 't-prev', status: 'completed' }];
+    await engine.tick();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(interruptedTurns).toEqual([]);
+    expect(sentInputs).toHaveLength(0);
+
+    // Once the concurrent normal turn finishes, Codex compaction settles and the team user message runs FIRST!
+    turnsList = [{ id: 'u-direct', status: 'completed' }, { id: 'tc-1', status: 'completed' }, { id: 't-prev', status: 'completed' }];
+    await compactTick;
+    for (let i = 0; i < 12 && store.item(item.id)?.status !== 'done'; i++) {
+      await engine.tick(Date.now() + 1000 * (i + 1));
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    expect(interruptedTurns).toEqual([]);
+    expect(sentInputs).toHaveLength(2);
+    expect(sentInputs[0]).toContain('Urgent Codex question');
+    expect(sentInputs[0]).toContain('Team handbook:\n- Rule Codex.');
+    expect(sentInputs[1]).toContain('Your assignment [cbg]');
+    expect(store.item(item.id)?.status).toBe('done');
+    agents.close();
   });
 });
