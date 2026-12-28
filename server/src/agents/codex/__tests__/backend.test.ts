@@ -481,3 +481,36 @@ it('auto-approves MCP tool call elicitations, answers form elicitations interact
     detail: 'Complete sign-in in your browser\nhttps://github.com/login/oauth/authorize',
   });
 });
+
+it('requires explicit isolation before a team proposal and never submits to an old daemon', async () => {
+  service.sync([{ ...server, authType: 'local' }]);
+  const archive = vi.fn();
+  expect(await service.suggest(server.id, 'plan', '/tmp/new', new AbortController().signal, archive)).toBeUndefined();
+  expect(peer.request).toHaveBeenCalledExactlyOnceWith('thread/start', expect.objectContaining({
+    ephemeral: true, isolatedDynamicTools: true, dynamicTools: [], sandbox: 'read-only', approvalPolicy: 'never', environments: [],
+  }));
+  expect(archive).toHaveBeenCalledWith(native.id);
+  expect(peer.close).toHaveBeenCalledOnce();
+});
+
+it('archives and interrupts only the isolated suggestion thread', async () => {
+  service.sync([{ ...server, authType: 'local' }]);
+  const abort = new AbortController();
+  const archive = vi.fn();
+  peer.request.mockImplementation(async (method: string) => {
+    if (method === 'thread/start') return { isolatedDynamicTools: true, thread: { id: 'private', ephemeral: true } };
+    if (method === 'turn/start') {
+      expect(archive).toHaveBeenCalledWith('private');
+      peer.emit('event', { method: 'turn/started', params: { threadId: 'private', turn: { id: 'turn' } } });
+      peer.emit('event', { method: 'turn/completed', params: { threadId: 'other', turn: { status: 'completed' } } });
+      peer.emit('event', { method: 'item/commandExecution/requestApproval', id: 1, params: { threadId: 'private' } });
+      setTimeout(() => abort.abort(), 1);
+      return { turn: { id: 'turn' } };
+    }
+  });
+  await expect(service.suggest(server.id, 'plan', '/tmp/new', abort.signal, archive)).rejects.toThrow('cancelled');
+  expect(peer.request).toHaveBeenCalledWith('turn/interrupt', { threadId: 'private', turnId: 'turn' });
+  expect(peer.close).toHaveBeenCalledOnce();
+  expect(peer.send).not.toHaveBeenCalled();
+  expect(peer.shell).not.toHaveBeenCalled();
+});

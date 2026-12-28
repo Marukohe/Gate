@@ -6,6 +6,7 @@ import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from
 import { applyBacklogActions } from './backlog.js';
 import { COMPACT_NOTE, TeamCompactor } from './compact.js';
 import { imageCountLabel, planTurnImages } from './images.js';
+import { resolveHire, uniqueHandle } from './roles.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
 import { checkScope, type Delivery, type MemberWork, type TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
@@ -379,8 +380,12 @@ export class TeamEngine {
       if (payload.budget) {
         if (chosen === 1) this.cancelTask(task); else this.store.updateTask(task.id, { turnLimit: task.turns + TURN_LIMIT });
       } else if (payload.hire) {
-        if (chosen === 0) this.hire(task, payload.hire, true);
-        this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead', `The user answered your hiring proposal for @${payload.hire.handle}: ${display}`, { priority: 1 });
+        const joined = chosen === 0 ? this.hire(task, payload.hire, true) : undefined;
+        const renamed = joined && joined.handle !== payload.hire.handle
+          ? ` (joined as @${joined.handle} because @${payload.hire.handle} was already taken)`
+          : '';
+        this.deliver(task, this.lead(this.activeMembers(task.teamId, task.id)), 'lead',
+          `The user answered your hiring proposal for @${payload.hire.handle}: ${display}${renamed}`, { priority: 1 });
       } else if (payload.mergeId) {
         const work = this.store.work(payload.mergeId);
         if (work?.merge) {
@@ -1971,42 +1976,58 @@ export class TeamEngine {
     if (!lead) throw new Error('The team has no lead.');
     return lead;
   }
-  // Members may be addressed by name or by duty.
+  // Members may be addressed by name, workflow role, or non-colliding display title.
   private find(members: TeamMember[], name: string | undefined, self: string) {
     if (!name) return undefined;
     const wanted = name.toLowerCase();
-    return members.find(({ handle }) => handle.toLowerCase() === wanted) ?? members.find(({ id, role, paused }) => role === wanted && id !== self && !paused);
+    return members.find(({ handle }) => handle.toLowerCase() === wanted)
+      ?? members.find(({ id, role, paused }) => role === wanted && id !== self && !paused)
+      ?? (!(['lead', 'developer', 'reviewer', 'tester'] as const).includes(wanted as TeamRole)
+        ? members.find(({ id, title, paused }) => title?.toLowerCase() === wanted && id !== self && !paused)
+        : undefined);
   }
   private handle(id: string) { return this.store.member(id)?.handle ?? 'former member'; }
 
+  private pendingHireHandles(teamId: string) {
+    return this.store.openQuestions(teamId)
+      .map(({ payload }) => payload.hire?.handle)
+      .filter((name): name is string => !!name);
+  }
+
   private applyHire(task: TeamTask, lead: TeamMember, action: TeamAction, say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
-    const role = (['developer', 'reviewer', 'tester'] as const).find((value) => value === action.role);
-    const all = this.store.members(task.teamId, true);
-    if (!role) return;
-    const model = this.activeMembers(task.teamId, task.id).find((entry) => entry.role === role) ??
-      this.activeMembers(task.teamId, task.id).find((entry) => entry.role === 'developer') ?? lead;
-    let handle: string = role, suffix = 2;
-    while (all.some((entry) => entry.handle === handle)) handle = `${role}-${suffix++}`;
-    const hire = { handle, role, duty: action.duty ?? role, serverId: model.serverId, cwd: model.cwd };
-    if (action.permanent || role === 'developer') {
-      say('question', `I propose a new permanent member @${handle} (${role}): ${hire.duty}`, { to: 'user', payload: { open: true, hire, options: ['Approve', 'Decline'] } });
+    const draft = resolveHire(
+      action,
+      this.store.members(task.teamId, true),
+      this.activeMembers(task.teamId, task.id),
+      lead,
+      this.pendingHireHandles(task.teamId),
+    );
+    if (!draft) return;
+    const { permanent, ...hire } = draft;
+    if (permanent) {
+      say('question', `I propose a new permanent member @${hire.handle} (${hire.title ?? hire.role}): ${hire.duty}`, { to: 'user', payload: { open: true, hire, options: ['Approve', 'Decline'] } });
     } else this.hire(task, hire, false);
   }
-  private hire(task: TeamTask, value: { handle: string; role: TeamRole; duty: string; serverId: string; cwd: string }, permanent: boolean) {
-    if (this.store.members(task.teamId, true).some(({ handle }) => handle === value.handle)) return;
-    this.store.addMember(task.teamId, value, permanent ? undefined : task.id);
-    if (value.role === 'reviewer') {
+  private hire(task: TeamTask, value: { handle: string; role: TeamRole; title?: string; duty: string; serverId: string; cwd: string }, permanent: boolean) {
+    const existing = this.store.members(task.teamId, true).map(({ handle }) => handle);
+    const taken = existing.some((name) => name.toLowerCase() === value.handle.toLowerCase())
+      ? [...existing, ...this.pendingHireHandles(task.teamId)]
+      : existing;
+    const handle = uniqueHandle(value.handle, taken);
+    const created = this.store.addMember(task.teamId, { ...value, handle }, permanent ? undefined : task.id);
+    if (created.role === 'reviewer') {
       for (const item of this.store.items(task.id)) {
         if (item.status !== 'review' || item.reviewerId) continue;
         const author = this.store.member(item.assigneeId);
-        const reviewer = this.activeMembers(task.teamId, task.id).find(m => m.handle === value.handle);
-        if (author && reviewer) {
-          this.store.updateItem(item.id, { reviewerId: reviewer.id });
-          this.deliver(task, reviewer, 'review', this.reviewEvent(task, item, author, reviewer, item.summary ?? '', item.commit, item.evidence), { itemId: item.id });
+        if (author) {
+          this.store.updateItem(item.id, { reviewerId: created.id });
+          this.deliver(task, created, 'review', this.reviewEvent(task, item, author, created, item.summary ?? '', item.commit, item.evidence), { itemId: item.id });
         }
       }
     }
-    this.post(task, 'gate', 'system', `@${value.handle} joined ${permanent ? 'the team' : 'for this task'} as ${value.role}: ${value.duty}`, { payload: { routine: true } });
+    const note = handle !== value.handle ? ` (proposed as @${value.handle})` : '';
+    this.post(task, 'gate', 'system', `@${handle} joined ${permanent ? 'the team' : 'for this task'} as ${value.title ?? value.role}${note}: ${value.duty}`, { payload: { routine: true } });
+    return created;
   }
 
   private inside(path: string, root: string) { return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`); }

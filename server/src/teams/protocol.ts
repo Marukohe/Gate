@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { handbookActions, handbookGuide, handbookPrompt, isHandbookRecord, parseHandbookAction, suggestGuide, type HandbookInbox } from './handbook.js';
 import type { Team, TeamBacklogEntry, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
 import { formatLeadBacklog, LATER_GUIDE_LEAD, LATER_GUIDE_MEMBER } from './backlog.js';
+import { HIRE_GUIDE, memberRoleLabel, memberSelfRole } from './roles.js';
 import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
   entry?: number; suggestion?: number; small?: boolean; finalCheck?: string;
   type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; add?: string; after: string[]; review?: boolean; files?: boolean;
-  understanding?: string; task?: number; doubt?: number; role?: string; duty?: string; permanent?: boolean;
+  understanding?: string; task?: number; doubt?: number; role?: string; preset?: string; duty?: string; permanent?: boolean;
   summary?: string; evidence: string[]; unverified: string[]; reasons: string[]; options: string[];
 }
 export interface TeamReply { say: string; actions: TeamAction[] }
@@ -77,14 +78,15 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
       return { problem: 'To require a separate final check, give a reason in "finalCheck", otherwise omit it.' };
     }
     const recipients = [...new Set(list(source.to).flatMap((entry) => entry.split(/[\s,，、]+/)).map((entry) => entry.replace(/^@/, '').slice(0, 80)).filter(Boolean))];
+    const target = type === 'assign' ? list(source.to)[0]?.split(/[,，、]/)[0]?.trim().replace(/^@/, '').slice(0, 80) : undefined;
     parsed.push({
-      type, to: recipients[0], recipients, ...(handbook ?? { text: body, ...(entryId !== undefined && { entry: entryId }) }), key: words(source.key, 40), title: words(source.title, 200),
+      type, to: target || recipients[0], recipients, ...(handbook ?? { text: body, ...(entryId !== undefined && { entry: entryId }) }), key: words(source.key, 40), title: words(source.title, 200),
       detail: words(source.detail, 8000), ...(add && { add }), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
       ...((type === 'assign' || type === 'start') && source.small === true && { small: true }),
       ...(finalCheck && { finalCheck }),
       files: typeof source.files === 'boolean' ? source.files : undefined,
       understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), role: words(source.role, 40),
-      duty: words(source.duty, 500), permanent: source.permanent === true, summary: words(source.summary, 4000),
+      preset: words(source.preset, 40), duty: words(source.duty, 500), permanent: source.permanent === true, summary: words(source.summary, 4000),
       evidence: list(source.evidence), unverified: list(source.unverified), reasons: list(source.reasons), options: list(source.options).slice(0, 6),
     });
   }
@@ -122,7 +124,7 @@ Actions:
 - {"type":"accept","key":"api","text":"why the review objection is not blocking"} — only for an unresolved review dispute sent to you by Gate. Never accept your own work or overrule a final check.
 - {"type":"ask","to":["handle","handle"],"text":"..."} — ask one or more members something they can answer right away, or "to":"all". The group sees it as one message to all of them, so leave "say" empty unless you have something else to say. You are called again when all have answered.
 - {"type":"ask_user","text":"...","options":["...","..."]} — only for decisions that belong to the user.
-- {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
+${HIRE_GUIDE}
 - {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
 ${handbookGuide}
 ${LATER_GUIDE_LEAD}
@@ -274,7 +276,7 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   const introduce = !told.turns || told.turns >= REINTRODUCE;
   const newTask = introduce || !told.tasks?.includes(task.id);
   const roster: ProfileRow[] = members.filter(entry => !entry.paused)
-    .map(({ handle, role, duty, serverId, cwd }) => [handle, role, duty, serverId, cwd]);
+    .map(entry => [entry.handle, memberRoleLabel(entry), entry.duty, entry.serverId, entry.cwd]);
   const about = JSON.stringify([team.name, team.goal, member.duty, roster]);
 
   const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
@@ -283,8 +285,8 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
     const prior = new Map(previous?.[3].map(row => [row[0], row]));
     const changed = roster.filter(row => JSON.stringify(prior.get(row[0])) !== JSON.stringify(row));
     const removed = [...prior.keys()].filter(handle => !roster.some(row => row[0] === handle));
-    if (!previous || previous[2] !== member.duty || prior.get(member.handle)?.[1] !== member.role) {
-      parts.push(`You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.`);
+    if (!previous || previous[2] !== member.duty || prior.get(member.handle)?.[1] !== memberRoleLabel(member)) {
+      parts.push(`You are @${member.handle}, the ${memberSelfRole(member)} of this team. Duty: ${member.duty || member.title || member.role}.`);
     }
     if (!previous || previous[1] !== team.goal) parts.push(`Team goal: ${team.goal}`);
     if (changed.length || removed.length) parts.push([

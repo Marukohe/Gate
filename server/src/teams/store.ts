@@ -5,6 +5,7 @@ import { mentions } from './protocol.js';
 import type { GateSqlite } from '../sqlite.js';
 import { isDirectTeamMessage, ROUTINE_SYSTEM_TEXT } from '../team-visibility.js';
 import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWorkspace } from '../types.js';
+import { ensureMemberTitleColumn } from './roles.js';
 import { createBacklogStore } from './backlog.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
@@ -146,7 +147,7 @@ export function createTeamStore(db: GateSqlite) {
   );
   CREATE TABLE IF NOT EXISTS team_members (
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, handle TEXT NOT NULL, role TEXT NOT NULL,
-    duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL, model TEXT, effort TEXT,
+    title TEXT, duty TEXT NOT NULL, serverId TEXT NOT NULL, cwd TEXT NOT NULL, model TEXT, effort TEXT,
     paused INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, taskId TEXT
   );
   CREATE TABLE IF NOT EXISTS team_tasks (
@@ -201,6 +202,7 @@ export function createTeamStore(db: GateSqlite) {
   );
   CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId);
   CREATE TABLE IF NOT EXISTS team_migrations (name TEXT PRIMARY KEY)`);
+  ensureMemberTitleColumn(db);
   const deliveryColumns = (db.prepare('PRAGMA table_info(team_deliveries)').all() as { name: string }[]).map((column) => column.name);
   if (!deliveryColumns.includes('superseded')) {
     db.exec('ALTER TABLE team_deliveries ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0');
@@ -449,8 +451,8 @@ export function createTeamStore(db: GateSqlite) {
     deleteTeam: (id: string) => run('DELETE FROM teams WHERE id = ?', id),
     // One projection for the whole sidebar. Keep the same row order as members(id, true).
     summaryMembers() {
-      type SummaryMember = Pick<TeamMember, 'id' | 'teamId' | 'handle' | 'role'> & { removed: number; taskId: string | null };
-      const rows = db.prepare('SELECT id, teamId, handle, role, removed, taskId FROM team_members ORDER BY rowid').all() as SummaryMember[];
+      type SummaryMember = Pick<TeamMember, 'id' | 'teamId' | 'handle' | 'role' | 'duty'> & { title: string | null; removed: number; taskId: string | null };
+      const rows = db.prepare('SELECT id, teamId, handle, role, title, duty, removed, taskId FROM team_members ORDER BY rowid').all() as SummaryMember[];
       const byTeam = new Map<string, SummaryMember[]>();
       for (const row of rows) {
         const list = byTeam.get(row.teamId) ?? [];
@@ -466,8 +468,8 @@ export function createTeamStore(db: GateSqlite) {
     member: (id: string) => one(member, 'SELECT * FROM team_members WHERE id = ?', id),
     addMember(teamId: string, value: TeamMemberInput, taskId?: string) {
       const id = randomUUID();
-      run('INSERT INTO team_members (id, teamId, handle, role, duty, serverId, cwd, model, effort, taskId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        id, teamId, value.handle, value.role, value.duty, value.serverId, value.cwd, value.model ?? null, value.effort ?? null, taskId ?? null);
+      run('INSERT INTO team_members (id, teamId, handle, role, title, duty, serverId, cwd, model, effort, taskId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, teamId, value.handle, value.role, value.title ?? null, value.duty, value.serverId, value.cwd, value.model ?? null, value.effort ?? null, taskId ?? null);
       return store.member(id)!;
     },
     updateMember: (id: string, values: Partial<TeamMember>) => patch('team_members', id, values),

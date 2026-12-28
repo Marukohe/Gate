@@ -4,9 +4,9 @@ import { Button } from '@/components/ui/button';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
 import type { TeamActivity, TeamMember } from '@shared/types';
-import { doingText, roleNames } from './labels';
+import { doingText, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
-import { MemberSessionSummary, type MemberTurnState } from './TeamEditor';
+import { MemberSessionSummary, type MemberTurnState } from './MemberModel';
 import { SidePanel } from './SidePanel';
 import type { RowContext } from './TeamMessageRow';
 import { Elapsed } from './WorkingNow';
@@ -25,9 +25,9 @@ function MemberEntry({ member, open, onOpen, activity, context, turns, simple, c
   const [initialStart] = useState(running?.startedAt);
   const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : offline ? 'Offline' : 'Idle';
   return <li>
-    <button type="button" className="team-member" data-new-turn={running && running.startedAt !== initialStart ? '' : undefined} aria-expanded={open} aria-label={`${member.handle}, ${roleNames[member.role]}, ${state}`} onClick={onOpen}>
+    <button type="button" className="team-member" data-new-turn={running && running.startedAt !== initialStart ? '' : undefined} aria-expanded={open} aria-label={`${member.handle}, ${roleLabel(member)}, ${state}`} onClick={onOpen}>
       <MemberAvatar member={member} index={context.order.get(member.id)} active={!!running} size="size-9" />
-      <span className="min-w-0 flex-1"><span className="block truncate"><strong className="text-sm font-semibold">{member.handle}</strong> <span className="text-xs text-muted-foreground">{roleNames[member.role]}</span></span>
+      <span className="min-w-0 flex-1"><span className="block truncate"><strong className="text-sm font-semibold">{member.handle}</strong> <span className="text-xs text-muted-foreground">{roleLabel(member)}</span></span>
         <span className={`block truncate text-xs ${offline && !running ? 'monitor-error' : 'text-muted-foreground'}`}>{running ? capital(doingText(running, running.itemId ? context.items.get(running.itemId) : undefined)) : state}</span></span>
       <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-90' : ''}`} />
     </button>

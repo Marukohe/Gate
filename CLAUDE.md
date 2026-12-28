@@ -232,6 +232,21 @@ keep other project workflows out.
   Record the sent or noted image IDs per session after an acknowledged, uncancelled send. Reset on renewal or re-introduction.
   Tools that cannot view images receive text with a prompt note and one group notice instead of stalling or retrying. Image-only
   question answers settle `payload.answer` to `""` so clients localize the label cleanly.
+  Only an explicit POST /teams/proposals may request AI team suggestions. Use the owning Gate's isolated suggestion
+  capability in a temporary directory, with every tool disabled. Archive the session in Gate before submitting.
+  Never reuse an ordinary coding turn or replay an uncertain send. Resolve model output against visible candidates.
+  Jobs expire after five minutes, stop after 60 seconds, and never restart. Keep POST /teams/proposal rule-only for
+  legacy clients and repository selection changes. Preserve edited members and leave unmatched directories blank.
+  See docs/team-suggestions.md for the request and response fields.
+  The new-team draft lives in `new-team-store.ts` (browser memory) and survives navigation. A start, cancel or reset invalidates
+  earlier answers, so repeated clicks run once. A failed suggestion offers retry, another capable tool or setting up by hand.
+  While no connected tool can plan a team, the goal and a name-matched review say why: Gate too old (name the linked Gate or the
+  server) or neither Claude Code nor Codex connected. `suggestionGap` derives this from the monitor. A failed request keeps its own text.
+  New team and Team settings share `MemberEditor`: settings beside the list from 720px of its own width, otherwise in a dialog.
+  Read role presets from `GET /teams`, never copy them into the client. Without them (older Gate) offer the four workflow roles.
+  Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
+  Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
+  Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
   Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.
   Send `X-Gate-Team-Version: 0` for a full snapshot with an opaque `version`, then echo it on each refresh.
   With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment
@@ -254,7 +269,14 @@ keep other project workflows out.
   `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
   panel closes. One request per entry at a time; a failure restores the row with the reason.
   Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
-  `GET /teams` includes active permanent members as `members?: { id, handle, role, order }[]`. Avatar colors use the
+  `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]` and exposes
+  the 12 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
+  four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store specialized or custom display names in optional
+  `TeamMember.title` (up to 40 chars, upgraded on old databases with `ALTER TABLE team_members ADD COLUMN title TEXT`
+  without modifying existing rows). `PUT /teams/:id` preserves existing `title` when omitted by older clients and clears
+  it when sent as `""` or `null`. Member introductions and the lead's roster include `title` and `duty`, and the lead's
+  `hire` action accepts a preset ID or custom `title` (plus legacy `role` syntax) while keeping user approval for
+  permanent and developer-backed hires. Avatar colors use the
   zero-based position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
   Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.
@@ -404,8 +426,8 @@ keep other project workflows out.
 - `server/src/agents/sdk/`: shared Agent SDK backend, transcript conversion and the bundled SDK entry points.
 - `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
 - `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
-- `server/src/teams/`: team storage, reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
-- `client/src/components/team/`: team list, group chat with its windowed message list, message cards and member editing.
+- `server/src/teams/`: team storage, role presets (`roles.ts`), reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
+- `client/src/components/team/`: team list, group chat with its windowed message list, message cards, new team page and the shared member editor.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.

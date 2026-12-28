@@ -6543,10 +6543,10 @@ describe('team images routes, storage, and DB upgrade', () => {
     expect(changed).toHaveBeenCalledTimes(3);
     const result = await summary();
     expect(result.members).toEqual([
-      { id: lead.id, handle: 'lead', role: 'lead', order: 0 },
-      { id: reviewer.id, handle: 'reviewer', role: 'reviewer', order: 2 },
-      { id: tester.id, handle: 'tester', role: 'tester', order: 3 },
-      { id: extra.id, handle: 'extra', role: 'developer', order: 5 },
+      { id: lead.id, handle: 'lead', role: 'lead', duty: 'Lead', order: 0 },
+      { id: reviewer.id, handle: 'reviewer', role: 'reviewer', duty: 'Review', order: 2 },
+      { id: tester.id, handle: 'tester', role: 'tester', duty: 'Test', order: 3 },
+      { id: extra.id, handle: 'extra', role: 'developer', duty: 'Build', order: 5 },
     ]);
     expect(result.last).toMatchObject({ from: dev.id, handle: 'renamed' });
     for (const from of ['user', 'gate']) {
@@ -6826,15 +6826,18 @@ describe('team images routes, storage, and DB upgrade', () => {
             VALUES ('check', 't1', 'task1', 'm1', 'accept', 'Old check', 'recheck', 1);
         `);
       }
-      const readExisting = () => ['teams', 'team_members', 'team_tasks', 'team_messages', 'team_sessions']
+      const readExisting = () => ['teams', 'team_tasks', 'team_messages', 'team_sessions']
         .map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = readExisting();
+      const beforeMembers = legacy.prepare('SELECT * FROM team_members ORDER BY rowid').all() as Record<string, unknown>[];
       const beforeItems = legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all() as Record<string, unknown>[];
       const beforeDeliveries = legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all() as Record<string, unknown>[];
       legacy.close();
       legacy = openSqlite(path);
       const upgraded = createTeamStore(legacy);
       expect(readExisting()).toEqual(before);
+      expect(legacy.prepare('SELECT * FROM team_members ORDER BY rowid').all()).toEqual(
+        beforeMembers.map(row => ({ ...row, title: null })));
       expect(legacy.prepare('SELECT * FROM team_items ORDER BY rowid').all()).toEqual(
         beforeItems.map(row => ({ ...row, autoReview: 0 })));
       expect(legacy.prepare('SELECT * FROM team_deliveries ORDER BY rowid').all()).toEqual(
@@ -7207,10 +7210,13 @@ describe('team proposal', () => {
       server('acc', 'ssh')];
     const proposal = proposeTeam(servers, 'Gate 的服务端和 iOS 客户端');
     expect(proposal.members.map(({ handle, role, serverId, cwd }) => [handle, role, serverId, cwd])).toEqual([
-      ['lead', 'lead', 'c2', '/w/gate-mobile'], ['gate-mobile', 'developer', 'c2', '/w/gate-mobile'], ['gate', 'developer', 'c2', '/w/gate'],
+      ['lead', 'lead', 'c2', '/w/gate-mobile'], ['gate-mobile', 'developer', 'c2', '/w/gate-mobile'], ['gate-2', 'developer', 'c2', '/w/gate'],
       ['reviewer', 'reviewer', 'c1', '/w/gate-mobile'], ['tester', 'tester', 'c2', '/w/gate-mobile'],
     ]);
-    expect(proposeTeam(servers, 'something new').members[0].cwd).toBe('/w/other');
-    expect(proposeTeam(servers, 'x', [JSON.stringify(['["","h",22,"u"]', '/w/gate'])]).name).toBe('gate');
+    const unmatched = proposeTeam(servers, 'Optimize the JavaScript Virtual Machine - v8');
+    expect(unmatched.projects.some(p => p.suggested)).toBe(false);
+    expect(unmatched.reason).toContain('No matching');
+    expect(unmatched.members.map(m => m.cwd)).toEqual(['', '']);
+    expect(proposeTeam(servers, 'x', [JSON.stringify(['["","h",22,"u"]', '/w/gate'])]).name).toBe('x');
   });
 });
