@@ -241,6 +241,17 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     if (name) { db.setSessionDisplayName(id, session.id, name); session.name = name; }
     res.status(201).json({ session });
   });
+  router.post('/servers/:id/sessions/:thread/compact', async (req, res) => {
+    const controller = new AbortController();
+    const cancel = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', cancel);
+    try {
+      await agents.compact(req.params.id, req.params.thread, controller.signal);
+      if (!res.writableEnded) res.json({ compacted: true });
+    } finally {
+      res.off('close', cancel);
+    }
+  });
   router.post('/servers/:id/sessions/:thread/interrupt', async (req, res) => {
     res.json(await agents.interrupt(req.params.id, req.params.thread, text(req.body.turnId, 'turn ID', 200)));
   });

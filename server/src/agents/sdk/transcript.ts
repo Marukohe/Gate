@@ -64,6 +64,10 @@ export class Transcript {
     return { ...(this.contextTokens !== undefined ? { contextTokens: this.contextTokens } : {}), ...(total ? { totalTokens: total } : {}) };
   }
 
+  setContextTokens(tokens: number) {
+    if (Number.isSafeInteger(tokens) && tokens > 0) this.contextTokens = tokens;
+  }
+
   private countUsage(message: any) {
     const usage = message.message?.usage;
     if (!usage) return;

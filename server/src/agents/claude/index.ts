@@ -22,6 +22,7 @@ const loadSdk = async (): Promise<SdkModule> => {
 };
 const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
   tool,
+  compact: true,
   supportsSideQuestion: true,
   legacyExecutables: ['claude-agent-acp'],
   load,

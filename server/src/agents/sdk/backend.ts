@@ -40,6 +40,8 @@ export type PermissionResult = { behavior: 'allow'; updatedInput: Record<string,
 export type PermissionChoice = { id: string; label: string; result: (input: Record<string, unknown>) => PermissionResult };
 export interface SdkFlavor {
   tool: ToolDefinition;
+  // Tools supporting native in-place compaction (Claude Code /compact).
+  compact?: boolean;
   supportsSideQuestion?: boolean;
   // Executable names saved by earlier adapters for this tool; they resolve to the native CLI instead.
   legacyExecutables?: string[];
@@ -88,6 +90,7 @@ const hasToolResult = (message: any) =>
 
 type Pending = { request: Request; choices: Map<string, PermissionChoice>; input: Record<string, unknown>; resolve: (result: PermissionResult) => void };
 type Live = { query: SdkQuery; inbox: Inbox; model?: string; effort?: string; idle?: NodeJS.Timeout; closed: boolean };
+type CompactWaiter = { turnId: string; sawBoundary: boolean; failed?: string; resolve: () => void; reject: (error: Error) => void };
 type Cache = {
   transcript: Transcript; version: string; loadedAt: number; lastAccessedAt: number; turnId: string | null;
   userTurn?: boolean; sawAssistant?: boolean; pendingTaskNotification?: boolean;
@@ -96,17 +99,21 @@ type Cache = {
 type Entry = {
   settings: Server; signature: string; executable?: Promise<Executable>; sessions: Session[]; cache: Map<string, Cache>;
   loading: Map<string, Promise<Cache>>; live: Map<string, Live>; requests: Map<string, Pending>;
+  compacting: Map<string, CompactWaiter>;
   finished: Map<string, { sessionId: string; progress: TurnProgress }>; projects: Map<string, string>;
   models?: { at: number; list: Promise<ModelOption[]> }; aliases: Map<string, string>; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string; listed: boolean;
   sideQuestions: number; sideQuestionSupported?: boolean;
 };
+
+const COMPACT_TIMEOUT_MS = 80_000;
+const COMPACT_ABORT_GRACE_MS = 1_500;
 
 export class SdkBackend extends EventEmitter implements AgentBackend {
   private entries = new Map<string, Entry>();
   readonly supportsUsage: boolean;
   private rev = 1;
   private sdk?: Promise<SdkModule>;
-  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore) { super(); this.supportsUsage = !!flavor.accountUsage; }
+  constructor(private flavor: SdkFlavor, private settings?: SessionSettingsStore, private readonly compactTimeoutMs = COMPACT_TIMEOUT_MS) { super(); this.supportsUsage = !!flavor.accountUsage; }
 
   private module() { return this.sdk ??= this.flavor.load(); }
   private publish(entry: Entry, threadId?: string, item?: Item) {
@@ -156,10 +163,12 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       if (old) this.closeEntry(old);
       this.entries.set(settings.id, { settings, signature, sessions: [], cache: new Map(), loading: new Map(), live: new Map(),
-        requests: new Map(), finished: new Map(), projects: new Map(), aliases: new Map(), checkedAt: 0, hasMore: false, listed: false, sideQuestions: 0 });
+        requests: new Map(), compacting: new Map(), finished: new Map(), projects: new Map(), aliases: new Map(), checkedAt: 0, hasMore: false, listed: false, sideQuestions: 0 });
     }
   }
   private closeEntry(entry: Entry) {
+    for (const waiter of entry.compacting.values()) waiter.reject(new Error('Gate closed this connection.'));
+    entry.compacting.clear();
     for (const pending of entry.requests.values()) pending.resolve(deny('Gate closed this connection.'));
     entry.requests.clear();
     for (const live of entry.live.values()) this.closeLive(live);
@@ -307,6 +316,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       historyVersion: cache.version, toolName: this.flavor.tool.name, statusNote, usage: this.usage(cache),
       capabilities: { rename: !!(await this.module()).renameSession, images: true, steer: false, models: true, effort: true,
         selectModel: false, interrupt: true, usage: !!this.flavor.accountUsage, todos: true, fork: true,
+        ...(this.flavor.compact ? { compact: true } : {}),
         sideQuestion: Boolean(this.flavor.supportsSideQuestion && entry.sideQuestionSupported !== false) } };
   }
 
@@ -491,6 +501,15 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
             if (session) session.model = message.model;
           } else if (message.subtype === 'session_state_changed' && message.state === 'running') {
             this.ensureRunningTurn(entry, id, cache, live);
+          } else if (message.subtype === 'status' && message.compact_result === 'failed') {
+            const waiter = entry.compacting.get(id);
+            if (waiter) waiter.failed = typeof message.compact_error === 'string' && message.compact_error ? message.compact_error : 'Compaction failed.';
+          } else if (message.subtype === 'compact_boundary') {
+            const postTokens = Number(message.compact_metadata?.post_tokens);
+            if (Number.isFinite(postTokens) && postTokens > 0) cache.transcript.setContextTokens(postTokens);
+            const waiter = entry.compacting.get(id);
+            if (waiter) waiter.sawBoundary = true;
+            this.publish(entry, id);
           }
           continue;
         }
@@ -535,6 +554,9 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     if (!turnId) return;
     this.recordResultUsage(cache, result);
     const session = entry.sessions.find((item) => item.id === id);
+    const waiter = entry.compacting.get(id);
+    const isCompact = waiter?.turnId === turnId;
+    if (isCompact) entry.compacting.delete(id);
     const stopped = interrupted.delete(turnId);
     let progress: TurnProgress;
     if (result.subtype === 'success' && !result.is_error) progress = { status: 'done' };
@@ -543,7 +565,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const raw = (Array.isArray(result.errors) && result.errors.length ? result.errors.join('\n') : result.result) || `${this.flavor.tool.name} did not finish the task.`;
       const message = this.flavor.promptError?.(String(raw)) ?? String(raw).slice(0, 2000);
       progress = { status: 'failed', error: message };
-      cache.transcript.set({ id: `error-${turnId}`, kind: 'notice', text: `Turn failed: ${message}` });
+      if (!isCompact) cache.transcript.set({ id: `error-${turnId}`, kind: 'notice', text: `Turn failed: ${message}` });
     }
     recordBounded(entry.finished, turnId, { sessionId: id, progress });
     cache.turnId = null;
@@ -552,10 +574,14 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     cache.pendingTaskNotification = false;
     cache.loadedAt = Date.now();
     for (const pending of entry.requests.values()) if (pending.request.threadId === id) pending.resolve(deny('The turn ended.'));
-    if (session) { session.state = progress.status === 'done' || stopped ? 'idle' : 'error'; session.updatedAt = Date.now(); }
+    if (session) { session.state = progress.status === 'done' || stopped || isCompact ? 'idle' : 'error'; session.updatedAt = Date.now(); }
     const live = entry.live.get(id);
     if (live) { clearTimeout(live.idle); live.idle = setTimeout(() => { if (!entry.cache.get(id)?.turnId && entry.sideQuestions === 0) { this.closeLive(live); entry.live.delete(id); this.pruneCache(entry); } }, idleClose); live.idle.unref?.(); }
     this.publish(entry, id);
+    if (isCompact) {
+      if (progress.status === 'done' && !waiter.failed && waiter.sawBoundary) waiter.resolve();
+      else waiter.reject(new Error(waiter.failed || progress.error || 'Compaction did not complete.'));
+    }
   }
 
   async sideQuestion(serverId: string, id: string, question: string, history?: SideQuestionTurn[], signal?: AbortSignal): Promise<SideQuestionResult> {
@@ -648,6 +674,75 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     live.inbox.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null });
     this.publish(entry, id);
     return { turnId: active };
+  }
+  async compact(serverId: string, id: string, signal?: AbortSignal) {
+    if (!this.flavor.compact) throw new Error(`${this.flavor.tool.name} does not support native context compaction.`);
+    if (signal?.aborted) throw new Error('Compaction was interrupted.');
+    const entry = this.entry(serverId);
+    const cache = await this.load(entry, id);
+    if (signal?.aborted) throw new Error('Compaction was interrupted.');
+    if (cache.turnId || entry.compacting.has(id)) throw new Error('Wait until the current turn finishes before compacting.');
+    const active = randomUUID();
+    cache.turnId = active;
+    cache.userTurn = false;
+    cache.sawAssistant = false;
+    cache.pendingTaskNotification = false;
+    cache.lastAccessedAt = Date.now();
+    const session = this.session(entry, id);
+    session.state = 'running';
+    let live: Live;
+    const saved = this.settings?.get(serverId, id);
+    try { live = await this.live(entry, id, saved?.model, saved?.effort); }
+    catch (error) { cache.turnId = null; session.state = 'idle'; this.publish(entry, id); throw error; }
+    if (signal?.aborted) {
+      cache.turnId = null;
+      session.state = 'idle';
+      this.publish(entry, id);
+      throw new Error('Compaction was interrupted.');
+    }
+    clearTimeout(live.idle);
+    live.idle = undefined;
+    let timer: NodeJS.Timeout | undefined;
+    let abortTimer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        entry.compacting.set(id, { turnId: active, sawBoundary: false, resolve, reject });
+        const requestInterrupt = () => {
+          interrupted.add(active);
+          void live.query.interrupt().catch(() => {});
+        };
+        timer = setTimeout(() => {
+          if (entry.compacting.get(id)?.turnId !== active) return;
+          entry.compacting.delete(id);
+          requestInterrupt();
+          reject(new Error('Compaction timed out.'));
+        }, this.compactTimeoutMs);
+        timer.unref?.();
+        if (signal) {
+          onAbort = () => {
+            if (entry.compacting.get(id)?.turnId !== active || abortTimer) return;
+            clearTimeout(timer);
+            requestInterrupt();
+            abortTimer = setTimeout(() => {
+              if (entry.compacting.get(id)?.turnId !== active) return;
+              entry.compacting.delete(id);
+              reject(new Error('Compaction was interrupted.'));
+            }, Math.min(COMPACT_ABORT_GRACE_MS, this.compactTimeoutMs));
+            abortTimer.unref?.();
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        session.updatedAt = Date.now();
+        live.inbox.push({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: [{ type: 'text', text: '/compact' }] }, parent_tool_use_id: null });
+        this.publish(entry, id);
+      });
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(abortTimer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      if (entry.compacting.get(id)?.turnId === active) entry.compacting.delete(id);
+    }
   }
   startTrackedTurn(serverId: string, id: string, prompt: string, images?: string[]) {
     return this.input(serverId, id, prompt, undefined, undefined, undefined, images);
