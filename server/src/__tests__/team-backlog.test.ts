@@ -163,6 +163,7 @@ describe('team backlog protocol & prompt formatting', () => {
     const { prompt } = buildPrompt({
       team, task, member: members[1], members, items: [], doubts: [], delivery, directory: '/repo', branch: null,
       told: {}, settings: '', messages: [], taskMessages: [], taskNumber: () => 1, machine: () => 'Linux', otherTasks: [],
+      handbook: { pending: [], receipts: [], lines: [] },
     });
     expect(prompt).toContain('"type":"later"');
     expect(prompt).toContain('never put issues required for the current task there');

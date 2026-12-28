@@ -6,6 +6,7 @@ import { HttpError } from '../http-error.js';
 import { decodeImageInputs } from '../images.js';
 import { parseBacklogEntryId, startBacklogEntry } from '../teams/backlog.js';
 import type { TeamEngine } from '../teams/engine.js';
+import { userHandbookRecords } from '../teams/handbook.js';
 import { proposeTeam } from '../teams/propose.js';
 import type { TeamTransport } from '../teams/transport.js';
 import type { FullTeamItem, TeamDelta, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary } from '../types.js';
@@ -151,11 +152,20 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const found = team(req.params.id);
     const { name, goal, handbook, paused, members } = req.body ?? {};
     const list = members === undefined ? undefined : memberList(members);
+    // Keep the editor's existing bound, but never silently cut a user's text.
+    if (typeof handbook === 'string' && handbook.length > Math.max(20_000, found.handbook.length)) {
+      throw new HttpError(400, 'Handbook exceeds the editor limit of 20,000 characters.');
+    }
     store.transaction(() => {
       store.updateTeam(found.id, {
         ...(name !== undefined && { name: text(name, 'team name', 80) }), ...(goal !== undefined && { goal: text(goal, 'team goal', 4000) }),
-        ...(typeof handbook === 'string' && { handbook: handbook.slice(0, 20_000) }), ...(typeof paused === 'boolean' && { paused }),
+        ...(typeof handbook === 'string' && { handbook }), ...(typeof paused === 'boolean' && { paused }),
       });
+      if (typeof handbook === 'string' && handbook !== found.handbook) {
+        for (const note of userHandbookRecords(found.handbook, handbook)) {
+          store.addMessage({ teamId: found.id, from: 'gate', kind: 'system', text: note, payload: { routine: true } });
+        }
+      }
       if (!list) return;
       const current = store.members(found.id).filter(({ taskId }) => !taskId);
       for (const entry of current) if (!list.some(({ id }) => id === entry.id)) store.updateMember(entry.id, { removed: true });

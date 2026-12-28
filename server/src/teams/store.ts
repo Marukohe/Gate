@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { encodeImageDataUrl, type DecodedImage } from '../images.js';
+import { createHandbook } from './handbook.js';
 import type { GateSqlite } from '../sqlite.js';
 import { isDirectTeamMessage, ROUTINE_SYSTEM_TEXT } from '../team-visibility.js';
 import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWorkspace } from '../types.js';
@@ -14,6 +15,9 @@ export interface Told {
   tasks: string[]; directory: string; message: number; settings: string;
   // Leads can hear about direct starts during review without reading the group discussion.
   lastDirectStart?: number;
+  // Exact text and pending numbers sent to this session, absent on older Gates.
+  handbook?: string;
+  suggestions?: number[];
   // Image IDs already sent to (or noted as unviewable for) this session. Cleared on re-introduction or session renewal.
   images?: string[];
   notedImages?: string[];
@@ -381,6 +385,7 @@ export function createTeamStore(db: GateSqlite) {
   const directPlanWhere = "p.kind = 'plan' AND m.role <> 'lead' AND json_type(p.payload, '$.replyTo') = 'integer'";
 
   const store = {
+    handbook: createHandbook(db),
     // The log contains IDs only. TEMP triggers share the write transaction, including
     // its rollback, and vanish with this Gate connection. Team rows are never hard
     // deleted individually: removed members and dropped items remain in the detail.
