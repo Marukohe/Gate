@@ -164,7 +164,6 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const backlog = detail?.backlog;
   const noted = useMemo(() => backlog && backlogRows(backlog, backlogChanges), [backlog, backlogChanges]);
   const undecided = noted?.filter(({ state, decidable }) => decidable && (state === 'open' || state === 'starting')).length ?? 0;
-  useEffect(() => { if (backlog) useBacklogStore.getState().sync(id, backlog); }, [backlog, id]);
 
   // Before the next key arrives, so that fast typing continues after the inserted name.
   useLayoutEffect(() => {

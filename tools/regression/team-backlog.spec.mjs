@@ -157,6 +157,65 @@ test('failed backlog actions restore the entry and say why', async ({ page, gate
   await expect(button(page)).toHaveAccessibleName('Backlog');
 });
 
+test('the list of Gate decides when the answer to Undo is lost', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { store, id, add, changed } = await setup(page, gate, ['First thing', 'Second thing']);
+  await button(page).click();
+  const panel = page.getByRole('complementary', { name: 'Backlog' });
+  await press(page, 'First thing', 'Dismiss').click();
+  await expect(button(page)).toHaveAccessibleName('Backlog, 1 open');
+  await expect(press(page, 'First thing', 'Undo')).not.toHaveAttribute('aria-disabled', 'true');
+  answer(gate, 'reopen', (res, next) => { res.json = () => { res.destroy(); return res; }; res.end = res.json; next(); });
+  await press(page, 'First thing', 'Undo').click();
+  await expect.poll(() => store.backlog.open(id)).toHaveLength(2);
+  await expect(press(page, 'First thing', 'Start')).toBeVisible();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await expect(button(page)).toHaveAccessibleName('Backlog, 2 open');
+  await panel.getByRole('button', { name: 'Close backlog', exact: true }).click();
+  await button(page).click();
+  await expect(panel.getByRole('listitem')).toHaveCount(2);
+  add('Third thing');
+  await changed();
+  await expect(panel.getByRole('listitem')).toHaveCount(3);
+  await expect(button(page)).toHaveAccessibleName('Backlog, 3 open');
+});
+
+for (const action of ['dismiss', 'start']) {
+  test(`the list of Gate decides when the answer to ${action} comes after the list was closed`, async ({ page, gate }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { store, id, entries, changed } = await setup(page, gate, ['First thing', 'Second thing']);
+    await button(page).click();
+    const panel = page.getByRole('complementary', { name: 'Backlog' });
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    // Gate has done the work, but its answer is under way for a while.
+    answer(gate, action, (res, next) => {
+      const end = res.end.bind(res);
+      res.end = (...args) => { void held.then(() => end(...args)); return res; };
+      next();
+    });
+    await press(page, 'First thing', action === 'start' ? 'Start' : 'Dismiss').click();
+    await expect.poll(() => store.backlog.open(id)).toHaveLength(1);
+    await changed();
+    // The new entry shows that the list without the first one has arrived.
+    store.backlog.add({ teamId: id, title: 'Third thing', text: '', memberId: entries[0].by });
+    await changed();
+    await expect(group(page, 'Third thing')).toBeVisible();
+    await panel.getByRole('button', { name: 'Close backlog', exact: true }).click();
+    await expect(button(page)).toHaveAccessibleName('Backlog, 2 open');
+    if (action === 'dismiss') store.backlog.reopen(id, entries[0].id);
+    await changed();
+    release();
+    // A started entry stays away. A dismissed one was brought back.
+    const open = action === 'dismiss' ? 3 : 2;
+    await expect(button(page)).toHaveAccessibleName(`Backlog, ${open} open`);
+    await button(page).click();
+    await expect(panel.getByRole('listitem')).toHaveCount(open);
+    await page.waitForTimeout(300);
+    await expect(panel.getByRole('listitem')).toHaveCount(open);
+  });
+}
+
 for (const [label, viewport] of [['wide', { width: 1440, height: 900 }], ['without a members panel', { width: 1180, height: 900 }], ['phone', { width: 390, height: 844 }], ['small phone', { width: 320, height: 640 }]]) {
   test(`the backlog leaves the chat alone and stays in place after a reload (${label})`, async ({ page, gate }) => {
     await page.setViewportSize(viewport);

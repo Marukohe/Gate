@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { ApiError, post } from '@/lib/api';
 import type { TeamBacklogEntry } from '@shared/types';
-import { useTeamStore } from './team-store';
+import { lastDetailRead, onDetailRead, useTeamStore } from './team-store';
 
 /** What this browser did with an entry. It stays in its place, because Gate only lists entries nobody decided on. */
 export interface BacklogChange {
@@ -13,8 +13,8 @@ export interface BacklogChange {
   error?: string;
   /** Can be decided on although Gate does not list it: the outcome is unknown or the list is not read again yet. */
   retry?: boolean;
-  /** The list was read without the entry. */
-  left?: boolean;
+  /** The latest read of the list when the request ended. Only later reads can tell what became of the entry. */
+  after?: number;
   /** The list was closed with this row finished, which Gate may still list until the next read. */
   hidden?: boolean;
 }
@@ -38,8 +38,6 @@ export const useBacklogStore = create<{
   start: (team: string, entry: TeamBacklogEntry) => Promise<void>;
   dismiss: (team: string, entry: TeamBacklogEntry) => Promise<void>;
   undo: (team: string, entry: TeamBacklogEntry) => Promise<void>;
-  /** Compares with a new list: an entry that left and came back was reopened elsewhere. */
-  sync: (team: string, entries: TeamBacklogEntry[]) => void;
   /** The team whose list is on screen. */
   watching: string | null;
   watch: (team: string) => void;
@@ -60,41 +58,41 @@ export const useBacklogStore = create<{
         : action === 'dismiss' ? { entry, state: 'dismissed' } : { entry, state: 'open', retry: true };
       set({ notice: `${action === 'start' ? `Started as task #${result?.taskNumber}` : action === 'dismiss' ? 'Dismissed' : 'Back in the backlog'}: ${entry.title}` });
       if (action !== 'reopen' && get().watching !== team) next.hidden = true;
-      edit(team, (changes) => { changes[entry.id] = next; });
-      await useTeamStore.getState().load(team);
-      if (action === 'reopen') edit(team, (changes) => { if (changes[entry.id] === next) delete changes[entry.id]; });
+      edit(team, (changes) => { changes[entry.id] = { ...next, after: lastDetailRead(team) }; });
     } catch (error) {
       // Every action can be repeated safely, so an unknown outcome keeps its buttons.
       const refused = error instanceof ApiError && error.status < 500;
       const reason = error instanceof ApiError ? error.message : 'Gate did not answer. You can try again.';
       edit(team, (changes) => {
-        changes[entry.id] = { entry, state: action === 'reopen' ? 'dismissed' : 'open', error: `${failure} ${reason}`, ...(!refused && { retry: true }) };
+        changes[entry.id] = { entry, state: action === 'reopen' ? 'dismissed' : 'open', error: `${failure} ${reason}`, after: lastDetailRead(team), ...(!refused && { retry: true }) };
       });
-      void useTeamStore.getState().load(team);
     }
+    void useTeamStore.getState().load(team);
   };
+  // Gate's list decides once it was read after the request. Until then the row shows what this browser did.
+  onDetailRead((team, { backlog }, read) => {
+    if (!backlog || !get().changes[team]) return;
+    const listed = new Set(backlog.map(({ id }) => id));
+    const outdated = Object.values(get().changes[team]).filter(({ entry, state, busy, error, hidden, after = 0 }) => !busy && read > after && (
+      // A listed entry is open, whatever was done here. The reason for a failed start or dismissal stays.
+      listed.has(entry.id) ? state !== 'open' || !error : hidden || (state === 'open' && !error)));
+    if (!outdated.length) return;
+    edit(team, (changes) => { for (const { entry } of outdated) delete changes[entry.id]; });
+    // The alert about an unanswered Undo goes away with this.
+    const returned = outdated.find(({ entry, error, hidden }) => error && !hidden && listed.has(entry.id));
+    if (returned) set({ notice: `Back in the backlog: ${returned.entry.title}` });
+  });
   return {
     changes: {}, notice: '', watching: null, watch: (team) => set({ watching: team }),
     start: (team, entry) => run(team, entry, 'start', 'starting', 'Could not start this.'),
     dismiss: (team, entry) => run(team, entry, 'dismiss', 'dismissed', 'Could not dismiss this.'),
     undo: (team, entry) => run(team, entry, 'reopen', 'open', 'Could not bring this back.'),
-    sync: (team, entries) => {
-      const listed = new Set(entries.map(({ id }) => id));
-      const moved = Object.values(get().changes[team] ?? none).filter(({ state, busy, left, entry }) =>
-        !busy && (state === 'started' || state === 'dismissed') && !!left === listed.has(entry.id));
-      if (moved.length) edit(team, (changes) => {
-        for (const change of moved) {
-          if (change.left || change.hidden) delete changes[change.entry.id];
-          else changes[change.entry.id] = { ...change, left: true };
-        }
-      });
-    },
     tidy: (team) => {
       set({ notice: '', watching: null });
       edit(team, (changes) => {
         for (const change of Object.values(changes)) {
           if (change.busy) continue;
-          if (change.state === 'open' || change.left) delete changes[change.entry.id];
+          if (change.state === 'open') delete changes[change.entry.id];
           else changes[change.entry.id] = { ...change, hidden: true };
         }
       });
