@@ -25,7 +25,7 @@ interface LineProps {
 }
 
 function facts({ line, context, height, nested, opened }: LineProps) {
-  return JSON.stringify([line.type, describe(line, senderName(context.members), context.items), verdict(line), [line.a, line.b].map((id) => id && [context.members.get(id)?.handle, context.order.get(id)]),
+  return JSON.stringify([line.type, describe(line, senderName(context.members), context.items), verdict(line), [line.a, line.b].map((id) => id && [context.members.get(id)?.handle, context.members.get(id)?.role, context.members.get(id)?.title, context.order.get(id)]),
     line.messages.map(({ id }) => id), height, nested, isOpened(line, opened)]);
 }
 // The closed line keeps its messages as plain text: find in page reaches and opens them.
