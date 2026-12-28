@@ -87,6 +87,84 @@ test('the narrowest sidebar keeps the server name beside its state', async ({ pa
   expect(name.x + name.width).toBeLessThanOrEqual(actions.x + 1);
 });
 
+// Text on its own fill, both read back as painted sRGB.
+const contrast = (locator) => locator.evaluate((node) => {
+  const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const light = (color) => {
+    context.fillStyle = color; context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map((part) => (part /= 255) <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const { color, backgroundColor } = getComputedStyle(node);
+  const [low, high] = [light(color), light(backgroundColor)].sort((a, b) => a - b);
+  return (high + 0.05) / (low + 0.05);
+});
+
+test('session rows keep a mark for every state and names do not move when it changes', async ({ page, gate }) => {
+  let state = 'idle', lost = false;
+  await withBusyServer(page, ({ snapshot, first }) => {
+    first.sessions = [{ ...first.sessions[0], state }];
+    if (lost) Object.assign(first, { state: 'error', error: 'Connection lost' });
+    snapshot.pinnedSessions = [JSON.stringify([first.id, first.sessions[0].id])];
+  });
+  await gate.open(page);
+  const rows = [page.getByRole('region', { name: 'Pinned sessions' }), page.locator('.project-group')].map((part) => part.locator('.monitor-session'));
+  const heading = page.locator('.project-heading');
+  const look = (locator) => locator.evaluate((node) => { const { width, height, backgroundColor, borderTopWidth, borderTopColor, opacity } = getComputedStyle(node); return { width, height, backgroundColor, borderTopWidth, borderTopColor, opacity }; });
+  const place = async (row) => { const box = await row.locator(':scope > .truncate').boundingBox(); return [box.x, box.width]; };
+  // Keep the repository open whatever its session does.
+  if (await heading.getAttribute('aria-expanded') === 'false') await heading.click();
+  await expect(rows[1]).toBeVisible();
+  const places = await Promise.all(rows.map(place));
+  const ring = await look(page.locator('.status-filters .monitor-none').first());
+  expect(ring.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+  for (const row of rows) expect(await look(row.locator('.monitor-dot'))).toEqual(ring);
+  for (const next of ['running', 'waiting', 'saved', 'unknown']) {
+    state = next === 'unknown' ? 'idle' : next;
+    lost = next === 'unknown';
+    for (const [i, row] of rows.entries()) {
+      const dot = row.locator('.monitor-dot');
+      await expect(dot).toHaveClass(next === 'saved' ? /monitor-none/ : new RegExp(`monitor-${next}`), { timeout: 15_000 });
+      if (next === 'saved') expect(await look(dot)).toEqual(ring);
+      else expect((await look(dot)).backgroundColor).not.toBe(ring.backgroundColor);
+      expect(await place(row)).toEqual(places[i]);
+    }
+  }
+});
+
+test('each tool keeps its own readable tag colour in rows, pins and the attention list', async ({ page, gate }) => {
+  const names = ['Codex', 'Antigravity', 'OpenCode', 'Pi', 'Claude Code', 'Qoder CLI', 'Other'];
+  await withBusyServer(page, ({ snapshot, first }) => {
+    const session = { ...first.sessions[0], state: 'waiting' };
+    const tools = names.map((toolName, i) => ({ ...first, id: `tool-${i}`, toolName, tool: `tool-${i}`, sessions: [{ ...session, id: `s-${i}`, name: `Task ${i}` }] }));
+    snapshot.servers = [...snapshot.servers.filter((server) => server !== first), ...tools];
+    snapshot.pinnedSessions = tools.map((tool) => JSON.stringify([tool.id, tool.sessions[0].id]));
+  });
+  await gate.open(page);
+  for (const dark of [false, true]) {
+    await page.evaluate((value) => { localStorage.setItem('gate-dark-mode', String(value)); localStorage.setItem('gate-theme', value ? 'dark' : 'light'); }, dark);
+    await page.reload();
+    await expect(page.locator('.project-group .tool-tag')).toHaveCount(names.length);
+    expect(await page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(dark);
+    await page.getByRole('button', { name: 'Sessions and teams needing you' }).click();
+    const lists = [page.locator('.project-group'), page.getByRole('region', { name: 'Pinned sessions' }), page.locator('[data-radix-popper-content-wrapper]')];
+    const colours = [];
+    for (const list of lists) {
+      const found = {};
+      for (const name of names) {
+        const tag = list.locator('.tool-tag', { hasText: new RegExp(`^${name}$`) }).first();
+        await expect(tag).toBeVisible();
+        expect(await contrast(tag)).toBeGreaterThanOrEqual(4.5);
+        found[name] = await tag.evaluate((node) => { const { color, backgroundColor, borderTopColor, boxShadow } = getComputedStyle(node); return [color, backgroundColor, borderTopColor, boxShadow].join(); });
+      }
+      expect(new Set(Object.values(found)).size).toBe(names.length);
+      colours.push(found);
+    }
+    expect(colours[1]).toEqual(colours[0]);
+    expect(colours[2]).toEqual(colours[0]);
+  }
+});
+
 test('server menus keep every action reachable by keyboard and return the focus', async ({ page, gate }) => {
   await gate.open(page);
   const section = page.getByRole('region', { name: /sessions$/ }).filter({ has: page.getByRole('button', { name: /^Manage / }) });
