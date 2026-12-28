@@ -3,14 +3,14 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 import express from 'express';
 import type { Client } from 'ssh2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deployAccountGate, parseSocketOwner, type AccountGate } from '../account/deploy.js';
+import { deployAccountGate, inspectSocketOwner, parseSocketOwner, type AccountGate } from '../account/deploy.js';
 import { AccountGates } from '../account/manager.js';
 import { createDb } from '../db.js';
 import { Gateways } from '../gateways.js';
@@ -787,6 +787,76 @@ describe('deployAccountGate on macOS (mocked SSH)', () => {
       expect(stuckState.releaseFile).toBe('oldmac5555555555');
       expect(stuckState.pidFile).toBe('4600');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('executes the real inspect_mac_socket script with ps -ww so long commands are not truncated at 79 columns', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gate-mac-sh-'));
+    const binDir = join(base, 'bin');
+    const root = join(base, '.gate', 'account-v1');
+    const socket = join(root, 'gate.sock');
+    const release = '0c5a61a9dcf49ea6';
+    const uid = process.getuid!();
+    const launchdState = join(base, 'launchd-pid');
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+
+    const server = createNetServer();
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+
+    const longCmd = `${root}/bin/gate-runtime --smol ${root}/releases/${release}/server/dist/index.js`;
+    expect(longCmd.length).toBeGreaterThan(79);
+
+    writeFileSync(join(binDir, 'lsof'), `#!/bin/sh
+printf 'p55\\np4242\\n'
+`, { mode: 0o755 });
+    writeFileSync(join(binDir, 'launchctl'), `#!/bin/sh
+pid=$(cat ${JSON.stringify(launchdState)} 2>/dev/null || true)
+[ -n "$pid" ] || exit 1
+printf '\\tpid = %s\\n' "$pid"
+`, { mode: 0o755 });
+    // Reproduce macOS BSD ps over non-tty SSH: truncate to 79 columns unless -ww is passed.
+    writeFileSync(join(binDir, 'ps'), `#!/bin/sh
+wide=0
+pid=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -ww) wide=1 ;;
+    -p) shift; pid="$1" ;;
+  esac
+  shift
+done
+if [ "$pid" = "55" ]; then
+  line="  ${uid} /usr/sbin/sshd -D"
+elif [ "$pid" = "4242" ]; then
+  line="  ${uid} ${longCmd}"
+else
+  exit 1
+fi
+if [ "$wide" = "1" ]; then
+  printf '%s\\n' "$line"
+else
+  printf '%s\\n' "$line" | cut -c1-79
+fi
+`, { mode: 0o755 });
+
+    const origPath = process.env.PATH ?? '';
+    vi.stubEnv('PATH', `${binDir}:${origPath}`);
+    const ssh = connectLocal();
+    try {
+      // 1. launchd-managed account Gate (alongside a connected sshd client pid 55):
+      writeFileSync(launchdState, '4242\n');
+      const managed = await inspectSocketOwner(ssh, root, socket, true);
+      expect(managed).toEqual({ state: 'gate', pids: [4242], release, launchdManaged: true });
+
+      // 2. Orphan account Gate (launchctl reports no running pid):
+      rmSync(launchdState);
+      const orphan = await inspectSocketOwner(ssh, root, socket, true);
+      expect(orphan).toEqual({ state: 'gate', pids: [4242], release, launchdManaged: false });
+    } finally {
+      ssh.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

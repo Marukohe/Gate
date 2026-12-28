@@ -486,7 +486,7 @@ inspect_mac_socket() {
     case "$p" in ''|*[!0-9]*) continue ;; esac
     case " $seen " in *" $p "*) continue ;; esac
     seen="$seen $p"
-    line=$(ps -o uid=,command= -p "$p" 2>/dev/null || true)
+    line=$(ps -ww -o uid=,command= -p "$p" 2>/dev/null || true)
     [ -n "$line" ] || continue
     parsed=$(printf '%s\\n' "$line" | GATE_UID="$my_uid" GATE_PRE="$root/releases/" GATE_SUF="/server/dist/index.js" awk '
       {
