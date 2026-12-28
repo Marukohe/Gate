@@ -19,14 +19,15 @@ function server(tool: string, host = 'host'): MonitorServer {
     }] };
 }
 const servers = async () => [server('pi', 'other'), server('codex'), server('claude')];
-const member = (preset: string) => ({ preset, handle: preset, duty: '实现界面', reason: '负责界面设计', project: 1, tool: 'claude' });
+const member = (preset: string) => ({ preset, handle: preset, duty: '实现界面', reason: '负责界面设计', project: 'repo_1', tool: 'claude' });
 const valid = {
-  name: '移动界面改进', projects: [{ id: 1, reason: '服务端代码' }],
+  name: '移动界面改进', projects: [{ id: 'repo_1', reason: '服务端代码' }],
   members: [member('lead'), member('ux-designer'), member('reviewer')],
 };
 const goal = '改进 host 的移动界面';
-async function proposal(reply: unknown) {
-  const jobs = new ProposalJobs({ servers, suggest: async () => JSON.stringify(reply) });
+const threeRepos = async () => [server('claude', 'alpha'), server('codex', 'beta'), server('pi', 'gamma')];
+async function proposal(reply: unknown, inventory = servers) {
+  const jobs = new ProposalJobs({ servers: inventory, suggest: async () => JSON.stringify(reply) });
   const job = jobs.start(goal);
   await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
   return job.proposal!;
@@ -43,6 +44,11 @@ describe('team suggestions', () => {
     expect(job.tool?.serverId).toBe('codex');
     const prompt = suggest.mock.calls[1][1];
     for (const term of [goal, '/host', 'machine', 'codex', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
+    expect(prompt).toContain('refer to repositories by name');
+    expect(prompt).toContain('"project":"repo_1"');
+    expect(JSON.parse(prompt.split('\n').at(-1)!).repositories).toMatchObject([
+      { id: 'repo_1', name: 'host' }, { id: 'repo_2', name: 'other' },
+    ]);
     expect(prompt).not.toMatch(/private|secret|hidden transcript/);
     expect(job.proposal).toMatchObject({ source: 'ai', name: valid.name, members: [
       { role: 'lead' }, { role: 'developer', title: 'UX designer', duty: '实现界面', reason: '负责界面设计' },
@@ -53,11 +59,46 @@ describe('team suggestions', () => {
     expect(suggest).toHaveBeenCalledTimes(2);
   });
 
+  it('maps candidate codes case-insensitively and drops redundant annotations after matching names', async () => {
+    const p = await proposal({ ...valid, projects: [{ id: 'REPO_1', reason: 'Alpha (repo_1) contains V8 (12.2).' }],
+      members: [
+        { ...member('lead'), project: 'Repo_1', reason: '协调 alpha（REPO_1） 和 beta（repo_2）。' },
+        { ...member('developer'), reason: 'Works on alpha and beta (repo_1, REPO_2).' },
+        { ...member('reviewer'), reason: '检查 alpha、beta（repo_1、Repo_2） 和 gamma [repo_3]。' },
+      ] }, threeRepos);
+    expect(p.source).toBe('ai');
+    expect(p.projects[0]).toMatchObject({ name: 'alpha', suggested: true, reason: 'Alpha contains V8 (12.2).' });
+    expect(p.members[0].cwd).toBe('/alpha');
+    expect(p.members.map(m => m.reason)).toEqual([
+      '协调 alpha 和 beta。', 'Works on alpha and beta.', '检查 alpha、beta 和 gamma。',
+    ]);
+  });
+
+  it('expands codes elsewhere, including separate parentheses and multiple codes inside one pair', async () => {
+    const p = await proposal({ ...valid, projects: [], reason: 'None of (repo_1, REPO_2, repo_3) fits.',
+      members: [
+        { ...member('lead'), project: null, reason: '仓库（repo_1）和（REPO_2）都不合适。' },
+        { ...member('developer'), project: null, reason: '比较repo_1与REPO_2（版本 2）和 alpha (repo_3)。' },
+      ] }, threeRepos);
+    expect(p).toMatchObject({ source: 'ai', reason: 'None of (alpha, beta, gamma) fits.' });
+    expect(p.members.map(m => m.reason)).toEqual(['仓库（alpha）和（beta）都不合适。', '比较alpha与beta（版本 2）和 alpha (gamma)。']);
+  });
+
+  it('leaves numeric IDs, versions, ordinary parentheses and longer identifiers untouched', async () => {
+    const reason = 'alpha (ID 1), 工单 (ID 2), 项目编号：2，用户 (ID 2)，OAuth client ID 1，V8 (12.2)。';
+    const reasons = ['Fix ticket (id 3)', '仓库（id 1）和（id 2），支持 iOS 17（含 iPad）。', 'my_repo_1 and repo_2beta (2 rounds).'];
+    const p = await proposal({ ...valid, projects: [{ id: 'repo_1', reason }],
+      members: valid.members.map((m, i) => ({ ...m, reason: reasons[i] })) }, threeRepos);
+    expect(p.source).toBe('ai');
+    expect(p.projects[0].reason).toBe(reason);
+    expect(p.members.map(m => m.reason)).toEqual(reasons);
+  });
+
   it('resolves candidate paths and tools locally, repairs handles, and ignores injected fields', async () => {
     const p = await proposal({ ...valid, name: 'host', members: [member('lead'),
       { ...member('developer'), title: '产品设计', tool: 'pi', handle: 'Lead', serverId: 'pi', cwd: '/secret', model: 'other', id: 'internal' },
       { ...member('reviewer'), handle: 'gate', title: 'invalid\nrole' },
-      { ...member('tester'), project: 2 }, member('unknown'), null] });
+      { ...member('tester'), project: 'repo_2' }, member('unknown'), null] });
     expect(p.name).toBe(goal);
     expect(p.members).toHaveLength(3);
     expect(p.members[1]).toMatchObject({ role: 'developer', title: '产品设计', handle: 'Lead-2', serverId: 'claude', cwd: '/host' });
@@ -68,8 +109,8 @@ describe('team suggestions', () => {
   it('restores repository coverage after keeping a lead with an edited directory', async () => {
     const host = server('codex');
     host.sessions = ['/w/gate', '/w/gate-mobile'].map((cwd, i) => ({ ...host.sessions[0], cwd, updatedAt: 2 - i }));
-    const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 2, reason: 'iOS' }],
-      members: [member('lead'), { ...member('mobile-developer'), project: 2 }] });
+    const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 'repo_2', reason: 'iOS' }],
+      members: [member('lead'), { ...member('mobile-developer'), project: 'repo_2' }] });
     const jobs = new ProposalJobs({ servers: async () => [host], suggest });
     const request = 'Gate 服务端加 iOS';
     const original = jobs.start(request);
@@ -110,7 +151,10 @@ describe('team suggestions', () => {
   });
 
   it('falls back on malformed, unbounded or inconsistent responses', async () => {
-    for (const reply of [null, 'x'.repeat(32_001), { ...valid, projects: [{ id: 99, reason: 'bad' }] },
+    for (const reply of [null, 'x'.repeat(32_001), { ...valid, projects: [{ id: 'repo_99', reason: 'bad' }] },
+      { ...valid, projects: [{ id: 1, reason: 'numeric' }] },
+      { ...valid, projects: [{ id: 'repo_1', reason: 'Uses repo_99' }] },
+      { ...valid, members: [member('lead'), { ...member('tester'), project: 'repo_99' }] },
       { ...valid, members: [member('lead')] }, { ...valid, members: [member('lead'), member('lead')] },
       { ...valid, members: [member('developer'), member('tester')] },
       { ...valid, members: [member('lead'), { ...member('developer'), duty: '\0bad' }] },
