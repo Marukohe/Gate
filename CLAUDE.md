@@ -224,7 +224,9 @@ keep other project workflows out.
   The group chat draws complete rows only near the view (`TeamMessageList.tsx`); every other loaded message is one plain-text
   element with its measured or estimated height, so jumps, find in page and screen readers still reach it. The list keeps the first
   visible row in place in both browsers. Complete rows have whole-pixel heights, and heights learned while idle are applied in one commit,
-  so nothing in view moves after a reload. The chat waits for the monitor's first answer, because simple mode decides which rows there are. Keep opened, focused or selected rows complete, and compare rows by content in `rowFacts`:
+  so nothing in view moves after a reload. The chat waits up to 1.2 seconds
+  for the mode (`modeReady`), because it decides which rows there are. Without an answer it opens in the mode this browser last saw, else in
+  simple mode, and a later answer switches it with the reading position or the end kept. Keep opened, focused or selected rows complete, and compare rows by content in `rowFacts`:
   a row that reads something new from the team must add it there. The log is not a live region; `NewMessageNotice` reads out arrivals.
   Simple mode covers the group chat too: the Simple button there and the switch in Settings are one setting. `placeTeamMessage` decides
   what is shown. `simple.ts` groups the other messages into lines such as "Kai and Rae went 2 rounds on Refund API · Approved".

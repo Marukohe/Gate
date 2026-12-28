@@ -102,7 +102,7 @@ test('a long group chat draws only the rows near the view and keeps every messag
 });
 
 test('what is read stays exactly where it first appeared while other rows are measured', async ({ page, gate }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(150_000);
   // Simple mode folds the finished work near the end into one line, so it needs many rows there that the full chat had not drawn.
   const { post } = await longTeam(page, gate, 230, Array.from({ length: 34 }, (_, n) => n + 196));
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -189,6 +189,7 @@ test('what is read stays exactly where it first appeared while other rows are me
     window.fetch = async (...args) => {
       const mode = new URL(args[0]?.url ?? args[0], location.href).pathname === '/api/monitor' && sessionStorage.getItem('monitor');
       if (mode === 'late') await new Promise((resolve) => setTimeout(resolve, 800));
+      if (mode === 'hangs') await new Promise((resolve) => { window.answerMonitor = resolve; });
       return mode === 'fails' ? new Response('{"error":"Monitor failed."}', { status: 500 }) : original(...args);
     };
   });
@@ -196,10 +197,43 @@ test('what is read stays exactly where it first appeared while other rows are me
   await page.reload();
   await still('reload in simple mode');
   expect((await metrics(page)).gap).toBeLessThan(1);
-  // Without the monitor the chat still opens.
-  await page.evaluate(() => sessionStorage.setItem('monitor', 'fails'));
-  await page.reload();
-  await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport();
+  // Without an answer the chat opens in the mode seen last, so the answer that comes later moves nothing.
+  const answers = async (mode) => {
+    await page.evaluate((mode) => { window.frames.length = 0; sessionStorage.setItem('monitor', mode); }, mode);
+  };
+  for (const mode of ['fails', 'hangs']) {
+    await answers(mode);
+    await page.reload();
+    await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport({ timeout: 4000 });
+    await expect(page.getByRole('main').locator('textarea')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Simple mode', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await answers('');
+    await page.evaluate(() => window.answerMonitor?.());
+    await expect(page.getByRole('navigation', { name: 'Server sessions' }).getByRole('button').first()).toBeVisible({ timeout: 10_000 });
+    await still(`the monitor ${mode} first`);
+    expect((await metrics(page)).gap).toBeLessThan(1);
+  }
+  // A mode that turns out to be another one keeps the end, and what is read further up.
+  for (const by of [0, -6000]) {
+    await answers('fails');
+    await page.evaluate(() => localStorage.setItem('gate-simple-mode', 'false'));
+    await page.reload();
+    await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport();
+    await scroll(by);
+    await wait(page, 100);
+    // The text at the top edge is what the user reads. Labels above it differ between the modes.
+    const paragraph = (known) => chat(page).evaluate((log, known) => {
+      const top = log.parentElement.getBoundingClientRect().top;
+      const text = [...log.querySelectorAll('article[data-message-id] p')].find((entry) => known ? entry.closest('article').dataset.messageId === known.id : entry.getBoundingClientRect().bottom > top);
+      return { id: text.closest('article').dataset.messageId, at: text.getBoundingClientRect().top - top };
+    }, known);
+    const shown = await paragraph();
+    await answers('');
+    await expect(page.getByRole('button', { name: 'Simple mode', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await wait(page, 600);
+    if (by) expect(Math.abs((await paragraph(shown)).at - shown.at)).toBeLessThan(1);
+    else expect((await metrics(page)).gap).toBeLessThan(1);
+  }
 });
 
 test('a new message leaves the other rows alone, and settings, selection and focus keep their place', async ({ page, gate }) => {
