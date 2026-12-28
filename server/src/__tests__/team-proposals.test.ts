@@ -70,6 +70,28 @@ describe('team suggestions', () => {
     ]);
   });
 
+  it('preserves unrelated IDs and out-of-range numbers even when a candidate has the same ID', async () => {
+    const projectReason = '处理用户 ID 1 的权限迁移';
+    const reasons = ['Handles OAuth client ID 2 flow', '修复 issue ID 54 的回归问题', '排查工单 (ID 1024) 的超时'];
+    const p = await proposal({ ...valid, projects: [{ id: 1, reason: projectReason }],
+      members: valid.members.map((m, i) => ({ ...m, reason: reasons[i] })) });
+    expect(p.projects[0].reason).toBe(projectReason);
+    expect(p.members.map(m => m.reason)).toEqual(reasons);
+    const reason = '项目编号：0、repository ID 3、(id 0) 和（编号 3）不在列表中。';
+    const none = await proposal({ ...valid, reason, projects: [], members: valid.members.map(m => ({ ...m, project: null })) });
+    expect(none.reason).toBe(reason);
+  });
+
+  it('resolves explicit Chinese repository references with or without punctuation', async () => {
+    const p = await proposal({ ...valid, projects: [{ id: 1, reason: '负责仓库编号 1 的开发与维护' }],
+      members: [
+        { ...member('lead'), reason: '项目编号：2 负责 iOS 端' },
+        { ...member('developer'), reason: '负责仓库编号1 的接口' },
+      ] });
+    expect(p.projects[0].reason).toBe('负责host 的开发与维护');
+    expect(p.members.map(m => m.reason)).toEqual(['other 负责 iOS 端', '负责host 的接口']);
+  });
+
   it('removes candidate IDs from no-match explanations and falls back if nothing remains', async () => {
     const none = { ...valid, projects: [], members: valid.members.map(m => ({ ...m, project: null })) };
     const p = await proposal({ ...none, reason: 'host (ID 1) 和 other（编号 2） 均不包含 V8（引擎）。' });

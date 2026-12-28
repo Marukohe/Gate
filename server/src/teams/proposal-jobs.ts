@@ -26,11 +26,12 @@ const field = (value: unknown, limit: number) => typeof value === 'string' && va
   !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value) ? value.trim() : '';
 
 function proposalReason(value: unknown, projects: TeamProject[]): string {
-  // Drop ID annotations, but resolve standalone references so the sentence still names the repository.
+  // Only candidate IDs are internal. In prose, a bare ID could belong to a user, ticket or OAuth client.
   const text = field(value, 500)
-    .replace(/ *[(（【[] *(?:(?:repo(?:sitory)?|project|仓库|项目) *)?(?:id|编号) *[:：=#]? *\d+ *[)）\]】]/gi, '')
-    .replace(/(?<![\w-])(?:(?:repo(?:sitory)?|project|仓库|项目) *)?id(?: +| *[:：=#] *)(\d+)(?![\w-]|\.\d)/gi,
-      (_, id) => projects[Number(id) - 1]?.name ?? '');
+    .replace(/ *[(（【[] *(?:(?:repo(?:sitory)?|project|仓库|项目) *)?(?:id|编号) *[:：=#]? *(\d+) *[)）\]】]/gi,
+      (match, id) => projects[Number(id) - 1] ? '' : match)
+    .replace(/(?:(?<![\w-])(?:repo(?:sitory)?|project) +|(?:仓库|项目) *)(?:id|编号) *[:：=#]? *(\d+)(?![\w-]|\.\d)/gi,
+      (match, id) => projects[Number(id) - 1]?.name ?? match);
   return field(text, 500);
 }
 
