@@ -59,10 +59,11 @@ function TouchActions({ rowKey, label, busy, onArchive, onLeave }: { rowKey: str
   </Menu>;
 }
 
-// An open menu keeps its rows, so this one follows the store itself: it is usable again once an earlier pin is saved.
+// An open menu keeps its rows, even if the session is pinned elsewhere meanwhile. The tap does what the label says.
+// It follows the store only to be usable again once an earlier pin is saved.
 function PinItem({ rowKey, onLeave }: { rowKey: string; onLeave?: () => void }) {
   const [pinned] = useState(() => useMonitorStore.getState().pinnedSessions.includes(rowKey));
   const saving = useMonitorStore((state) => state.savingPins || !state.servers);
-  return <MenuItem disabled={saving} onSelect={() => { void useMonitorStore.getState().toggleSessionPin(rowKey); onLeave?.(); }}>
+  return <MenuItem disabled={saving} onSelect={() => { void useMonitorStore.getState().toggleSessionPin(rowKey, !pinned); onLeave?.(); }}>
     {pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}{pinned ? 'Unpin' : 'Pin'}</MenuItem>;
 }

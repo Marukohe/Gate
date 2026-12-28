@@ -437,4 +437,44 @@ test.describe('on a touch screen', () => {
     await expect(pinned.getByRole('button')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Servers', exact: true })).toBeFocused();
   });
+
+  for (const label of ['Pin', 'Unpin']) {
+    test(`${label} in an open menu does what it says after another client was faster`, async ({ page, gate }) => {
+      let pinned = label === 'Unpin', reads = 0, key;
+      const saves = [];
+      await page.route('**/api/monitor', async (route) => {
+        const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+        const snapshot = await response.json();
+        const connection = snapshot.servers.find((server) => server.sessions.length);
+        key ??= JSON.stringify([connection.id, connection.sessions[0].id]);
+        await route.fulfill({ response, json: { ...snapshot, pinnedSessions: pinned ? [key] : [] } });
+        reads++;
+      });
+      await page.route('**/api/preferences/pins', async (route) => {
+        const save = route.request().postDataJSON();
+        saves.push(save.pinned);
+        pinned = save.pinned;
+        await route.fulfill({ json: { pinnedSessions: pinned ? [key] : [] } });
+      });
+      await gate.open(page);
+      const button = page.locator('.project-group .session-row').first().getByRole('button', { name: /^Actions for / });
+      const shortcuts = page.getByRole('region', { name: 'Pinned sessions' }).locator('.session-row');
+      await expect(shortcuts).toHaveCount(pinned ? 1 : 0);
+      await button.press('Enter');
+      const item = page.getByRole('menuitem', { name: label, exact: true });
+      await expect(item).toBeVisible();
+      pinned = !pinned;
+      await expect(shortcuts).toHaveCount(pinned ? 1 : 0, { timeout: 15_000 });
+      await item.press('Enter');
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      const seen = reads;
+      await expect.poll(() => reads, { timeout: 15_000 }).toBeGreaterThan(seen);
+      expect(saves).toEqual([]);
+      await expect(shortcuts).toHaveCount(pinned ? 1 : 0);
+      // Opened again, the menu offers the opposite and saves it.
+      await button.press('Enter');
+      await page.getByRole('menuitem', { name: label === 'Pin' ? 'Unpin' : 'Pin', exact: true }).press('Enter');
+      await expect.poll(() => saves).toEqual([label === 'Unpin']);
+    });
+  }
 });
