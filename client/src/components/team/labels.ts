@@ -18,3 +18,12 @@ export const isOpen = (phase: TeamTaskPhase) => phase !== 'done' && phase !== 'c
 export function doingText(entry: TeamActivity, item?: TeamItem) {
   return `${item?.status === 'review' ? 'reviewing' : entry.doing ? doingNames[entry.doing] : 'working'}${item ? ` · ${item.title}` : ''}`;
 }
+
+const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+/** The time today, otherwise the day. */
+export function shortDate(at: number) {
+  const date = new Date(at).toDateString(), yesterday = new Date();
+  if (date === yesterday.toDateString()) return clock.format(at);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return date === yesterday.toDateString() ? 'Yesterday' : day.format(at);
+}

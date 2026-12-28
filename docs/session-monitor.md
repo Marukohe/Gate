@@ -121,7 +121,7 @@ Click Running or Needs you to filter this same panel by native session state. Ma
 their server and repository, and search further narrows them. The selected filter stays highlighted; click it again
 to restore all sessions. Summary counts stay global to the visible snapshot, respecting directory filters and archives.
 Needs you also covers agent teams: a team with open questions counts once and stays in the filtered list, while other
-teams are hidden. Running counts sessions only.
+teams are hidden. Team backlog items noted via `later` do not count as Needs you; the list button at the top of the team shows how many are open. Running counts sessions only.
 Status changes update the results automatically. Switching conversations keeps the quick filter; reloading resets it.
 
 A conversation uses a single compact header: sidebar/attention navigation, session title/status dot, and session counts.
@@ -218,6 +218,73 @@ choose another tool. Neither action writes to the source session, and peers forw
 
 Native tools remain the source of conversation history; there is no second Gate message store.
 When upgrading an older Gate database, legacy tables and their server references are preserved as inactive archives.
+
+## Small changes
+
+A lead can mark an assignment with `"small":true`. A member starting work directly can use the same option.
+Use it for one visible effect with a narrow scope and an easy rollback, such as changing the radius of a mention
+label. Leave it out when in doubt, or for changes involving data, migrations, APIs, permissions, login, deletion
+or deployment procedures.
+
+```json
+{"type":"assign","key":"corners","to":"dev","title":"Round mention labels","small":true}
+```
+
+```json
+{"type":"start","title":"Round mention labels","detail":"Check the radius in both themes.","files":true,"small":true}
+```
+
+A marked file change requires review even if the sender set `"review":false`. The reviewer gets the original
+request and follow-ups on every round, reads the change, runs it and judges the result against those words.
+Reject work that needs correction. To approve correct work but request another check, include a reason.
+
+```json
+{"type":"approve","evidence":["Checked both themes"],"unverified":["Tablet"],"finalCheck":"Also affects login"}
+```
+
+Gate waits for all assignments, including `"files":false` steps such as packaging. It can reuse a review only
+when one assignment changes files and a different member approved it. Gate compares the clean integration
+worktree's Git tree with the reviewed commit, even after a restart. Missing proof, an additional file assignment,
+a new user message the reviewer did not see, an override, or a request for another check keeps the regular final
+check. Open doubts still require resolution before reporting.
+
+When the review qualifies, Gate marks that approval as the final check in chat and copies its evidence and
+unverified points into the report. The team does not receive a duplicate check request.
+
+## Team handbook
+
+The team settings editor reads and writes one plain string in `team.handbook`. Start each entry with an
+unindented `- `, `* ` or `+ `. Continuation lines, including indented bullets, belong to the same entry.
+Text before the first bullet counts as one entry. The editor keeps its existing 20,000-character input bound.
+An oversized request is refused without cutting the text.
+
+A member may include `{"type":"suggest","text":"Use staging for demos."}` alongside a normal reply in
+work (including read-only work), review, final check or chat. Gate stores each proposal with its number,
+author and task. Pending proposals appear on every lead or report turn until decided. On the author's
+next turn, Gate includes the outcome with the final wording or reason. Neither operation queues a turn.
+
+Only the current lead may use the following actions in a lead or report reply.
+
+| Action | Effect |
+| --- | --- |
+| `{"type":"remember","text":"Use staging."}` | Append one entry. |
+| `{"type":"remember","entry":2,"suggestion":7,"text":"Use staging for demos."}` | Rewrite entry 2 and accept suggestion 7 in the lead's words. Either number can be omitted independently. |
+| `{"type":"forget","entry":2,"text":"The demo ended."}` | Remove entry 2 with a reason. |
+| `{"type":"decline","suggestion":7,"text":"Already covered."}` | Decline a suggestion without changing the handbook. |
+
+In both the full handbook and updates, Gate labels each current entry with `[entry N]` and prefixes
+continuation lines with `|`. A numbered step inside an entry has no separate edit number. These markers
+appear only in prompts. All edits in one reply use the original numbers, starting at 1. If the user edits that version
+before a numbered edit arrives, Gate asks the lead to read the new version and retry. A batch may contain
+both removals and additions. Gate checks the final text, including bullets and line breaks, against 4,000
+Unicode code points. Longer existing or manually written handbooks remain in use. The lead can reduce
+them in stages. Gate saves no edits or decisions if any handbook action fails or the reply needs
+correction. The lead can include the intended edits again in the corrected reply.
+
+Chat keeps a routine system record for each addition, replacement or removal, including both versions of
+a replacement. Each session normally receives only changed entries and updated numbering. Gate supplies
+the full current text on a fresh introduction, every 20 turns, when a previous snapshot is unavailable,
+when correcting stale numbers or when more than eight entries change.
 
 ## Adding an adapter
 
