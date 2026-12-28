@@ -218,6 +218,10 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     if (name) { db.setSessionDisplayName(id, session.id, name); session.name = name; }
     res.status(201).json({ session });
   });
+  router.post('/servers/:id/sessions/:thread/compact', async (req, res) => {
+    await agents.compact(req.params.id, req.params.thread);
+    res.json({ compacted: true });
+  });
   router.post('/servers/:id/sessions/:thread/interrupt', async (req, res) => {
     res.json(await agents.interrupt(req.params.id, req.params.thread, text(req.body.turnId, 'turn ID', 200)));
   });

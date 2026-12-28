@@ -60,12 +60,15 @@ export function itemFromCodex(item: any): Item | null {
     text: JSON.stringify(item, null, 2).slice(0, 32_000) };
 }
 
+type CompactWaiter = { turnId?: string; sawCompaction: boolean; resolve: () => void; reject: (error: Error) => void };
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
   settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
   subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
+  compacting: Map<string, CompactWaiter>;
   requests: Map<string, { request: Request; message: RpcMessage }> };
 type Connector = typeof connectCodex;
+const COMPACT_TIMEOUT_MS = 80_000;
 
 export class CodexService extends EventEmitter implements AgentBackend {
   readonly supportsServiceTier = true;
@@ -79,14 +82,22 @@ export class CodexService extends EventEmitter implements AgentBackend {
   sync(servers: Server[]) {
     this.rev++;
     const ids = new Set(servers.map((s) => s.id));
-    for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.controller.abort(); entry.rpc?.close(); this.entries.delete(id); }
+    for (const [id, entry] of this.entries) if (!ids.has(id)) {
+      for (const waiter of entry.compacting.values()) waiter.reject(new Error('Gate closed this connection.'));
+      entry.compacting.clear();
+      entry.controller.abort(); entry.rpc?.close(); this.entries.delete(id);
+    }
     for (const settings of servers) {
       const signature = connectionKey(settings, settings.executablePath || settings.codexPath || 'codex');
       const old = this.entries.get(settings.id);
       if (old?.signature === signature) { old.settings = settings; continue; }
+      if (old) {
+        for (const waiter of old.compacting.values()) waiter.reject(new Error('Gate reconfigured this connection.'));
+        old.compacting.clear();
+      }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false,
-        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map() });
+        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map(), compacting: new Map() });
     }
   }
   private entry(id: string) {
@@ -104,6 +115,8 @@ export class CodexService extends EventEmitter implements AgentBackend {
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
         entry.rpc = undefined; entry.subscriptions.clear(); entry.settingsByThread.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
+        for (const waiter of entry.compacting.values()) waiter.reject(new Error('Disconnected from Codex during compaction.'));
+        entry.compacting.clear();
         entry.error = 'Disconnected from Codex; reconnecting automatically.';
         this.publish({ serverId: entry.settings.id, type: 'disconnected' });
       });
@@ -140,16 +153,34 @@ export class CodexService extends EventEmitter implements AgentBackend {
       }
       entry.requests.set(request.id, { request, message });
     } else if (message.method === 'serverRequest/resolved') entry.requests.delete(String(p.requestId));
+    if (message.method === 'turn/started' && typeof threadId === 'string') {
+      const waiter = entry.compacting.get(threadId);
+      if (waiter && !waiter.turnId && typeof p.turn?.id === 'string') waiter.turnId = p.turn.id;
+    }
+    if (message.method === 'thread/compacted' && typeof threadId === 'string') {
+      const waiter = entry.compacting.get(threadId);
+      if (waiter) waiter.sawCompaction = true;
+    }
     if (message.method === 'turn/completed') {
       for (const [id, value] of entry.requests) {
         if (value.request.threadId === threadId && value.request.turnId === p.turn?.id) entry.requests.delete(id);
       }
       if (threadId && entry.questions.get(threadId)) entry.questions.set(threadId, false);
+      const waiter = typeof threadId === 'string' ? entry.compacting.get(threadId) : undefined;
+      if (waiter && (!waiter.turnId || waiter.turnId === p.turn?.id)) {
+        entry.compacting.delete(threadId);
+        if (p.turn?.status === 'completed') waiter.resolve();
+        else waiter.reject(new Error(p.turn?.error?.message || 'Codex compaction failed.'));
+      }
       void this.refresh(serverId);
     } else if (message.method === 'turn/started' || message.method === 'thread/status/changed') {
       void this.refresh(serverId);
     }
     if (['item/started', 'item/completed'].includes(message.method!)) {
+      if (p.item?.type === 'contextCompaction' && typeof threadId === 'string') {
+        const waiter = entry.compacting.get(threadId);
+        if (waiter) waiter.sawCompaction = true;
+      }
       const pending = questionState(p.item);
       if (pending !== undefined && threadId) {
         const previous = entry.questions.get(threadId);
@@ -302,7 +333,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     return { session: withQuestion({ ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) }, entry.questions.get(threadId)), items,
-      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true },
+      toolName: 'Codex', capabilities: { rename: true, images: true, steer: true, models: true, effort: true, interrupt: true, usage: true, todos: true, fork: true, compact: true },
       usage: entry.usage.get(threadId),
       nextCursor: history.nextCursor, turnId: activeTurnId,
       requests: [...entry.requests.values()].map((v) => v.request).filter((r) => r.threadId === threadId) };
@@ -344,6 +375,32 @@ export class CodexService extends EventEmitter implements AgentBackend {
     entry.sessions.unshift(session);
     this.rev++;
     return session;
+  }
+  async compact(serverId: string, threadId: string) {
+    const entry = this.entry(serverId);
+    const rpc = await this.subscribe(entry, threadId);
+    if (entry.compacting.has(threadId)) throw new Error('Compaction is already running.');
+    const turns = await rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+    if (turns?.data?.[0]?.status === 'inProgress') throw new Error('Wait until the current turn finishes before compacting.');
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const waiter: CompactWaiter = { sawCompaction: false, resolve, reject };
+        entry.compacting.set(threadId, waiter);
+        timer = setTimeout(() => {
+          if (entry.compacting.get(threadId) !== waiter) return;
+          entry.compacting.delete(threadId);
+          reject(new Error('Codex compaction timed out.'));
+        }, COMPACT_TIMEOUT_MS);
+        timer.unref?.();
+        void rpc.request('thread/compact/start', { threadId }).catch((error: unknown) => {
+          if (entry.compacting.get(threadId) === waiter) entry.compacting.delete(threadId);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        });
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async fork(serverId: string, threadId: string) {
     const entry = this.entry(serverId);
@@ -442,5 +499,12 @@ export class CodexService extends EventEmitter implements AgentBackend {
     catch (error) { entry.requests.delete(id); throw error; }
     this.publish({ serverId, threadId, type: 'changed' });
   }
-  close() { for (const entry of this.entries.values()) { entry.controller.abort(); entry.rpc?.close(); } this.entries.clear(); }
+  close() {
+    for (const entry of this.entries.values()) {
+      for (const waiter of entry.compacting.values()) waiter.reject(new Error('Gate closed this connection.'));
+      entry.compacting.clear();
+      entry.controller.abort(); entry.rpc?.close();
+    }
+    this.entries.clear();
+  }
 }
