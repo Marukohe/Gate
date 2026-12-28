@@ -13,7 +13,6 @@ import { restoreWorkspace, sessionFor, TeamCleanup } from './cleanup.js';
 import { hiddenTaskWorktree, withWorktreeContainerLock, worktreeContainerOf } from '../worktree-container.js';
 
 const TURN_LIMIT = 40;
-const CONCURRENT_TURNS = 3;
 const REVIEW_ROUNDS = 3;
 const LEAD_DECISIONS = 3;
 const FINAL_FAILURE_LIMIT = 6;
@@ -32,8 +31,6 @@ const ANSWER_HINT = 'Reply in "say"; the member continues with your answer. Chan
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const short = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
-// Lead and chat turns answer people directly and do not wait for or consume the work/review/accept/report slots.
-const usesSlot = ({ purpose }: Pick<Delivery, 'purpose'>) => purpose !== 'lead' && purpose !== 'chat';
 const byUser = ({ kind, text }: Item) => kind === 'user' && !text.startsWith(COMPACT_PREFIX);
 const teamPrompt = ({ kind, text }: Item) => kind === 'user' && text.startsWith('[team message ');
 const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assistant' && text.trim()).map(({ text }) => text).join('\n\n');
@@ -195,7 +192,6 @@ export class TeamEngine {
       if (this.reportHeld(delivery)) { defer(delivery); continue; }
       if (delivery.purpose === 'accept' && this.store.pendingCheckDecision(member.id)) { defer(delivery); continue; }
       const busy = [...active, ...chosen].filter(({ teamId }) => teamId === delivery.teamId);
-      if (usesSlot(delivery) && busy.filter(usesSlot).length >= CONCURRENT_TURNS) { defer(delivery); continue; }
       // A member has one session in the team, so turns wait for each other.
       if (busy.some((other) => other.memberId === member.id)) { defer(delivery); continue; }
       // Turns that build or change files take turns in a shared workspace.
@@ -494,7 +490,6 @@ export class TeamEngine {
       list.push(entry);
       queuedByMember.set(entry.memberId, list);
     }
-    const activeSlotCount = active.filter(usesSlot).length;
     return deliveries.map((delivery) => {
       const running = delivery.status !== 'queued';
       const watch = this.watches.get(delivery.id);
@@ -502,7 +497,7 @@ export class TeamEngine {
         memberId: delivery.memberId, taskId: delivery.taskId, itemId: delivery.itemId, state: running ? 'running' : 'queued',
         note: running
           ? watch?.note
-          : this.waitingNote(delivery, team, activeByMember.get(delivery.memberId), queuedByMember.get(delivery.memberId) ?? [], active, activeSlotCount),
+          : this.waitingNote(delivery, team, activeByMember.get(delivery.memberId), queuedByMember.get(delivery.memberId) ?? [], active),
         ...(running && { doing: watch?.doing ?? 'thinking' }),
         startedAt: delivery.startedAt,
         serverId: delivery.serverId ?? this.store.member(delivery.memberId)?.serverId ?? '', sessionId: delivery.sessionId,
@@ -510,7 +505,7 @@ export class TeamEngine {
     });
   }
 
-  private waitingNote(delivery: Delivery, team: Team | undefined, running: Delivery | undefined, memberQueue: Delivery[], active: Delivery[], activeSlotCount: number) {
+  private waitingNote(delivery: Delivery, team: Team | undefined, running: Delivery | undefined, memberQueue: Delivery[], active: Delivery[]) {
     const watchNote = this.watches.get(delivery.id)?.note;
     if (!delivery.priority) return watchNote;
     const ahead = memberQueue.indexOf(delivery);
@@ -532,7 +527,6 @@ export class TeamEngine {
     if (this.cleanup.removing === delivery.taskId) return 'is waiting for workspace cleanup to finish';
     const task = this.store.task(delivery.taskId);
     if (task && task.turns >= task.turnLimit) return 'is waiting for approval to continue past the turn limit';
-    if (usesSlot(delivery) && activeSlotCount >= CONCURRENT_TURNS) return 'is waiting for a team slot to open';
     if (task && member && this.exclusiveUse(delivery) && active.some((other) => other.taskId === delivery.taskId &&
       this.exclusiveUse(other) && this.sharesFiles(task, other, member) && !this.separateWork(task, delivery, other, member))) {
       return 'is waiting for the shared workspace';
