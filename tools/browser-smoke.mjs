@@ -2233,8 +2233,10 @@ try {
   assert.deepEqual(writes.at(-1).answers, { scope: 'Current' });
   await bounded(); await shot('chat-mobile');
   const beforeReconnect = writes.length;
-  for (const socket of wss.clients) socket.close();
+  // Open the details first, because the page reconnects after 1.5 seconds.
   await page.getByRole('button', { name: 'Session details', exact: true }).click();
+  await page.getByText('Idle', { exact: true }).waitFor();
+  for (const socket of wss.clients) socket.close();
   await page.getByText('Reconnecting…', { exact: true }).waitFor();
   await page.getByText('Idle', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
