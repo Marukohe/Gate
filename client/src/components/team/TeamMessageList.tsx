@@ -246,12 +246,12 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
     const before = anchor.current, { list, simple, width } = latest.current, heights = heightsOf(simple);
     if (!element || !scroller?.clientHeight || !list.length) return;
     const rows = element.children;
+    // Only a scroll moves the view while nobody corrects it, except that shorter content pulls it up to the new end.
+    // Look before the rows get their whole heights, which can add some pixels below. The end can be a rounded pixel away.
+    const pulled = !!before && scroller.scrollTop < before.scroll && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
     snap(([...rows] as HTMLElement[]).filter((row) => !('light' in row.dataset) && !held.current.has(Number(row.dataset.messageId))));
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     const moved = !!before && before.simple !== simple;
-    // Only a scroll moves the view while nobody corrects it, except that shorter content pulls it up to the new end.
-    // The end can be a rounded pixel away.
-    const pulled = !!before && gap < 2 && scroller.scrollTop < before.scroll;
     if (before && Math.abs(scroller.scrollTop - before.scroll) >= 1 && !pulled) pivot.current = null;
     const newest = list[list.length - 1];
     if (moved) {

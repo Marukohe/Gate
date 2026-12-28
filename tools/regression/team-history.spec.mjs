@@ -103,13 +103,14 @@ test('a long group chat draws only the rows near the view and keeps every messag
 
 test('what is read stays exactly where it first appeared while other rows are measured', async ({ page, gate }) => {
   test.setTimeout(120_000);
-  const { post } = await longTeam(page, gate, 230);
+  // Simple mode folds the finished work near the end into one line, so it needs many rows there that the full chat had not drawn.
+  const { post } = await longTeam(page, gate, 230, Array.from({ length: 34 }, (_, n) => n + 196));
   await page.setViewportSize({ width: 1280, height: 900 });
-  // Row heights with fractions, and every frame with all rows in view.
+  // Row heights with fractions, less than estimated, and every frame with all rows in view.
   await page.addInitScript(() => {
     document.addEventListener('DOMContentLoaded', () => {
       const style = document.createElement('style');
-      style.textContent = '[role=log] article:not([data-light]) { line-height: 1.637 !important; } [role=log] article:not([data-light]) p { line-height: 1.637 !important; margin-bottom: 7.3px; }';
+      style.textContent = '[role=log] article:not([data-light]) { line-height: 1.237 !important; } [role=log] article:not([data-light]) p { line-height: 1.237 !important; margin-bottom: 7.3px; }';
       document.head.append(style);
     });
     window.frames = [];
@@ -175,17 +176,30 @@ test('what is read stays exactly where it first appeared while other rows are me
   await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport();
   await clear();
   await still('a new message at the end');
-  // Simple mode is known before the monitor answers, so a reload does not show the full chat first.
   const settled = page.waitForResponse((response) => response.request().method() === 'PUT' && response.ok());
   await page.getByRole('button', { name: 'Simple mode', exact: true }).click();
   await settled;
   await clear();
   await still('the other mode');
-  await page.route('**/api/monitor*', async (route) => { await wait(page, 800); await route.continue(); });
+  expect((await metrics(page)).gap).toBeLessThan(1);
+  // The setting arrives late, and this browser has never seen it: the full chat must not appear first.
+  // Replacing fetch works in both browsers although the service worker is active.
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const mode = new URL(args[0]?.url ?? args[0], location.href).pathname === '/api/monitor' && sessionStorage.getItem('monitor');
+      if (mode === 'late') await new Promise((resolve) => setTimeout(resolve, 800));
+      return mode === 'fails' ? new Response('{"error":"Monitor failed."}', { status: 500 }) : original(...args);
+    };
+  });
+  await page.evaluate(() => { localStorage.clear(); sessionStorage.setItem('monitor', 'late'); });
   await page.reload();
   await still('reload in simple mode');
   expect((await metrics(page)).gap).toBeLessThan(1);
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  // Without the monitor the chat still opens.
+  await page.evaluate(() => sessionStorage.setItem('monitor', 'fails'));
+  await page.reload();
+  await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport();
 });
 
 test('a new message leaves the other rows alone, and settings, selection and focus keep their place', async ({ page, gate }) => {

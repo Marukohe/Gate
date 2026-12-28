@@ -33,7 +33,11 @@ const waitElapsed = (from: number, now: number) => {
 const questionPreview = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: string; visible?: boolean; onOpenSession: RowContext['onOpenSession']; onClosed: () => void }) {
-  const detail = useTeamStore((state) => state.details[id]);
+  const loaded = useTeamStore((state) => state.details[id]);
+  // The mode decides which rows there are. Drawing the chat before it is known would move everything a moment later.
+  // Without an answer from the monitor the chat still opens.
+  const modeReady = useMonitorStore((state) => state.simpleModeKnown || !!state.error);
+  const detail = modeReady ? loaded : undefined;
   const loadError = useTeamStore((state) => state.errors[id]);
   const draft = useTeamStore((state) => state.drafts[id]);
   const supportsImages = useTeamStore((state) => state.supportsImages);
