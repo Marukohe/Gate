@@ -172,6 +172,16 @@ if (process.env.GATE_ACCOUNT === '1') {
   usageWarmInterval = setInterval(warmUsage, 10 * 60_000);
   usageWarmInterval.unref();
 }
+const writePidFile = (file: string) => {
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temp, `${process.pid}\n`, { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } catch (error) {
+    try { fs.unlinkSync(temp); } catch { /* Ignore cleanup failure. */ }
+    throw error;
+  }
+};
 const started = () => {
   console.log(`Gate running on ${socketPath ?? `http://${host}:${port}`}\nAccess token: ${source}`);
   updates.ready();
@@ -181,7 +191,12 @@ const started = () => {
 if (socketPath) {
   await removeStaleSocket(socketPath);
   const umask = process.umask(0o077);
-  http.listen(socketPath, () => { process.umask(umask); fs.chmodSync(socketPath, 0o600); started(); });
+  http.listen(socketPath, () => {
+    process.umask(umask);
+    fs.chmodSync(socketPath, 0o600);
+    if (process.env.GATE_PID_FILE) writePidFile(process.env.GATE_PID_FILE);
+    started();
+  });
 } else http.listen(port, host, started);
 let closingAt = 0;
 function shutdown(signal?: NodeJS.Signals) {

@@ -1,0 +1,853 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Duplex, PassThrough } from 'node:stream';
+import express from 'express';
+import type { Client } from 'ssh2';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { deployAccountGate, parseSocketOwner, type AccountGate } from '../account/deploy.js';
+import { AccountGates } from '../account/manager.js';
+import { createDb } from '../db.js';
+import { Gateways } from '../gateways.js';
+import { connectLocal } from '../local.js';
+import { version } from '../../../package.json';
+
+const linuxTarget = process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
+
+function isAlive(pid: number) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+async function waitUntil(check: () => boolean, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error('Timed out waiting for condition.');
+}
+
+function buildTestServerSource(options: {
+  mode: 'normal' | 'legacy' | 'crash' | 'wrong-release';
+  reportedRelease?: string;
+  ignoreTerm?: boolean;
+  instanceId?: string;
+}) {
+  if (options.mode === 'crash') {
+    return `console.error('simulated broken build startup failure');\nprocess.exit(1);\n`;
+  }
+  const instanceId = JSON.stringify(options.instanceId ?? 'test-instance-1');
+  const mode = JSON.stringify(options.mode);
+  const reportedRelease = JSON.stringify(options.reportedRelease ?? '');
+  const ignoreTerm = options.ignoreTerm ? 'true' : 'false';
+  return `
+import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { join } from 'node:path';
+
+const socketPath = process.env.GATE_SOCKET;
+const dataDir = process.env.GATE_DATA_DIR;
+const pidFile = process.env.GATE_PID_FILE;
+const tokenFile = join(dataDir, 'token');
+if (!existsSync(tokenFile)) writeFileSync(tokenFile, 'test-token\\n', { mode: 0o600 });
+const token = readFileSync(tokenFile, 'utf8').trim();
+
+const stat = lstatSync(socketPath, { throwIfNoEntry: false });
+if (stat) {
+  if (!stat.isSocket()) { console.error('Gate socket path is occupied'); process.exit(1); }
+  const live = await new Promise((resolve) => {
+    const s = connect(socketPath);
+    s.once('connect', () => { s.destroy(); resolve(true); });
+    s.once('error', () => resolve(false));
+  });
+  if (live) { console.error('Another Gate is already listening on ' + socketPath); process.exit(1); }
+  unlinkSync(socketPath);
+}
+
+const server = createServer((req, res) => {
+  if (req.headers.authorization !== 'Bearer ' + token) { res.statusCode = 401; res.end('{}'); return; }
+  if (req.url === '/api/gate') {
+    const body = { protocol: 1, instanceId: ${instanceId} };
+    if (${mode} === 'normal') {
+      if (process.env.GATE_ACCOUNT_RELEASE) body.release = process.env.GATE_ACCOUNT_RELEASE;
+      body.pid = process.pid;
+    } else if (${mode} === 'wrong-release') {
+      body.release = ${reportedRelease} || 'stale-release';
+      body.pid = process.pid;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(body));
+    return;
+  }
+  if (req.url === '/api/monitor') {
+    const busy = existsSync(join(dataDir, 'busy'));
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ servers: [{ sessions: busy ? [{ state: 'running' }] : [] }] }));
+    return;
+  }
+  res.statusCode = 404;
+  res.end('{}');
+});
+
+server.listen(socketPath, () => {
+  chmodSync(socketPath, 0o600);
+  if (pidFile) {
+    const tmp = pidFile + '.' + process.pid + '.tmp';
+    writeFileSync(tmp, String(process.pid) + '\\n', { mode: 0o600 });
+    renameSync(tmp, pidFile);
+  }
+});
+
+process.on('SIGTERM', () => {
+  if (${ignoreTerm}) return;
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 200).unref();
+});
+`;
+}
+
+function writeTestRuntime(file: string) {
+  const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "test-runtime 1.0.0"; exit 0; fi
+if [ "$1" = "--smol" ]; then shift; fi
+exec ${JSON.stringify(process.execPath)} "$@"
+`;
+  writeFileSync(file, script, { mode: 0o700 });
+}
+
+function packTestArchive(
+  stagingParent: string,
+  archiveDir: string,
+  target: string,
+  serverOptions: Parameters<typeof buildTestServerSource>[0],
+  salt = '',
+) {
+  const stage = mkdtempSync(join(stagingParent, 'stage-'));
+  mkdirSync(join(stage, 'server', 'dist'), { recursive: true });
+  writeFileSync(join(stage, 'package.json'), JSON.stringify({ type: 'module', version, salt }));
+  writeTestRuntime(join(stage, 'runtime'));
+  writeFileSync(join(stage, 'server', 'dist', 'index.js'), buildTestServerSource(serverOptions));
+  mkdirSync(archiveDir, { recursive: true });
+  const archivePath = join(archiveDir, `gate-bun-${target}.tar.gz`);
+  execFileSync('tar', ['-czf', archivePath, '-C', stage, 'runtime', 'package.json', 'server']);
+  const sha256 = createHash('sha256').update(readFileSync(archivePath)).digest('hex');
+  writeFileSync(join(archiveDir, `gate-bun-${target}.json`), JSON.stringify({ version, sha256 }));
+  return { archivePath, sha256, release: sha256.slice(0, 16) };
+}
+
+function spawnReleaseProcess(
+  root: string,
+  releaseId: string,
+  options: Parameters<typeof buildTestServerSource>[0],
+) {
+  const relDir = join(root, 'releases', releaseId);
+  const dataDir = join(root, 'data');
+  const socket = join(root, 'gate.sock');
+  mkdirSync(join(relDir, 'server', 'dist'), { recursive: true });
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(root, 0o700);
+  writeFileSync(join(relDir, 'package.json'), JSON.stringify({ type: 'module', version }));
+  writeTestRuntime(join(relDir, 'runtime'));
+  writeFileSync(join(relDir, 'server', 'dist', 'index.js'), buildTestServerSource(options));
+  writeFileSync(join(dataDir, 'token'), 'test-token\n', { mode: 0o600 });
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GATE_DATA_DIR: dataDir,
+    GATE_SOCKET: socket,
+    GATE_ACCOUNT: '1',
+    ...(options.mode === 'normal' ? { GATE_ACCOUNT_RELEASE: releaseId } : {}),
+  };
+  const child = spawn(process.execPath, [join(relDir, 'server', 'dist', 'index.js')], {
+    env,
+    stdio: 'ignore',
+  });
+  return { child, socket, dataDir, relDir };
+}
+
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+describe('parseSocketOwner', () => {
+  it('distinguishes Linux strict listener checks from macOS lsof client filtering', () => {
+    expect(parseSocketOwner('none\n', false)).toEqual({ state: 'none' });
+    expect(parseSocketOwner('unknown\n', false)).toEqual({ state: 'unknown' });
+    expect(parseSocketOwner('', false)).toEqual({ state: 'unknown' });
+    expect(parseSocketOwner('gate 1234 abcdef1234567890\n', false)).toEqual({
+      state: 'gate', pids: [1234], release: 'abcdef1234567890', launchdManaged: undefined,
+    });
+    // On Linux any unrelated listener blocks stopping.
+    expect(parseSocketOwner('gate 1234 abcdef1234567890\nunrelated 9999\n', false)).toEqual({
+      state: 'unrelated', pids: [9999],
+    });
+    // On macOS lsof includes connected clients (e.g. sshd); a verified Gate process still wins.
+    expect(parseSocketOwner('unrelated 9999\ngate 1234 abcdef1234567890 launchd\n', true)).toEqual({
+      state: 'gate', pids: [1234], release: 'abcdef1234567890', launchdManaged: true,
+    });
+    expect(parseSocketOwner('unrelated 9999\n', true)).toEqual({
+      state: 'unrelated', pids: [9999],
+    });
+  });
+});
+
+describe('/api/gate release reporting', () => {
+  it('reports release and pid only when running as an account Gate', async () => {
+    const db = createDb(':memory:');
+    const gateways = new Gateways(db, () => {});
+    const app = express();
+    app.use('/api', gateways.router());
+    const server = createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/gate`;
+    try {
+      vi.stubEnv('GATE_ACCOUNT', '');
+      vi.stubEnv('GATE_ACCOUNT_RELEASE', '');
+      const normal = await fetch(url).then((res) => res.json());
+      expect(normal).toEqual({ protocol: 1, instanceId: db.instanceId });
+
+      vi.stubEnv('GATE_ACCOUNT', '1');
+      vi.stubEnv('GATE_ACCOUNT_RELEASE', '0123456789abcdef');
+      const account = await fetch(url).then((res) => res.json());
+      expect(account).toEqual({
+        protocol: 1,
+        instanceId: db.instanceId,
+        pid: process.pid,
+        release: '0123456789abcdef',
+      });
+    } finally {
+      server.close();
+      gateways.close();
+      db.close();
+    }
+  });
+});
+
+describe.runIf(process.platform === 'linux')('deployAccountGate on Linux with real processes', () => {
+  const createdDirs: string[] = [];
+  const pidsToKill = new Set<number>();
+
+  function makeSandbox() {
+    const base = mkdtempSync(join(tmpdir(), 'gate-hu-'));
+    createdDirs.push(base);
+    const home = join(base, 'h');
+    const archives = join(base, 'a');
+    const cache = join(base, 'c');
+    const root = join(home, '.gate', 'account-v1');
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    mkdirSync(archives, { recursive: true });
+    mkdirSync(cache, { recursive: true });
+    return { base, home, archives, cache, root };
+  }
+
+  function trackPidFile(root: string) {
+    const pidPath = join(root, 'gate.pid');
+    if (!existsSync(pidPath)) return;
+    const pid = Number(readFileSync(pidPath, 'utf8').trim());
+    if (Number.isInteger(pid) && pid > 0) pidsToKill.add(pid);
+  }
+
+  afterEach(() => {
+    for (const pid of pidsToKill) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* Already exited. */ }
+    }
+    pidsToKill.clear();
+    for (const dir of createdDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reproduces stale gate.pid + lying release record with a real legacy process and upgrades honestly', async () => {
+    const { base, home, archives, cache, root } = makeSandbox();
+    const { release: newRelease } = packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v2');
+    const oldRelease = 'old1111111111111';
+    const ancientRelease = 'anc0000000000000';
+    mkdirSync(join(root, 'releases', ancientRelease), { recursive: true });
+
+    const { child: oldProc, socket } = spawnReleaseProcess(root, oldRelease, { mode: 'legacy' });
+    pidsToKill.add(oldProc.pid!);
+    await waitUntil(() => existsSync(socket));
+
+    // Create a guaranteed-dead PID (simulating the failed launch written to gate.pid on 12-27).
+    const doomed = spawn('/bin/sh', ['-c', 'exit 0']);
+    await new Promise<void>((resolve) => doomed.once('exit', () => resolve()));
+    writeFileSync(join(root, 'gate.pid'), `${doomed.pid}\n`);
+    // Lie in root/release as if an earlier broken update had already recorded newRelease.
+    writeFileSync(join(root, 'release'), newRelease);
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GATE_STANDALONE_DIR', archives);
+    const ssh = connectLocal();
+    try {
+      const deployed = await deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' } });
+      trackPidFile(root);
+      expect(deployed.release).toBe(newRelease);
+      expect(deployed.restarted).toBe(true);
+      expect(deployed.outdated).toBeUndefined();
+
+      // Old legacy process must actually be gone.
+      await waitUntil(() => !isAlive(oldProc.pid!));
+      expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe(newRelease);
+      const newPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+      expect(newPid).toBeGreaterThan(0);
+      expect(newPid).not.toBe(oldProc.pid);
+      expect(newPid).not.toBe(doomed.pid);
+      expect(isAlive(newPid)).toBe(true);
+      // Rollback point (actual previous release) is preserved; older release is pruned.
+      expect(existsSync(join(root, 'releases', oldRelease))).toBe(true);
+      expect(existsSync(join(root, 'releases', newRelease))).toBe(true);
+      expect(existsSync(join(root, 'releases', ancientRelease))).toBe(false);
+    } finally {
+      trackPidFile(root);
+      ssh.end();
+    }
+  }, 20_000);
+
+  it('never kills an unrelated process when gate.pid points to it or is empty', async () => {
+    const { base, home, archives, cache, root } = makeSandbox();
+    const { release: newRelease } = packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v2-unrel');
+    const oldRelease = 'old2222222222222';
+    const { child: oldProc, socket } = spawnReleaseProcess(root, oldRelease, { mode: 'legacy' });
+    pidsToKill.add(oldProc.pid!);
+    await waitUntil(() => existsSync(socket));
+
+    const bystander = spawn('/bin/sleep', ['60']);
+    pidsToKill.add(bystander.pid!);
+    writeFileSync(join(root, 'gate.pid'), `${bystander.pid}\n`);
+    writeFileSync(join(root, 'release'), oldRelease);
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GATE_STANDALONE_DIR', archives);
+    const ssh = connectLocal();
+    try {
+      const deployed = await deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' } });
+      trackPidFile(root);
+      expect(deployed.release).toBe(newRelease);
+      await waitUntil(() => !isAlive(oldProc.pid!));
+      // Unrelated process in gate.pid must remain alive!
+      expect(isAlive(bystander.pid!)).toBe(true);
+
+      // Empty gate.pid on a subsequent update also finds the real socket owner.
+      const { release: thirdRelease } = packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v3-empty');
+      const secondPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+      writeFileSync(join(root, 'gate.pid'), '');
+      const third = await deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' } });
+      trackPidFile(root);
+      expect(third.release).toBe(thirdRelease);
+      await waitUntil(() => !isAlive(secondPid));
+      expect(isAlive(bystander.pid!)).toBe(true);
+    } finally {
+      trackPidFile(root);
+      ssh.end();
+    }
+  }, 20_000);
+
+  it('detects and self-corrects mismatched release & gate.pid on a busy legacy account Gate without restarting', async () => {
+    const { base, home, archives, cache, root } = makeSandbox();
+    const { release: newRelease } = packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v2-busy');
+    const oldRelease = 'old3333333333333';
+    const { child: oldProc, socket, dataDir } = spawnReleaseProcess(root, oldRelease, { mode: 'legacy' });
+    pidsToKill.add(oldProc.pid!);
+    await waitUntil(() => existsSync(socket));
+    writeFileSync(join(dataDir, 'busy'), '1');
+    writeFileSync(join(root, 'release'), newRelease);
+    writeFileSync(join(root, 'gate.pid'), '999999\n');
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GATE_STANDALONE_DIR', archives);
+    const ssh = connectLocal();
+    try {
+      const result = await deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' } });
+      expect(result.outdated).toBe(true);
+      expect(result.restarted).toBeUndefined();
+      expect(result.release).toBe(oldRelease);
+      // Still running and untouched, while disk metadata is self-corrected.
+      expect(isAlive(oldProc.pid!)).toBe(true);
+      expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe(oldRelease);
+      expect(readFileSync(join(root, 'gate.pid'), 'utf8').trim()).toBe(String(oldProc.pid));
+    } finally {
+      ssh.end();
+    }
+  }, 15_000);
+
+  it('refuses to stop an unrelated process listening on gate.sock and leaves it untouched', async () => {
+    const { base, home, archives, cache, root } = makeSandbox();
+    packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v2-foreign');
+    const dataDir = join(root, 'data');
+    const socket = join(root, 'gate.sock');
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dataDir, 'token'), 'test-token\n', { mode: 0o600 });
+
+    const foreignDir = join(base, 'foreign');
+    mkdirSync(foreignDir, { recursive: true });
+    writeFileSync(join(foreignDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    writeFileSync(join(foreignDir, 'server.js'), buildTestServerSource({ mode: 'legacy' }));
+    // Spawn without GATE_ACCOUNT=1 and outside root/releases/.../server/dist/index.js.
+    const foreign = spawn(process.execPath, [join(foreignDir, 'server.js')], {
+      env: { ...process.env, GATE_DATA_DIR: dataDir, GATE_SOCKET: socket },
+      stdio: 'ignore',
+    });
+    pidsToKill.add(foreign.pid!);
+    await waitUntil(() => existsSync(socket));
+    writeFileSync(join(root, 'release'), 'old4444444444444');
+    writeFileSync(join(root, 'gate.pid'), `${foreign.pid}\n`);
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GATE_STANDALONE_DIR', archives);
+    const ssh = connectLocal();
+    try {
+      await expect(deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' } }))
+        .rejects.toThrow(/Refusing to stop unrelated process/);
+      expect(isAlive(foreign.pid!)).toBe(true);
+      expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe('old4444444444444');
+      expect(readFileSync(join(root, 'gate.pid'), 'utf8').trim()).toBe(String(foreign.pid));
+    } finally {
+      ssh.end();
+    }
+  }, 15_000);
+
+  it('keeps release and gate.pid intact when old process refuses to stop or new build fails to start', async () => {
+    const { base, home, archives, cache, root } = makeSandbox();
+    packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v2-stuck');
+    const oldRelease = 'old5555555555555';
+    const { child: stuckProc, socket } = spawnReleaseProcess(root, oldRelease, { mode: 'legacy', ignoreTerm: true });
+    pidsToKill.add(stuckProc.pid!);
+    await waitUntil(() => existsSync(socket));
+    writeFileSync(join(root, 'release'), oldRelease);
+    writeFileSync(join(root, 'gate.pid'), `${stuckProc.pid}\n`);
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GATE_STANDALONE_DIR', archives);
+    const ssh = connectLocal();
+    try {
+      await expect(deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' }, stopTimeoutMs: 750 }))
+        .rejects.toThrow(/did not stop/);
+      expect(isAlive(stuckProc.pid!)).toBe(true);
+      expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe(oldRelease);
+      expect(readFileSync(join(root, 'gate.pid'), 'utf8').trim()).toBe(String(stuckProc.pid));
+    } finally {
+      ssh.end();
+      process.kill(stuckProc.pid!, 'SIGKILL');
+      await waitUntil(() => !isAlive(stuckProc.pid!));
+    }
+
+    // Now test a crashing new build: release and gate.pid must not be overwritten with failed values.
+    const sb2 = makeSandbox();
+    packTestArchive(sb2.base, sb2.archives, linuxTarget, { mode: 'crash' }, 'v2-crash');
+    const old2 = 'old6666666666666';
+    const { child: cleanOld, socket: sock2 } = spawnReleaseProcess(sb2.root, old2, { mode: 'legacy' });
+    pidsToKill.add(cleanOld.pid!);
+    await waitUntil(() => existsSync(sock2));
+    writeFileSync(join(sb2.root, 'release'), old2);
+    writeFileSync(join(sb2.root, 'gate.pid'), `${cleanOld.pid}\n`);
+
+    vi.stubEnv('HOME', sb2.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb2.archives);
+    const ssh2 = connectLocal();
+    try {
+      await expect(deployAccountGate(ssh2, { cacheDir: sb2.cache, known: { token: 'test-token' }, startupTimeoutMs: 750 }))
+        .rejects.toThrow(/did not start/);
+      expect(readFileSync(join(sb2.root, 'release'), 'utf8').trim()).toBe(old2);
+      expect(readFileSync(join(sb2.root, 'gate.pid'), 'utf8').trim()).toBe(String(cleanOld.pid));
+      expect(existsSync(join(sb2.root, 'releases', old2))).toBe(true);
+    } finally {
+      ssh2.end();
+    }
+
+    // Now test a build whose /api/gate responds with the wrong release (simulating an old server still answering).
+    const sb3 = makeSandbox();
+    const { release: expected3 } = packTestArchive(sb3.base, sb3.archives, linuxTarget, { mode: 'wrong-release', reportedRelease: 'old7777777777777' }, 'v2-wrong');
+    writeFileSync(join(sb3.root, 'release'), 'old7777777777777');
+    vi.stubEnv('HOME', sb3.home);
+    vi.stubEnv('GATE_STANDALONE_DIR', sb3.archives);
+    const ssh3 = connectLocal();
+    try {
+      await expect(deployAccountGate(ssh3, { cacheDir: sb3.cache, startupTimeoutMs: 750 }))
+        .rejects.toThrow(new RegExp(`instead of ${expected3}`));
+      trackPidFile(sb3.root);
+      expect(readFileSync(join(sb3.root, 'release'), 'utf8').trim()).toBe('old7777777777777');
+    } finally {
+      trackPidFile(sb3.root);
+      ssh3.end();
+    }
+  }, 20_000);
+
+  it('self-corrects stale disk release and gate.pid without restarting when already on the target release', async () => {
+    const { base, home, archives, cache, root } = makeSandbox();
+    const { release: targetRelease } = packTestArchive(base, archives, linuxTarget, { mode: 'normal' }, 'v2-same');
+    const { child: runningProc, socket } = spawnReleaseProcess(root, targetRelease, { mode: 'normal' });
+    pidsToKill.add(runningProc.pid!);
+    await waitUntil(() => existsSync(socket));
+    writeFileSync(join(root, 'release'), 'stale00000000000');
+    writeFileSync(join(root, 'gate.pid'), '');
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GATE_STANDALONE_DIR', archives);
+    const ssh = connectLocal();
+    try {
+      const result = await deployAccountGate(ssh, { cacheDir: cache, known: { token: 'test-token' } });
+      expect(result.release).toBe(targetRelease);
+      expect(result.restarted).toBeUndefined();
+      expect(isAlive(runningProc.pid!)).toBe(true);
+      expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe(targetRelease);
+      expect(readFileSync(join(root, 'gate.pid'), 'utf8').trim()).toBe(String(runningProc.pid));
+    } finally {
+      ssh.end();
+    }
+  }, 15_000);
+});
+
+describe('deployAccountGate on macOS (mocked SSH)', () => {
+  interface MacMockState {
+    releaseFile?: string;
+    releaseNextFile?: string;
+    pidFile?: string;
+    token: string;
+    liveGate?: { instanceId: string; release?: string; pid?: number };
+    busy: boolean;
+    inspectOutput: string;
+    kickstartCalls: number;
+    bootstrapCalls: number;
+    orphanStopCalls: number;
+    onKickstart?: () => void;
+    onOrphanStop?: () => void;
+    pruned: string[];
+    releases: Set<string>;
+  }
+
+  function createMacSshMock(state: MacMockState) {
+    const root = '/Users/me/.gate/account-v1';
+    const ssh = Object.assign(new EventEmitter(), {
+      exec(command: string, callback: (error: Error | undefined, channel: Duplex & { stderr: PassThrough; close(): void }) => void) {
+        const ch = Object.assign(new Duplex({
+          emitClose: false,
+          read() {},
+          write(_chunk, _enc, done) { done(); },
+        }), { stderr: new PassThrough(), close() { ch.destroy(); } });
+        setImmediate(() => {
+          callback(undefined, ch);
+          let stdout = '';
+          let stderr = '';
+          let code = 0;
+
+          if (command === 'uname -s; uname -m') {
+            stdout = 'Darwin\narm64\n';
+          } else if (command === 'printf %s "$HOME"') {
+            stdout = '/Users/me';
+          } else if (command.includes('launchctl print "gui/$(id -u)"')) {
+            stdout = '';
+          } else if (command.startsWith(`cat '${root}/release'`)) {
+            stdout = state.releaseFile ?? '';
+          } else if (command.startsWith(`cat '${root}/gate.pid'`)) {
+            stdout = state.pidFile ?? '';
+          } else if (command.startsWith(`cat '${root}/data/token'`)) {
+            stdout = state.token;
+          } else if (command.includes('inspect_mac_socket') && !command.includes('orphan_pids')) {
+            stdout = state.inspectOutput;
+          } else if (command.includes('orphan_pids')) {
+            state.orphanStopCalls++;
+            state.onOrphanStop?.();
+          } else if (command.includes('mv -f "$2" "$3"')) {
+            const match = / _ '([^']*)' '[^']*' '([^']*)'$/.exec(command);
+            if (match) {
+              const [, content, dest] = match;
+              if (dest === `${root}/release`) state.releaseFile = content.trim();
+              else if (dest === `${root}/release.next`) state.releaseNextFile = content.trim();
+              else if (dest === `${root}/gate.pid`) state.pidFile = content.trim();
+            }
+          } else if (command.startsWith(`rm -f '${root}/release.next'`)) {
+            state.releaseNextFile = undefined;
+          } else if (command.startsWith(`mv -f '${root}/release.next' '${root}/release'`)) {
+            state.releaseFile = state.releaseNextFile;
+            state.releaseNextFile = undefined;
+          } else if (command.includes('test -x') && command.includes('/runtime')) {
+            stdout = 'ok\n';
+          } else if (command.includes('launchctl kickstart -k')) {
+            state.kickstartCalls++;
+            state.onKickstart?.();
+          } else if (command.includes('chmod 700 "$2"') || command.includes('gate-runtime') || command.includes('mkdir -p')) {
+            stdout = '';
+          } else if (command.includes('for entry in *')) {
+            const match = / _ '([^']*)' '([^']*)' '([^']*)'$/.exec(command);
+            if (match) {
+              const [, , keepNew, keepPrev] = match;
+              for (const rel of [...state.releases]) {
+                if (rel !== keepNew && rel !== keepPrev) { state.releases.delete(rel); state.pruned.push(rel); }
+              }
+            }
+          } else if (command.includes('tail -n 5')) {
+            stdout = '';
+          } else {
+            stderr = `Unhandled mock command: ${command.slice(0, 80)}`;
+            code = 1;
+          }
+
+          if (stdout) ch.push(stdout);
+          ch.push(null);
+          if (stderr) ch.stderr.write(stderr);
+          ch.stderr.end();
+          setImmediate(() => ch.emit('close', code));
+        });
+        return true;
+      },
+      openssh_forwardOutStreamLocal(_path: string, done: (error: Error | undefined, stream: Duplex & { close(): void }) => void) {
+        if (!state.liveGate) { done(new Error('ENOENT'), undefined!); return; }
+        const stream = Object.assign(new Duplex({
+          emitClose: false,
+          read() {},
+          write(chunk: Buffer | string, _enc, cb) {
+            cb();
+            const text = chunk.toString();
+            const route = /^GET (\S+) HTTP/.exec(text)?.[1];
+            let payload: unknown = {};
+            if (route === '/api/gate') {
+              payload = {
+                protocol: 1,
+                instanceId: state.liveGate!.instanceId,
+                ...(state.liveGate!.release ? { release: state.liveGate!.release } : {}),
+                ...(state.liveGate!.pid ? { pid: state.liveGate!.pid } : {}),
+              };
+            } else if (route === '/api/monitor') {
+              payload = { servers: [{ sessions: state.busy ? [{ state: 'running' }] : [] }] };
+            }
+            const body = JSON.stringify(payload);
+            const response = `HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n${body}`;
+            setImmediate(() => {
+              stream.push(response);
+              stream.push(null);
+              setImmediate(() => stream.emit('close'));
+            });
+          },
+        }), { close() { stream.destroy(); } });
+        done(undefined, stream);
+      },
+      end() {},
+    });
+    return ssh as unknown as Client;
+  }
+
+  function makeFakeDarwinArchive() {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-mac-'));
+    const file = join(dir, 'gate-bun-darwin-arm64.tar.gz');
+    writeFileSync(file, 'fake-darwin-archive');
+    const sha256 = createHash('sha256').update('fake-darwin-archive').digest('hex');
+    writeFileSync(join(dir, 'gate-bun-darwin-arm64.json'), JSON.stringify({ version, sha256 }));
+    return { dir, release: sha256.slice(0, 16) };
+  }
+
+  it('updates a managed macOS account Gate via release.next, promotes release only after verifying, and preserves rollback', async () => {
+    const { dir, release: newRelease } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    const state: MacMockState = {
+      releaseFile: newRelease, // Lying disk record from earlier failure
+      pidFile: '9999', // Stale PID
+      token: 'mac-tok',
+      liveGate: { instanceId: 'mac-1' }, // Legacy: no release field
+      busy: false,
+      inspectOutput: 'unrelated 55\ngate 4200 oldmac1111111111 launchd\n',
+      kickstartCalls: 0,
+      bootstrapCalls: 0,
+      orphanStopCalls: 0,
+      pruned: [],
+      releases: new Set(['ancient000000000', 'oldmac1111111111', newRelease]),
+      onKickstart() {
+        // Before kickstart completes, root/release must still hold the verified old release, not newRelease!
+        expect(state.releaseFile).toBe('oldmac1111111111');
+        expect(state.releaseNextFile).toBe(newRelease);
+        state.liveGate = { instanceId: 'mac-1', release: newRelease, pid: 4300 };
+        state.pidFile = '4300';
+      },
+    };
+    try {
+      const result = await deployAccountGate(createMacSshMock(state), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(result).toEqual({ socket: '/Users/me/.gate/account-v1/gate.sock', token: 'mac-tok', instanceId: 'mac-1', release: newRelease, restarted: true });
+      expect(state.kickstartCalls).toBe(1);
+      expect(state.orphanStopCalls).toBe(0);
+      expect(state.releaseFile).toBe(newRelease);
+      expect(state.releaseNextFile).toBeUndefined();
+      expect(state.pidFile).toBe('4300');
+      expect(state.releases.has('oldmac1111111111')).toBe(true);
+      expect(state.pruned).toEqual(['ancient000000000']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('self-corrects macOS metadata when busy without running launchctl kickstart', async () => {
+    const { dir, release: newRelease } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    const state: MacMockState = {
+      releaseFile: newRelease,
+      pidFile: '9999',
+      token: 'mac-tok',
+      liveGate: { instanceId: 'mac-1' },
+      busy: true,
+      inspectOutput: 'gate 4200 oldmac2222222222 launchd\n',
+      kickstartCalls: 0,
+      bootstrapCalls: 0,
+      orphanStopCalls: 0,
+      pruned: [],
+      releases: new Set(['oldmac2222222222']),
+    };
+    try {
+      const result = await deployAccountGate(createMacSshMock(state), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(result.outdated).toBe(true);
+      expect(result.release).toBe('oldmac2222222222');
+      expect(state.kickstartCalls).toBe(0);
+      expect(state.releaseFile).toBe('oldmac2222222222');
+      expect(state.pidFile).toBe('4200');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('stops a verified macOS orphan account Gate before kickstart, and refuses unknown or failed updates honestly', async () => {
+    const { dir, release: newRelease } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    try {
+      // 1. Verified orphan outside launchd -> stopped before kickstart.
+      const orphanState: MacMockState = {
+        releaseFile: 'oldmac3333333333',
+        pidFile: '',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' },
+        busy: false,
+        inspectOutput: 'gate 4400 oldmac3333333333\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac3333333333', newRelease]),
+        onKickstart() {
+          stateCheck();
+          orphanState.liveGate = { instanceId: 'mac-1', release: newRelease, pid: 4500 };
+          orphanState.pidFile = '4500';
+        },
+      };
+      const stateCheck = () => expect(orphanState.orphanStopCalls).toBe(1);
+      const updated = await deployAccountGate(createMacSshMock(orphanState), { cacheDir: dir, known: { token: 'mac-tok' } });
+      expect(updated.release).toBe(newRelease);
+      expect(orphanState.orphanStopCalls).toBe(1);
+      expect(orphanState.kickstartCalls).toBe(1);
+
+      // 2. Unknown socket owner while current is alive -> refuse without kickstart.
+      const unknownState: MacMockState = {
+        releaseFile: 'oldmac4444444444',
+        pidFile: '4400',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' },
+        busy: false,
+        inspectOutput: 'unknown\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac4444444444']),
+      };
+      await expect(deployAccountGate(createMacSshMock(unknownState), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/Could not identify the account Gate process/);
+      expect(unknownState.kickstartCalls).toBe(0);
+      expect(unknownState.releaseFile).toBe('oldmac4444444444');
+
+      // 3. Unrelated process only -> refuse without kickstart.
+      const unrelatedState: MacMockState = {
+        releaseFile: 'oldmac4444444444',
+        pidFile: '4400',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' },
+        busy: false,
+        inspectOutput: 'unrelated 5555\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac4444444444']),
+      };
+      await expect(deployAccountGate(createMacSshMock(unrelatedState), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/Refusing to stop unrelated process/);
+      expect(unrelatedState.kickstartCalls).toBe(0);
+
+      // 4. Old process keeps responding after kickstart -> fail, clean release.next, preserve old release & pid.
+      const stuckState: MacMockState = {
+        releaseFile: 'oldmac5555555555',
+        pidFile: '4600',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-1' },
+        busy: false,
+        inspectOutput: 'gate 4600 oldmac5555555555 launchd\n',
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set(['oldmac5555555555', newRelease]),
+      };
+      await expect(deployAccountGate(createMacSshMock(stuckState), { cacheDir: dir, known: { token: 'mac-tok' }, startupTimeoutMs: 600 }))
+        .rejects.toThrow(new RegExp(`instead of ${newRelease}`));
+      expect(stuckState.releaseNextFile).toBeUndefined();
+      expect(stuckState.releaseFile).toBe('oldmac5555555555');
+      expect(stuckState.pidFile).toBe('4600');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('AccountGates refresh tunnel preservation', () => {
+  it('updates corrected release in DB without resetting healthy tunnels when outdated, and resets only on restart', async () => {
+    const db = createDb(':memory:');
+    const gateways = new Gateways(db, () => {});
+    const manager = new AccountGates(db, gateways, tmpdir());
+    try {
+      const account = db.createServer({ name: 'Box', host: 'box', port: 22, username: 'me', authType: 'privateKey', tool: 'ssh' });
+      const initial = { accountId: account.id, instanceId: 'inst-1', token: 'tok', socket: '/tmp/a.sock', release: 'wrongnew', adopted: 1 };
+      db.accountGates.save(initial);
+      db.accountGates.markAdopted(account.id);
+
+      const reset = vi.fn();
+      const open = vi.fn(async () => 'http://127.0.0.1:1');
+      const deployMock = vi.fn<() => Promise<AccountGate>>();
+      const internal = manager as unknown as {
+        entries: Map<string, { tunnel: { reset: typeof reset; close(): void }; record: typeof initial; recovering?: Promise<void>; recoveredAt: number; nextUpdate: number }>;
+        deploy: typeof deployMock;
+        open: typeof open;
+        refresh(accountId: string, entry: unknown, reason: 'restart' | 'update'): void;
+      };
+      const entry: {
+        tunnel: { reset: typeof reset; close(): void };
+        record: typeof initial;
+        recovering?: Promise<void>;
+        recoveredAt: number;
+        nextUpdate: number;
+      } = { tunnel: { reset, close() {} }, record: initial, recoveredAt: 0, nextUpdate: 0 };
+      internal.entries.set(account.id, entry);
+      internal.deploy = deployMock;
+      internal.open = open;
+
+      // 1. Outdated busy Gate corrects DB release without dropping active tunnel channels, and schedules retry.
+      deployMock.mockResolvedValueOnce({ socket: '/tmp/a.sock', token: 'tok', instanceId: 'inst-1', release: 'realold', outdated: true });
+      internal.refresh(account.id, entry, 'update');
+      await entry.recovering;
+      expect(db.accountGates.get(account.id)?.release).toBe('realold');
+      expect(reset).not.toHaveBeenCalled();
+      expect(entry.nextUpdate).toBeGreaterThan(Date.now() + 9 * 60_000);
+
+      // 2. Failed update schedules retry in 10 minutes.
+      entry.nextUpdate = 0;
+      deployMock.mockRejectedValueOnce(new Error('Could not identify the account Gate process'));
+      internal.refresh(account.id, entry, 'update');
+      await entry.recovering;
+      expect(reset).not.toHaveBeenCalled();
+      expect(entry.nextUpdate).toBeGreaterThan(Date.now() + 9 * 60_000);
+
+      // 3. Actual restart resets the tunnel and re-opens.
+      deployMock.mockResolvedValueOnce({ socket: '/tmp/a.sock', token: 'tok', instanceId: 'inst-1', release: 'newrel', restarted: true });
+      internal.refresh(account.id, entry, 'update');
+      await entry.recovering;
+      expect(db.accountGates.get(account.id)?.release).toBe('newrel');
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      manager.close();
+      gateways.close();
+      db.close();
+    }
+  });
+});
