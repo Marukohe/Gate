@@ -32,8 +32,8 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 
 export interface Snapshot<T> { etag: string | null; data: T }
 
-export async function readSnapshot<T>(path: string, previous?: Snapshot<T>): Promise<Snapshot<T>> {
-  const response = await request(path, previous?.etag ? { headers: { 'If-None-Match': previous.etag } } : undefined, !!previous?.etag);
+export async function readSnapshot<T>(path: string, previous?: Snapshot<T>, signal?: AbortSignal): Promise<Snapshot<T>> {
+  const response = await request(path, { signal, ...(previous?.etag && { headers: { 'If-None-Match': previous.etag } }) }, !!previous?.etag);
   if (response.status === 304 && previous) return previous;
   return { etag: response.headers.get('ETag'), data: await response.json() };
 }

@@ -4,12 +4,21 @@ import { readStoredKeys, toggleStoredKey } from './ui-store';
 import type { GatewayStatus, MonitorServer } from '@shared/types';
 
 const legacyPins = 'gate-pinned-sessions';
+// The simple mode setting belongs to the Gate. A conversation waits this long for it, then opens in the mode this browser
+// last saw, or in simple mode. The remembered value is only a hint: a full or blocked storage must not matter.
+const modeWait = 1200;
+const lastMode = 'gate-simple-mode';
+const rememberedMode = () => { try { return localStorage.getItem(lastMode) !== 'false'; } catch { return true; } };
+const rememberMode = (simpleMode: boolean) => { try { localStorage.setItem(lastMode, String(simpleMode)); } catch { /* Only a hint. */ } };
+// A read that never ends would also hold up every later one.
+const readLimit = 15_000;
 type Pins = { pinnedSessions: string[] };
 type Monitor = { servers: MonitorServer[]; gateways?: GatewayStatus[]; simpleMode?: boolean; pinnedSessions?: string[] };
 
 export const useMonitorStore = create<{
   servers: MonitorServer[] | null; gateways: GatewayStatus[]; error: string;
-  simpleMode: boolean; savingSimpleMode: boolean;
+  // `modeReady` turns true when the Gate has told the mode, or when a conversation should no longer wait for that.
+  simpleMode: boolean; modeReady: boolean; savingSimpleMode: boolean;
   saveSimpleMode: (enabled: boolean) => Promise<void>;
   pinnedSessions: string[]; savingPins: boolean; pinError: string;
   toggleSessionPin: (key: string) => Promise<void>;
@@ -19,8 +28,16 @@ export const useMonitorStore = create<{
   let snapshot: Snapshot<Monitor> | undefined;
   let sharedPins = false;
   let pinRevision = 0;
+  let modeKnown = false;
+  let modeTimer: ReturnType<typeof setTimeout> | undefined;
+  const learnMode = (simpleMode: boolean) => {
+    modeKnown = true;
+    clearTimeout(modeTimer);
+    rememberMode(simpleMode);
+    return { simpleMode, modeReady: true };
+  };
   return {
-    servers: null, gateways: [], error: '', simpleMode: false, savingSimpleMode: false,
+    servers: null, gateways: [], error: '', simpleMode: rememberedMode(), modeReady: false, savingSimpleMode: false,
     pinnedSessions: [], savingPins: false, pinError: '',
     toggleSessionPin: async (key) => {
       const { servers, pinnedSessions, savingPins } = get();
@@ -59,13 +76,14 @@ export const useMonitorStore = create<{
         // Apply after any monitor read that could still contain the previous setting.
         await pending;
         snapshot = undefined;
-        set({ simpleMode });
+        set(learnMode(simpleMode));
       } finally { set({ savingSimpleMode: false }); }
     },
     refresh: () => {
       if (pending) return pending;
       const revision = pinRevision;
-      const request = readSnapshot('/monitor', snapshot)
+      if (!get().modeReady) modeTimer ??= setTimeout(() => set({ modeReady: true }), modeWait);
+      const request = readSnapshot('/monitor', snapshot, AbortSignal.timeout(readLimit))
         .then(async (next) => {
           if (pending !== request || (next === snapshot && !get().error)) return;
           const { servers, gateways, simpleMode, pinnedSessions } = next.data;
@@ -87,10 +105,10 @@ export const useMonitorStore = create<{
           // A poll started before a pin write must not undo it or cache stale pins.
           const applyPins = revision === pinRevision && !get().savingPins;
           snapshot = applyPins && !(sharedPins && keys.length) ? next : undefined;
-          set({ servers, gateways: gateways ?? [], simpleMode: simpleMode ?? false, error: '',
+          set({ servers, gateways: gateways ?? [], ...learnMode(simpleMode ?? false), error: '',
             ...(applyPins ? { pinnedSessions: pins ?? keys, pinError } : {}) });
         })
-        .catch((error: Error) => { if (pending === request) set({ error: error.message }); })
+        .catch((error: Error) => { if (pending === request) set({ error: error.name === 'TimeoutError' ? 'Gate did not answer in time.' : error.message, modeReady: true }); })
         .finally(() => { if (pending === request) pending = undefined; });
       pending = request;
       return request;
@@ -100,7 +118,9 @@ export const useMonitorStore = create<{
       snapshot = undefined;
       pinRevision++;
       sharedPins = false;
-      set({ servers: null, gateways: [], error: '', simpleMode: false, pinnedSessions: [], savingPins: false, pinError: '' });
+      clearTimeout(modeTimer);
+      modeTimer = undefined;
+      set({ servers: null, gateways: [], error: '', modeReady: modeKnown, pinnedSessions: [], savingPins: false, pinError: '' });
     },
   };
 });
