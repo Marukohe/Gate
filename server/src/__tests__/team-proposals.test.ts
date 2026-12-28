@@ -65,6 +65,43 @@ describe('team suggestions', () => {
     expect(JSON.stringify(p.members)).not.toMatch(/internal|secret|"model"/);
   });
 
+  it('restores repository coverage after keeping a lead with an edited directory', async () => {
+    const host = server('codex');
+    host.sessions = ['/w/gate', '/w/gate-mobile'].map((cwd, i) => ({ ...host.sessions[0], cwd, updatedAt: 2 - i }));
+    const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 2, reason: 'iOS' }],
+      members: [member('lead'), { ...member('mobile-developer'), project: 2 }] });
+    const jobs = new ProposalJobs({ servers: async () => [host], suggest });
+    const request = 'Gate 服务端加 iOS';
+    const original = jobs.start(request);
+    await vi.waitFor(() => expect(original.status).toBe('done'), { interval: 1 });
+    const lead = { ...original.proposal!.members[0], keep: true, cwd: '/w/gate-mobile' };
+    expect(lead.projectKey).toBe(original.proposal!.projects[0].key); // stale after editing cwd
+    const job = jobs.start(request, undefined, [lead]);
+    await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
+    const result = job.proposal!;
+    expect(result.source).toBe('ai');
+    expect(result.members).toContainEqual(lead);
+    expect(result.projects.filter(p => p.suggested)).toHaveLength(2);
+    expect(result.members).toContainEqual(expect.objectContaining({
+      role: 'developer', serverId: 'codex', cwd: '/w/gate', projectKey: lead.projectKey,
+    }));
+  });
+
+  it('explains unassigned repositories when all six members are kept on another machine', async () => {
+    const keep = Array.from({ length: 6 }, (_, i) => ({
+      handle: 'kept' + i, role: i ? 'developer' as const : 'lead' as const, duty: '测试', keep: true,
+      serverId: 'pi', cwd: '/host',
+    }));
+    for (const reply of [valid, null]) {
+      const jobs = new ProposalJobs({ servers, suggest: async () => JSON.stringify(reply) });
+      const job = jobs.start(goal, undefined, keep);
+      await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
+      expect(job.proposal!.members).toEqual(keep);
+      expect(job.proposal!.projects.every(p => !p.suggested)).toBe(true);
+      expect(job.proposal!.reason).toContain('host');
+    }
+  });
+
   it('allows a reasoned no-match decision even when the simple rule matched', async () => {
     const p = await proposal({ ...valid, reason: '请填写目标仓库', projects: [], members: valid.members.map(m => ({ ...m, project: null })) });
     expect(p).toMatchObject({ source: 'ai', reason: '请填写目标仓库' });
@@ -146,6 +183,40 @@ describe('team suggestions', () => {
       expect(local).not.toHaveBeenCalled();
     } finally {
       gateways.close();
+      http.close();
+      db.close();
+    }
+  });
+
+  it('rejects overfull checkbox and legacy drafts, allowing the last valid selection to be undone', async () => {
+    const host = server('codex');
+    host.sessions = Array.from({ length: 18 }, (_, i) => ({ ...host.sessions[0], cwd: '/repo-' + i }));
+    const db = createDb(':memory:');
+    const transport = { servers: async () => [host] } as unknown as TeamTransport;
+    const engine = new TeamEngine(db.teams, transport, () => {});
+    const http = express().use(express.json()).use(teamRoutes(db, engine, transport, () => {}))
+      .use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) =>
+        res.status(err.status ?? 400).send(err.message)).listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    const address = http.address();
+    const post = (body: object) => fetch('http://127.0.0.1:' + (typeof address === 'object' && address?.port) + '/teams/proposal', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goal, ...body }),
+    });
+    try {
+      const keys = ((await (await post({})).json()) as TeamProposal).projects.map(p => p.key);
+      let draft = await (await post({ projects: keys.slice(0, 1) })).json() as TeamProposal;
+      const change = (projects: string[]) => post({ projects, members: draft.members,
+        previousProjects: draft.projects.filter(p => p.suggested).map(p => p.key) });
+      for (let count = 2; count <= 17; count++) draft = await (await change(keys.slice(0, count))).json() as TeamProposal;
+      expect(draft.members).toHaveLength(20);
+      for (const overflow of [await change(keys), await post({ projects: keys })]) {
+        expect(overflow.status).toBe(400);
+        expect(await overflow.text()).toContain('20');
+      }
+      const less = await (await change(keys.slice(0, 16))).json() as TeamProposal;
+      expect(less.members).toHaveLength(19);
+      expect(less.members.some(m => m.projectKey === keys[16])).toBe(false);
+    } finally {
       http.close();
       db.close();
     }

@@ -14,6 +14,7 @@ import type { FullTeamItem, ProposedMember, TeamDelta, TeamItem, TeamMemberInput
 import { fastHash, filePath, sendCachedJson, text } from './helpers.js';
 
 const roles: TeamRole[] = ['lead', 'developer', 'reviewer', 'tester'];
+const MAX_MEMBERS = 20;
 const PAGE = 200;
 const VERSION = 'X-Gate-Team-Version';
 // Keep small fingerprints only. The activity includes live progress that can
@@ -64,7 +65,7 @@ function draftMembers(value: unknown, max: number): ProposedMember[] {
 }
 
 function memberList(value: unknown) {
-  if (!Array.isArray(value) || value.length < 2 || value.length > 20) throw new Error('A team needs between 2 and 20 members.');
+  if (!Array.isArray(value) || value.length < 2 || value.length > MAX_MEMBERS) throw new Error('A team needs between 2 and 20 members.');
   const members = value.map(memberInput);
   if (new Set(members.map(({ handle }) => handle.toLowerCase())).size !== members.length) throw new Error('Every member needs a different name.');
   if (members.filter(({ role }) => role === 'lead').length !== 1) throw new Error('A team needs exactly one lead.');
@@ -133,10 +134,14 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const goal = text(req.body?.goal, 'team goal', 4000);
     const { projects, previousProjects, members } = req.body;
     const proposal = proposeTeam(await servers(), goal, Array.isArray(projects) ? projects : undefined);
-    if (Array.isArray(projects) && Array.isArray(previousProjects) && Array.isArray(members)) {
-      return res.json(adjustProjects(proposal, goal, previousProjects, draftMembers(members, 20)));
+    const result = Array.isArray(projects) && Array.isArray(previousProjects) && Array.isArray(members)
+      ? adjustProjects(proposal, goal, previousProjects, draftMembers(members, MAX_MEMBERS)) : proposal;
+    // The returned draft must still fit on the next checkbox change, including space for a lead.
+    const needsLead = !result.members.some(m => m.role === 'lead');
+    if (result.members.length + Number(needsLead) > MAX_MEMBERS) {
+      throw new HttpError(400, 'A team can have at most 20 members including the lead. Deselect a repository or remove a member first.');
     }
-    res.json(proposal);
+    res.json(result);
   });
   router.post('/teams', (req, res) => {
     const created = store.createTeam(text(req.body?.name, 'team name', 80), text(req.body?.goal, 'team goal', 4000), memberList(req.body?.members));

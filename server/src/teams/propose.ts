@@ -56,7 +56,12 @@ export function memberHandle(base: string, members: ProposedMember[]) {
   return uniqueHandle(base, ['user', 'gate', ...members.map(m => m.handle)]);
 }
 
-function developer(project: TeamProject, zh: boolean, members: ProposedMember[]): ProposedMember {
+// Edits can leave the original projectKey on a row. Only the connection and cwd survive team creation.
+export function covers(project: TeamProject, member: ProposedMember) {
+  return member.cwd === project.path && project.tools.some(tool => tool.serverId === member.serverId);
+}
+
+export function developer(project: TeamProject, zh: boolean, members: ProposedMember[]): ProposedMember {
   return { handle: memberHandle(handleFrom(project.name), members), role: 'developer',
     duty: zh ? `开发 ${project.name}` : `Develop ${project.name}`,
     reason: zh ? '负责所选仓库的开发工作。' : 'Covers the selected repository.',
@@ -108,8 +113,9 @@ export function adjustProjects(proposal: TeamProposal, goal: string, previous: s
       members.push({ ...member, projectKey: home?.key, cwd: home?.path ?? '', serverId: tool?.serverId ?? member.serverId });
     } else members.push(member);
   }
-  for (const project of added) {
-    if (!members.some(m => m.role === 'developer' && m.cwd === project.path && project.tools.some(t => t.serverId === m.serverId))) {
+  for (const project of selected) {
+    const needsDeveloper = added.includes(project);
+    if (!members.some(m => (!needsDeveloper || m.role === 'developer') && covers(project, m))) {
       members.push(developer(project, chinese(goal), members));
     }
   }

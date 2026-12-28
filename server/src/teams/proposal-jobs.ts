@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { MonitorServer, ProposedMember, TeamProject, TeamProposal, TeamProposalJob } from '../types.js';
 import type { TeamTransport } from './transport.js';
-import { goalName, memberHandle, noProject, proposeTeam, rank } from './propose.js';
+import { chinese, covers, developer, goalName, memberHandle, noProject, proposeTeam, rank } from './propose.js';
 import { TEAM_ROLE_PRESETS } from './roles.js';
 
 function promptFor(goal: string, projects: TeamProposal['projects'], tools: MonitorServer[], keep: ProposedMember[]) {
@@ -72,7 +72,7 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
     ...(!selected.length && { reason: field(data.reason, 500) || noProject(goal) }) };
 }
 
-function preserve(proposal: TeamProposal, keep: ProposedMember[]): TeamProposal {
+function preserve(proposal: TeamProposal, keep: ProposedMember[], goal: string): TeamProposal {
   if (!keep.length) return proposal;
   const members: ProposedMember[] = keep.map(m => ({ ...m, keep: true }));
   const ordered = [...proposal.members].sort((a, b) => Number(b.role === 'lead') - Number(a.role === 'lead'));
@@ -81,7 +81,23 @@ function preserve(proposal: TeamProposal, keep: ProposedMember[]): TeamProposal 
     if (member.role !== 'lead' && members.some(m => m.handle.toLowerCase() === member.handle.toLowerCase() && m.role === member.role)) continue;
     members.push({ ...member, handle: memberHandle(member.handle, members) });
   }
-  return { ...proposal, members };
+  // A retained lead or a matching handle may have displaced the only owner of a project.
+  const zh = chinese(goal);
+  const missing: string[] = [];
+  const projects = proposal.projects.map(project => {
+    if (!project.suggested || members.some(m => covers(project, m))) return project;
+    if (members.length < 6) {
+      members.push(developer(project, zh, members));
+      return project;
+    }
+    missing.push(project.name);
+    return { ...project, suggested: false, reason: zh ? '建议人数已满，未能分配负责人。' : 'No room for an owner in this suggestion.' };
+  });
+  if (!missing.length) return { ...proposal, members };
+  const reason = zh
+    ? '保留成员后已达 6 人，无法分配负责人，已取消勾选 ' + missing.join('、') + '。请手动分配或减少保留成员。'
+    : 'The suggestion has six members. No one could cover ' + missing.join(', ') + '. Assign an owner manually or keep fewer members.';
+  return { ...proposal, members, projects, reason };
 }
 
 // Jobs are intentionally process-local. Cancelling or timing out is terminal even if a peer replies later.
@@ -98,7 +114,7 @@ export class ProposalJobs {
       if (job.status !== 'running') return;
       clearTimeout(timeout);
       job.status = proposal ? 'done' : 'cancelled';
-      if (proposal) job.proposal = preserve(proposal, keep);
+      if (proposal) job.proposal = preserve(proposal, keep, goal);
       else controller.abort();
       setTimeout(() => this.jobs.delete(job.id), 5 * 60_000).unref();
     };

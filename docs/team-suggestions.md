@@ -34,9 +34,14 @@ Gate before the prompt and leaves native history alone. Other tool types can sti
   If nothing fits, show the proposal's `reason` and let the user supply a working directory for each empty `cwd`.
 - To retry while retaining edited rows, send those members as `keep`. Handles must be distinct. Keep at most
   six members and leave room for one lead. Gate preserves retained settings, including manually supplied directories.
+  Gate checks each selected repository against the final connections and directories and fills missing assignments.
+  At six members, any remaining unassigned repositories are unchecked. Display the proposal's `reason` even when
+  some repositories are still selected.
 - For a checkbox change use the singular `POST /api/teams/proposal` with `{goal, projects, previousProjects, members}`.
   Send the new and old arrays of project keys and all current rows, including `projectKey` and `keep: true` on
   manually edited rows. Use the returned member list and selected keys. Keep the current team name and any
-  existing AI explanations for unchanged repositories. Only newly selected repositories need new owners.
+  existing AI explanations for unchanged repositories. Gate adds owners for new or unassigned repositories.
+  Both forms of this endpoint return HTTP 400 if the resulting draft would exceed 20 members including the lead.
+  Keep the last valid draft and let the user deselect a repository or remove a member.
 - The same singular endpoint accepts the legacy `{goal, projects?}` and returns a proposal directly. It never
   submits an AI prompt. Without a match, even the most recently used repository stays unselected.
