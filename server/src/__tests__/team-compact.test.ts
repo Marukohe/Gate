@@ -142,24 +142,27 @@ describe('TeamCompactor rules and eligibility', () => {
       settings: '["opus","high"]',
       message: 42,
       lastDirectStart: 39,
-      discussion: 41,
+      discussion: { t1: 41 },
       readAhead: [45, 48],
       lastNotice: 40,
+      assignments: { a: { length: 120, hash: 'abc' } },
+      handbook: 'old handbook',
+      suggestions: [1, 2],
       images: ['img1'],
       notedImages: ['img2'],
       adopted: true,
-    } as Record<string, unknown>;
-    const reset = resetToldAfterCompact(input as any) as Record<string, unknown>;
+    };
+    const reset = resetToldAfterCompact(input);
     expect(reset).toEqual({
       adopted: true,
       settings: '["opus","high"]',
       message: 42,
       lastDirectStart: 39,
-      discussion: 41,
+      discussion: { t1: 41 },
       readAhead: [45, 48],
       lastNotice: 40,
     });
-    // Preserved readAhead array is cloned rather than aliased.
+    expect(reset.discussion).not.toBe(input.discussion);
     expect(reset.readAhead).not.toBe(input.readAhead);
   });
 
@@ -283,7 +286,7 @@ describe('TeamEngine pre-turn compaction', () => {
     expect(devTurns).toHaveLength(2);
     expect(devTurns[1].fresh).toBe(false);
     expect(devTurns[1].prompt).toContain('You are @dev, the developer of this team.');
-    expect(devTurns[1].prompt).toContain('Team handbook:\n- Never restart 5177.\n- Keep changes minimal.');
+    expect(devTurns[1].prompt).toContain('Team handbook (replaces any previous version):\n[entry 1] Never restart 5177.\n[entry 2] Keep changes minimal.');
     expect(devTurns[1].prompt).toContain('The user asked, in their own words:\n"""\nSecond task\n"""');
     expect(devTurns[1].prompt).toContain('Your assignment [b] Follow-up');
     expect(seenActivity.some((list) => list.some((a) => a.doing === 'compacting'))).toBe(true);
@@ -383,7 +386,7 @@ describe('TeamEngine pre-turn compaction', () => {
       serverId: 'claude',
       cwd: '/repo',
       sessionId,
-      told: { turns: 6, team: 'old', tasks: ['old'], message: 0, discussion: 12, readAhead: [15], lastNotice: 11 } as any,
+      told: { turns: 6, team: 'old', tasks: ['old'], message: 0, discussion: { t0: 12 }, readAhead: [15], lastNotice: 11 },
     });
     const savedToldHistory: Record<string, unknown>[] = [];
     const origSaveSession = store.saveSession.bind(store);
@@ -419,10 +422,10 @@ describe('TeamEngine pre-turn compaction', () => {
     // User message ran FIRST (ahead of background work) and received full handbook + re-introduction after compaction!
     expect(devPrompts).toHaveLength(2);
     expect(devPrompts[0]).toContain('Urgent user question');
-    expect(devPrompts[0]).toContain('Team handbook:\n- Rule Alpha.');
+    expect(devPrompts[0]).toContain('Team handbook (replaces any previous version):\n[entry 1] Rule Alpha.');
     expect(devPrompts[1]).toContain('Your assignment [bg] Background');
     // Post-compact saved told preserved read-position fields (discussion, readAhead, lastNotice) while resetting turns/team/tasks.
-    expect(savedToldHistory[0]).toEqual({ message: 0, discussion: 12, readAhead: [15], lastNotice: 11 });
+    expect(savedToldHistory[0]).toEqual({ message: 0, discussion: { t0: 12 }, readAhead: [15], lastNotice: 11 });
   });
 
   it('continues the turn normally when compaction fails without retrying or marking the member stuck', async () => {
@@ -1139,7 +1142,7 @@ describe('Claude SDK, Codex, session route, and transport native compact support
     expect(interruptedTurns).toEqual([]);
     expect(sentInputs).toHaveLength(2);
     expect(sentInputs[0]).toContain('Urgent Codex question');
-    expect(sentInputs[0]).toContain('Team handbook:\n- Rule Codex.');
+    expect(sentInputs[0]).toContain('Team handbook (replaces any previous version):\n[entry 1] Rule Codex.');
     expect(sentInputs[1]).toContain('Your assignment [cbg]');
     expect(store.item(item.id)?.status).toBe('done');
     agents.close();
