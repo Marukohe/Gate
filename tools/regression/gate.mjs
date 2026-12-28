@@ -193,7 +193,10 @@ export const test = base.extend({
       app.use('/api', teamRoutes(db, teams, teamTransport, teamChanged));
       app.use('/api', routes(db, agents, undefined, undefined, gateways));
       app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
-      app.use(express.static(fileURLToPath(new URL('../../client/dist/', import.meta.url))));
+      const dist = fileURLToPath(new URL('../../client/dist/', import.meta.url));
+      // Hashed files are cached as by the real server, so `native.assets` lists what a browser really had to load.
+      app.use('/assets', (req, _res, next) => { (native.assets ??= []).push(req.path); next(); }, express.static(dist + 'assets', { maxAge: '1y', immutable: true }));
+      app.use(express.static(dist));
       await backend.refresh(server.id);
       http.listen(0, '127.0.0.1');
       await once(http, 'listening');
