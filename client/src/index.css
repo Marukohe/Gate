@@ -696,11 +696,13 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   }
   .question-dock input[aria-label="Your answer"],
   .question-dock button[aria-label="Attach images to answer"],
+  .question-dock .question-attach-slot,
   .question-dock form button[type="submit"],
   .question-dock form button:not([type]) {
     height: 2rem;
   }
-  .question-dock button[aria-label="Attach images to answer"] {
+  .question-dock button[aria-label="Attach images to answer"],
+  .question-dock .question-attach-slot {
     width: 2rem;
   }
 }

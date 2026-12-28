@@ -157,6 +157,8 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, atta
         </div>)}
       </div>}
       <div className="flex gap-2">
+        {/* Keep the slot even if an older server declines after typing begins. */}
+        {!supportsImages && <span aria-hidden="true" className={compact ? 'question-attach-slot h-8 w-8 shrink-0 @[560px]:h-9 @[560px]:w-9' : 'h-9 w-9 shrink-0'} />}
         {supportsImages && <>
           <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Answer attachment images" multiple hidden
             onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
