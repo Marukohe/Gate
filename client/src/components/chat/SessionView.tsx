@@ -8,7 +8,6 @@ import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
 import { clipboardFiles, formatFileSize, readFileBase64, readImages, stageFiles } from '@/lib/image-attachments';
 import { IMAGE_TYPES } from '@shared/images';
 import { useEvents } from '@/hooks/use-events';
-import { useInitialWait } from '@/hooks/use-initial-wait';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
 import { FolderPicker } from './FolderPicker';
@@ -84,7 +83,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       isShell, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const hasAttachments = images.length > 0 || attachedFiles.length > 0;
-  const simpleMode = useMonitorStore(state => state.simpleMode);
+  // Do not guess the initial display mode. If the monitor fails, show the
+  // conversation without tool output until the Gate can confirm its preference.
+  const waitForMode = useMonitorStore(state => !state.servers && !state.error);
+  const simpleMode = useMonitorStore(state => state.servers === null || state.simpleMode);
   const saved = useSessionViewStore.getState().views[key] ?? emptyView;
   const update = useSessionViewStore((state) => state.update);
   const draftText = () => useSessionViewStore.getState().views[key]?.text ?? '';
@@ -115,16 +117,16 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [detail, key, pending, timeline, update]);
   const showWorking = simpleMode && !offline && detail?.session.state === 'running' &&
     !needsAttention(detail.session) && detail.requests.length === 0;
-  // The first monitor response decides whether to include tool output in the timeline.
-  const loadingMode = useMonitorStore(state => !state.servers && !state.error);
-  const waitForMode = useInitialWait(!!detail && loadingMode);
   const supportsSchedules = useScheduleSupport(base, !offline);
   const [historyLoad, setHistoryLoad] = useState<'prefill' | 'older' | null>(null);
   const [prefilledHistory, setPrefilledHistory] = useState<{ version?: string } | null>(null);
   const loadingOlder = historyLoad !== null;
-  const shouldPrefill = simpleMode && !!detail?.nextCursor &&
+  const shouldPrefill = !waitForMode && simpleMode && !!detail?.nextCursor &&
     (!prefilledHistory || prefilledHistory.version !== detail.historyVersion) &&
     (visibleItems?.length ?? 0) < simpleHistoryTarget;
+  // A short first page cannot scroll to offset a prepend. Align its tail with
+  // the bottom from the first frame and keep it there through the history fill.
+  const alignTail = shouldPrefill || (simpleMode && prefilledHistory && prefilledHistory.version === detail?.historyVersion);
   const [historyError, setHistoryError] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState('');
@@ -256,7 +258,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const defaultEffort = draftModel ? selectedModel?.defaultEffort : detail?.session.effort;
   const effortOverride = selectedEffort || (model && efforts.some((option) => option.id === defaultEffort) ? defaultEffort : undefined);
   const modelsReady = !!detail && !offline;
-  const waitForModels = useInitialWait(!!detail && !modelRevision && loadingModels && !models.length && !modelError);
+  // The catalog determines both the model label and the reasoning control.
+  // Keep the row's height while the first lookup is pending, without blocking input.
+  const waitForModels = loadingModels && !models.length && !modelRevision && !modelError && !refreshError;
   useEffect(() => {
     if (!modelsReady) return;
     const controller = new AbortController();
@@ -403,7 +407,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       // scrollTop rounds to pixels. Keep the height added above the viewport integral
       // so a background history fill cannot nudge the last message by a fraction.
       const content = historyContent.current;
-      const added = content.getBoundingClientRect().height - prefillHeight.current;
+      const added = Math.max(node.clientHeight, content.getBoundingClientRect().height) - prefillHeight.current;
       content.style.marginTop = `${Math.round(added) - added}px`;
       prefillHeight.current = null;
     }
@@ -650,7 +654,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (sameHistory() && (items.length || cursor !== history.nextCursor)) {
         const node = viewport.current;
         if (prefill && follow.current && node?.clientHeight && historyContent.current) {
-          prefillHeight.current = historyContent.current.getBoundingClientRect().height;
+          prefillHeight.current = Math.max(node.clientHeight, historyContent.current.getBoundingClientRect().height);
         }
         if (node?.clientHeight && !follow.current) {
           const edge = node.getBoundingClientRect().top;
@@ -718,7 +722,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       lastScrollAnchor.current = follow.current ? undefined : captureScrollAnchor(node, latestDetail.current?.historyVersion) ?? lastScrollAnchor.current;
       // One request per entry, not per scroll tick. Failed pages require explicit retry.
       if (scrollingUp && enteredTop && !historyError && !shouldPrefill) void older();
-    }}><div ref={historyContent} hidden={waitForMode} data-simple-mode={simpleMode} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
+    }}>
+    {(!detail || waitForMode) && !pending.length && !bannerError && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
+    <div className={alignTail ? 'flex min-h-full flex-col justify-end' : undefined}>
+    <div ref={historyContent} hidden={waitForMode} data-simple-mode={simpleMode} className="mx-auto w-full max-w-3xl shrink-0 px-4 py-4 sm:px-6">
       {detail?.nextCursor && (!simpleMode || historyError || ((!shouldPrefill || offline) && historyLoad !== 'prefill')) &&
         <div className="text-center"><Button variant="ghost" size="sm" className="transition-none disabled:opacity-100"
         aria-busy={loadingOlder} disabled={loadingOlder || offline} onClick={() => void older()}>
@@ -733,9 +740,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin motion-safe:[animation-timing-function:steps(8)]" />
           <span>Working…</span>
         </div>}
-      {!detail && !pending.length && !bannerError && <p className="py-12 text-center text-sm text-muted-foreground">Loading conversation…</p>}
       {detail && !visibleItems?.length && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
-    </div></div>
+    </div></div></div>
     <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"><div className="mx-auto max-w-3xl space-y-3">
       {detail?.requests.map((request) => <ApprovalRequest key={request.id} request={request} onAnswer={async (value) => {
         try { await post(`${base}/requests/${encodeURIComponent(request.id)}`, value); } finally { await refresh(); }
@@ -814,8 +820,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"
           disabled={busy || offline || !detail?.session.canInput || isShell} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         <SessionMessageInput viewKey={key} ref={messageInput} disabled={busy || !detail?.session.canInput || offline} />
-        {/* Reserve the schedule button while probing without delaying typing. */}
-        {supportsSchedules === undefined && <span aria-hidden="true" className="size-10 shrink-0" />}
+        {/* Keep the slot even if an older server declines after typing begins. */}
+        {!supportsSchedules && <span aria-hidden="true" className="size-10 shrink-0" />}
         {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
           disabled={busy || offline || !detail?.session.canInput || isShell || hasAttachments} onClick={() => {
             if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });

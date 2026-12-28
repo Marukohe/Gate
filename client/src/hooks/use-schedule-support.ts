@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 export function useScheduleSupport(base: string, connected: boolean) {
-  const [probe, setProbe] = useState<{ base: string; supported: boolean }>();
+  const [supportedBase, setSupportedBase] = useState<string>();
 
   useEffect(() => {
     if (!connected) return;
@@ -11,10 +11,10 @@ export function useScheduleSupport(base: string, connected: boolean) {
       .then((response) => response.ok && !!response.headers.get('Allow')?.split(',').some((method) => method.trim() === 'POST'))
       .catch(() => false)
       .then((supported) => {
-        if (!controller.signal.aborted) setProbe({ base, supported });
+        if (!controller.signal.aborted) setSupportedBase(supported ? base : undefined);
       });
     return () => controller.abort();
   }, [base, connected]);
 
-  return probe?.base === base ? probe.supported : undefined;
+  return supportedBase === base;
 }

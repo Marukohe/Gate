@@ -8,5 +8,5 @@ export function useInitialWait(pending: boolean) {
     const timer = setTimeout(() => setExpired(true), 450);
     return () => clearTimeout(timer);
   }, [pending, expired]);
-  return pending && !expired;
+  return { waiting: pending && !expired, expired };
 }

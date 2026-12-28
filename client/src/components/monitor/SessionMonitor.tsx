@@ -86,8 +86,8 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
   const serversTrigger = useRef<HTMLButtonElement>(null);
   const sessionsId = useId();
   const openSession = useCallback((session: ServerSession) => onOpen(session.connectionId, session.id), [onOpen]);
-  const loadingTeams = useTeamStore(state => state.teams === null);
-  const waitForTeams = useInitialWait(!!teams && !!servers && loadingTeams && !error);
+  const loadingTeams = useTeamStore(state => state.teams === null && !state.listFailed);
+  const { waiting: waitForTeams, expired: lateTeams } = useInitialWait(!!teams && !!servers && loadingTeams && !error);
   // A team counts once, however many questions it has.
   const waitingTeams = useTeamStore((state) => state.teams?.filter((team) => team.needsUser).length ?? 0);
   const groups = useMemo(() => groupServers(servers ?? []), [servers]);
@@ -142,7 +142,10 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
     toggleServerCollapsed(key);
   }, [activeServerKey, setSelectedServerKey, toggleServerCollapsed]);
 
-  return <div className="session-monitor">
+  // Once sessions paint without the team list, keep a two-row scroll area for late
+  // results. A filter is an explicit change of layout and may hide that area.
+  const reserveTeams = lateTeams && !statusFilter;
+  return <div className={`session-monitor ${reserveTeams ? '[&>nav.sidebar-section>div:last-child]:h-[6.5rem]' : ''}`}>
     <div className="sidebar-controls">
       <div role="group" aria-label="Session summary" className="flex items-center gap-1">
         {([

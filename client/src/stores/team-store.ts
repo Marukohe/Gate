@@ -110,6 +110,7 @@ function applyDelta(old: TeamDetail, patch: TeamDelta): TeamDetail {
 
 export const useTeamStore = create<{
   teams: TeamSummary[] | null;
+  listFailed: boolean;
   // Session keys the teams work in.
   sessions: Set<string>;
   supportsImages: boolean;
@@ -129,7 +130,7 @@ export const useTeamStore = create<{
   reload: (id: string) => Promise<void>;
   loadOlder: (id: string) => Promise<boolean>;
 }>((set, get) => ({
-  teams: null, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
+  teams: null, listFailed: false, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
   sessionSettings: {}, modelCatalogs: {},
   loadSessionSettings: async (serverId, sessionId, signal) => {
     const path = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(sessionId)}`;
@@ -180,9 +181,12 @@ export const useTeamStore = create<{
       const sameTeams = same(current.teams, teams);
       const sameSessions = current.sessions.size === sessions.length && sessions.every(id => current.sessions.has(id));
       if (!sameTeams || !sameSessions || current.supportsImages !== (images === true)) {
-        set({ teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true });
+        set({ listFailed: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true });
       }
-    } catch { /* Keep the last list; the monitor reports connection errors. */ }
+    } catch {
+      // Release the initial sidebar wait, but keep null until the first real notification baseline.
+      if (!get().teams && !get().listFailed) set({ listFailed: true });
+    }
   }),
   load: id => schedule(id, () => readDetail(id, false)),
   reload: id => schedule(id, () => readDetail(id, true), true),

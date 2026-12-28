@@ -31,9 +31,11 @@ async function expectStable(page) {
   }
 }
 
-test('a team list arriving 300 ms after the monitor does not move visible sessions or counts', async ({ page, gate }) => {
+for (const [lag, count] of [[300, 2], [950, 2], [950, 0], [950, 6]]) test(`${count} teams arriving ${lag} ms after the monitor do not move sessions or counts`, async ({ page, gate }) => {
   await gate.open(page);
-  const teams = ['Shop', 'Docs'].map(name => ({ id: name, name, members: [], needsUser: 1, activeTasks: 1, running: 0 }));
+  const teams = Array.from({ length: count }, (_, i) => ({
+    id: 'team-' + i, name: 'Team ' + i, members: [], needsUser: 1, activeTasks: 1, running: 0,
+  }));
   let monitorReady;
   const monitor = new Promise(resolve => { monitorReady = resolve; });
   await page.route('**/api/monitor', async route => {
@@ -42,12 +44,15 @@ test('a team list arriving 300 ms after the monitor does not move visible sessio
   });
   await page.route('**/api/teams', async route => {
     await monitor;
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await new Promise(resolve => setTimeout(resolve, lag));
     await route.fulfill({ json: { teams, sessions: [] } });
   });
   await recordPositions(page, ['.monitor-session', '.status-filter[aria-label="Running"]', '[aria-label="Session status"]']);
   await page.reload();
-  await expect(page.getByRole('navigation', { name: 'Teams' }).getByText('Docs')).toBeVisible();
+  const list = page.getByRole('navigation', { name: 'Teams' });
+  const last = list.getByText(count ? 'Team ' + (count - 1) : 'Set up your first team', { exact: true });
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
   await expect(page.locator('.monitor-session').first()).toBeVisible();
   await expectStable(page);
 });
@@ -74,63 +79,97 @@ test('sessions remain usable when a team request hangs or an older server has no
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button')).toHaveCount(1);
 });
 
-test('a late simple-mode preference, model catalog and schedule probe do not move the conversation', async ({ page, gate }) => {
-  await gate.open(page);
-  const delay = () => new Promise(resolve => setTimeout(resolve, 200));
-  await page.route('**/api/monitor', async route => {
-    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
-    await delay();
-    await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
+for (const width of [1440, 390]) {
+  for (const simpleMode of [true, false]) test(`late ${simpleMode ? 'simple' : 'full'} mode and composer settings keep the conversation still at ${width}px`, async ({ page, gate }) => {
+    await gate.open(page);
+    await page.setViewportSize({ width, height: 844 });
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+    await page.route('**/api/monitor', async route => {
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+      await delay(850);
+      await route.fulfill({ json: { ...await response.json(), simpleMode } });
+    });
+    await page.route(gate.sessionUrl, async route => {
+      const response = await route.fetch();
+      const detail = await response.json();
+      detail.session.model = 'compact';
+      detail.items.unshift({ id: 'tool', kind: 'tool', text: 'Hidden command', title: 'Command' });
+      await route.fulfill({ json: detail });
+    });
+    await page.route(gate.serverUrl + '/models?*', async route => {
+      await delay(1100);
+      await route.fulfill({ json: { models: [{ id: 'compact', name: 'Full model name', efforts: [] }] } });
+    });
+    await page.route(gate.sessionUrl + '/schedules', async route => {
+      await delay(200);
+      await route.fulfill({ status: 204, headers: { allow: 'POST' } });
+    });
+    await page.route(gate.serverUrl + '/usage', async route => {
+      await delay(400);
+      await route.fulfill({ json: { buckets: [{ id: 'codex', windows: [{ usedPercent: 37, durationMinutes: 10080 }] }] } });
+    });
+    await recordPositions(page, ['header h1', '[data-message-id="previous"]', 'textarea', '[aria-label="Model"]', 'button[aria-label="Usage"]']);
+    await page.addInitScript(() => {
+      const frame = () => {
+        if (document.querySelector('[data-message-id="tool"]')?.getClientRects().length) window.toolVisible = true;
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.reload();
+    await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+    await expect(page.locator(`[data-simple-mode=${simpleMode}]`)).toBeVisible();
+    await expect(page.getByLabel('Model', { exact: true })).toHaveText('Full model name');
+    await expect(page.getByLabel('Schedule prompt', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('Usage', { exact: true })).toHaveText('7d 63% left');
+    await expectStable(page);
+    expect(await page.evaluate(() => !!window.toolVisible)).toBe(!simpleMode);
   });
-  await page.route(gate.sessionUrl, async route => {
-    const response = await route.fetch();
-    const detail = await response.json();
-    detail.session.model = 'compact';
-    detail.items.unshift({ id: 'tool', kind: 'tool', text: 'Hidden command', title: 'Command' });
-    await route.fulfill({ json: detail });
-  });
-  await page.route(gate.serverUrl + '/models?*', async route => {
-    await delay();
-    await route.fulfill({ json: { models: [{ id: 'compact', name: 'Full model name', efforts: [] }] } });
-  });
-  await page.route(gate.sessionUrl + '/schedules', async route => {
-    await delay();
-    await route.fulfill({ status: 204, headers: { allow: 'POST' } });
-  });
-  await page.route(gate.serverUrl + '/usage', async route => {
-    await delay();
-    await delay();
-    await route.fulfill({ json: { buckets: [{ id: 'codex', windows: [{ usedPercent: 37, durationMinutes: 10080 }] }] } });
-  });
-  await recordPositions(page, ['header h1', '[data-message-id="previous"]', 'textarea', '[aria-label="Model"]', 'button[aria-label="Usage"]']);
-  await page.reload();
-  await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
-  await expect(page.locator('[data-simple-mode=true]')).toBeVisible();
-  await expect(page.getByLabel('Model', { exact: true })).toHaveText('Full model name');
-  await expect(page.getByLabel('Schedule prompt', { exact: true })).toBeVisible();
-  await expect(page.getByLabel('Usage', { exact: true })).toHaveText('7d 63% left');
-  await expectStable(page);
-});
 
-test('simple-mode history prefill keeps the visible tail on the same pixel', async ({ page, gate }) => {
+  for (const short of [true, false]) test(`simple-mode history prefill keeps the visible tail on the same pixel, ${short ? 'short' : 'long'} page at ${width}px`, async ({ page, gate }) => {
+    await gate.open(page);
+    await page.setViewportSize({ width, height: 844 });
+    await page.route('**/api/monitor', async route => {
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+      await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
+    });
+    await page.route(gate.sessionUrl, async route => {
+      const detail = await (await route.fetch()).json();
+      if (!short) detail.items.unshift({ id: 'long', kind: 'assistant', text: 'Long paragraph.\n\n'.repeat(60) });
+      await route.fulfill({ json: { ...detail, nextCursor: 'older' } });
+    });
+    await page.route(gate.sessionUrl + '?cursor=older', async route => {
+      // Leave enough frames for the first page to paint before inserting fractional-height text.
+      await new Promise(resolve => setTimeout(resolve, 280));
+      const items = Array.from({ length: short ? 18 : 1 }, (_, i) => ({ id: 'earlier-' + i, kind: 'assistant', text: 'Earlier paragraph ' + i }));
+      await route.fulfill({ json: { items } });
+    });
+    await recordPositions(page, ['[data-message-id="previous"]']);
+    await page.reload();
+    await expect(page.getByText('Earlier paragraph 0', { exact: true })).toBeVisible();
+    await expect(page.getByText('Existing history', { exact: true })).toBeInViewport();
+    await expectStable(page);
+  });
+}
+
+test('an unsupported schedule probe does not reflow a mobile draft', async ({ page, gate }) => {
   await gate.open(page);
-  await page.route('**/api/monitor', async route => {
-    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
-    await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
+  await page.setViewportSize({ width: 390, height: 844 });
+  let typed;
+  const draftReady = new Promise(resolve => { typed = resolve; });
+  await page.route(gate.sessionUrl + '/schedules', async route => {
+    await draftReady;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await route.fulfill({ status: 404, json: {} });
   });
-  await page.route(gate.sessionUrl, async route => {
-    const detail = await (await route.fetch()).json();
-    detail.items.unshift({ id: 'long', kind: 'assistant', text: 'Long paragraph.\n\n'.repeat(60) });
-    await route.fulfill({ json: { ...detail, nextCursor: 'older' } });
-  });
-  await page.route(gate.sessionUrl + '?cursor=older', async route => {
-    // Leave enough frames for the first page to paint before inserting fractional-height text.
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await route.fulfill({ json: { items: [{ id: 'earlier', kind: 'assistant', text: 'Earlier paragraph.' }] } });
-  });
-  await recordPositions(page, ['[data-message-id="previous"]']);
+  const response = page.waitForResponse(gate.sessionUrl + '/schedules');
   await page.reload();
-  await expect(page.getByText('Earlier paragraph.', { exact: true })).toBeVisible();
-  await expect(page.getByText('Existing history', { exact: true })).toBeInViewport();
-  await expectStable(page);
+  const input = page.getByLabel('Message', { exact: true });
+  await input.fill('test words are typed here now');
+  const before = await input.boundingBox();
+  typed();
+  await response;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.getByLabel('Schedule prompt', { exact: true })).toHaveCount(0);
+  expect(await input.boundingBox()).toEqual(before);
 });
