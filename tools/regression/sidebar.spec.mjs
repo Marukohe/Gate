@@ -135,7 +135,7 @@ test('the server menu shows one server and headings stay visible in a long list'
   await expect(page.locator('.server-group')).toHaveCount(1);
   await expect(page.getByRole('button', { name: /^Servers, showing Production/ })).toBeVisible();
 
-  const list = page.getByRole('navigation', { name: 'Server sessions' });
+  const list = page.locator('.sidebar-list');
   const last = peer.getByRole('button', { name: /^Peer task 45 / });
   await last.scrollIntoViewIfNeeded();
   const top = (await list.boundingBox()).y;
@@ -150,7 +150,7 @@ test('the server menu shows one server and headings stay visible in a long list'
   await page.getByRole('button', { name: 'Servers', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Collapse all servers' }).click();
   // A folded server still reports its activity.
-  await expect(peer.getByRole('button', { name: /^Expand Production/ }).getByText('running', { exact: true })).toHaveCount(1);
+  await expect(peer.getByRole('button', { name: /^Expand Production/ }).getByText('1 running', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Servers', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Expand all servers' }).click();
   await expect(peer.getByRole('button', { name: /^Collapse Production/ })).toBeVisible();
@@ -174,7 +174,7 @@ test('a server with an outdated tool shows a dot and opens its updates from the 
   ] } }));
   await gate.open(page);
   const manage = page.getByRole('button', { name: /^Manage / });
-  const dot = manage.locator('.monitor-dot.monitor-waiting');
+  const dot = manage.locator('.update-dot');
   await expect(dot).toBeVisible();
   const [button, mark] = [await manage.boundingBox(), await dot.boundingBox()];
   expect(mark.width).toBeGreaterThan(4);
@@ -221,6 +221,74 @@ test('a status filter is only filled while it is selected, even under the pointe
   expect(await background(heading)).not.toBe(clear);
 });
 
+const opacity = (locator) => locator.evaluate((node) => getComputedStyle(node).opacity);
+
+test('row buttons appear under the pointer and the keyboard focus without moving the row', async ({ page, gate }) => {
+  await gate.open(page);
+  const row = page.locator('.project-group .session-row').first();
+  const header = page.locator('.server-group-header').first();
+  for (const [entry, name, previous] of [[row, '.monitor-session > .truncate', '.project-heading'], [header, '.server-group-toggle > .truncate', '[aria-label="Add server"]']]) {
+    const actions = entry.locator('.row-actions');
+    const label = entry.locator('.session-tool, .row-status');
+    const places = () => Promise.all([entry, entry.locator(name), entry.locator('.row-chevron')].map((part) => part.isVisible().then((shown) => shown && part.boundingBox())));
+    await page.mouse.move(900, 500);
+    const before = await places();
+    expect(await opacity(actions)).toBe('0');
+    await entry.hover();
+    expect(await opacity(actions)).toBe('1');
+    expect(await opacity(label)).toBe('0');
+    expect(await places()).toEqual(before);
+    // The name ends before the buttons start.
+    const [text, buttons] = await Promise.all([entry.locator(name), actions].map((part) => part.boundingBox()));
+    expect(text.x + text.width).toBeLessThanOrEqual(buttons.x + 1);
+    await page.mouse.move(900, 500);
+    expect(await opacity(actions)).toBe('0');
+    await page.locator(previous).first().focus();
+    await page.keyboard.press('Tab');
+    await expect(entry.getByRole('button').first()).toBeFocused();
+    await expect.poll(() => opacity(actions)).toBe('1');
+    expect(await places()).toEqual(before);
+    await page.getByLabel('Message', { exact: true }).focus();
+    await expect.poll(() => opacity(actions)).toBe('0');
+  }
+});
+
+test('frames keep their width when the list starts to scroll, and hidden sessions lead to the filters', async ({ page, gate }) => {
+  await gate.open(page);
+  const box = page.locator('.server-group .sidebar-box').first();
+  const { width, x } = await box.boundingBox();
+  await withPeerServer(page);
+  await expect(page.locator('.server-group')).toHaveCount(2, { timeout: 15_000 });
+  expect(await page.locator('.sidebar-list').evaluate((node) => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true);
+  const after = await box.boundingBox();
+  expect([after.x, after.width]).toEqual([x, width]);
+  const controls = await page.locator('.status-filters').boundingBox();
+  expect([controls.x, controls.width]).toEqual([x, width]);
+  await page.getByRole('region', { name: /^Production/ }).getByRole('button', { name: 'Some sessions are hidden by filters' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('Settings opens the Gate update while the header only shows it when there is one', async ({ page, gate }) => {
+  let latestVersion = '1.0.0';
+  await page.route('**/api/update', (route) => route.fulfill({ json: { version: '1.0.0', latestVersion, phase: 'idle' } }));
+  await gate.open(page);
+  const header = page.locator('.sidebar-header').getByRole('button', { name: 'Update Gate' });
+  const settings = page.getByRole('button', { name: 'Settings', exact: true });
+  await expect(header).toHaveCount(0);
+  await settings.click();
+  const entry = page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Update Gate' });
+  await expect(entry).toContainText('Up to date');
+  latestVersion = '1.1.0';
+  await entry.click();
+  const updates = page.getByRole('dialog', { name: 'Update Gate', exact: true });
+  await expect(updates.getByText('Version 1.1.0 available')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(updates).toHaveCount(0);
+  await expect(header).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toMatch(/^(Settings|Update Gate)$/);
+});
+
 test.describe('on a touch screen', () => {
   test.use({ hasTouch: true, isMobile: true });
 
@@ -251,5 +319,24 @@ test.describe('on a touch screen', () => {
       await page.keyboard.press('Escape');
       await expect(page.getByRole('menu')).toHaveCount(0);
     }
+  });
+
+  test('each row keeps one button for its actions', async ({ page, gate }) => {
+    await gate.open(page);
+    const row = page.locator('.project-group .session-row').first();
+    const button = row.getByRole('button', { name: /^Actions for / });
+    const { width, height } = await button.boundingBox();
+    expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
+    await expect(row.getByRole('button')).toHaveCount(2);
+    await button.press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Archive' })).toBeVisible();
+    await page.getByRole('menuitem', { name: 'Pin', exact: true }).press('Enter');
+    const pinned = page.getByRole('region', { name: 'Pinned sessions' });
+    await pinned.getByRole('button', { name: /^Actions for / }).press('Enter');
+    const unpin = page.getByRole('menuitem', { name: 'Unpin' });
+    await expect(unpin).toBeEnabled();
+    await unpin.press('Enter');
+    await expect(pinned.getByRole('button')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Servers', exact: true })).toBeFocused();
   });
 });

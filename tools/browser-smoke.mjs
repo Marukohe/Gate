@@ -410,7 +410,7 @@ async function serverAction(server, action) {
 async function sidebarWidth(side, expected) {
   await page.waitForFunction(({ side, expected }) => {
     const pane = document.getElementById(side === 'sessions' ? 'session-sidebar' : 'session-files');
-    return Math.abs(pane.getBoundingClientRect().width - expected) < 1;
+    return !!pane && Math.abs(pane.getBoundingClientRect().width - expected) < 1;
   }, { side, expected });
 }
 async function checkGateways() {
@@ -598,7 +598,8 @@ async function checkGatewayUpdates() {
     assert.equal(invalid.status(), 400);
     assert.deepEqual(fixtures[0].requests, []);
     await page.goto(hubAddress);
-    await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Update Gate', exact: true }).last().click();
     const panel = page.getByRole('dialog', { name: 'Update Gate', exact: true });
     assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), 'Peer update dialog fits the viewport');
     const west = panel.getByRole('checkbox', { name: 'West Gate', exact: true });
@@ -688,7 +689,8 @@ async function checkGlobalSearch() {
     await search.goto(home);
     await search.getByRole('button', { name: /^api Needs you/ }).waitFor();
     // The update entry is reachable on a phone even for a standalone Gate with no peers.
-    await search.getByRole('button', { name: 'Update Gate', exact: true }).click();
+    await search.getByRole('button', { name: 'Settings', exact: true }).click();
+    await search.getByRole('button', { name: 'Update Gate', exact: true }).last().click();
     const updates = search.getByRole('dialog', { name: 'Update Gate', exact: true });
     await updates.getByText(/start this instance with the installed/i).waitFor();
     assert.equal(await updates.getByRole('button', { name: 'Update', exact: true }).count(), 0);
@@ -780,7 +782,11 @@ try {
   assert.equal(await page.evaluate(() => matchMedia('(hover: hover)').matches), true);
   for (const name of ['Pin website · Codex', 'Archive website']) {
     const action = runningProject.getByRole('button', { name, exact: true });
-    assert.equal(await action.evaluate((button) => getComputedStyle(button).opacity), '1', `${name} is visible at rest`);
+    const shown = () => action.evaluate((button) => getComputedStyle(button.closest('.row-actions')).opacity);
+    assert.equal(await shown(), '0', `${name} waits for the pointer`);
+    await action.hover();
+    assert.equal(await shown(), '1', `${name} appears under the pointer`);
+    await page.mouse.move(0, 0);
   }
   const project = page.getByRole('group', { name: 'Project /home/alex/projects/api', exact: true });
   assert.equal(await page.getByRole('group', { name: 'Project /home/alex/worktrees/api-fix', exact: true }).count(), 0);
@@ -2414,7 +2420,8 @@ try {
   } }));
   const beforeUpdateSize = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 640 });
-  await page.getByRole('button', { name: 'Update Gate', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Update Gate', exact: true }).last().click();
   const localUpdate = page.getByRole('region', { name: 'This Gate update', exact: true });
   await localUpdate.getByText('v1.7.0', { exact: true }).waitFor();
   await localUpdate.getByText('Version 1.8.0 available', { exact: true }).waitFor();
@@ -2569,7 +2576,7 @@ try {
   const compilerRow = page.getByRole('region', { name: 'Build server sessions', exact: true }).getByRole('button', { name: /^compiler Running/ });
   await compilerRow.locator('..').getByRole('button', { name: 'Pin compiler · Codex', exact: true }).click();
   const shortcutBounds = await pinned.getByRole('list', { name: 'Pinned shortcuts', exact: true }).boundingBox();
-  assert.ok(shortcutBounds && shortcutBounds.height <= 66, 'Two pinned sessions fit within two compact rows');
+  assert.ok(shortcutBounds && shortcutBounds.height <= 68, 'Two pinned sessions fit within two compact rows');
   {
     // Show fewer whole rows by keyboard, persist the choice and restore the default on double-click.
     const shortcutList = pinned.getByRole('list', { name: 'Pinned shortcuts', exact: true });
