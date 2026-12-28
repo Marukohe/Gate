@@ -211,6 +211,68 @@ test('a failed suggestion keeps the goal and offers another tool or setting up b
   expect((await names(page)).length).toBeGreaterThanOrEqual(2);
 });
 
+test('setting up by hand after a failure follows the current goal', async ({ page, gate }) => {
+  repositories(gate);
+  gate.native.suggest = async () => 'nonsense';
+  await start(page, gate, 'Maintain shop-web');
+  await button(page, 'Suggest a team').click();
+  await expect(page.getByRole('alert')).toContainText('cannot use');
+  const goal = 'Optimize the JavaScript Virtual Machine - v8';
+  await page.getByLabel('What does this team do?').fill(goal);
+  await button(page, 'Set up by hand').click();
+  await reviewing(page);
+  await expect(page.getByLabel('Team name')).toHaveValue(goal);
+  const region = page.getByRole('region', { name: 'Repositories' });
+  await expect(region).not.toContainText('shop-web');
+  await expect(page.getByText('matching repository names', { exact: false })).toHaveCount(0);
+  await region.getByLabel('Directory', { exact: true }).fill('/src/v8');
+  const team = await create(page);
+  expect(team).toMatchObject({ name: goal, goal });
+  expect(new Set(team.members.map(({ cwd }) => cwd))).toEqual(new Set(['/src/v8']));
+});
+
+test.describe('two servers', () => {
+  test.use({ claudeOn: { name: 'Design', host: 'design.local' } });
+  test('a tool the user chose stays when a repository or the server of the team is elsewhere', async ({ page, gate }) => {
+    repositories(gate, ['shop-web']);
+    const codex = gate.serverUrl.split('/').at(-1);
+    await start(page, gate, 'Tidy up');
+    await button(page, 'Set up by hand').click();
+    await reviewing(page);
+    const tool = async (label) => {
+      await page.getByRole('combobox', { name: 'Tool and server' }).click();
+      await page.getByRole('option', { name: label, exact: true }).click();
+    };
+    const developer = await member(page, 'developer');
+    await tool('Claude Code · Design');
+    await tool('Codex · Development');
+    const region = page.getByRole('region', { name: 'Repositories' });
+    await region.getByLabel('Directory', { exact: true }).fill('/src/v8');
+    for (const server of ['Development', 'Design']) {
+      await region.getByRole('combobox', { name: 'Server' }).click();
+      await page.getByRole('option', { name: server, exact: true }).click();
+      await expect(developer.getByRole('combobox', { name: 'Tool and server' })).toHaveText('Codex · Development');
+    }
+    await button(page, 'Choose one of yours').click();
+    const dialog = page.getByRole('dialog', { name: 'Repositories' });
+    await dialog.getByRole('checkbox', { name: /shop-web/ }).check();
+    await button(dialog, 'Done').click();
+    await expect(dialog).toHaveCount(0);
+
+    // The repository is on the other server, so its path is of no use to this member.
+    await expect(developer.getByRole('combobox', { name: 'Tool and server' })).toHaveText('Codex · Development');
+    await expect(developer.getByLabel('Working directory')).toHaveValue('');
+    await expect(page.getByText('developer: Needs a working directory', { exact: true })).toBeVisible();
+    await expect(button(page, 'Create team')).toBeDisabled();
+    await developer.getByLabel('Working directory').fill('/src/v8');
+    const team = await create(page);
+    const { members } = team;
+    expect(members.find(({ handle }) => handle === 'developer')).toMatchObject({ serverId: codex, cwd: '/src/v8' });
+    expect(members.find(({ role }) => role === 'lead')).toMatchObject({ serverId: gate.claudeId, cwd: code('shop-web') });
+    expect(members.find(({ handle }) => handle === 'shop-web')).toMatchObject({ serverId: gate.claudeId, cwd: code('shop-web') });
+  });
+});
+
 test('without a fitting repository the members start in the directory the user names', async ({ page, gate }) => {
   repositories(gate);
   gate.native.suggest = async () => JSON.stringify({ name: 'V8 performance', reason: 'None of your repositories contains V8.', projects: [],

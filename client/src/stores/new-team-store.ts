@@ -19,7 +19,8 @@ interface Draft {
   /** Where members without their own directory start. */
   machine: string; directory: string;
   job?: { startedAt: number; again: boolean; tool?: SuggestionTool };
-  failure?: { text: string; again: boolean; tool?: SuggestionTool; proposal?: TeamProposal };
+  /** `proposal` is what Gate matched by name for `goal`. It is of no use for another goal. */
+  failure?: { text: string; again: boolean; tool?: SuggestionTool; goal: string; proposal?: TeamProposal };
   busy?: 'preparing' | 'projects' | 'creating';
   notice: string; error: string;
 }
@@ -72,9 +73,26 @@ export const useNewTeamStore = create<Draft & {
   const adjust = (goal: string, projects: string[], previousProjects: string[], members: MemberDraft[]) =>
     post<TeamProposal>('/teams/proposal', { goal, projects, previousProjects, members: members.map(toProposed) });
 
+  /** Members without a directory start in a chosen repository. The tool of a member the user edited stays, so only one on its machine will do. */
+  const place = (members: MemberDraft[], projects: TeamProject[]) => {
+    const homes = projects.filter(({ suggested }) => suggested);
+    return members.map((member) => {
+      if (member.cwd || !homes.length) return member;
+      const now = serverOf(member.serverId);
+      const there = homes.find(({ tools }) => tools.some(({ serverId }) => {
+        const server = serverOf(serverId);
+        return serverId === member.serverId || (!!now && !!server && machineOf(server) === machineOf(now));
+      }));
+      if (there) return { ...member, cwd: there.path, projectKey: there.key };
+      if (member.keep) return member;
+      const [home] = homes, tool = home.tools.find(({ tool }) => tool === now?.tool) ?? home.tools[0];
+      return { ...member, cwd: home.path, projectKey: home.key, serverId: tool?.serverId ?? member.serverId };
+    });
+  };
+
   const show = (proposal: TeamProposal, again: boolean, notice = '') => {
     const draft = get(), kept = again ? draft.members.filter(({ keep }) => keep) : [];
-    const members = adoptRows(proposal.members, again ? draft.members : []);
+    const members = place(adoptRows(proposal.members, again ? draft.members : []), proposal.projects);
     if (again) notice = `Members updated.${kept.length ? ` ${list(kept.map(({ handle }) => handle))} stayed as you left ${kept.length > 1 ? 'them' : 'it'}.` : ''}${notice && ` ${notice}`}`;
     set({
       step: 'review', askedGoal: draft.goal, members, projects: proposal.projects, reason: proposal.reason ?? '', notice, error: '',
@@ -134,7 +152,7 @@ export const useNewTeamStore = create<Draft & {
         const tool = job?.tool ?? get().job?.tool;
         if (job && (!proposal || proposal.fallback)) {
           const kind = proposal?.fallback ?? 'error';
-          set({ job: undefined, failure: { text: failures[kind](tool?.toolName ?? 'The tool'), again, tool, proposal } });
+          set({ job: undefined, failure: { text: failures[kind](tool?.toolName ?? 'The tool'), again, tool, goal, proposal } });
           return;
         }
         proposal ??= await simple();
@@ -152,7 +170,7 @@ export const useNewTeamStore = create<Draft & {
         }
         if (current()) show(proposal, again, notice);
       } catch (error) {
-        if (current()) set({ job: undefined, failure: { text: message(error), again, tool: get().job?.tool } });
+        if (current()) set({ job: undefined, failure: { text: message(error), again, tool: get().job?.tool, goal } });
       } finally {
         if (current()) jobId = '';
       }
@@ -160,18 +178,17 @@ export const useNewTeamStore = create<Draft & {
     cancel: () => { run++; drop(jobId); jobId = ''; set({ job: undefined, failure: undefined }); },
     byHand: async () => {
       if (get().busy) return;
-      const { failure } = get();
+      const { failure } = get(), goal = get().goal.trim();
       get().cancel();
-      if (failure?.proposal) {
-        show(failure.proposal, false, chosen(failure.proposal.projects).length ? 'Gate filled this in by matching repository names. Change anything you like.' : '');
-        return;
-      }
+      const matched = (proposal: TeamProposal) => show(proposal, false, chosen(proposal.projects).length ? 'Gate filled this in by matching repository names. Change anything you like.' : '');
+      if (failure?.proposal && failure.goal === goal) return matched(failure.proposal);
       const token = ++run;
       set({ busy: 'preparing', error: '' });
       try {
-        const goal = get().goal.trim();
-        const proposal = await post<TeamProposal>('/teams/proposal', { goal: goal || 'New team', projects: [] });
-        if (token === run) show({ ...proposal, name: goal ? proposal.name : '', reason: '' }, false);
+        const proposal = await post<TeamProposal>('/teams/proposal', { goal: goal || 'New team', ...(!(failure?.proposal && goal) && { projects: [] }) });
+        if (token !== run) return;
+        if (failure?.proposal && goal) matched(proposal);
+        else show({ ...proposal, name: goal ? proposal.name : '', reason: '' }, false);
       } catch (error) { if (token === run) set({ busy: undefined, error: message(error) }); }
     },
     setProjects: async (keys) => {
@@ -186,11 +203,7 @@ export const useNewTeamStore = create<Draft & {
         const projects = result.projects.map((project) => project.suggested ? { ...project, reason: reasons.get(project.key) } : project);
         const next = result.source ? result.members : mergeKept(draft.members.filter(({ keep }) => keep), result.members);
         const home = projects.find(({ suggested }) => suggested);
-        const members = adoptRows(next, draft.members).map((member) => {
-          if (member.cwd || !home) return member;
-          const tool = home.tools.find(({ serverId }) => serverId === member.serverId) ?? home.tools.find(({ tool }) => tool === serverOf(member.serverId)?.tool) ?? home.tools[0];
-          return { ...member, cwd: home.path, projectKey: home.key, serverId: tool?.serverId ?? member.serverId };
-        });
+        const members = place(adoptRows(next, draft.members), projects);
         const before = new Set(draft.members.map(({ key }) => key)), after = new Set(members.map(({ key }) => key));
         const added = members.filter(({ key }) => !before.has(key)).map(({ handle }) => handle), gone = draft.members.filter(({ key }) => !after.has(key)).map(({ handle }) => handle);
         const notice = [added.length && `Added ${list(added)}.`, gone.length && `Removed ${list(gone)}.`].filter(Boolean).join(' ');
@@ -205,7 +218,7 @@ export const useNewTeamStore = create<Draft & {
       const there = agentServers(servers()).filter((server) => machineOf(server) === machine).sort((a, b) => rank(a.tool) - rank(b.tool));
       return { machine, members: members.map((member) => {
         const now = serverOf(member.serverId);
-        if (member.cwd || !there.length || (now && machineOf(now) === machine)) return member;
+        if (member.cwd || member.ownTool || !there.length || (now && machineOf(now) === machine)) return member;
         return { ...member, serverId: (there.find(({ tool }) => tool === now?.tool) ?? there[0]).id, model: undefined, effort: undefined };
       }) };
     }),

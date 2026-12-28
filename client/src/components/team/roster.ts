@@ -8,6 +8,8 @@ export type MemberDraft = ProposedMember & {
   ownDuty?: boolean;
   /** The preset's duty, offered instead of the user's own. */
   offer?: string;
+  /** The user chose the tool, so another server for the team must not replace it. */
+  ownTool?: boolean;
 };
 export interface RoleChoice { role: TeamMemberInput['role']; title?: string; handle?: string; duty: string; custom?: boolean }
 
@@ -68,7 +70,7 @@ export function adoptRows(next: ProposedMember[], previous: MemberDraft[]) {
   return next.map((member) => {
     const at = left.findIndex(({ handle }) => handle.toLowerCase() === member.handle.toLowerCase());
     const [old] = at < 0 ? [] : left.splice(at, 1);
-    return draftRow(member, old && { key: old.key, ...(member.keep && { ownDuty: old.ownDuty, offer: old.offer }) });
+    return draftRow(member, old && { key: old.key, ...(member.keep && { ownDuty: old.ownDuty, offer: old.offer, ownTool: old.ownTool }) });
   });
 }
 

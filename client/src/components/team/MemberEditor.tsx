@@ -157,7 +157,7 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
     <label className="form-field">Tool and server<SelectMenu aria-label="Tool and server" disabled={disabled} value={member.serverId} placeholder="Choose a tool" options={tools} onValueChange={(serverId) => {
       const original = originalMembers?.find(({ id }) => id === member.id && id !== undefined);
       const restored = original?.serverId === serverId ? original : undefined;
-      patch({ serverId, model: restored?.model, effort: restored?.effort, ...onTool?.(member, serverId) });
+      patch({ serverId, ownTool: true, model: restored?.model, effort: restored?.effort, ...onTool?.(member, serverId) });
     }} /></label>
     <label className="form-field">Working directory<Input aria-label="Working directory" disabled={disabled} value={member.cwd} placeholder={directoryHint ?? '/path/to/repository'} spellCheck={false} autoCapitalize="off" autoCorrect="off"
       onChange={(event) => patch({ cwd: event.target.value })} /></label>

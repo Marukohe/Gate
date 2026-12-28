@@ -218,6 +218,7 @@ keep other project workflows out.
   New team and Team settings share `MemberEditor`: settings beside the list from 720px of its own width, otherwise in a dialog.
   Read role presets from `GET /teams`, never copy them into the client. Without them (older Gate) offer the four workflow roles.
   Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
+  Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
   Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
   Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.
   Send `X-Gate-Team-Version: 0` for a full snapshot with an opaque `version`, then echo it on each refresh.

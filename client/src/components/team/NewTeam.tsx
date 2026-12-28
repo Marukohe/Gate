@@ -131,7 +131,7 @@ function GoalStep() {
       <p className="mt-1 text-sm text-muted-foreground">{tool ? 'Say what the team is for. An AI tool you have connected suggests a name, repositories and members.'
         : 'Say what the team is for. Gate suggests members from your connected servers and repositories.'}</p></div>
     <label className="form-field">What does this team do?
-      <Textarea autoFocus required rows={3} maxLength={4000} value={goal} readOnly={!!job} placeholder="Build our shop: the web store and the refund API"
+      <Textarea autoFocus required rows={3} maxLength={4000} value={goal} readOnly={!!job || !!busy} placeholder="Build our shop: the web store and the refund API"
         onChange={(event) => edit({ goal: event.target.value })} /></label>
     {job || failure ? <Suggestion /> : <div className="space-y-2">
       <div className="flex flex-wrap gap-2"><Button disabled={!!busy || !goal.trim() || noTools}>Suggest a team</Button>

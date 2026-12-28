@@ -23,6 +23,14 @@ describe('new team without a repository', () => {
     expect(store().members.map(store().directoryOf)).toEqual(['/src/v8', '/src/v8', '/own']);
   });
 
+  it('leaves a tool alone that the user chose', () => {
+    useMonitorStore.setState({ servers });
+    store().edit({ directory: '/src/v8', members: [row('a', 'a1'), { ...row('b', 'a2'), keep: true, ownTool: true }] });
+    store().setMachine(machineOf(servers[2]));
+    expect(store().members.map(({ serverId }) => serverId)).toEqual(['b1', 'a2']);
+    expect(store().members.map(store().directoryOf)).toEqual(['/src/v8', '']);
+  });
+
   it('does not take a directory along to another server', () => {
     useMonitorStore.setState({ servers });
     expect(store().toolChange(row('a', 'a1', '/repo'), 'a2')).toEqual({});
