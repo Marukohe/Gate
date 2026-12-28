@@ -321,6 +321,35 @@ it('keeps the user turn running across an early task-notification result on resu
   } finally { backend.close(); }
 });
 
+it.each(['tagged', 'untagged', 'missing'])('keeps resumed compaction quiet across a %s task-notification result', async (kind) => {
+  const { sdk, queries } = fakeSdk(async function* () {
+    const origin = { kind: 'task-notification' };
+    yield { type: 'user', uuid: 'tn', origin, message: { content: '<task-notification>old task</task-notification>' } };
+    if (kind !== 'missing') yield { type: 'result', subtype: 'success', num_turns: 0, ...(kind === 'tagged' && { origin }) };
+    yield { type: 'system', subtype: 'session_state_changed', state: 'running' };
+    yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { post_tokens: 24_000 } };
+    yield { type: 'result', subtype: 'success', num_turns: 0 };
+  });
+  const backend = createClaudeBackend(undefined, async () => sdk);
+  backend.sync([{ ...server, tool: 'claude' }]);
+  try {
+    await backend.refresh('c');
+    const observations: string[] = [];
+    backend.on('event', () => {
+      const session = backend.monitor().servers[0].sessions[0];
+      observations.push(session.compacting ? 'compacting' : session.state);
+    });
+    await backend.compact('c', 's1');
+    expect(queries[0].options.resume).toBe('s1');
+    // Every snapshot before the real result must stay out of the notification baseline.
+    expect(observations.at(-1)).toBe('idle');
+    expect([...new Set(observations.slice(0, -1))]).toEqual(['compacting']);
+    const detail = await backend.detail('c', 's1');
+    expect(detail.turnId).toBeNull();
+    expect(detail.usage?.contextTokens).toBe(24_000);
+  } finally { backend.close(); }
+});
+
 it('restores running state when live work continues after an early result or starts spontaneously', async () => {
   let endStream!: () => void;
   const stream = new Promise<void>((resolve) => { endStream = resolve; });

@@ -539,6 +539,8 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
             const waiter = entry.compacting.get(id);
             if (waiter) waiter.failed = typeof message.compact_error === 'string' && message.compact_error ? message.compact_error : 'Compaction failed.';
           } else if (message.subtype === 'compact_boundary') {
+            // The actual /compact result can itself report zero turns.
+            if (cache.compacting) cache.pendingTaskNotification = false;
             const waiter = entry.compacting.get(id);
             if (waiter) {
               const postTokens = Number(message.compact_metadata?.post_tokens);
@@ -556,18 +558,18 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
           continue;
         }
         if (message?.type === 'user') {
-          if (isTaskNotificationMessage(message) && cache.userTurn && !cache.sawAssistant) cache.pendingTaskNotification = true;
+          if ((cache.userTurn || cache.compacting) && !cache.sawAssistant && isTaskNotificationMessage(message)) cache.pendingTaskNotification = true;
           if (hasToolResult(message)) this.ensureRunningTurn(entry, id, cache, live);
           cache.transcript.apply(message);
           continue;
         }
         if (cache.transcript.apply(message)) continue;
         if (message?.type === 'result') {
-          // On --resume, Claude Code can flush an orphaned background <task-notification> before dequeuing the user's prompt.
-          // Do not end the pending user turn on that internal result unless the user explicitly stopped the turn.
+          // On resume Claude can flush a prior background result before the queued prompt or /compact.
+          // Keep maintenance marked until its own result, even while waiting for an interrupt to settle.
           const isTaskNotificationResult = message.origin?.kind === 'task-notification'
             || (Boolean(cache.pendingTaskNotification) && !cache.sawAssistant && message.subtype === 'success' && !message.is_error && message.num_turns === 0);
-          if (cache.userTurn && !interrupted.has(cache.turnId ?? '') && isTaskNotificationResult) {
+          if (isTaskNotificationResult && (cache.compacting || (cache.userTurn && !interrupted.has(cache.turnId ?? '')))) {
             cache.pendingTaskNotification = false;
             this.recordResultUsage(cache, message);
             continue;
