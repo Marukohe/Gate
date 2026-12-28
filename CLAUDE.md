@@ -213,6 +213,12 @@ keep other project workflows out.
   Jobs expire after five minutes, stop after 60 seconds, and never restart. Keep POST /teams/proposal rule-only for
   legacy clients and repository selection changes. Preserve edited members and leave unmatched directories blank.
   See docs/team-suggestions.md for the request and response fields.
+  The new-team draft lives in `new-team-store.ts` (browser memory) and survives navigation. A start, cancel or reset invalidates
+  earlier answers, so repeated clicks run once. A failed suggestion offers retry, another capable tool or setting up by hand.
+  New team and Team settings share `MemberEditor`: settings beside the list from 720px of its own width, otherwise in a dialog.
+  Read role presets from `GET /teams`, never copy them into the client. Without them (older Gate) offer the four workflow roles.
+  Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
+  Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
   Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.
   Send `X-Gate-Team-Version: 0` for a full snapshot with an opaque `version`, then echo it on each refresh.
   With a version header, optionally add `X-Gate-Team-View: plan` on all reads including older pages to omit assignment
@@ -380,7 +386,7 @@ keep other project workflows out.
 - `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
 - `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
 - `server/src/teams/`: team storage, role presets (`roles.ts`), reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
-- `client/src/components/team/`: team list, group chat with its windowed message list, message cards and member editing.
+- `client/src/components/team/`: team list, group chat with its windowed message list, message cards, new team page and the shared member editor.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.
