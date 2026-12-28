@@ -2941,6 +2941,79 @@ exec ${quote(nativeGit)} "$@"
       expect(task().phase).toBe('done');
     });
 
+    it.each([
+      ['unknown question recipient', [{ type: 'ask', to: 'missing', text: 'Ready?' }]],
+      ['unknown assignee', [{ type: 'assign', to: 'missing', key: 'x', title: 'Review this' }]],
+      ['invalid approval', [{ type: 'accept', key: 'missing', text: 'OK' }]],
+      ['invalid merge', [{ type: 'merge_into', task: 99 }]],
+      ['missing assignment or finish', []],
+    ] as const)('does not forget a second entry on correction after %s', async (_, invalid) => {
+      const retained = '- 正式版发布须经用户授权\n- Third';
+      const original = '- Temporary\n' + retained;
+      store.updateTeam(team.id, { handbook: original });
+      const seen: string[] = [];
+      const transport = new FakeTransport(({ fresh }) => {
+        seen.push(store.team(team.id)!.handbook);
+        return { actions: [{ type: 'forget', entry: 1, text: 'over' }, ...fresh ? invalid : [{ type: 'finish' }]] };
+      });
+      const subject = engine(transport);
+      subject.say(team, 'Remove the temporary rule');
+      await settle(subject);
+      expect(store.team(team.id)?.handbook).toBe(retained);
+      expect(seen).toEqual([original, original]);
+      expect(transport.turns[1].prompt).toContain('No handbook changes or decisions were saved');
+      expect(kinds().filter(kind => kind === 'system')).toHaveLength(1);
+      expect(task().phase).toBe('done');
+    });
+
+    it('keeps suggestions pending until the corrected reply and delivers each decision once', async () => {
+      const [, dev] = store.members(team.id);
+      const transport = new FakeTransport(({ handle, fresh }) => {
+        if (handle === 'dev') return fresh ? { say: 'OK', actions: [
+          { type: 'suggest', text: 'test first' }, { type: 'suggest', text: 'ship now' },
+        ] } : { say: 'OK' };
+        return { actions: [
+          { type: 'remember', text: 'Run tests.', suggestion: 1 },
+          { type: 'decline', suggestion: 2, text: 'Needs approval.' },
+          fresh ? { type: 'ask', to: 'missing', text: 'Ready?' } : { type: 'finish' },
+        ] };
+      });
+      const subject = engine(transport);
+      subject.say(team, 'Ideas?', { memberIds: [dev.id] });
+      await settle(subject);
+      const { taskId } = subject.say(team, 'Consider the proposals');
+      await settle(subject);
+      expect(store.openQuestions(team.id)).toEqual([]);
+      expect(store.task(taskId)?.phase).toBe('done');
+      expect(transport.turns[2].prompt).toContain('Suggestion #1 from @dev');
+      expect(transport.turns[2].prompt).toContain('Suggestion #2 from @dev');
+      expect(store.team(team.id)?.handbook).toBe('- Run tests.');
+      expect(kinds().filter(kind => kind === 'system')).toHaveLength(1);
+      for (let i = 0; i < 2; i++) {
+        subject.say(team, 'Hello', { memberIds: [dev.id] });
+        await settle(subject);
+      }
+      expect(transport.turns[3].prompt).toContain('Suggestion #1 accepted: Run tests.');
+      expect(transport.turns[3].prompt).toContain('Suggestion #2 declined: Needs approval.');
+      expect(transport.turns[4].prompt).not.toContain('Suggestion #');
+    });
+
+    it('appends an agreement without a suggestion only once when a report needs correction', async () => {
+      let reports = 0;
+      const transport = new FakeTransport(({ handle, fresh }) => {
+        if (handle === 'dev') return { actions: [{ type: 'done', summary: 'Done' }] };
+        if (fresh) return plan({ key: 'read', title: 'Read', to: 'dev', files: false, review: false });
+        return { actions: [{ type: 'remember', text: 'Keep it simple.' },
+          ++reports === 1 ? { type: 'ask', to: 'missing', text: 'Ready?' } : { type: 'report', text: 'Done' }] };
+      });
+      const subject = engine(transport);
+      subject.say(team, 'Read this');
+      await settle(subject);
+      expect(reports).toBe(2);
+      expect(store.team(team.id)?.handbook).toBe('- Keep it simple.');
+      expect(kinds().at(-1)).toBe('report');
+    });
+
     it('targets the numbered list inside the displayed agreement without deleting the release restriction', async () => {
       const restriction = '- 正式版发布须经用户授权';
       store.updateTeam(team.id, { handbook: '- 测试约定\n1. 先编译\n2. 检查页面\n' + restriction });

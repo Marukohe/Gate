@@ -246,7 +246,8 @@ appear only in prompts. All edits in one reply use the original numbers, startin
 before a numbered edit arrives, Gate asks the lead to read the new version and retry. A batch may contain
 both removals and additions. Gate checks the final text, including bullets and line breaks, against 4,000
 Unicode code points. Longer existing or manually written handbooks remain in use. The lead can reduce
-them in stages. A failed batch saves neither edits nor decisions.
+them in stages. Gate saves no edits or decisions if any handbook action fails or the reply needs
+correction. The lead can include the intended edits again in the corrected reply.
 
 Chat keeps a routine system record for each addition, replacement or removal, including both versions of
 a replacement. Each session normally receives only changed entries and updated numbering. Gate supplies

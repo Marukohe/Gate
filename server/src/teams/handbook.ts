@@ -149,9 +149,9 @@ export function createHandbook(db: GateSqlite) {
       if (inbox.receipts.length) db.prepare('UPDATE team_handbook_suggestions SET notified = 1 WHERE id IN (SELECT value FROM json_each(?))')
         .run(JSON.stringify(inbox.receipts));
     },
-    // Called inside the same transaction as the reply. Validate the entire batch
-    // against the exact prompt before writing any decision, agreement or record.
-    apply(team: Team, member: TeamMember, told: Partial<Told>, actions: TeamAction[], log: (text: string) => void) {
+    // Validate before applying other actions, but defer all writes until the
+    // reply needs no correction. Both steps run in the same reply transaction.
+    prepare(team: Team, member: TeamMember, told: Partial<Told>, actions: TeamAction[], log: (text: string) => void) {
       const edits = actions.filter(a => handbookActions.includes(a.type));
       if (!edits.length) return;
       if (member.role !== 'lead' || member.removed || member.teamId !== team.id) return 'Only the current lead may edit the handbook.';
@@ -187,9 +187,11 @@ export function createHandbook(db: GateSqlite) {
       if (records.length && total > LIMIT && total >= size(team.handbook)) {
         return `Shorten the handbook first. The proposed ${total} characters exceed ${LIMIT}. No edits or decisions were saved.`;
       }
-      if (records.length) db.prepare('UPDATE teams SET handbook = ? WHERE id = ?').run(result, team.id);
-      for (const [id, decision] of decisions) db.prepare('UPDATE team_handbook_suggestions SET decision = ? WHERE id = ?').run(decision, id);
-      for (const message of records) log(message);
+      return () => {
+        if (records.length) db.prepare('UPDATE teams SET handbook = ? WHERE id = ?').run(result, team.id);
+        for (const [id, decision] of decisions) db.prepare('UPDATE team_handbook_suggestions SET decision = ? WHERE id = ?').run(decision, id);
+        for (const message of records) log(message);
+      };
     },
   };
 }
