@@ -585,6 +585,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
         if (signal) {
           onAbort = () => {
             if (entry.compacting.get(id)?.turnId !== active || abortTimer) return;
+            clearTimeout(timer);
             requestInterrupt();
             abortTimer = setTimeout(() => {
               if (entry.compacting.get(id)?.turnId !== active) return;
