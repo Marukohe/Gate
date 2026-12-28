@@ -157,19 +157,20 @@ export class AccountGates {
   }
 
   private refresh(accountId: string, entry: Entry, reason: 'restart' | 'update') {
+    const previousNextUpdate = entry.nextUpdate;
     entry.nextUpdate = Number.POSITIVE_INFINITY;
     entry.recovering = (async () => {
       const gate = await this.deploy(accountId, entry.record);
       if (this.entries.get(accountId) !== entry) return;
       if (gate.outdated) entry.nextUpdate = Date.now() + 10 * 60_000;
-      const changed = gate.token !== entry.record.token || gate.instanceId !== entry.record.instanceId ||
-        gate.socket !== entry.record.socket || gate.release !== entry.record.release;
+      const changed = Boolean(gate.restarted) || gate.token !== entry.record.token ||
+        gate.instanceId !== entry.record.instanceId || gate.socket !== entry.record.socket;
       const record = this.save(accountId, gate);
       entry.record = record;
       // Keep healthy channels; only a restarted account Gate invalidates them.
       if (changed) { entry.tunnel.reset(); await this.open(record); }
     })().catch((error: Error) => {
-      if (reason === 'update') entry.nextUpdate = Date.now() + 10 * 60_000;
+      entry.nextUpdate = reason === 'update' ? Date.now() + 10 * 60_000 : previousNextUpdate;
       log.error(`Could not ${reason} account Gate`, { error: error.message });
     }).finally(() => { entry.recovering = undefined; });
   }

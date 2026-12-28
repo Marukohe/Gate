@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 import { Router, type RequestHandler } from 'express';
 import { WebSocket } from 'ws';
 import { validToken } from './auth.js';
@@ -12,6 +13,13 @@ const protocol = 1;
 const publicGateway = ({ id, name, url }: GatewayConnection): Gateway => ({ id, name, url });
 const qualified = (peer: GatewayConnection, id: string) => `${peer.id}~${id}`;
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
+const accountReleasePattern = /\/releases\/([^/]+)\/server\/dist\/gateways\.[jt]s$/;
+
+function accountRelease() {
+  const configured = process.env.GATE_ACCOUNT_RELEASE?.trim();
+  if (configured) return configured;
+  return accountReleasePattern.exec(fileURLToPath(import.meta.url))?.[1];
+}
 
 function gatewayUrl(value: unknown) {
   if (typeof value === 'string') {
@@ -526,7 +534,14 @@ export class Gateways {
 
   router() {
     const router = Router();
-    router.get('/gate', (_req, res) => res.json({ protocol, instanceId: this.db.instanceId }));
+    router.get('/gate', (_req, res) => {
+      if (process.env.GATE_ACCOUNT === '1') {
+        const release = accountRelease();
+        res.json({ protocol, instanceId: this.db.instanceId, pid: process.pid, ...(release ? { release } : {}) });
+        return;
+      }
+      res.json({ protocol, instanceId: this.db.instanceId });
+    });
     router.get('/gateways', (_req, res) => res.json(this.peers().map(({ peer }) => publicGateway(peer))));
     router.get('/gateways/:id/update', this.update);
     router.post('/gateways/:id/update', this.update);
