@@ -121,7 +121,7 @@ Click Running or Needs you to filter this same panel by native session state. Ma
 their server and repository, and search further narrows them. The selected filter stays highlighted; click it again
 to restore all sessions. Summary counts stay global to the visible snapshot, respecting directory filters and archives.
 Needs you also covers agent teams: a team with open questions counts once and stays in the filtered list, while other
-teams are hidden. Team backlog items noted via `later` do not count as Needs you. Running counts sessions only.
+teams are hidden. Team backlog items noted via `later` do not count as Needs you; the list button at the top of the team shows how many are open. Running counts sessions only.
 Status changes update the results automatically. Switching conversations keeps the quick filter; reloading resets it.
 
 A conversation uses a single compact header: sidebar/attention navigation, session title/status dot, and session counts.
