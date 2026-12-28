@@ -219,6 +219,38 @@ choose another tool. Neither action writes to the source session, and peers forw
 Native tools remain the source of conversation history; there is no second Gate message store.
 When upgrading an older Gate database, legacy tables and their server references are preserved as inactive archives.
 
+## Small changes
+
+A lead can mark an assignment with `"small":true`. A member starting work directly can use the same option.
+Use it for one visible effect with a narrow scope and an easy rollback, such as changing the radius of a mention
+label. Leave it out when in doubt, or for changes involving data, migrations, APIs, permissions, login, deletion
+or deployment procedures.
+
+```json
+{"type":"assign","key":"corners","to":"dev","title":"Round mention labels","small":true}
+```
+
+```json
+{"type":"start","title":"Round mention labels","detail":"Check the radius in both themes.","files":true,"small":true}
+```
+
+A marked file change requires review even if the sender set `"review":false`. The reviewer gets the original
+request and follow-ups on every round, reads the change, runs it and judges the result against those words.
+Reject work that needs correction. To approve correct work but request another check, include a reason.
+
+```json
+{"type":"approve","evidence":["Checked both themes"],"unverified":["Tablet"],"finalCheck":"Also affects login"}
+```
+
+Gate waits for all assignments, including `"files":false` steps such as packaging. It can reuse a review only
+when one assignment changes files and a different member approved it. Gate compares the clean integration
+worktree's Git tree with the reviewed commit, even after a restart. Missing proof, an additional file assignment,
+a new user message the reviewer did not see, an override, or a request for another check keeps the regular final
+check. Open doubts still require resolution before reporting.
+
+When the review qualifies, Gate marks that approval as the final check in chat and copies its evidence and
+unverified points into the report. The team does not receive a duplicate check request.
+
 ## Team handbook
 
 The team settings editor reads and writes one plain string in `team.handbook`. Start each entry with an

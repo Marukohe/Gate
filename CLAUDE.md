@@ -148,6 +148,11 @@ keep other project workflows out.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it
   with "Accept the result" on the failed-check question. Keep group follow-ups separate and carry the pending
   decision through clarifications so the lead can still request an independent recheck.
+  For [small changes](docs/session-monitor.md#small-changes), `small:true` on assign or start requires an independent
+  review against the complete user request. After all items finish, reuse that approval only for a single file assignment
+  whose clean integrated Git tree matches the reviewed commit. A new request, override, unresolved doubt, extra file
+  assignment or reviewer `finalCheck` reason requires the separate check. Promote the original approval in place and
+  use its evidence and verification gaps in the report. Otherwise keep the existing final check flow.
   Choose a final checker on each affected machine. Prefer uninvolved members before comparing workload.
   For automatic reviews and final checks, prefer an idle member with no queue, then the shortest backlog, then role.
   Only transfer an unsent automatic check to an idle member, once, updating the original handoff and delivery together.
