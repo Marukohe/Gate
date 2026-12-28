@@ -129,17 +129,19 @@ function idleBackend(tool, state) {
       state.modelRequests.push(sessionId);
       return state.models.get(sessionId) ?? [];
     },
+    async suggest() {},
     close() {},
   });
 }
 
 export const test = base.extend({
   withClaude: [false, { option: true }],
+  withSuggestions: [false, { option: true }],
   other: async ({ browser }, use) => {
     const page = await browser.newPage();
     try { await use(page); } finally { await page.close(); }
   },
-  gate: async ({ withClaude }, use) => {
+  gate: async ({ withClaude, withSuggestions }, use) => {
     const db = createDb(':memory:');
     // This Gate plays the account Gate that runs Codex for its own local account.
     const account = db.ensureLocalAccount('Development', 'tester');
@@ -152,7 +154,7 @@ export const test = base.extend({
     const adapters = [{ ...codexAdapter, createBackend: () => backend }];
     const secondary = { sessions: new Map(), models: new Map(), modelRequests: [], detailReads: [], beforeDetail: new Map() };
     if (claude) adapters.push({ ...claudeAdapter, createBackend: () => idleBackend(claudeAdapter.tool, secondary) });
-    const agents = new AgentService(adapters, 'codex');
+    const agents = new AgentService(adapters, 'codex', withSuggestions ? db : undefined);
     const app = express();
     const http = createServer(app);
     const token = 'test-access-token';
@@ -165,7 +167,9 @@ export const test = base.extend({
     const gateways = new Gateways(db, broadcast);
     // Members run through the real session API. Git tests opt in with a temporary directory.
     const transport = createTeamTransport(agents, gateways);
-    const teamTransport = { ...transport, worktrees: async (...args) => native.gitScratch ? transport.worktrees(...args) : null };
+    const teamTransport = { ...transport, worktrees: async (...args) => native.gitScratch ? transport.worktrees(...args) : null,
+      // The model's answer is the only part of a suggestion that tests replace.
+      suggest: async (...args) => withSuggestions ? native.suggest(...args) : transport.suggest(...args) };
     const teamChanged = teamId => broadcast({ type: 'team', serverId: '', teamId });
     const teams = new TeamEngine(db.teams, teamTransport, teamChanged, { pollInterval: 50 });
     const teamTimer = setInterval(() => void teams.tick(), 50);
