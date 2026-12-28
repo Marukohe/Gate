@@ -345,10 +345,10 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   // and notifications follow the member across tasks and have their own high-water marks.
   const discussion = introduce ? {} : { ...told.discussion };
   const since = discussion[task.id] ?? (!introduce && !told.discussion ? told.message ?? 0 : 0);
-  const group = member.role === 'lead' ? messages : [
-    ...taskMessages.filter(entry => entry.id > since && (entry.id > (told.message ?? 0) || !mentions(entry, member, members))),
-    ...messages.filter(entry => entry.taskId !== task.id && mentions(entry, member, members)),
-  ].sort((a, b) => a.id - b.id);
+  let message = told.message ?? 0;
+  // A check can include individual mentions before we read that part of the group stream.
+  const readAhead = new Set(introduce ? [] : told.readAhead);
+  if (delivery.replyTo) readAhead.add(delivery.replyTo);
   if (purpose !== 'review') discussion[task.id] = taskMessages.at(-1)?.id ?? since;
   // The event already brings the message that started this turn, and answers to the member's questions.
   const news = (entries: TeamMessage[]) => entries.filter((entry) => entry.from !== member.id && entry.id !== delivery.replyTo && entry.kind !== 'handoff' &&
@@ -357,10 +357,25 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
     (purpose === 'lead' || entry.from !== 'gate'));
   if (purpose === 'accept') {
     const claims = news(taskMessages).slice(-30);
+    for (const entry of claims) if (mentions(entry, member, members)) readAhead.add(entry.id);
     if (claims.length) parts.push(`What members said in the group. These are claims, not proof:\n${log(claims)}`);
   } else if (purpose !== 'review') {
-    // Reviewers judge the change without the discussion around it.
-    const heard = news(group).slice(purpose === 'lead' ? -30 : -15);
+    // Only ordinary turns read the cross-task stream. Reviews omit it and final checks
+    // show just this task's claims, even if newer messages exist in this task.
+    const unread = news(messages).filter(entry => !readAhead.has(entry.id));
+    let heard: TeamMessage[];
+    if (member.role === 'lead') {
+      heard = unread.slice(purpose === 'lead' ? -30 : -15);
+      message = messages.at(-1)?.id ?? message;
+    } else {
+      // A mention always travels through the same stream, even when switching into
+      // its task mid-batch. Ordinary discussion can then advance independently.
+      const direct = unread.filter(entry => mentions(entry, member, members));
+      const batch = direct.slice(0, 15);
+      const local = news(taskMessages.filter(entry => entry.id > since && !mentions(entry, member, members)));
+      heard = [...local.slice(Math.max(0, local.length + batch.length - 15)), ...batch].sort((a, b) => a.id - b.id);
+      message = direct.length > batch.length ? batch.at(-1)!.id : messages.at(-1)?.id ?? message;
+    }
     if (heard.length) parts.push(`In the group since your last turn, for your information:\n${log(heard)}`);
   }
   const notices = messages.filter(({ id, kind, to }) => id > (told.lastNotice ?? 0) &&
@@ -423,7 +438,6 @@ If a decision is essential, use {"type":"ask_user","text":"..."} before starting
     ...(nextImages.length ? { images: nextImages } : {}),
     ...(nextNoted.length ? { notedImages: nextNoted } : {}),
     lastDirectStart: context.directStarts?.at(-1)?.id ?? told.lastDirectStart,
-    // Reviews leave the discussion out, so the next other turn still brings it.
-    message: purpose === 'review' ? told.message ?? 0 : Math.max(told.message ?? 0, taskMessages.at(-1)?.id ?? 0, ...messages.map(({ id }) => id)),
+    message, readAhead: [...readAhead].filter(id => id > message),
   } };
 }

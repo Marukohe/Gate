@@ -607,7 +607,9 @@ export class TeamEngine {
         directStarts: member.role === 'lead' ? this.store.directStarts(team.id, Math.max(told.message ?? 0, told.lastDirectStart ?? 0)) : undefined,
         backlog: member.role === 'lead' ? this.store.backlog.open(team.id) : undefined,
         items: this.store.items(task.id), taskMessages, told, settings,
-        messages: member.role === 'lead' ? this.store.messagesAfter(team.id, told.message ?? 0, 60)
+        messages: delivery.purpose === 'accept' || delivery.purpose === 'review'
+          ? this.store.noticesAfter(team.id, told.lastNotice ?? told.message ?? 0, member.id)
+          : member.role === 'lead' ? this.store.messagesAfter(team.id, told.message ?? 0, 60)
           : this.store.addressedAfter(team.id, told.message ?? 0, member),
         imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
         taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: member.role === 'lead' ? this.otherTasks(task) : [] });
@@ -1314,9 +1316,20 @@ export class TeamEngine {
         }
         // A partial plan can be sent back for correction. Repeating its successful addition is a no-op.
         if (existing.detail.endsWith('\n\n' + action.add)) continue;
-        this.closeBlocked(task.id, existing.id);
-        interrupted.push(...this.amendItemWork(existing, this.store.itemWork(existing.id) ?? undefined));
-        this.store.updateItem(existing.id, { detail: existing.detail + '\n\n' + action.add, status: 'waiting', reviewerId: undefined });
+        // A queued continuation (answer, rejection, conflict, etc.) reads the latest detail
+        // at send time. Keep its event and priority. An unanswered question will enqueue
+        // that continuation when the user replies, so don't wake the author early either.
+        const detail = existing.detail + '\n\n' + action.add;
+        const continuing = ['working', 'conflict'].includes(existing.status) && (
+          this.store.deliveries('queued').some(d => d.itemId === existing.id && d.purpose === 'work' && d.memberId === existing.assigneeId) ||
+          this.store.openMessages(task.id, 'question').some(q => q.itemId === existing.id)
+        );
+        if (continuing) this.store.updateItem(existing.id, { detail });
+        else {
+          this.closeBlocked(task.id, existing.id);
+          interrupted.push(...this.amendItemWork(existing, this.store.itemWork(existing.id) ?? undefined, true));
+          this.store.updateItem(existing.id, { detail, status: 'waiting', reviewerId: undefined });
+        }
         if (this.store.smallReview(existing.id)) this.store.setSmall(existing.id, true);
         if (!items.includes(existing.id)) items.push(existing.id);
         continue;
@@ -1358,10 +1371,10 @@ export class TeamEngine {
     return { items, problems, interrupted };
   }
 
-  private amendItemWork(item: TeamItem, work?: MemberWork) {
+  private amendItemWork(item: TeamItem, work?: MemberWork, supplement = false) {
     if (work?.merge) this.store.updateWork(work.id, { merge: { ...work.merge, paused: false } });
     for (const question of this.store.openMessages(item.taskId, 'question')) {
-      if (question.itemId === item.id) this.settle(question, 'Assignment requirements updated');
+      if (question.itemId === item.id && (!supplement || question.from === 'gate')) this.settle(question, 'Assignment requirements updated');
     }
     const interrupted: Delivery[] = [];
     for (const delivery of this.store.deliveries('queued', 'sending', 'running')) {

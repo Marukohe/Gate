@@ -15,6 +15,7 @@ export interface Told {
   // Bound these snapshots to the current introduction. Advance only after a successful send.
   assignments?: Record<string, { length: number; hash: string }>;
   discussion?: Record<string, number>;
+  readAhead?: number[];
   lastNotice?: number;
   tasks: string[]; directory: string; message: number; settings: string;
   // Leads can hear about direct starts during review without reading the group discussion.
@@ -600,12 +601,16 @@ export function createTeamStore(db: GateSqlite) {
     },
     messagesAfter: (teamId: string, id: number, limit: number) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id > ? ORDER BY id DESC LIMIT ?', teamId, id, limit).reverse(),
-    // Filter before limiting so a busy unrelated task cannot push out a direct notice.
+    // A check skips discussion, but still needs its notices even behind a backlog of mentions.
+    noticesAfter: (teamId: string, id: number, memberId: string) =>
+      all(message, `SELECT * FROM team_messages WHERE teamId = ? AND id > ? AND kind = 'notify'
+        AND recipient = ? ORDER BY id LIMIT 60`, teamId, id, memberId),
+    // Read addressed updates oldest first so the cursor can stop at a partial batch.
     addressedAfter: (teamId: string, id: number, member: TeamMember) =>
       all(message, `SELECT * FROM team_messages WHERE teamId = ? AND id > ? AND
         (recipient = ? OR EXISTS (SELECT 1 FROM json_each(payload, '$.asked') WHERE json_extract(value, '$.id') = ?)
           OR (kind = 'message' AND (instr(lower(text), ?) OR instr(lower(text), ?))))
-        ORDER BY id DESC LIMIT 60`, teamId, id, member.id, member.id, '@' + member.handle.toLowerCase(), '＠' + member.handle.toLowerCase()).reverse(),
+        ORDER BY id LIMIT 60`, teamId, id, member.id, member.id, '@' + member.handle.toLowerCase(), '＠' + member.handle.toLowerCase()),
     // Direct plans must reach the lead even when the normal group history window has rolled past them.
     directStarts: (teamId: string, after: number) => all((row) => row as unknown as DirectStart,
       `SELECT p.id, t.number, m.handle, i.key, i.title FROM team_messages p
