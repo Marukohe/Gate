@@ -569,12 +569,15 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           </div>)}
         </MenuContent></Menu>}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 @[640px]:gap-1">
-          <button type="button" className="team-tool" aria-pressed={simple} aria-label="Simple mode" title={simple ? 'Show work details' : 'Hide work details'} disabled={savingSimpleMode}
-            onClick={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}>
-            {simple ? <AlignLeft aria-hidden="true" className="size-4" /> : <LinesIcon aria-hidden="true" className="size-4" />}<span className="hidden @[560px]:inline">Simple</span></button>
           <button type="button" className="team-tool" aria-expanded={panel.open} aria-label={`Members${working.size ? `, ${working.size} working` : ''}`} title="Members" onClick={() => panel.setOpen(!panel.open)}>
             <span className="team-faces">{faces.map((member) => <MemberAvatar key={member.id} member={member} index={context.order.get(member.id)} size="size-5" />)}</span>
             {working.size > 0 && <span className="hidden tabular-nums @[560px]:inline">{working.size} working</span>}</button>
+          <span aria-hidden="true" className="mx-1 hidden h-4.5 border-l @[560px]:block" />
+          <button type="button" className="team-tool team-simple" aria-pressed={simple} aria-label="Simple mode" title={simple ? 'Show work details' : 'Hide work details'} disabled={savingSimpleMode}
+            onClick={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}>
+            {/* A switch with room for it, otherwise an icon that is filled while on. */}
+            <span className="hidden items-center gap-2 @[560px]:inline-flex">Simple<span aria-hidden="true" className="team-switch" /></span>
+            {simple ? <AlignLeft aria-hidden="true" className="size-4 @[560px]:hidden" /> : <LinesIcon aria-hidden="true" className="size-4 @[560px]:hidden" />}</button>
           <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
             className={team.paused ? '' : 'text-muted-foreground'} onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play />Resume</> : <Pause />}</Button>
           <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="Team settings" title="Team settings" onClick={openSettings}><Settings2 /></Button>
