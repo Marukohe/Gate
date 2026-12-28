@@ -588,7 +588,8 @@ export class TeamEngine {
       const selectedIds = imagePlan?.selected.map(({ id }) => id) ?? [];
       const dataUrls = selectedIds.length ? this.store.imageDataUrls(team.id, selectedIds) : undefined;
       const attachedImages = selectedIds.map((id) => dataUrls?.get(id)).filter((url): url is string => !!url);
-      const { prompt, told: next } = buildPrompt({ team, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
+      const handbook = this.store.handbook.inbox(this.store.member(member.id)!, delivery);
+      const { prompt, told: next } = buildPrompt({ handbook, team: this.store.team(team.id)!, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
         directRequest: !!this.directRequest(delivery, member),
         directStarts: member.role === 'lead' ? this.store.directStarts(team.id, Math.max(told.message ?? 0, told.lastDirectStart ?? 0)) : undefined,
         items: this.store.items(task.id), messages: this.store.messagesAfter(team.id, told.message ?? 0, 60), taskMessages, told, settings,
@@ -627,6 +628,7 @@ export class TeamEngine {
           this.publish(team.id);
           return;
         }
+        this.store.handbook.acknowledge(handbook);
         if (imagePlan?.unsupported.length) {
           this.notice(task, `@${member.handle} cannot view images with its current tool, so Gate sent only the text.`);
         }
@@ -944,6 +946,11 @@ export class TeamEngine {
     const members = this.activeMembers(task.teamId, task.id);
     const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
 
+    const leadTurn = delivery.purpose === 'lead' || delivery.purpose === 'report';
+    const handbook = leadTurn ? this.store.handbook.prepare(this.store.team(task.teamId)!, member, this.store.session(member.id)?.told ?? {},
+      reply.actions, text => say('system', text, { payload: { routine: true } })) : undefined;
+    if (typeof handbook === 'string') { this.nudge(task, member, delivery, handbook); return []; }
+
     const starts = reply.actions.filter(({ type }) => type === 'start');
     if (starts.length) {
       const source = this.directRequest(delivery, member);
@@ -971,6 +978,7 @@ export class TeamEngine {
     // Actions everybody can use alongside their main one.
     let askedUser = false;
     for (const action of reply.actions) {
+      if (action.type === 'suggest' && action.text) this.store.handbook.suggest(task, member, action.text);
       if (action.type === 'doubt' && action.text) say('doubt', action.text, { payload: { open: true } });
       if (action.type === 'notify' && action.text) {
         const target = this.find(members, action.to, member.id);
@@ -991,7 +999,7 @@ export class TeamEngine {
       if (text) say('message', text, summary && summary !== text ? { payload: { summary } } : {});
       return [];
     }
-    if (delivery.purpose === 'lead' || delivery.purpose === 'report') return this.applyLead(task, member, delivery, reply, members, say);
+    if (leadTurn) return this.applyLead(task, member, delivery, reply, members, say, handbook);
 
     const main = reply.actions.find(({ type }) => ['done', 'approve', 'reject', 'ask', 'blocked'].includes(type));
     if (delivery.purpose === 'chat') {
@@ -1142,12 +1150,17 @@ export class TeamEngine {
   }
 
   private applyLead(task: TeamTask, lead: TeamMember, delivery: Delivery, reply: TeamReply, members: TeamMember[],
-    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage): Delivery[] {
+    say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage,
+    saveHandbook?: () => void): Delivery[] {
+    const retry = (problem: string) => this.nudge(task, lead, delivery, saveHandbook
+      ? problem + ' No handbook changes or decisions were saved. Include any intended handbook actions again using the current numbers.'
+      : problem);
     const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
     const merge = reply.actions.find(({ type }) => type === 'merge_into');
     if (merge) {
       const target = this.store.tasks(task.teamId).find((entry) => entry.number === merge.task && entry.id !== task.id && entry.phase !== 'cancelled');
-      if (!target || this.store.items(task.id).length) { this.nudge(task, lead, delivery, `Task #${merge.task ?? '?'} does not exist or was stopped.`); return []; }
+      if (!target || this.store.items(task.id).length) { retry(`Task #${merge.task ?? '?'} does not exist or was stopped.`); return []; }
+      saveHandbook?.();
       if (source) this.store.updateMessage(source.id, { taskId: target.id });
       this.post(target, lead.id, 'message', reply.say || `This belongs to #${target.number}.`, { delivery });
       this.closeBlocked(task.id);
@@ -1163,7 +1176,7 @@ export class TeamEngine {
           lead.role !== 'lead' || item.assigneeId === lead.id || item.rounds < REVIEW_ROUNDS ||
           !decision?.payload.open || decision.payload.round !== item.rounds ||
           reply.actions.some(other => other !== action && other.key === action.key)) {
-        this.nudge(task, lead, delivery, 'accept requires a reason and a pending review dispute on another member’s unchanged assignment. You cannot accept a final check.');
+        retry('accept requires a reason and a pending review dispute on another member’s unchanged assignment. You cannot accept a final check.');
         return [];
       }
     }
@@ -1171,11 +1184,6 @@ export class TeamEngine {
     if (plan) this.store.updateTask(task.id, { ...(plan.title && { title: plan.title }), ...(plan.understanding && { understanding: plan.understanding }) });
     for (const action of reply.actions) {
       if (action.type === 'hire') this.applyHire(task, lead, action, say);
-      if (action.type === 'remember' && action.text) {
-        const team = this.store.team(task.teamId)!;
-        this.store.updateTeam(team.id, { handbook: short(`${team.handbook.trim()}\n- ${action.text}`.trim(), 20_000) });
-        say('system', `Added to the handbook: ${action.text}`, { payload: { routine: true } });
-      }
       if (action.type === 'drop' || action.type === 'accept') {
         const item = this.store.items(task.id).find(({ key, status }) => key === action.key && status !== 'done');
         if (!item) continue;
@@ -1222,7 +1230,7 @@ export class TeamEngine {
     const problems = [...assigned.problems, ...addressed.flatMap(({ names, unknown }) => names.length ? unknown.map((name) => `There is no available member "${name}" to ask.`) : ['Every question needs "to".'])];
     if (problems.length) {
       // The valid part of a plan stays; the lead repairs the rest.
-      this.nudge(task, lead, delivery, problems.join(' '));
+      retry(problems.join(' '));
     }
     if (assigned.items.length) {
       say('plan', reply.say || plan?.understanding || 'Plan updated.', { payload: { items: assigned.items, ...(reply.say && { understanding: plan?.understanding }) } });
@@ -1252,15 +1260,19 @@ export class TeamEngine {
       if (item && !assigned.items.includes(item.id)) this.resume(task, source, lead.id, `@${lead.handle} answered: ${reply.say}`);
     }
     for (const { targets, text } of addressed) if (targets.length) this.ask(task, lead, targets, text, delivery, say);
-    if (report) { this.report(task, lead, reported?.text || reply.say, delivery); return assigned.interrupted; }
+    if (problems.length) return assigned.interrupted;
     // Nothing assigned and nothing pending: the request needed only an answer.
-    if (task.phase === 'planning' && !hasItems && !pending) {
+    if (!report && task.phase === 'planning' && !hasItems && !pending) {
       if (reply.actions.some(({ type }) => type === 'finish') || delivery.nudged) {
         this.closeBlocked(task.id);
         this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
+      } else if (!this.pending(task).length) {
+        retry('You did not assign anything. Assign the work, or use finish if your answer was enough.');
+        return assigned.interrupted;
       }
-      else if (!this.pending(task).length) this.nudge(task, lead, delivery, 'You did not assign anything. Assign the work, or use finish if your answer was enough.');
     }
+    saveHandbook?.();
+    if (report) this.report(task, lead, reported?.text || reply.say, delivery);
     return assigned.interrupted;
   }
 

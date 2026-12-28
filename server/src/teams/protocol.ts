@@ -1,7 +1,9 @@
+import { handbookActions, handbookGuide, handbookPrompt, isHandbookRecord, parseHandbookAction, suggestGuide, type HandbookInbox } from './handbook.js';
 import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
 import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
+  entry?: number; suggestion?: number;
   type: string; to?: string; recipients: string[]; text?: string; key?: string; title?: string; detail?: string; after: string[]; review?: boolean; files?: boolean;
   understanding?: string; task?: number; doubt?: number; role?: string; duty?: string; permanent?: boolean;
   summary?: string; evidence: string[]; unverified: string[]; reasons: string[]; options: string[];
@@ -11,11 +13,11 @@ export interface TeamReply { say: string; actions: TeamAction[] }
 // Automatic reports use the lead protocol but can be withdrawn without cancelling unrelated lead turns.
 type Protocol = Exclude<DeliveryPurpose, 'report'>;
 const allowed: Record<Protocol, string[]> = {
-  lead: ['plan', 'assign', 'drop', 'accept', 'ask', 'ask_user', 'hire', 'resolve', 'remember', 'merge_into', 'finish', 'report', 'doubt'],
-  work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve'],
-  review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked'],
-  accept: ['approve', 'reject', 'doubt', 'blocked'],
-  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user'],
+  lead: ['plan', 'assign', 'drop', 'accept', 'ask', 'ask_user', 'hire', 'resolve', ...handbookActions, 'merge_into', 'finish', 'report', 'doubt'],
+  work: ['done', 'ask', 'ask_user', 'blocked', 'doubt', 'notify', 'resolve', 'suggest'],
+  review: ['approve', 'reject', 'ask', 'doubt', 'notify', 'blocked', 'suggest'],
+  accept: ['approve', 'reject', 'doubt', 'blocked', 'suggest'],
+  chat: ['start', 'doubt', 'notify', 'resolve', 'ask_user', 'suggest'],
 };
 
 const words = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) || undefined : undefined;
@@ -49,9 +51,11 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
     if (!source || !type || !allowed[purpose].includes(type)) {
       return { problem: `Action "${type ?? '?'}" is not available here. Use one of: ${allowed[purpose].join(', ')}.` };
     }
+    const handbook = type === 'suggest' || handbookActions.includes(type) ? parseHandbookAction(type, source) : undefined;
+    if (handbook && 'problem' in handbook) return handbook;
     const recipients = [...new Set(list(source.to).flatMap((entry) => entry.split(/[\s,，、]+/)).map((entry) => entry.replace(/^@/, '').slice(0, 80)).filter(Boolean))];
     parsed.push({
-      type, to: recipients[0], recipients, text: words(source.text, 8000), key: words(source.key, 40), title: words(source.title, 200),
+      type, to: recipients[0], recipients, ...(handbook ?? { text: words(source.text, 8000) }), key: words(source.key, 40), title: words(source.title, 200),
       detail: words(source.detail, 8000), after: list(source.after), review: typeof source.review === 'boolean' ? source.review : undefined,
       files: typeof source.files === 'boolean' ? source.files : undefined,
       understanding: words(source.understanding, 4000), task: count(source.task), doubt: count(source.doubt), role: words(source.role, 40),
@@ -89,7 +93,7 @@ Actions:
 - {"type":"ask_user","text":"...","options":["...","..."]} — only for decisions that belong to the user.
 - {"type":"hire","role":"reviewer|tester","duty":"..."} — add a helper for this task. Add "permanent":true to propose a lasting member; the user decides.
 - {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
-- {"type":"remember","text":"..."} — add a lasting agreement or lesson to the team handbook.
+${handbookGuide}
 - {"type":"merge_into","task":3} — the message continues that task, open or finished, instead of starting a new one.
 - {"type":"finish"} — the request is answered. The user reads the whole group, so after members answered, leave "say" empty or add only what is new. Do not repeat or summarize their answers unless the user asked for that.
 - {"type":"report","text":"..."} — the final result for the user, only when Gate asks you to report.`,
@@ -138,6 +142,7 @@ export interface PromptContext {
   messages: TeamMessage[]; taskMessages: TeamMessage[]; taskNumber: (taskId?: string) => number | undefined;
   machine: (serverId: string) => string; patch?: { text: string; cut: boolean };
   imageNote?: string; sentImages?: string[]; notedImages?: string[];
+  handbook: HandbookInbox;
   directRequest?: boolean;
   directStarts?: DirectStart[];
   otherTasks: (TeamTask & { result?: string })[];
@@ -166,16 +171,18 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   const introduce = !told.turns || told.turns >= REINTRODUCE;
   const newTask = introduce || !told.tasks?.includes(task.id);
   const roster = members.filter((entry) => !entry.paused);
-  const about = JSON.stringify([team.name, team.goal, team.handbook.trim(), member.duty, roster.map(({ handle, role, duty, serverId, cwd }) => [handle, role, duty, serverId, cwd])]);
+  const about = JSON.stringify([team.name, team.goal, member.duty, roster.map(({ handle, role, duty, serverId, cwd }) => [handle, role, duty, serverId, cwd])]);
 
   const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
   if (introduce || told.team !== about) {
-    parts.push(`${introduce ? '' : 'The team has changed. This replaces what you knew about it.\n'}You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
+    parts.push(`${introduce ? '' : 'The team profile has changed. This replaces the previous profile.\n'}You are @${member.handle}, the ${member.role} of this team. Duty: ${member.duty || member.role}.
 Team goal: ${team.goal}
 Members:
 ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serverId)}:${entry.cwd}): ${entry.duty}`).join('\n')}`);
-    if (team.handbook.trim()) parts.push(`Team handbook:\n${team.handbook.trim()}`);
   }
+  const reread = delivery.nudged && purpose === 'lead' && told.handbook !== team.handbook;
+  parts.push(...handbookPrompt(team.handbook, introduce || reread ? undefined : told.handbook, member.role === 'lead'));
+  if (context.handbook.lines.length) parts.push('Handbook suggestions (proposals are not agreements):\n' + context.handbook.lines.join('\n'));
   if (introduce) {
     parts.push(`Rules:
 - This session is your place in the team for every task and conversation. Use what you learned earlier, and check files again before you rely on them.
@@ -229,6 +236,7 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
   }
   // The event already brings the message that started this turn, and answers to the member's questions.
   const news = (entries: TeamMessage[]) => entries.filter((entry) => entry.from !== member.id && entry.id !== delivery.replyTo && entry.kind !== 'handoff' &&
+    !(entry.kind === 'system' && isHandbookRecord(entry.text)) &&
     !(newTask && entry.from === 'user' && entry.taskId === task.id) && !(recipients(entry).includes(member.id) && ['notify', 'ask', 'answer'].includes(entry.kind)) &&
     (purpose === 'lead' || entry.from !== 'gate'));
   if (purpose === 'accept') {
@@ -257,13 +265,16 @@ ${roster.map((entry) => `- @${entry.handle} (${entry.role}, ${machine(entry.serv
 Use one action {"type":"start","title":"short title","detail":"what to do and how to verify it","files":true}. Set "files":false for work that changes no files. Gate queues a separate work turn for you, with a branch and review for file changes.
 If a decision is essential, use {"type":"ask_user","text":"..."} before starting.`);
   else if (purpose === 'chat') parts.push('You cannot start work from this message. The lead arranges work addressed to several people.');
-  const explain = introduce || delivery.nudged || !told.guides?.includes(guide);
+  const explained = introduce || told.handbook === undefined ? [] : told.guides ?? [];
+  const explain = delivery.nudged || !explained.includes(guide);
+  if (explain && purpose !== 'lead') parts.push(suggestGuide);
   parts.push(explain ? `${guides[guide]}\n\n${format}` : `${reminders[guide]} End with the gate-team block as before, and nothing after it.`);
   const nextImages = [...new Set([...(introduce ? [] : told.images ?? []), ...(sentImages ?? [])])].slice(-200);
   const sentSet = new Set(nextImages);
   const nextNoted = [...new Set([...(introduce ? [] : told.notedImages ?? []), ...(notedImages ?? [])].filter((id) => !sentSet.has(id)))].slice(-200);
   return { prompt: parts.join('\n\n'), told: {
-    turns: introduce ? 1 : told.turns! + 1, team: about, guides: [...new Set([...introduce ? [] : told.guides ?? [], ...explain ? [guide] : []])],
+    turns: introduce ? 1 : told.turns! + 1, team: about, handbook: team.handbook, suggestions: context.handbook.pending,
+    guides: [...new Set([...explained, guide])],
     tasks: [...new Set([...told.tasks ?? [], task.id])].slice(-50), directory, settings: context.settings,
     ...(nextImages.length ? { images: nextImages } : {}),
     ...(nextNoted.length ? { notedImages: nextNoted } : {}),
