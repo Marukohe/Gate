@@ -6,7 +6,8 @@ Routes use `AgentService` and the `AgentBackend` contract; tool adapters own pro
 definition and backend implementation. Session capabilities determine available UI controls.
 
 The sidebar presents one server group per SSH hostname and port, regardless of tool or account. The oldest saved
-connection supplies its display name. Repository groups combine sessions across those connections; session titles and
+connection supplies its display name. Each server is one frame that holds its repositories.
+Repository groups combine sessions across those connections; session titles and
 attention lists show tool tags. Server counts use these display groups. Different SSH ports stay separate.
 Navigation, draft/cache keys, native actions and archive/restore retain the owning connection ID and native session ID.
 Do not deduplicate sessions by native ID alone. A disconnected tool shows an error within its group without hiding healthy tools.

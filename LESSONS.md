@@ -6,7 +6,8 @@
   preserve connection-plus-native-ID identity for navigation, drafts and archives even when native IDs collide.
   Pin shortcuts use the same identity. Resolve pins from visible monitor sessions to respect archives and filters.
   Share picker, row, and conversation pins per Gate. Merge browser pins only after sign-in and respect explicit unpins.
-  Keep row actions visible across pointer types. Verify opacity with the pointer and keyboard focus outside the row.
+  Row actions may wait for the pointer or keyboard focus only where hovering exists; touch screens need a visible button.
+  Reserve their place so names never move, and leave them in the accessibility tree. Verify with the pointer and focus outside the row.
   Keep pinned rows to one line. Let users size the list in whole rows, capped at half the viewport, so shortcuts never clip
   a row and leave room for the server list.
   Namespace peer connection IDs before merging snapshots and relaying events. Qualify server grouping by gateway,
@@ -17,7 +18,8 @@
   Store server collapse by the gateway-qualified SSH endpoint. Keep child folders mounted and let filters reveal
   matches without rewriting the saved server preference.
   Repository names should stand out above smaller, regular-weight session names; keep path hints secondary.
-  Put the card border and spacing around the project. Use slim separators and a selection fill inside the session list.
+  Put one frame around each server. Use slim separators and a selection fill inside it.
+  WebKit drops 1px inset shadows at fractional pixel ratios; draw separators as borders and include them in the row height.
   Use `overflow: clip` on cards with sticky headings; `hidden` turns the card into the scroller and stops them sticking.
 - Keep quick status filters above the monitor's component lifetime so returning from chat preserves the choice.
   Summary counts use the visible server snapshot before quick status filtering; filtered results expand automatically.

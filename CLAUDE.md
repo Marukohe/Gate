@@ -51,12 +51,13 @@ keep other project workflows out.
 - The sidebar groups tool connections by SSH host and port into one server entry, using the oldest connection's name.
   Merge repository groups across tools, label session rows and attention lists with tool tags, and count server groups.
   The Servers heading menu shows one server, folds or expands all, and opens the pin dialog. Server actions other than
-  the new conversation button live in the row's menu. Show gateway names only when servers come from several Gates.
+  the new conversation button live in the row's menu. A status filter lists the matches below plain server names, without
+  repositories, pins or the Servers heading. Show gateway names only when servers come from several Gates.
   Server and repository headings stick while their sessions scroll. Server headings fold all repository groups. Persist collapse by the gateway-qualified SSH endpoint in the browser,
   keep folder state when folding, and reveal matches while a status filter is active.
   Share pinned sessions across browsers on the same Gate. Drag or key the pinned list's bottom edge to show 2–20 whole
   rows, persisted in the browser and capped at half the viewport; double-click restores five. Import legacy browser pins once, respecting prior unpins.
-  Resolve shortcuts from the visible monitor snapshot so archives, directory rules, and status filters apply to pins too.
+  Resolve shortcuts from the visible monitor snapshot so archives and directory rules apply to pins too. Hide pins while a status filter is active.
   Keep connection ID plus native session ID on every action, draft, cache and row key; native IDs can collide across tools.
   The server plus button opens a conversation draft in the main pane. Choose a connected tool and browse its working
   directory over the owning SSH connection. Keep one draft per server group in browser memory and create the native
@@ -79,7 +80,14 @@ keep other project workflows out.
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Tool names, counts and buttons stay
-  neutral. Sidebar glyphs share one 16px line and names one 40px line. Team rows start their picture on the 16px line and line up their own names. Every menu action must work by keyboard and touch.
+  neutral. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams, pins and each
+  server have one frame, 10px from both edges. Its glyphs share one line and its names another; team names line up on their own.
+  Rows are 34px (session, repository), 38px (server) and 56px (team); on touch 46, 48 and 64px with 44px buttons.
+  Idle sessions have no dot. A selected row has a grey fill and a 2px line in the text colour. With a mouse, row buttons take the
+  place of the label on the right under the pointer or keyboard focus, and names and chevrons must not move. Keep them in the page
+  for screen readers. On touch, a session keeps one ⋯ menu and a server its plus and ⋯. Build the ⋯ menu at its first tap.
+  Show the download button in the header only while an update is available or running; Settings always opens the same dialog.
+  Every menu action must work by keyboard and touch.
   A filter's fill means selected; hovering only darkens its text. Put hover fills behind `@media (hover: hover)`.
   The Gate cat comes from the owner's artwork: crop and scale it, never redraw it. The head images only add the short chin
   line that the drawing leaves open above the body. Use `GateMark` in the page, with only the head below about 40px, and keep
