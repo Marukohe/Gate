@@ -10,7 +10,7 @@ import { Duplex, PassThrough } from 'node:stream';
 import express from 'express';
 import type { Client } from 'ssh2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountBusy, deployAccountGate, inspectSocketOwner, parseSocketOwner, type AccountGate } from '../account/deploy.js';
+import { accountBusy, deployAccountGate, inspectSocketOwner, parseSocketOwner, verifiedListener, type AccountGate } from '../account/deploy.js';
 import { AccountGates } from '../account/manager.js';
 import { createDb } from '../db.js';
 import { Gateways } from '../gateways.js';
@@ -214,6 +214,21 @@ describe('parseSocketOwner', () => {
     expect(parseSocketOwner('gate 6100 - launchd\n', true)).toEqual({
       state: 'gate', pids: [6100], release: undefined, launchdManaged: true,
     });
+    expect(verifiedListener(parseSocketOwner('gate 6100 - launchd\n', true))).toBeUndefined();
+    expect(parseSocketOwner('launchd 6100\n', true)).toEqual({
+      state: 'unverified', pids: [6100],
+    });
+    expect(verifiedListener(parseSocketOwner('launchd 6100\n', true))).toBeUndefined();
+    expect(parseSocketOwner('unrelated 55\nlaunchd 6100\n', true)).toEqual({
+      state: 'unverified', pids: [6100],
+    });
+    expect(parseSocketOwner('gate 6101 oldmac1111111111\nlaunchd 6100\n', true)).toEqual({
+      state: 'gate', pids: [6101], release: 'oldmac1111111111', launchdManaged: false, otherLaunchdPid: 6100,
+    });
+    expect(parseSocketOwner('unverified 6100\n', false)).toEqual({
+      state: 'unverified', pids: [6100],
+    });
+    expect(verifiedListener(parseSocketOwner('unverified 6100\n', false))).toBeUndefined();
   });
 
   it('treats unreadable, incomplete, or compacting monitor states as busy', () => {
@@ -1256,7 +1271,8 @@ fi
       const orphan = await inspectSocketOwner(ssh, root, socket, true);
       expect(orphan).toEqual({ state: 'gate', pids: [4242], release, launchdManaged: false });
 
-      // 3. lsof finds nothing while launchctl still reports a live account Gate PID (e.g. unreachable/mid-startup):
+      // 3. lsof finds nothing while launchctl still reports a live account Gate PID ->
+      // NOT a verified listener (must be 'unverified' so it can block start/restart without being mistaken for socket owner).
       const livePid = process.pid;
       writeFileSync(join(binDir, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
       writeFileSync(join(binDir, 'ps'), `#!/bin/sh
@@ -1267,7 +1283,19 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
 `, { mode: 0o755 });
       writeFileSync(launchdState, `${livePid}\n`);
       const launchdOnly = await inspectSocketOwner(ssh, root, socket, true);
-      expect(launchdOnly).toEqual({ state: 'gate', pids: [livePid], release, launchdManaged: true });
+      expect(launchdOnly).toEqual({ state: 'unverified', pids: [livePid] });
+      expect(verifiedListener(launchdOnly)).toBeUndefined();
+
+      // 4. lsof finds orphan Gate 4242 while launchctl reports a DIFFERENT live PID -> records otherLaunchdPid.
+      writeFileSync(join(binDir, 'lsof'), '#!/bin/sh\nprintf "p4242\\n"\n', { mode: 0o755 });
+      const orphanWithOtherLaunchd = await inspectSocketOwner(ssh, root, socket, true);
+      expect(orphanWithOtherLaunchd).toEqual({
+        state: 'gate',
+        pids: [4242],
+        release,
+        launchdManaged: false,
+        otherLaunchdPid: livePid,
+      });
     } finally {
       ssh.end();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -1506,7 +1534,7 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
         },
       };
       await expect(deployAccountGate(createMacSshMock(unverifiedState), { cacheDir: dir, known: { token: 'mac-tok' }, startupTimeoutMs: 600 }))
-        .rejects.toThrow(/Could not verify the running release/);
+        .rejects.toThrow(/Could not identify the account Gate process/);
       expect(unverifiedState.releaseFile).toBe('oldmac0000000001');
       expect(unverifiedState.pidFile).toBe('6300');
       expect(unverifiedState.releaseNextFile).toBeUndefined();
@@ -1635,6 +1663,109 @@ if [ "$wide" = "1" ]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" |
       expect(midPrepUnverified.releaseFile).toBe('oldmac0000000004');
       expect(midPrepUnverified.pidFile).toBe('6199');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('rejects launchd-only macOS ownership when lsof misses the live socket owner, for both A=target/B=old and A=old/B=target', async () => {
+    const { dir, release: target } = makeFakeDarwinArchive();
+    vi.stubEnv('GATE_STANDALONE_DIR', dir);
+    const base = mkdtempSync(join(tmpdir(), 'gate-mac-launchd-only-'));
+    const binDir = join(base, 'bin');
+    const root = join(base, '.gate', 'account-v1');
+    const socket = join(root, 'gate.sock');
+    const uid = process.getuid!();
+    const livePid = process.pid;
+    const oldRel = 'oldmacaaaaaaaaaa';
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const server = createNetServer();
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    writeFileSync(join(binDir, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(binDir, 'launchctl'), `#!/bin/sh\nprintf '\\tpid = %s\\n' ${livePid}\n`, { mode: 0o755 });
+
+    const origPath = process.env.PATH ?? '';
+    vi.stubEnv('PATH', `${binDir}:${origPath}`);
+    const localSsh = connectLocal();
+    try {
+      // Test both directions with the real inspect_mac_socket script feeding into deployAccountGate:
+      // 1) launchctl points to A = target, lsof finds nothing, B = old legacy (omits release) responds on gate.sock.
+      // 2) launchctl points to A = old, lsof finds nothing, B = target legacy (omits release) responds on gate.sock.
+      // Plus: launchctl points to A = old, lsof finds nothing, B = old modern (reports release) responds on gate.sock.
+      for (const scenario of [
+        { launchdRel: target, liveGate: { instanceId: 'mac-B-old' } },
+        { launchdRel: oldRel, liveGate: { instanceId: 'mac-B-target' } },
+        { launchdRel: oldRel, liveGate: { instanceId: 'mac-B-old-modern', release: oldRel, pid: 7200 } },
+      ]) {
+        const cmd = `${root}/bin/gate-runtime --smol ${root}/releases/${scenario.launchdRel}/server/dist/index.js`;
+        writeFileSync(join(binDir, 'ps'), `#!/bin/sh\nprintf '  %s %s\\n' ${uid} ${JSON.stringify(cmd)}\n`, { mode: 0o755 });
+        const inspected = await inspectSocketOwner(localSsh, root, socket, true);
+        expect(inspected).toEqual({ state: 'unverified', pids: [livePid] });
+
+        const state: MacMockState = {
+          releaseFile: oldRel,
+          pidFile: String(livePid),
+          token: 'mac-tok',
+          liveGate: scenario.liveGate,
+          busy: false,
+          inspectOutput: `launchd ${livePid}\n`,
+          kickstartCalls: 0,
+          bootstrapCalls: 0,
+          orphanStopCalls: 0,
+          pruned: [],
+          releases: new Set([oldRel, target]),
+        };
+        await expect(deployAccountGate(createMacSshMock(state), { cacheDir: dir, known: { token: 'mac-tok' } }))
+          .rejects.toThrow(/could not be verified/);
+        expect(state.kickstartCalls).toBe(0);
+        expect(state.bootstrapCalls).toBe(0);
+        expect(state.orphanStopCalls).toBe(0);
+        expect(state.releaseFile).toBe(oldRel);
+        expect(state.pidFile).toBe(String(livePid));
+      }
+
+      // Also verify launchd-only blocks starting when no Gate responds on gate.sock (unreachable).
+      const unreachableState: MacMockState = {
+        releaseFile: oldRel,
+        pidFile: String(livePid),
+        token: 'mac-tok',
+        liveGate: undefined,
+        busy: false,
+        inspectOutput: `launchd ${livePid}\n`,
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set([oldRel, target]),
+      };
+      await expect(deployAccountGate(createMacSshMock(unreachableState), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/could not be verified/);
+      expect(unreachableState.kickstartCalls).toBe(0);
+
+      // And verify Rule 4: lsof verifies orphan B (old) while launchd manages a different live process A -> refuses restart.
+      const mismatchedLaunchd: MacMockState = {
+        releaseFile: oldRel,
+        pidFile: '6100',
+        token: 'mac-tok',
+        liveGate: { instanceId: 'mac-B-orphan' },
+        busy: false,
+        inspectOutput: `gate 6101 ${oldRel}\nlaunchd 6100\n`,
+        kickstartCalls: 0,
+        bootstrapCalls: 0,
+        orphanStopCalls: 0,
+        pruned: [],
+        releases: new Set([oldRel, target]),
+      };
+      await expect(deployAccountGate(createMacSshMock(mismatchedLaunchd), { cacheDir: dir, known: { token: 'mac-tok' } }))
+        .rejects.toThrow(/launchd manages pid 6100/);
+      expect(mismatchedLaunchd.kickstartCalls).toBe(0);
+      expect(mismatchedLaunchd.orphanStopCalls).toBe(0);
+      expect(mismatchedLaunchd.releaseFile).toBe(oldRel);
+      expect(mismatchedLaunchd.pidFile).toBe('6100');
+    } finally {
+      localSsh.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(base, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

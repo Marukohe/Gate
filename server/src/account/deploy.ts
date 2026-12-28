@@ -40,7 +40,49 @@ export type SocketOwner =
   | { state: 'none' }
   | { state: 'unknown' }
   | { state: 'unrelated'; pids: number[] }
-  | { state: 'gate'; pids: number[]; release?: string; launchdManaged?: boolean };
+  | { state: 'unverified'; pids: number[] }
+  | { state: 'gate'; pids: number[]; release?: string; launchdManaged?: boolean; otherLaunchdPid?: number };
+
+export interface VerifiedListener {
+  pid: number;
+  release: string;
+  launchdManaged?: boolean;
+  otherLaunchdPid?: number;
+}
+
+export function verifiedListener(owner: SocketOwner | undefined): VerifiedListener | undefined {
+  if (!owner || owner.state !== 'gate' || owner.pids.length !== 1 || !owner.release) return undefined;
+  return {
+    pid: owner.pids[0],
+    release: owner.release,
+    launchdManaged: owner.launchdManaged,
+    otherLaunchdPid: owner.otherLaunchdPid,
+  };
+}
+
+function unverifiedOwnerError(owner: SocketOwner, socket: string, phase: 'update' | 'start', detail = ''): Error {
+  if (owner.state === 'unrelated') {
+    return new Error(phase === 'start'
+      ? `Refusing to start account Gate while unrelated process (${owner.pids.join(', ')}) is listening on ${socket}.`
+      : `Refusing to stop unrelated process (${owner.pids.join(', ')}) listening on ${socket}.`);
+  }
+  if (owner.state === 'unverified') {
+    return new Error(`Account Gate (pid ${owner.pids.join(', ')}) was reported outside socket inspection and could not be verified on ${socket}${detail}. Leaving it untouched to retry later.`);
+  }
+  if (owner.state === 'gate') {
+    if (owner.pids.length !== 1) {
+      return new Error(`Multiple account Gate processes (${owner.pids.join(', ')}) match ${socket}; refusing to stop them automatically.`);
+    }
+    if (phase === 'start') {
+      return new Error(`Account Gate (pid ${owner.pids.join(', ')}) is running on ${socket} but did not respond${detail}. Leaving it untouched to retry later.`);
+    }
+    return new Error(`Could not verify the running release of the account Gate on ${socket}. Leaving it untouched to retry later.`);
+  }
+  if (phase === 'start') {
+    return new Error(`Could not verify whether an account Gate is running on ${socket}. Leaving it untouched to retry later.`);
+  }
+  return new Error(`Could not identify the account Gate process listening on ${socket}.`);
+}
 const validRelease = (value: string) => /^[A-Za-z0-9._-]+$/.test(value);
 
 const targets: Record<string, Record<string, string>> = {
@@ -313,6 +355,8 @@ export function parseSocketOwner(output: string, mac: boolean): SocketOwner {
   if (!lines.length) return { state: 'unknown' };
   const gates: { pid: number; release?: string; launchd: boolean }[] = [];
   const unrelated: number[] = [];
+  const unverified: number[] = [];
+  const launchdOnly: number[] = [];
   let sawNone = false;
   let sawUnknown = false;
   for (const line of lines) {
@@ -322,6 +366,16 @@ export function parseSocketOwner(output: string, mac: boolean): SocketOwner {
     if (parts[0] === 'unrelated') {
       const pid = Number(parts[1]);
       if (Number.isInteger(pid) && pid > 0 && !unrelated.includes(pid)) unrelated.push(pid);
+      continue;
+    }
+    if (parts[0] === 'unverified') {
+      const pid = Number(parts[1]);
+      if (Number.isInteger(pid) && pid > 0 && !unverified.includes(pid)) unverified.push(pid);
+      continue;
+    }
+    if (parts[0] === 'launchd') {
+      const pid = Number(parts[1]);
+      if (Number.isInteger(pid) && pid > 0 && !launchdOnly.includes(pid)) launchdOnly.push(pid);
       continue;
     }
     if (parts[0] === 'gate') {
@@ -339,14 +393,19 @@ export function parseSocketOwner(output: string, mac: boolean): SocketOwner {
   if (!mac && unrelated.length) return { state: 'unrelated', pids: unrelated };
   if (!mac && sawUnknown) return { state: 'unknown' };
   if (gates.length) {
+    const pids = gates.map((entry) => entry.pid);
     const release = gates.length === 1 ? gates[0].release : undefined;
+    const otherLaunchdPid = mac ? launchdOnly.find((pid) => !pids.includes(pid)) : undefined;
     return {
       state: 'gate',
-      pids: gates.map((entry) => entry.pid),
+      pids,
       release,
-      launchdManaged: mac ? gates.every((entry) => entry.launchd) : undefined,
+      launchdManaged: mac ? gates.every((entry) => entry.launchd) && !otherLaunchdPid : undefined,
+      ...(otherLaunchdPid ? { otherLaunchdPid } : {}),
     };
   }
+  const unverifiedPids = [...new Set([...launchdOnly, ...unverified])];
+  if (unverifiedPids.length) return { state: 'unverified', pids: unverifiedPids };
   if (unrelated.length) return { state: 'unrelated', pids: unrelated };
   if (sawUnknown) return { state: 'unknown' };
   if (sawNone) return { state: 'none' };
@@ -371,15 +430,60 @@ has_inode() {
 inspect_linux_socket() {
   root="$1"
   sock="$2"
-  hint="$3"
-  [ -e "$sock" ] || { echo none; return 0; }
+  my_uid=$(id -u)
+  real_sock=$(readlink -f "$sock" 2>/dev/null || printf %s "$sock")
+
+  classify_linux_pid() {
+    p="$1"
+    uid=$(awk '$1 == "Uid:" { print $2; exit }' "/proc/$p/status" 2>/dev/null || true)
+    if [ "$uid" != "$my_uid" ]; then
+      printf 'unrelated %s\\n' "$p"
+      return 0
+    fi
+    rel=$(tr '\\0' '\\n' < "/proc/$p/cmdline" 2>/dev/null | GATE_PRE="$root/releases/" GATE_SUF="/server/dist/index.js" awk '
+      BEGIN { pre = ENVIRON["GATE_PRE"]; suf = ENVIRON["GATE_SUF"]; plen = length(pre); slen = length(suf) }
+      substr($0, 1, plen) == pre && length($0) > plen + slen && substr($0, length($0) - slen + 1) == suf {
+        r = substr($0, plen + 1, length($0) - plen - slen)
+        if (index(r, "/") == 0) { print r; exit }
+      }
+    ')
+    env_ok=$(tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | GATE_S1="$sock" GATE_S2="$real_sock" awk '
+      $0 == "GATE_ACCOUNT=1" { acc = 1 }
+      $0 == ("GATE_SOCKET=" ENVIRON["GATE_S1"]) || $0 == ("GATE_SOCKET=" ENVIRON["GATE_S2"]) { sock = 1 }
+      END { if (acc && sock) print "ok" }
+    ')
+    if [ -n "$rel" ] && [ "$env_ok" = "ok" ]; then
+      printf 'gate %s %s\\n' "$p" "$rel"
+    else
+      printf 'unrelated %s\\n' "$p"
+    fi
+  }
+
+  check_pid_file_unverified() {
+    pid_file=$(tr -d ' \\t\\r\\n' < "$root/gate.pid" 2>/dev/null || true)
+    case "$pid_file" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid_file" != "$$" ] || return 1
+    kill -0 "$pid_file" 2>/dev/null || return 1
+    state=$(awk '$1 == "State:" { print $2; exit }' "/proc/$pid_file/status" 2>/dev/null || true)
+    [ "$state" != "Z" ] || return 1
+    case "$(classify_linux_pid "$pid_file")" in
+      gate\\ *) printf 'unverified %s\\n' "$pid_file"; return 0 ;;
+    esac
+    return 1
+  }
+
+  if [ ! -e "$sock" ]; then
+    check_pid_file_unverified || echo none
+    return 0
+  fi
   [ -S "$sock" ] || { echo unknown; return 0; }
   [ -r /proc/net/unix ] || { echo unknown; return 0; }
-  real_sock=$(readlink -f "$sock" 2>/dev/null || printf %s "$sock")
   inodes=$(listening_inodes "$sock" "$real_sock")
-  [ -n "$inodes" ] || { echo none; return 0; }
+  if [ -z "$inodes" ]; then
+    check_pid_file_unverified || echo none
+    return 0
+  fi
 
-  my_uid=$(id -u)
   pids=""
   add_pid() {
     case " $pids " in
@@ -442,41 +546,11 @@ inspect_linux_socket() {
     done
   fi
 
-  pid_file=$(tr -d ' \\t\\r\\n' < "$root/gate.pid" 2>/dev/null || true)
-  for cand in "$hint" "$pid_file"; do
-    case "$cand" in ''|*[!0-9]*) continue ;; esac
-    [ "$cand" != "$$" ] || continue
-    if [ -d "/proc/$cand/fd" ] && has_inode "$cand" "$inodes"; then
-      add_pid "$cand"
-    fi
-  done
-
   [ -n "$pids" ] || { echo unknown; return 0; }
   [ -z "$(unmatched_inodes)" ] || echo unknown
 
   for p in $pids; do
-    uid=$(awk '$1 == "Uid:" { print $2; exit }' "/proc/$p/status" 2>/dev/null || true)
-    if [ "$uid" != "$my_uid" ]; then
-      printf 'unrelated %s\\n' "$p"
-      continue
-    fi
-    rel=$(tr '\\0' '\\n' < "/proc/$p/cmdline" 2>/dev/null | GATE_PRE="$root/releases/" GATE_SUF="/server/dist/index.js" awk '
-      BEGIN { pre = ENVIRON["GATE_PRE"]; suf = ENVIRON["GATE_SUF"]; plen = length(pre); slen = length(suf) }
-      substr($0, 1, plen) == pre && length($0) > plen + slen && substr($0, length($0) - slen + 1) == suf {
-        r = substr($0, plen + 1, length($0) - plen - slen)
-        if (index(r, "/") == 0) { print r; exit }
-      }
-    ')
-    env_ok=$(tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | GATE_S1="$sock" GATE_S2="$real_sock" awk '
-      $0 == "GATE_ACCOUNT=1" { acc = 1 }
-      $0 == ("GATE_SOCKET=" ENVIRON["GATE_S1"]) || $0 == ("GATE_SOCKET=" ENVIRON["GATE_S2"]) { sock = 1 }
-      END { if (acc && sock) print "ok" }
-    ')
-    if [ -n "$rel" ] && [ "$env_ok" = "ok" ]; then
-      printf 'gate %s %s\\n' "$p" "$rel"
-    else
-      printf 'unrelated %s\\n' "$p"
-    fi
+    classify_linux_pid "$p"
   done
 }
 `;
@@ -530,7 +604,7 @@ inspect_mac_socket() {
 
   if [ ! -e "$sock" ]; then
     if [ -n "$launchd_pid" ] && kill -0 "$launchd_pid" 2>/dev/null; then
-      classify_mac_pid "$launchd_pid" || echo unknown
+      printf 'launchd %s\\n' "$launchd_pid"
       return 0
     fi
     echo none
@@ -550,7 +624,7 @@ inspect_mac_socket() {
   fi
   if [ -z "$pids" ]; then
     if [ -n "$launchd_pid" ] && kill -0 "$launchd_pid" 2>/dev/null; then
-      classify_mac_pid "$launchd_pid" || echo unknown
+      printf 'launchd %s\\n' "$launchd_pid"
       return 0
     fi
     echo none
@@ -559,32 +633,37 @@ inspect_mac_socket() {
 
   seen=""
   matched=0
+  saw_launchd=0
   for p in $pids; do
     case "$p" in ''|*[!0-9]*) continue ;; esac
     case " $seen " in *" $p "*) continue ;; esac
     seen="$seen $p"
+    [ "$p" != "$launchd_pid" ] || saw_launchd=1
     if classify_mac_pid "$p"; then matched=1; fi
   done
+  if [ "$saw_launchd" = "0" ] && [ -n "$launchd_pid" ] && kill -0 "$launchd_pid" 2>/dev/null; then
+    printf 'launchd %s\\n' "$launchd_pid"
+    matched=1
+  fi
   [ "$matched" = "1" ] || echo unknown
 }
 `;
 
-export async function inspectSocketOwner(ssh: Client, root: string, socket: string, mac: boolean, hintPid?: number): Promise<SocketOwner> {
+export async function inspectSocketOwner(ssh: Client, root: string, socket: string, mac: boolean): Promise<SocketOwner> {
   const output = mac
     ? await runSh(ssh, `set -u\n${macInspectFunctions}\ninspect_mac_socket "$1" "$2" "$3"`, [root, socket, accountLabel])
-    : await runSh(ssh, `set -u\n${linuxInspectFunctions}\ninspect_linux_socket "$1" "$2" "$3"`, [root, socket, hintPid ? String(hintPid) : '']);
+    : await runSh(ssh, `set -u\n${linuxInspectFunctions}\ninspect_linux_socket "$1" "$2"`, [root, socket]);
   return parseSocketOwner(output, mac);
 }
 
-async function stopLinuxSocketOwner(ssh: Client, root: string, socket: string, hintPid: number | undefined, stopTimeoutMs: number) {
+async function stopLinuxSocketOwner(ssh: Client, root: string, socket: string, stopTimeoutMs: number) {
   const attempts = Math.max(1, Math.ceil(stopTimeoutMs / 250));
   await runSh(ssh, `set -u
 ${linuxInspectFunctions}
 root="$1"
 sock="$2"
-hint="$3"
-attempts="$4"
-out=$(inspect_linux_socket "$root" "$sock" "$hint")
+attempts="$3"
+out=$(inspect_linux_socket "$root" "$sock")
 gate_pids=""
 unrelated_pids=""
 saw_none=0
@@ -639,7 +718,7 @@ while [ "$i" -lt "$attempts" ]; do
   i=$((i + 1))
 done
 echo "The previous account Gate (pid $gate_pids) did not stop." >&2
-exit 1`, [root, socket, hintPid ? String(hintPid) : '', String(attempts)], Math.max(20_000, stopTimeoutMs + 10_000));
+exit 1`, [root, socket, String(attempts)], Math.max(20_000, stopTimeoutMs + 10_000));
 }
 
 async function stopMacOrphanSocketOwner(ssh: Client, root: string, socket: string, stopTimeoutMs: number) {
@@ -653,20 +732,30 @@ attempts="$4"
 out=$(inspect_mac_socket "$root" "$sock" "$label")
 gate_pids=""
 orphan_pids=""
+launchd_other=""
 managed=0
 gate_count=0
 while IFS=' ' read -r kind pid _rel mode; do
   [ -n "$kind" ] || continue
-  if [ "$kind" = "gate" ]; then
-    gate_pids="\${gate_pids:+$gate_pids }$pid"
-    gate_count=$((gate_count + 1))
-    if [ "$mode" = "launchd" ]; then managed=1
-    else orphan_pids="\${orphan_pids:+$orphan_pids }$pid"
-    fi
-  fi
+  case "$kind" in
+    gate)
+      gate_pids="\${gate_pids:+$gate_pids }$pid"
+      gate_count=$((gate_count + 1))
+      if [ "$mode" = "launchd" ]; then managed=1
+      else orphan_pids="\${orphan_pids:+$orphan_pids }$pid"
+      fi
+      ;;
+    launchd)
+      launchd_other="\${launchd_other:+$launchd_other }$pid"
+      ;;
+  esac
 done <<EOF
 $out
 EOF
+if [ -n "$launchd_other" ]; then
+  echo "launchd manages pid $launchd_other outside socket ownership on $sock; refusing to stop automatically." >&2
+  exit 1
+fi
 if [ "$gate_count" -gt 1 ]; then
   echo "Multiple account Gate processes ($gate_pids) match $sock; refusing to stop them automatically." >&2
   exit 1
@@ -755,8 +844,8 @@ export async function deployAccountGate(
   }
 
   let owner: SocketOwner | undefined;
+  let listener: VerifiedListener | undefined;
   let actualRelease = '';
-  let actualPid: number | undefined;
   const nextReleaseFile = posix.join(root, 'release.next');
   const nextPidFile = posix.join(root, 'gate.pid.next');
   const cleanupStaged = () => execRemote(ssh, `rm -f ${quote(nextPidFile)}${mac ? ` ${quote(nextReleaseFile)}` : ''}`).catch(() => {});
@@ -767,50 +856,32 @@ export async function deployAccountGate(
       await cleanupStaged();
       return { socket, token: saved, instanceId: current.instanceId, release };
     }
-    owner = await inspectSocketOwner(ssh, root, socket, mac, current.pid);
-    const verifiedRelease = current.release || (owner.state === 'gate' ? owner.release : undefined);
-    actualRelease = verifiedRelease || (recordedRelease && recordedRelease !== release ? recordedRelease : '');
-    actualPid = current.pid ?? (owner.state === 'gate' && owner.pids.length === 1 ? owner.pids[0] : undefined);
-    if (verifiedRelease && (owner.state !== 'gate' || owner.pids.length === 1)) {
-      await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, actualPid).catch(() => {});
-      await cleanupStaged();
+    owner = await inspectSocketOwner(ssh, root, socket, mac);
+    listener = verifiedListener(owner);
+    if (!listener) {
+      throw unverifiedOwnerError(owner, socket, 'update');
     }
-    if (!current.release && owner.state === 'gate' && owner.pids.length === 1 && owner.release === release) {
+    const verifiedRelease = current.release || listener.release;
+    actualRelease = verifiedRelease;
+    if (!current.release && listener.release === release) {
+      await syncMetadata(ssh, root, recordedRelease, recordedPid, release, listener.pid).catch(() => {});
+      await cleanupStaged();
       return { socket, token: saved, instanceId: current.instanceId, release };
     }
-    if (owner.state === 'gate' && owner.pids.length !== 1) {
-      throw new Error(`Multiple account Gate processes (${owner.pids.join(', ')}) match ${socket}; refusing to stop them automatically.`);
+    if (mac && listener.otherLaunchdPid) {
+      throw new Error(`launchd manages pid ${listener.otherLaunchdPid} while ${socket} is owned by pid ${listener.pid}; refusing to restart via launchctl.`);
     }
-    if (!verifiedRelease) {
-      if (owner.state === 'unrelated') {
-        throw new Error(`Refusing to stop unrelated process (${owner.pids.join(', ')}) listening on ${socket}.`);
-      }
-      if (owner.state !== 'gate') {
-        throw new Error(`Could not identify the account Gate process listening on ${socket}.`);
-      }
-      throw new Error(`Could not verify the running release of the account Gate on ${socket}. Leaving it untouched to retry later.`);
-    }
+    await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, current.pid ?? listener.pid).catch(() => {});
+    await cleanupStaged();
     if (await busy(ssh, socket, saved).catch(() => true)) {
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
-    }
-    if (owner.state === 'unrelated') {
-      throw new Error(`Refusing to stop unrelated process (${owner.pids.join(', ')}) listening on ${socket}.`);
-    }
-    if (owner.state !== 'gate') {
-      throw new Error(`Could not identify the account Gate process listening on ${socket}.`);
     }
   } else {
     // Before starting or restarting, verify no live account Gate or unidentifiable process owns the socket.
     owner = await inspectSocketOwner(ssh, root, socket, mac);
-    if (owner.state === 'gate') {
-      const detail = identifyError ? `: ${identifyError.message}` : '';
-      throw new Error(`Account Gate (pid ${owner.pids.join(', ')}) is running on ${socket} but did not respond${detail}. Leaving it untouched to retry later.`);
-    }
-    if (owner.state === 'unrelated') {
-      throw new Error(`Refusing to start account Gate while unrelated process (${owner.pids.join(', ')}) is listening on ${socket}.`);
-    }
     if (owner.state !== 'none') {
-      throw new Error(`Could not verify whether an account Gate is running on ${socket}. Leaving it untouched to retry later.`);
+      const detail = identifyError ? `: ${identifyError.message}` : '';
+      throw unverifiedOwnerError(owner, socket, 'start', detail);
     }
   }
 
@@ -878,8 +949,8 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
     }
     if (!mac) {
-      await stopLinuxSocketOwner(ssh, root, socket, actualPid, stopTimeoutMs);
-    } else if (owner?.state === 'gate' && !owner.launchdManaged) {
+      await stopLinuxSocketOwner(ssh, root, socket, stopTimeoutMs);
+    } else if (listener && !listener.launchdManaged) {
       await stopMacOrphanSocketOwner(ssh, root, socket, stopTimeoutMs);
     }
   } else {
@@ -890,28 +961,28 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
       const recoveredToken = saved || await execRemote(ssh, `cat ${quote(data + '/token')} 2>/dev/null || true`);
       const recovered = recoveredToken ? await identify(ssh, socket, recoveredToken).catch(() => undefined) : undefined;
       if (recovered) {
-        if (latestOwner.pids.length !== 1) {
-          throw new Error(`Multiple account Gate processes (${latestOwner.pids.join(', ')}) match ${socket}; refusing to stop them automatically.`);
+        if (recovered.release === release) {
+          await syncMetadata(ssh, root, recordedRelease, recordedPid, release, recovered.pid).catch(() => {});
+          await cleanupStaged();
+          return { socket, token: recoveredToken, instanceId: recovered.instanceId, release };
         }
-        const verifiedRelease = recovered.release || latestOwner.release;
-        if (!verifiedRelease) {
-          throw new Error(`Could not verify the running release of the account Gate on ${socket}. Leaving it untouched to retry later.`);
+        const recoveredListener = verifiedListener(latestOwner);
+        if (!recoveredListener) {
+          throw unverifiedOwnerError(latestOwner, socket, 'update');
         }
-        const recoveredPid = recovered.pid ?? latestOwner.pids[0];
+        const verifiedRelease = recovered.release || recoveredListener.release;
+        const recoveredPid = recovered.pid ?? recoveredListener.pid;
         await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, recoveredPid).catch(() => {});
         await cleanupStaged();
-        if (recovered.release === release || (!recovered.release && latestOwner.release === release)) {
+        if (!recovered.release && recoveredListener.release === release) {
           return { socket, token: recoveredToken, instanceId: recovered.instanceId, release };
         }
         return { socket, token: recoveredToken, instanceId: recovered.instanceId, release: verifiedRelease, outdated: true };
       }
       throw new Error(`Account Gate (pid ${latestOwner.pids.join(', ')}) recovered on ${socket} during update preparation but did not respond. Leaving it untouched to retry later.`);
     }
-    if (latestOwner.state === 'unrelated') {
-      throw new Error(`Refusing to start account Gate while unrelated process (${latestOwner.pids.join(', ')}) is listening on ${socket}.`);
-    }
     if (latestOwner.state !== 'none') {
-      throw new Error(`Could not verify whether an account Gate is running on ${socket}. Leaving it untouched to retry later.`);
+      throw unverifiedOwnerError(latestOwner, socket, 'start');
     }
   }
 
@@ -921,6 +992,7 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
       await writeRemoteAtomic(ssh, nextReleaseFile, release);
       const plist = posix.join(posix.dirname(posix.dirname(root)), 'Library/LaunchAgents', accountLabel + '.plist');
       const temp = `${plist}.${randomUUID()}`;
+      const expectedLaunchdPid = current && listener?.launchdManaged ? String(listener.pid) : '';
       await execRemote(ssh, `set -eu
 umask 077
 mkdir -p ${quote(posix.dirname(plist))}
@@ -932,7 +1004,14 @@ cat > ${quote(temp)} <<'GATE_PLIST'
 GATE_PLIST
 plutil -lint ${quote(temp)} >/dev/null && mv ${quote(temp)} ${quote(plist)}
 domain="gui/$(id -u)"
-if launchctl print "$domain/${accountLabel}" >/dev/null 2>&1; then launchctl kickstart -k "$domain/${accountLabel}"
+expected_pid=${quote(expectedLaunchdPid)}
+if launchctl print "$domain/${accountLabel}" >/dev/null 2>&1; then
+  cur_pid=$(launchctl print "$domain/${accountLabel}" 2>/dev/null | awk '$1 == "pid" && $2 == "=" && $3 ~ /^[0-9]+$/ { print $3; exit }')
+  if [ -n "$cur_pid" ] && [ "$cur_pid" != "$expected_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+    echo "launchd manages unexpected pid $cur_pid; refusing to restart via launchctl." >&2
+    exit 1
+  fi
+  launchctl kickstart -k "$domain/${accountLabel}"
 else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
     } else {
       await execRemote(ssh, `setsid -f ${quote(start)} ${quote(release)} ${quote(nextPidFile)} </dev/null >/dev/null 2>&1`);
@@ -954,16 +1033,15 @@ else launchctl bootstrap "$domain" ${quote(plist)}; fi`);
           failure = new Error(`Account Gate on ${socket} responded with release ${started.release} instead of ${release}.`);
           continue;
         }
-        const startedOwner = await inspectSocketOwner(ssh, root, socket, mac, started.pid).catch(() => ({ state: 'unknown' as const }));
-        if (startedOwner.state !== 'gate' || startedOwner.pids.length !== 1 || startedOwner.release !== release) {
-          failure = new Error(startedOwner.state === 'gate' && startedOwner.pids.length > 1
-            ? `Multiple account Gate processes (${startedOwner.pids.join(', ')}) match ${socket} after startup.`
-            : startedOwner.state === 'gate' && startedOwner.release
-              ? `Account Gate on ${socket} is running release ${startedOwner.release} instead of ${release}.`
-              : `Could not verify the running release of the account Gate on ${socket} (expected ${release}).`);
+        const startedOwner = await inspectSocketOwner(ssh, root, socket, mac).catch(() => ({ state: 'unknown' as const }));
+        const startedListener = verifiedListener(startedOwner);
+        if (!startedListener || startedListener.release !== release) {
+          failure = new Error(startedListener
+            ? `Account Gate on ${socket} is running release ${startedListener.release} instead of ${release}.`
+            : unverifiedOwnerError(startedOwner, socket, 'update').message);
           continue;
         }
-        startedPid ??= startedOwner.pids[0];
+        startedPid ??= startedListener.pid;
       }
       if (mac) {
         await execRemote(ssh, `mv -f ${quote(nextReleaseFile)} ${quote(posix.join(root, 'release'))}`);
