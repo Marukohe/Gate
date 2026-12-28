@@ -22,6 +22,8 @@ export interface AgentBackend {
   create(serverId: string, cwd: string): Promise<Session>;
   // Copies a native conversation into a new native session. The source session is left unchanged.
   fork?(serverId: string, sessionId: string): Promise<Session>;
+  // Compacts a native conversation in place when the tool supports native compaction.
+  compact?(serverId: string, sessionId: string, signal?: AbortSignal): Promise<void>;
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   // Switch the native model now when its other settings depend on the active model.
   selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;

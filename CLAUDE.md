@@ -187,9 +187,19 @@ keep other project workflows out.
   immediately attaches a grammatical `note` to waiting user-triggered `activity` entries (finishing `#N`, messages ahead,
   paused, offline, or session busy) while omitting queued notes when the member is idle and ready to start; running
   `activity` entries also include an optional `doing` category (`reading`, `editing`, `searching`, `testing`, `running`,
-  `browsing`, `thinking`) derived from native tool metadata (`Item.activity`) and shell command parsing, held for 3 seconds
+  `browsing`, `thinking`, `compacting`) derived from native tool metadata (`Item.activity`) and shell command parsing, held for 3 seconds
   before switching to avoid flicker and omitted on queued entries while keeping `note` and existing stalled/error notices
-  unchanged; team routes wake `TeamEngine.tick()` immediately on user input or unpause. Read older native history pages to correlate replies with their delivery tags.
+  unchanged; team routes wake `TeamEngine.tick()` immediately on user input or unpause. Before starting a fresh automatic
+  team turn (`work`, `review`, `accept`, or `report` — never user messages/answers, nudges, review rejections, conflicts,
+  or answer continuations) on an idle team session at or above 150,000 context tokens, Gate triggers the tool's native
+  in-place compaction (`POST /servers/:id/sessions/:thread/compact`: `/compact` on Claude Code, `thread/compact/start`
+  polled via `thread/turns/list` on Codex; unsupported tools stay unchanged without synthetic summaries) while reporting
+  `doing: 'compacting'` and `note: 'compacting context'`, resets `told` (preserving read-position fields `message`,
+  `lastDirectStart`, `discussion`, `readAhead`, and `lastNotice`) so the next prompt carries the full handbook and current
+  task, safely interrupts Claude Code compaction when a user message arrives (while letting Codex's brief compaction finish
+  without interrupting and delivering the user message first once idle), and continues cleanly without retrying on failure
+  (waiting for the session to become idle if still busy); single-agent user sessions are never auto-compacted. Read older
+  native history pages to correlate replies with their delivery tags.
   Keep live progress from the latest page. When a final check cancels a peer's pending send, interrupt its acknowledged turn.
   Drop queued turns for removed members and let the lead reassign their unfinished work.
   Members working on Git reuse a private worktree per task and repository and start each assignment on its own branch.
