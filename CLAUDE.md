@@ -247,7 +247,7 @@ keep other project workflows out.
   Member avatars are the cats in `client/src/assets/cats`, one per role preset, drawn for Gate (`cats.ts`, `MemberAvatar`). A title that names
   a preset picks its cat; own names and members without a title have the cat of their workflow role. Below 28px use the `-head` file, without
   props. Load them by URL as a background, never inline in rows. The ground, not the cat, tells members apart, so keep it on the member's
-  colour. `@` tags and the sidebar's team picture keep letters, and Gate keeps its own white cat. A new preset needs both files.
+  colour. `@` tags keep letters, and Gate keeps its own white cat. A new preset needs both files.
   Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
   Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
   Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
@@ -317,7 +317,8 @@ keep other project workflows out.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
   Its picture follows iMessage groups: a neutral disc of a fixed size with up to four members as separate circles, the lead's
-  first and largest. Work never reorders them. Initials stay at 9px or more; show fewer members rather than smaller letters.
+  first and largest. Work never reorders them. Each circle shows the head of the member's cat, or the initial when a role has no cat.
+  Circles stay above 14px, where cats can be told apart, and the head fills 90% so that the member's colour shows. Show fewer members rather than smaller cats.
   Colours follow each member's `order` in `GET /teams`, which counts removed members, so they match the chat. The corner dot
   shows waiting or running and the row repeats it in words. Without `members` from an older server the row keeps its state dot.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses

@@ -1,7 +1,7 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
-// Every member has the cat of its role, on its own colour. Lists of letters stay letters.
+// Every member has the cat of its role, on its own colour.
 const chat = (page) => page.getByRole('log', { name: 'Group messages' });
 const face = (page, text) => chat(page).locator('article').filter({ hasText: text }).locator('.team-avatar').first();
 async function crew(page, gate, entries) {
@@ -46,9 +46,8 @@ test('every role preset has its own cat in the chat and in the list of roles', a
     seen.add(url);
   }
   expect(seen.size).toBe(12);
-  // The names in the sidebar's picture stay letters.
-  await expect(page.getByRole('navigation', { name: 'Teams' }).locator('.team-disc > *')).toHaveText(['M', 'M', 'M', 'M']);
-  await expect(page.getByRole('navigation', { name: 'Teams' }).locator('[data-cat]')).toHaveCount(0);
+  // The sidebar's picture shows the same cats.
+  await expect(page.getByRole('navigation', { name: 'Teams' }).locator('.team-disc > [data-cat]')).toHaveCount(4);
 
   await page.getByRole('button', { name: /^Members/ }).click();
   await page.getByRole('button', { name: 'Team settings', exact: true }).first().click();
@@ -84,11 +83,12 @@ test('a long chat loads each picture once and keeps small avatars to the head', 
   team.say('gate', 'Draw', 'handoff', { to: team.members.Ben, itemId, taskId: task.id });
   team.say('Ben', 'All drawn.', 'done', { to: team.members.Cat, itemId, taskId: task.id });
   team.say('Cat', 'Fine.', 'approve', { to: team.members.Ben, itemId, taskId: task.id });
-  const asked = [];
-  page.on('request', (request) => { if (/\.svg$/.test(request.url())) asked.push(request.url()); });
   await gate.open(page);
   expect((await page.request.put(`${gate.origin}/api/preferences/simple-mode`, { headers: { Origin: gate.origin }, data: { enabled: true } })).ok()).toBe(true);
-  asked.length = 0;
+  // The sidebar and what it reads ahead come first: a head and a whole cat for each member. A reload may ask for them again.
+  const pictures = () => gate.native.assets.filter((path) => path.endsWith('.svg'));
+  await expect.poll(() => new Set(pictures()).size).toBe(6);
+  gate.native.assets.length = 0;
   await page.reload(); await team.open();
   const line = chat(page).locator('article[data-line] .team-avatar').first();
   await expect(line).toHaveAttribute('data-cat', /./);
@@ -98,9 +98,8 @@ test('a long chat loads each picture once and keeps small avatars to the head', 
   const log = chat(page);
   await log.hover();
   for (let step = 0; step < 12; step++) { await page.mouse.wheel(0, -500); await page.waitForTimeout(30); }
-  // Three members, each with a whole cat and a head.
-  expect(asked.length).toBe(6);
-  expect(new Set(asked).size).toBe(6);
+  // However many messages show them, the browser gets each picture once at most.
+  expect(new Set(pictures()).size).toBe(pictures().length);
   // The drawing is never part of the page.
   expect(await log.evaluate((element) => element.innerHTML.includes('data:image/svg'))).toBe(false);
 });
