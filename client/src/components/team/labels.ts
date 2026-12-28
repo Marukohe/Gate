@@ -1,6 +1,8 @@
-import type { TeamActivity, TeamActivityDoing, TeamItem, TeamItemStatus, TeamRole, TeamTaskPhase } from '@shared/types';
+import type { TeamActivity, TeamActivityDoing, TeamItem, TeamItemStatus, TeamMember, TeamRole, TeamTaskPhase } from '@shared/types';
 
 export const roleNames: Record<TeamRole, string> = { lead: 'Lead', developer: 'Developer', reviewer: 'Reviewer', tester: 'Tester' };
+/** The member's own role title, otherwise the workflow role. */
+export const roleLabel = ({ role, title }: Pick<TeamMember, 'role' | 'title'>) => title || roleNames[role];
 export const phaseNames: Record<TeamTaskPhase, string> = {
   planning: 'Planning', working: 'Working', accepting: 'Final check', reporting: 'Reporting', done: 'Done', cancelled: 'Stopped',
 };

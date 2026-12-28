@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '@/lib/api';
 import type { ImageAttachment } from '@/lib/image-attachments';
-import type { ModelOption, Session, SessionDetail, TeamDelta, TeamDetail, TeamMessage, TeamRead, TeamSummary } from '@shared/types';
+import type { ModelOption, Session, SessionDetail, TeamDelta, TeamDetail, TeamMessage, TeamRead, TeamRolePreset, TeamSummary } from '@shared/types';
 import { sessionKey } from './session-view-store';
 
 export interface TeamDraft { text: string; taskId?: string; images: ImageAttachment[] }
@@ -114,6 +114,8 @@ export const useTeamStore = create<{
   // Session keys the teams work in.
   sessions: Set<string>;
   supportsImages: boolean;
+  /** Presets of this Gate. Older servers have none. */
+  roles?: TeamRolePreset[];
   details: Record<string, TeamDetail>;
   errors: Record<string, string>;
   drafts: Record<string, TeamDraft>;
@@ -176,12 +178,13 @@ export const useTeamStore = create<{
   }),
   refresh: () => schedule('', async () => {
     try {
-      const { teams, sessions, images } = await api<{ teams: TeamSummary[]; sessions: string[]; images?: boolean }>('/teams');
+      const { teams, sessions, images, roles } = await api<{ teams: TeamSummary[]; sessions: string[]; images?: boolean; roles?: TeamRolePreset[] }>('/teams');
       const current = get();
       const sameTeams = same(current.teams, teams);
       const sameSessions = current.sessions.size === sessions.length && sessions.every(id => current.sessions.has(id));
-      if (!sameTeams || !sameSessions || current.supportsImages !== (images === true)) {
-        set({ listFailed: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true });
+      const sameRoles = same(current.roles, roles);
+      if (!sameTeams || !sameSessions || !sameRoles || current.supportsImages !== (images === true)) {
+        set({ listFailed: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true, roles: sameRoles ? current.roles : roles });
       }
     } catch {
       // Release the initial sidebar wait, but keep null until the first real notification baseline.

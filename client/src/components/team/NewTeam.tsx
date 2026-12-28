@@ -1,0 +1,202 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { LoaderCircle, Plus, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { SelectMenu } from '@/components/ui/select-menu';
+import { Textarea } from '@/components/ui/textarea';
+import { useMonitorStore } from '@/stores/monitor-store';
+import { agentServers, suggestionTools, useNewTeamStore } from '@/stores/new-team-store';
+import { useTeamStore } from '@/stores/team-store';
+import { MemberEditor } from './MemberEditor';
+import { machineOf, memberProblem, type MemberDraft } from './roster';
+
+const count = (number: number, one: string, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
+
+function Seconds({ from }: { from: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span aria-hidden="true" className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{Math.max(0, Math.floor((now - from) / 1000))} s</span>;
+}
+
+/** The suggestion under way, or why there is none. */
+function Suggestion() {
+  const { job, failure, busy, suggest, cancel, byHand } = useNewTeamStore();
+  const servers = useMonitorStore((state) => state.servers);
+  if (job) {
+    const who = job.tool?.toolName;
+    return <div className="team-note" role="status">
+      <p className="flex items-center gap-2.5 text-sm font-medium"><LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+        <span className="min-w-0 flex-1">{who ? job.again ? `${who} is looking at the members again` : `${who} is planning your team` : 'Matching your repositories'}</span><Seconds from={job.startedAt} /></p>
+      {who && !job.again && <p className="text-sm text-muted-foreground">It reads your goal and picks from your repositories and connected tools. This takes up to a minute.</p>}
+      <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" size="sm" onClick={cancel}>Cancel</Button>
+        {!job.again && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => void byHand()}>Set up by hand instead</Button>}</div>
+    </div>;
+  }
+  if (!failure) return null;
+  const others = suggestionTools(servers).filter(({ serverId }) => serverId !== failure.tool?.serverId);
+  const other = others.find(({ tool }) => tool !== failure.tool?.tool) ?? others[0];
+  return <div className="team-note" role="alert">
+    <p className="flex items-center gap-2.5 text-sm font-medium break-words"><span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-[var(--status-error)]" />{failure.text}</p>
+    <p className="text-sm text-muted-foreground">{failure.again ? 'The members below did not change.' : 'Your goal is kept. Nothing was created.'}</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" size="sm" disabled={!!busy} onClick={() => void suggest(failure.tool?.serverId)}>Try again</Button>
+      {other && <Button type="button" variant="outline" size="sm" disabled={!!busy} onClick={() => void suggest(other.serverId)}>Ask {other.toolName}{other.tool === failure.tool?.tool && ` on ${other.serverName}`} instead</Button>}
+      {failure.again ? <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={cancel}>Dismiss</Button>
+        : <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" disabled={!!busy} onClick={() => void byHand()}>Set up by hand</Button>}
+    </div>
+  </div>;
+}
+
+function RepositoryPicker({ onClose }: { onClose: () => void }) {
+  const { projects, busy, error, setProjects } = useNewTeamStore();
+  const [picked, setPicked] = useState(() => new Set(projects.filter(({ suggested }) => suggested).map(({ key }) => key)));
+  const [filter, setFilter] = useState('');
+  const words = filter.trim().toLowerCase();
+  const shown = projects.filter(({ name, path, serverName }) => `${name} ${path} ${serverName}`.toLowerCase().includes(words));
+  const save = async () => {
+    const keys = projects.filter(({ key }) => picked.has(key)).map(({ key }) => key);
+    const same = projects.every(({ key, suggested }) => suggested === picked.has(key));
+    if (same || await setProjects(keys)) onClose();
+  };
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="team-dialog" aria-describedby={undefined}>
+    <DialogTitle className="team-dialog-title">Repositories</DialogTitle>
+    <div className="px-4 pt-4 sm:px-5"><Input type="search" aria-label="Find a repository" placeholder="Find a repository" value={filter} onChange={(event) => setFilter(event.target.value)} /></div>
+    <ul aria-label="Your repositories" className="min-h-24 overflow-y-auto overscroll-contain px-2 py-2 sm:px-3">
+      {shown.map((project) => <li key={project.key}><label title={project.path} className="team-pick">
+        <Checkbox checked={picked.has(project.key)} disabled={!!busy} onChange={() => setPicked((now) => {
+          const next = new Set(now);
+          if (!next.delete(project.key)) next.add(project.key);
+          return next;
+        })} />
+        <span className="min-w-0 flex-1"><span className="block truncate text-sm">{project.name}</span><span className="block truncate text-xs text-muted-foreground">{project.path}</span></span>
+        <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground">{project.serverName}</span></label></li>)}
+      {!shown.length && <li className="px-3 py-4 text-sm text-muted-foreground">{projects.length ? 'No repository matches.' : 'Gate has not seen a repository yet.'} Close this and enter a directory instead.</li>}
+    </ul>
+    <div className="space-y-2 border-t px-4 py-3 sm:px-5">
+      {error && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
+      <div className="flex items-center gap-3"><p className="min-w-0 flex-1 text-xs text-muted-foreground">Gate adds a developer where one is missing. Members you changed stay.</p>
+        <Button type="button" disabled={!!busy} onClick={() => void save()}>{busy === 'projects' && <LoaderCircle className="motion-safe:animate-spin" />}Done</Button></div>
+    </div>
+  </DialogContent></Dialog>;
+}
+
+function Repositories({ locked }: { locked: boolean }) {
+  const { projects, reason, machine, directory, setProjects, setMachine, edit } = useNewTeamStore();
+  const servers = useMonitorStore((state) => state.servers);
+  const [picking, setPicking] = useState(false);
+  const chosen = projects.filter(({ suggested }) => suggested);
+  const machines = useMemo(() => {
+    const found = new Map<string, { name: string; username: string }>();
+    for (const server of agentServers(servers)) {
+      const key = machineOf(server);
+      if (!found.has(key)) found.set(key, { name: server.gatewayName ? `${server.name} · ${server.gatewayName}` : server.name, username: server.username });
+    }
+    const all = [...found.values()];
+    return [...found].map(([value, { name, username }]) => ({ value, label: all.filter((entry) => entry.name === name).length > 1 ? `${name} · ${username}` : name }));
+  }, [servers]);
+  return <section aria-label="Repositories" className="space-y-2">
+    <div className="team-section"><h2>Repositories</h2>
+      <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={locked} onClick={() => setPicking(true)}><Plus />{chosen.length ? 'Add' : 'Choose one of yours'}</Button></div>
+    {chosen.length > 0 ? <>
+      <ul className="team-frame">{chosen.map((project) => <li key={project.key} className="flex min-h-12 items-center gap-2 py-1.5 pr-2 pl-3.5">
+        <span className="min-w-0 flex-1" title={project.path}><span className="block truncate text-sm"><strong className="font-semibold">{project.name}</strong> <span className="text-xs text-muted-foreground">{project.serverName}</span></span>
+          <span className="line-clamp-2 text-xs break-words text-muted-foreground">{project.reason || project.path}</span></span>
+        <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`Remove ${project.name}`} title="Remove" disabled={locked}
+          onClick={() => void setProjects(chosen.filter(({ key }) => key !== project.key).map(({ key }) => key))}><X /></Button></li>)}</ul>
+      {reason && <p className="text-xs break-words text-muted-foreground">{reason}</p>}
+      <p className="text-xs text-muted-foreground">Removing a repository also removes its suggested developer. Members you changed stay.</p>
+    </> : <div className="team-note">
+      <p className="text-sm break-words">{reason && <strong className="font-semibold">{reason} </strong>}Say where the code is, or choose a repository.</p>
+      <div className="grid gap-3 sm:grid-cols-[minmax(9rem,14rem)_minmax(0,1fr)]">
+        <label className="form-field">Server<SelectMenu aria-label="Server" value={machine} placeholder="Choose a server" options={machines} disabled={locked} onValueChange={setMachine} /></label>
+        <label className="form-field">Directory<Input value={directory} disabled={locked} spellCheck={false} autoCapitalize="off" autoCorrect="off" placeholder="/home/you/project" className="bg-background" onChange={(event) => edit({ directory: event.target.value })} /></label>
+      </div>
+      <p className="text-xs text-muted-foreground">The folder must already exist. Members without their own directory start there.</p>
+    </div>}
+    {picking && <RepositoryPicker onClose={() => setPicking(false)} />}
+  </section>;
+}
+
+function GoalStep() {
+  const { goal, job, failure, busy, error, edit, suggest, byHand } = useNewTeamStore();
+  const servers = useMonitorStore((state) => state.servers);
+  const tool = suggestionTools(servers)[0], noTools = !!servers && !agentServers(servers).length;
+  return <form className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6" onSubmit={(event) => { event.preventDefault(); void suggest(); }}>
+    <div><h1 className="text-xl font-semibold tracking-tight">New team</h1>
+      <p className="mt-1 text-sm text-muted-foreground">{tool ? 'Say what the team is for. An AI tool you have connected suggests a name, repositories and members.'
+        : 'Say what the team is for. Gate suggests members from your connected servers and repositories.'}</p></div>
+    <label className="form-field">What does this team do?
+      <Textarea autoFocus required rows={3} maxLength={4000} value={goal} readOnly={!!job || !!busy} placeholder="Build our shop: the web store and the refund API"
+        onChange={(event) => edit({ goal: event.target.value })} /></label>
+    {job || failure ? <Suggestion /> : <div className="space-y-2">
+      <div className="flex flex-wrap gap-2"><Button disabled={!!busy || !goal.trim() || noTools}>Suggest a team</Button>
+        <Button type="button" variant="ghost" className="text-muted-foreground" disabled={!!busy || noTools} onClick={() => void byHand()}>{busy && <LoaderCircle className="motion-safe:animate-spin" />}Set up by hand</Button></div>
+      <p className="text-xs text-muted-foreground">{noTools ? 'Connect a server with an agent tool first.' : tool ? `Asks ${tool.toolName} on ${tool.serverName} and uses a little of its quota.` : 'Matches the names of your repositories. No AI is used.'}</p>
+    </div>}
+    {error && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
+  </form>;
+}
+
+function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
+  const draft = useNewTeamStore();
+  const { goal, askedGoal, name, projects, members, job, failure, busy, notice, error, edit, suggest, directoryOf, toolChange, reset } = draft;
+  const hasTool = useMonitorStore((state) => suggestionTools(state.servers).length > 0);
+  const [goalOpen, setGoalOpen] = useState(!goal.trim()), [selected, setSelected] = useState<string>();
+  const heading = useRef<HTMLHeadingElement>(null), goalInput = useRef<HTMLTextAreaElement>(null);
+  // The button that led here is gone.
+  useLayoutEffect(() => { if (!document.activeElement || document.activeElement === document.body) heading.current?.focus({ preventScroll: true }); }, []);
+  const locked = !!job || !!busy;
+  const repositories = projects.filter(({ suggested }) => suggested).length;
+  const needsDirectory = !repositories && !draft.directory.trim();
+  const problemOf = (member: MemberDraft) => {
+    const problem = memberProblem(member, members, directoryOf(member));
+    // One missing directory is asked for once, not in every row.
+    return problem === 'Needs a working directory' && needsDirectory && directoryOf({ ...member, cwd: '' }) === '' ? undefined : problem;
+  };
+  const unfinished = members.find((member) => problemOf(member));
+  const missing = !goal.trim() ? 'Add a goal to continue' : !name.trim() ? 'Name the team to continue'
+    : needsDirectory && members.some((member) => !member.cwd) ? 'Add a directory to continue'
+      : unfinished ? `${unfinished.handle || 'A member'}: ${problemOf(unfinished)}` : members.filter(({ role }) => role === 'lead').length !== 1 ? 'Choose one lead to continue' : '';
+  const kept = members.filter(({ keep }) => keep).length;
+  return <form className="flex h-full flex-col" onSubmit={(event) => {
+    event.preventDefault();
+    if (locked) return;
+    if (missing) { if (unfinished) setSelected(unfinished.key); return; }
+    void draft.create().then((team) => { if (team) onCreated(team.id); });
+  }}>
+    <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[65rem] space-y-6 px-4 py-7 sm:px-6">
+      <div className="team-section"><h1 ref={heading} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none">Review your team</h1>
+        <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={busy === 'creating'} onClick={() => { if (window.confirm('Start over? This draft is discarded.')) reset(); }}>Start over</Button></div>
+      {goalOpen ? <div className="space-y-2"><label className="form-field">Goal<Textarea ref={goalInput} rows={3} maxLength={4000} value={goal} disabled={locked} placeholder="What does this team do?" onChange={(event) => edit({ goal: event.target.value })} /></label>
+        {goal.trim() !== askedGoal.trim() && askedGoal && <p className="text-xs text-muted-foreground">The members were suggested for the earlier goal. Suggest again if they no longer fit.</p>}</div>
+        : <div className="team-frame flex items-center gap-3 py-2 pr-2 pl-3.5"><p className="line-clamp-3 min-w-0 flex-1 text-sm break-words"><span className="text-muted-foreground">Goal </span>{goal}</p>
+          <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" aria-label="Edit goal" disabled={locked} onClick={() => { setGoalOpen(true); requestAnimationFrame(() => goalInput.current?.focus()); }}>Edit</Button></div>}
+      <label className="form-field">Team name<Input maxLength={80} value={name} disabled={locked} placeholder="Name this team" onChange={(event) => edit({ name: event.target.value, nameEdited: true })} /></label>
+      <Repositories locked={locked} />
+      <section aria-label="Members" className="space-y-2">
+        <div className="team-section"><h2>Members</h2>{!job && <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={locked || !goal.trim()} onClick={() => void suggest()}>Suggest again</Button>}</div>
+        {job || failure ? <Suggestion /> : <p className="text-xs text-muted-foreground"><span role="status" className="text-foreground">{notice}</span>{notice && ' '}
+          {kept === members.length ? 'You changed every member, so a new suggestion only adds to them.' : `${hasTool ? 'Suggest again asks the tool once more. It' : 'Suggest again'} replaces the members you have not changed.`}</p>}
+        <MemberEditor members={members} onChange={(next) => edit({ members: next })} disabled={locked} selected={selected} onSelect={setSelected}
+          problemOf={problemOf} directoryHint={repositories ? undefined : 'Uses the team’s directory'} onTool={toolChange} />
+      </section>
+    </div></div>
+    <div className="team-editor-bar"><div>
+      {error && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
+      <div className="flex items-center gap-3"><p id="team-missing" className="line-clamp-2 min-w-0 flex-1 text-sm break-words text-muted-foreground">
+        {job ? 'Waiting for the suggestion' : missing || `${count(members.length, 'member')}${repositories ? ` · ${count(repositories, 'repository', 'repositories')}` : ''}`}</p>
+        <Button disabled={locked || !!missing} aria-describedby="team-missing">{busy === 'creating' && <LoaderCircle className="motion-safe:animate-spin" />}Create team</Button></div>
+    </div></div>
+  </form>;
+}
+
+export function NewTeam({ onCreated }: { onCreated: (id: string) => void }) {
+  const step = useNewTeamStore((state) => state.step);
+  useEffect(() => { if (!useTeamStore.getState().roles) void useTeamStore.getState().refresh(); }, []);
+  return <main aria-label="New team" className="h-full overflow-y-auto">{step === 'goal' ? <GoalStep /> : <ReviewStep onCreated={onCreated} />}</main>;
+}

@@ -45,7 +45,7 @@ const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').t
 const UsageDialog = lazy(() => import('@/components/layout/UsageDialog').then((m) => ({ default: m.UsageDialog })));
 const GatewayDialog = lazy(() => import('@/components/server/GatewayDialog').then((m) => ({ default: m.GatewayDialog })));
 const ServerDialog = lazy(() => import('@/components/server/ServerDialog').then((m) => ({ default: m.ServerDialog })));
-const NewTeam = lazy(() => import('@/components/team/TeamEditor').then((m) => ({ default: m.NewTeam })));
+const NewTeam = lazy(() => import('@/components/team/NewTeam').then((m) => ({ default: m.NewTeam })));
 const NewConversation = lazy(() => import('@/components/chat/NewConversation').then((m) => ({ default: m.NewConversation })));
 
 const mobileQuery = matchMedia('(max-width: 767px)');

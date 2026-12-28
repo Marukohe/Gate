@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { MessageInput } from '@/components/chat/MessageInput';
 import type { TeamMember } from '@shared/types';
-import { roleNames } from './labels';
+import { roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { everyone, hueOf, recipients } from './mentions';
 
@@ -30,15 +30,15 @@ export function MentionInput({ ref, value, onChange, members, order, disabled, p
   const earlier = mention ? before.slice(0, mention.index) : '';
   const { targets, rest } = recipients(earlier, members);
   const leading = !rest;
-  const rank = ({ handle, role }: TeamMember) => {
-    const name = handle.toLowerCase();
+  const rank = (member: TeamMember) => {
+    const name = member.handle.toLowerCase();
     // A finished name inside a sentence needs no completion, so Enter sends.
     if (!leading && name === typed) return -1;
-    return name.startsWith(typed) ? 0 : name.includes(typed) ? 1 : roleNames[role].toLowerCase().startsWith(typed) ? 2 : -1;
+    return name.startsWith(typed) ? 0 : name.includes(typed) ? 1 : roleLabel(member).toLowerCase().startsWith(typed) ? 2 : -1;
   };
   const options = !mention ? [] : [
     ...members.filter((member) => rank(member) >= 0 && !(leading && targets.includes(member))).sort((a, b) => rank(a) - rank(b))
-      .map((member) => ({ name: member.handle, member, detail: member.duty || roleNames[member.role] })),
+      .map((member) => ({ name: member.handle, member, detail: [roleLabel(member), member.duty].filter(Boolean).join(' · ') })),
     ...everyone.filter((name) => name.startsWith(typed)).slice(0, 1).filter(() => leading && !targets.length && members.length > 1)
       .map((name) => ({ name, member: undefined, detail: 'All available members' })),
   ];

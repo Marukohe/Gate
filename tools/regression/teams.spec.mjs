@@ -119,9 +119,9 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await gate.open(page);
   await page.getByRole('button', { name: 'New team', exact: true }).click();
   await page.getByLabel('What does this team do?').fill('Maintain the repo');
-  await page.getByRole('button', { name: 'Suggest members', exact: true }).click();
-  await expect(page.getByRole('group', { name: 'Member reviewer', exact: true })).toBeVisible();
-  const lead = member(page.getByRole('main', { name: 'New team' }), 'lead');
+  await page.getByRole('button', { name: 'Suggest a team', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Team members' })).toContainText('reviewer');
+  const lead = await member(page.getByRole('main', { name: 'New team' }), 'lead');
   await selectMemberSetting(page, lead, 'Model', 'Studio');
   await selectMemberSetting(page, lead, 'Reasoning effort', 'low');
   await page.getByRole('button', { name: 'Create team', exact: true }).click();
@@ -600,7 +600,12 @@ async function saveTeamSettings(page, form, url) {
   return response.request().postDataJSON();
 }
 
-const member = (form, name) => form.getByRole('group', { name: `Member ${name}`, exact: true });
+// One member's settings are shown at a time.
+const member = async (form, name) => {
+  const row = form.locator('.team-roster-row').filter({ has: form.page().locator('strong').getByText(name, { exact: true }) });
+  if (await row.getAttribute('aria-current') !== 'true') await row.click();
+  return form.getByRole('group', { name: `Member ${name}`, exact: true });
+};
 const selectMemberSetting = async (page, row, field, label) => {
   await row.getByRole('combobox', { name: field, exact: true }).click();
   await page.getByRole('option', { name: label, exact: true }).click();
@@ -662,12 +667,13 @@ test('team member models use the shared catalog and apply on the next turn', asy
   await expect(form.getByRole('button', { name: 'Save team' })).toBeEnabled();
   gate.native.modelError = undefined;
   await form.getByRole('button', { name: 'Retry loading models' }).click();
-  const row = member(form, 'developer');
+  let row = await member(form, 'developer');
   await expect(row.getByText('Current model: Studio', { exact: true })).toBeVisible();
   await expect(row.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
-  await expect(member(form, 'lead').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('retired-model');
-  await expect(member(form, 'lead').getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('previous-effort');
-  await expect(member(form, 'lead').getByText('Uses the configured settings on the first turn')).toBeVisible();
+  await expect((await member(form, 'lead')).getByRole('combobox', { name: 'Model', exact: true })).toHaveText('retired-model');
+  await expect((await member(form, 'lead')).getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('previous-effort');
+  await expect((await member(form, 'lead')).getByText('Uses the configured settings on the first turn')).toBeVisible();
+  row = await member(form, 'developer');
   await selectMemberSetting(page, row, 'Reasoning effort', 'high');
   await selectMemberSetting(page, row, 'Model', 'Quick');
   await expect(row.getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('Keep current');
@@ -680,7 +686,7 @@ test('team member models use the shared catalog and apply on the next turn', asy
   expect(turns()[1].params).toMatchObject({ model: 'quick', effort: 'low' });
 
   const clear = await openTeamSettings(page, 'Team models');
-  const saved = member(clear, 'developer');
+  const saved = await member(clear, 'developer');
   await selectMemberSetting(page, saved, 'Model', 'Keep current');
   await selectMemberSetting(page, saved, 'Reasoning effort', 'Keep current');
   await saveTeamSettings(page, clear, url);
@@ -721,19 +727,19 @@ claudeTest('team settings share a session-scoped model catalog', async ({ page, 
     const { id } = members.find(entry => entry.handle === handle);
     const adopted = await page.request.put(url + '/members/' + id + '/session', { headers, data: { sessionId } });
     expect(adopted.status()).toBe(204);
-    await expect(member(form, handle).getByRole('combobox', model)).toHaveText('Keep current');
+    await expect((await member(form, handle)).getByRole('combobox', model)).toHaveText('Keep current');
   }
-  const lead = member(form, 'lead');
+  const lead = await member(form, 'lead');
   await expect(lead.getByRole('combobox', model)).toHaveCount(0);
   await expect(lead.getByRole('combobox', effort)).toHaveCount(0);
-  const reviewer = member(form, 'reviewer');
+  const reviewer = await member(form, 'reviewer');
   await selectMemberSetting(page, reviewer, 'Model', 'Session model');
   await selectMemberSetting(page, reviewer, 'Reasoning effort', 'high');
   const saved = await saveTeamSettings(page, form, url);
   expect(saved.members.find(({ handle }) => handle === 'reviewer')).toMatchObject({ model: 'scoped', effort: 'high' });
 
   const reopened = await openTeamSettings(page, 'Session models');
-  await expect(member(reopened, 'reviewer').getByRole('combobox', model)).toHaveText('Session model');
+  await expect((await member(reopened, 'reviewer')).getByRole('combobox', model)).toHaveText('Session model');
   expect(modelRequests).toEqual([undefined, 'dev-session']);
 });
 
@@ -787,17 +793,17 @@ claudeTest('team settings and member popovers refresh current session settings o
   sessions.set('developer', { ...sessions.get('developer'), model: 'session-only-model', effort: 'low' });
   try {
     const form = await openTeamSettings(page, 'Current settings');
-    const developer = member(form, 'developer');
-    const reviewer = member(form, 'reviewer');
+    await expect((await member(form, 'tester')).getByText("Starts with the tool's own settings", { exact: true })).toBeVisible();
+    await expect((await member(form, 'lead')).getByText('Current model: Studio', { exact: true })).toBeVisible();
+    await expect((await member(form, 'lead')).getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+    // Only the member on show is read.
+    expect(detailReads).toEqual(['developer']);
+    const developer = await member(form, 'developer');
     await expect(developer.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
-    await expect(reviewer.getByRole('status')).toHaveText('Loading session settings…');
-    await expect(member(form, 'tester').getByText("Starts with the tool's own settings", { exact: true })).toBeVisible();
-    await expect(member(form, 'lead').getByText('Current model: Studio', { exact: true })).toBeVisible();
-    await expect(member(form, 'lead').getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
-
     developerRead.resolve();
     await expect(developer.getByText('Current model: session-only-model', { exact: true })).toBeVisible();
     await expect(developer.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+    const reviewer = await member(form, 'reviewer');
     await expect(reviewer.getByRole('status')).toHaveText('Loading session settings…');
     reviewerRead.resolve();
     await expect(reviewer.getByText('Could not load session settings. Reviewer tool is offline.')).toBeVisible();
@@ -1049,7 +1055,7 @@ test('saving team settings waits for fresh data and handles refresh failures wit
     // 1) Save waits for the follow-up GET with button feedback, and reports refresh failure without re-submitting PUT.
     const form = await openTeamSettings(page, 'Refresh guard');
     await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Saved goal');
-    await selectMemberSetting(page, member(form, 'developer'), 'Model', 'Quick');
+    await selectMemberSetting(page, (await member(form, 'developer')), 'Model', 'Quick');
 
     holdRefresh = deferRead();
     const started = new Promise((resolve) => { refreshStarted = resolve; });
@@ -1081,7 +1087,7 @@ test('saving team settings waits for fresh data and handles refresh failures wit
     // Immediately reopening settings shows the refreshed saved values.
     const reopened = await openTeamSettings(page, 'Refresh guard');
     await expect(reopened.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Saved goal');
-    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
+    await expect((await member(reopened, 'developer')).getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
 
     // 2) Happy path with slow refresh: form stays open until GET resolves, then closes with fresh state.
     await reopened.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second saved goal');
@@ -1138,10 +1144,10 @@ test('team settings and member popovers show pending next-turn model settings un
 
   // Save Analysis / low for developer (currently running Studio / medium).
   const form = await openTeamSettings(page, 'Pending models');
-  await expect(member(form, 'lead').getByText('Uses the configured settings on the first turn', { exact: true })).toBeVisible();
-  await expect(member(form, 'lead').getByText(/Next turn:/)).toHaveCount(0);
-  await expect(member(form, 'reviewer').getByText('Next turn: retired-model', { exact: true })).toBeVisible();
-  const devRow = member(form, 'developer');
+  await expect((await member(form, 'lead')).getByText('Uses the configured settings on the first turn', { exact: true })).toBeVisible();
+  await expect((await member(form, 'lead')).getByText(/Next turn:/)).toHaveCount(0);
+  await expect((await member(form, 'reviewer')).getByText('Next turn: retired-model', { exact: true })).toBeVisible();
+  const devRow = await member(form, 'developer');
   await selectMemberSetting(page, devRow, 'Model', 'Analysis');
   await selectMemberSetting(page, devRow, 'Reasoning effort', 'low');
   await saveTeamSettings(page, form, url);
@@ -1155,9 +1161,9 @@ test('team settings and member popovers show pending next-turn model settings un
   await closeMembers(page);
 
   const checkPending = await openTeamSettings(page, 'Pending models');
-  await expect(member(checkPending, 'developer').getByText('Current model: Studio', { exact: true })).toBeVisible();
-  await expect(member(checkPending, 'developer').getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
-  await expect(member(checkPending, 'developer').getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
+  await expect((await member(checkPending, 'developer')).getByText('Current model: Studio', { exact: true })).toBeVisible();
+  await expect((await member(checkPending, 'developer')).getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
+  await expect((await member(checkPending, 'developer')).getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
   await checkPending.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   // Run one turn for developer so Analysis / low takes effect natively.
@@ -1172,12 +1178,12 @@ test('team settings and member popovers show pending next-turn model settings un
   await closeMembers(page);
 
   const afterApply = await openTeamSettings(page, 'Pending models');
-  await expect(member(afterApply, 'developer').getByText('Current model: Analysis', { exact: true })).toBeVisible();
-  await expect(member(afterApply, 'developer').getByText('Reasoning effort: low', { exact: true })).toBeVisible();
-  await expect(member(afterApply, 'developer').getByText(/Next turn:/)).toHaveCount(0);
+  await expect((await member(afterApply, 'developer')).getByText('Current model: Analysis', { exact: true })).toBeVisible();
+  await expect((await member(afterApply, 'developer')).getByText('Reasoning effort: low', { exact: true })).toBeVisible();
+  await expect((await member(afterApply, 'developer')).getByText(/Next turn:/)).toHaveCount(0);
 
   // Change ONLY reasoning effort to high -> Next turn shows only the pending effort.
-  await selectMemberSetting(page, member(afterApply, 'developer'), 'Reasoning effort', 'high');
+  await selectMemberSetting(page, (await member(afterApply, 'developer')), 'Reasoning effort', 'high');
   await saveTeamSettings(page, afterApply, url);
   await openMember(page, 'developer');
   await expect(popover.getByText('Next turn: high effort', { exact: true })).toBeVisible();
@@ -1205,7 +1211,7 @@ test('stale team detail responses do not overwrite newer saved settings', async 
   expect((await page.request.put(url + '/members/' + dev.id + '/session', { headers, data: { sessionId: nativeThread.id } })).status()).toBe(204);
 
   const form = await openTeamSettings(page, 'Out of order');
-  await expect(member(form, 'developer').getByText('Current model: Studio', { exact: true })).toBeVisible();
+  await expect((await member(form, 'developer')).getByText('Current model: Studio', { exact: true })).toBeVisible();
 
   // Hold a pre-save event-triggered GET /teams/:id with the stale pre-save payload.
   const stalePayload = await (await page.request.get(url)).json();
@@ -1238,8 +1244,8 @@ test('stale team detail responses do not overwrite newer saved settings', async 
     await staleArrived;
 
     // Now save Quick / low for developer; wait for both save's reload and the post-save event GET to finish.
-    await selectMemberSetting(page, member(form, 'developer'), 'Model', 'Quick');
-    await selectMemberSetting(page, member(form, 'developer'), 'Reasoning effort', 'low');
+    await selectMemberSetting(page, (await member(form, 'developer')), 'Model', 'Quick');
+    await selectMemberSetting(page, (await member(form, 'developer')), 'Reasoning effort', 'low');
     await saveTeamSettings(page, form, url);
     await expect.poll(() => postSaveGets).toBeGreaterThanOrEqual(2);
 
@@ -1257,9 +1263,9 @@ test('stale team detail responses do not overwrite newer saved settings', async 
 
     await page.getByRole('button', { name: 'Team settings', exact: true }).click();
     const reopened = page.getByRole('form', { name: 'Team settings' });
-    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
-    await expect(member(reopened, 'developer').getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('low');
-    await expect(member(reopened, 'developer').getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
+    await expect((await member(reopened, 'developer')).getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
+    await expect((await member(reopened, 'developer')).getByRole('combobox', { name: 'Reasoning effort', exact: true })).toHaveText('low');
+    await expect((await member(reopened, 'developer')).getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
   } finally {
     gate.native.beforeApi = undefined;
     staleGate.resolve();
@@ -1302,11 +1308,11 @@ test('open team settings refresh a member session after its next turn without po
 
   try {
     const form = await openTeamSettings(page, 'Live settings');
-    const devRow = member(form, 'developer');
+    await expect((await member(form, 'lead')).getByText('Current model: Studio', { exact: true })).toBeVisible();
+    const devRow = await member(form, 'developer');
     await expect(devRow.getByText('Current model: Studio', { exact: true })).toBeVisible();
     await expect(devRow.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
     await expect(devRow.getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
-    await expect(member(form, 'lead').getByText('Current model: Studio', { exact: true })).toBeVisible();
 
     const beforeDevReads = sessionReads.filter((sid) => sid === nativeThread.id).length;
     const beforeLeadReads = sessionReads.filter((sid) => sid === leadThread.id).length;
@@ -1347,17 +1353,18 @@ test('saving team settings preserves concurrent changes from another browser', a
   const first = await openTeamSettings(page, 'Concurrent settings');
   const second = await openTeamSettings(other, 'Concurrent settings');
   await first.getByRole('textbox', { name: 'Goal', exact: true }).fill('First browser goal');
-  await member(first, 'developer').getByLabel('Duty', { exact: true }).fill('First browser duty');
-  await first.getByRole('button', { name: 'Remove tester' }).click();
+  await (await member(first, 'developer')).getByLabel('Duty', { exact: true }).fill('First browser duty');
+  await (await member(first, 'tester')).getByRole('button', { name: 'Remove tester from team' }).click();
 
   await second.getByLabel('Team name', { exact: true }).fill('Renamed elsewhere');
   await second.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second browser goal');
   await second.getByRole('textbox', { name: 'Handbook', exact: true }).fill('Second browser handbook');
-  await member(second, 'developer').getByLabel('Duty', { exact: true }).fill('Second browser duty');
-  await member(second, 'developer').getByLabel('Working directory').fill('/repo/updated');
-  await member(second, 'reviewer').getByLabel('Duty', { exact: true }).fill('Changed elsewhere');
+  await (await member(second, 'developer')).getByLabel('Duty', { exact: true }).fill('Second browser duty');
+  await (await member(second, 'developer')).getByLabel('Working directory').fill('/repo/updated');
+  await (await member(second, 'reviewer')).getByLabel('Duty', { exact: true }).fill('Changed elsewhere');
   await second.getByRole('button', { name: 'Add member' }).click();
-  await member(second, 'member-5').getByLabel('Name', { exact: true }).fill('newcomer');
+  await other.getByRole('dialog', { name: 'Add a member' }).getByRole('button', { name: /^Developer/ }).click();
+  await (await member(second, 'developer-2')).getByLabel('Name', { exact: true }).fill('newcomer');
   await saveTeamSettings(other, second, url);
   await saveTeamSettings(page, first, url);
 
@@ -1404,7 +1411,7 @@ claudeTest('team settings keep a tool and its model configuration together', asy
     await refreshed;
   };
   const changeTool = async (form, label) => {
-    await member(form, 'developer').getByRole('combobox', { name: 'Tool and server' }).click();
+    await (await member(form, 'developer')).getByRole('combobox', { name: 'Tool and server' }).click();
     await page.getByRole('option', { name: label, exact: true }).click();
   };
 
@@ -1419,7 +1426,7 @@ claudeTest('team settings keep a tool and its model configuration together', asy
 
   await setConfiguration(originalConfig);
   const directory = await openTeamSettings(page, 'Tool settings');
-  await member(directory, 'developer').getByLabel('Working directory').fill('/my-repo');
+  await (await member(directory, 'developer')).getByLabel('Working directory').fill('/my-repo');
   await setConfiguration(otherConfig);
   const refreshed = waitForConfiguration({ ...originalConfig, cwd: '/my-repo' });
   await saveTeamSettings(page, directory, url);
@@ -1431,7 +1438,7 @@ claudeTest('team settings keep a tool and its model configuration together', asy
     ['Reasoning effort', 'low', { ...originalConfig, model: 'analysis', effort: 'low', cwd: '/my-repo' }],
   ]) {
     const edit = await openTeamSettings(page, 'Tool settings');
-    await selectMemberSetting(page, member(edit, 'developer'), field, label);
+    await selectMemberSetting(page, (await member(edit, 'developer')), field, label);
     await setConfiguration(otherConfig);
     const applied = waitForConfiguration(configuration);
     await saveTeamSettings(page, edit, url);
@@ -1460,10 +1467,10 @@ test('saving restores an edited member removed in another browser', async ({ pag
   const url = gate.origin + '/api/teams/' + id;
   const before = (await (await page.request.get(url)).json()).members.find(({ handle }) => handle === 'developer');
   const edit = await openTeamSettings(page, 'Removing members');
-  await member(edit, 'developer').getByLabel('Duty', { exact: true }).fill('Keep this edit');
+  await (await member(edit, 'developer')).getByLabel('Duty', { exact: true }).fill('Keep this edit');
   const remove = await openTeamSettings(other, 'Removing members');
-  await remove.getByRole('button', { name: 'Remove developer', exact: true }).click();
-  await remove.getByRole('button', { name: 'Remove reviewer', exact: true }).click();
+  await (await member(remove, 'developer')).getByRole('button', { name: 'Remove developer from team', exact: true }).click();
+  await (await member(remove, 'reviewer')).getByRole('button', { name: 'Remove reviewer from team', exact: true }).click();
   await saveTeamSettings(other, remove, url);
   const submitted = await saveTeamSettings(page, edit, url);
   const { members } = await (await page.request.get(url)).json();
