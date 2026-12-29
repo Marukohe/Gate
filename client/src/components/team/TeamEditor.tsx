@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { BookOpen, LoaderCircle } from 'lucide-react';
+import { entryCount, splitHandbook } from './handbook';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -15,13 +16,13 @@ const editableMembers = (members: TeamMember[]) => members.filter(({ taskId, rem
 const connectionFields = ['serverId', 'cwd', 'model', 'effort'] as const;
 const memberFields = ['handle', 'role', 'title', 'duty', ...connectionFields] as const;
 
-export function TeamSettings({ team, members: current, memberTurns, onClose, onDeleted }: {
+export function TeamSettings({ team, members: current, memberTurns, onClose, onDeleted, onHandbook }: {
+  onHandbook: () => void;
   team: Team; members: TeamMember[]; memberTurns?: Map<string, MemberTurnState>; onClose: (refreshed?: boolean) => void; onDeleted: () => void;
 }) {
-  const [initial] = useState(() => ({ name: team.name, goal: team.goal, handbook: team.handbook, members: editableMembers(current) }));
+  const [initial] = useState(() => ({ name: team.name, goal: team.goal, members: editableMembers(current) }));
   const [name, setName] = useState(initial.name);
   const [goal, setGoal] = useState(initial.goal);
-  const [handbook, setHandbook] = useState(initial.handbook);
   const [members, setMembers] = useState<MemberDraft[]>(() => initial.members.map((member) => ({ ...member, key: member.id, ownDuty: true })));
   const [selected, setSelected] = useState<string>();
   const [busy, setBusy] = useState<'saving' | 'refreshing' | 'deleting' | null>(null);
@@ -47,10 +48,9 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onD
     }
     setBusy('saving'); setError(''); setRefreshError('');
     try {
-      const update: Partial<Pick<Team, 'name' | 'goal' | 'handbook'>> & { members?: TeamMemberInput[] } = {};
+      const update: Partial<Pick<Team, 'name' | 'goal'>> & { members?: TeamMemberInput[] } = {};
       if (name !== initial.name) update.name = name;
       if (goal !== initial.goal) update.goal = goal;
-      if (handbook !== initial.handbook) update.handbook = handbook;
 
       const rows = members.map(toInput);
       const drafts = new Map(rows.map((member) => [member.id, member]));
@@ -116,8 +116,13 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onD
     <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[65rem] space-y-6 px-4 py-6 sm:px-6">
       <label className="form-field">Team name<Input required maxLength={80} disabled={locked} value={name} onChange={(event) => setName(event.target.value)} /></label>
       <label className="form-field">Goal<Textarea required rows={2} maxLength={4000} disabled={locked} value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
-      <label className="form-field">Handbook<Textarea rows={5} maxLength={20_000} disabled={locked} value={handbook} placeholder="Agreements and lessons every member reads"
-        onChange={(event) => setHandbook(event.target.value)} /></label>
+      <div className="form-field">Handbook
+        <button type="button" aria-label="Open handbook" disabled={locked} onClick={onHandbook}
+          className="flex min-h-11 flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-left text-[13px] font-normal hover:bg-[var(--row-hover)]">
+          <BookOpen className="size-4" />{entryCount(splitHandbook(team.handbook).rows.length)}
+          <span className="ml-auto text-muted-foreground">Open beside the chat</span>
+        </button>
+      </div>
       <section aria-label="Members" className="space-y-2"><h2 className="text-sm font-medium">Members</h2>
         <MemberEditor members={members} originalMembers={initial.members} liveMembers={current} memberTurns={memberTurns} disabled={locked} onChange={setMembers}
           selected={selected} onSelect={setSelected} problemOf={(member) => memberProblem(member, members)} /></section>

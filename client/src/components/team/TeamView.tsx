@@ -27,6 +27,7 @@ import { MemberAvatar } from './MemberAvatar';
 import { createArranger, fullRows } from './simple';
 import { groupTasks } from './task-list';
 import { TasksPanel } from './TasksPanel';
+import { HandbookPanel } from './HandbookPanel';
 import { TaskStrip } from './TaskStrip';
 import { TeamHeading, type HeadingButton } from './TeamHeading';
 import { WorkingNow } from './WorkingNow';
@@ -55,7 +56,9 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
   const setDraft = useTeamStore((state) => state.setDraft);
   const simple = useMonitorStore((state) => state.simpleMode);
   const savingSimpleMode = useMonitorStore((state) => state.savingSimpleMode);
-  const [settings, setSettings] = useState(false);
+  // Keep unfinished settings mounted while opening the handbook from there.
+  const [settingsPage, setSettings] = useState<boolean | 'suspended'>(false);
+  const settings = settingsPage === true;
   const [sending, setSending] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState('');
@@ -565,7 +568,7 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
   };
 
   // A panel that was open for another team may not exist here.
-  const shown = settings || !visible || (panel.name === 'backlog' && !noted) || panel.name === 'handbook' ? null : panel.name;
+  const shown = settings || !visible || (panel.name === 'backlog' && !noted) ? null : panel.name;
   // On phones the menu stands for the buttons that are not shown.
   const openerOf = (name: PanelName) => {
     const button = buttons.current[name];
@@ -601,11 +604,12 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
     {headerTarget && createPortal(<div className="team-heading"><h1 className="team-title" title={team.name}>{team.name}</h1>
       {!settings && <TeamHeading paused={team.paused} tasks={detail.tasks.filter(({ phase }) => isOpen(phase)).length} backlog={noted && undecided} faces={faces} working={working.size} order={order}
         panel={shown} simple={simple} savingSimple={savingSimpleMode} buttonRef={(name, node) => { buttons.current[name] = node; }}
-        onPanel={togglePanel} handbook={openSettings} onSettings={openSettings} onSearch={onSearch}
+        onPanel={togglePanel} onSettings={openSettings} onSearch={onSearch}
         onSimple={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}
         onPause={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))} />}</div>, headerTarget)}
-    {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
-      onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
+    {settingsPage && <div hidden={!settings} className="h-full"><TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
+      onHandbook={() => { setSettings('suspended'); panel.open('handbook'); }}
+      onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} /></div>}
     <div ref={wrapper} className={settings ? 'hidden' : 'flex h-full min-h-0'}>
     <main aria-label={`Team ${team.name}`} hidden={settings}
       onDragOver={(event) => { if (composerHidden && supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
@@ -759,6 +763,7 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
     </div>
   </main>
   {shown === 'tasks' && taskGroups && <TasksPanel {...place('tasks')} groups={taskGroups} selected={taskId} context={context} onSelect={selectTask} />}
+  <HandbookPanel {...place('handbook')} visible={shown === 'handbook'} id={id} handbook={team.handbook} lead={members.find(m => m.role === 'lead')?.handle} />
   {shown === 'backlog' && noted && <BacklogPanel {...place('backlog')} team={id} rows={noted} context={context} onView={(next) => { selectTask(next); closePanel(); }} />}
   {shown === 'members' && <MembersPanel {...place('members')} returnTo={membersOpener} team={id} members={members} activity={activity} questions={openQuestions} context={context} turns={memberTurns}
     opened={panel.opened} onOpened={panel.setOpened} target={panel.target} onReached={panel.reached}
