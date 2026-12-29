@@ -11,7 +11,7 @@ import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
 import { buildPrompt, parseReply } from '../teams/protocol.js';
-import { findRolePreset, HIRE_GUIDE, LEGACY_ROLE_PRESETS, resolveHire, ROLE_TITLE_MAX, TEAM_ROLE_PRESETS } from '../teams/roles.js';
+import { findRolePreset, HIRE_GUIDE, resolveHire, ROLE_TITLE_MAX, TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
 import type { TeamTransport } from '../teams/transport.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, TeamDetail, TeamMember, TeamMemberInput, TeamRole, TeamRolePreset, TeamSummary } from '../types.js';
@@ -118,8 +118,11 @@ describe('team role presets', () => {
     expect(HIRE_GUIDE).not.toContain('mobile-developer');
     expect(HIRE_GUIDE).not.toContain('desktop-developer');
     expect(HIRE_GUIDE).toContain('ios-developer, android-developer, macos-developer, windows-developer');
-    expect(HIRE_GUIDE).toContain('Only hire windows-developer when');
-    expect(HIRE_GUIDE).toContain('default to macos-developer');
+    expect(HIRE_GUIDE).toContain('never hire a platform the user skips, defers, or excludes');
+    expect(HIRE_GUIDE).toContain('Only hire windows-developer when Windows is explicitly requested');
+    expect(HIRE_GUIDE).toContain('hire macos-developer and state macOS in the duty');
+    expect(HIRE_GUIDE).toContain("Use each platform's matching preset instead of renaming developer");
+    expect(HIRE_GUIDE).toContain('keep duties consistent with the chosen platform');
 
     const byTitle = new Map(TEAM_ROLE_PRESETS.map((p) => [p.title, p]));
     expect([...byTitle.keys()]).toEqual([
@@ -204,24 +207,15 @@ describe('team role presets', () => {
     expect(findRolePreset('ux-designer')?.title).toBe('UX designer');
     expect(findRolePreset('UX Designer')?.id).toBe('ux-designer');
     expect(findRolePreset('ux_designer')?.id).toBe('ux-designer');
-    // Retired mobile-developer stays resolvable with unchanged title and duty for legacy callers.
-    const legacyMobile = findRolePreset('mobile-developer');
-    expect(legacyMobile).toEqual(LEGACY_ROLE_PRESETS[0]);
-    expect(legacyMobile).toMatchObject({
-      id: 'mobile-developer',
-      title: 'Mobile developer',
-      role: 'developer',
-      handle: 'mobile',
-      duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
-    });
-    expect(findRolePreset('Mobile developer')).toEqual(legacyMobile);
+    expect(findRolePreset('mobile-developer')).toBeUndefined();
     expect(findRolePreset('unknown')).toBeUndefined();
   });
 
-  it('resolves hires for new platform presets and still accepts legacy mobile-developer without altering its title or duty', () => {
+  it('resolves hires for new platform presets and treats retired mobile-developer id as ordinary developer without inspecting custom titles', () => {
     const lead: TeamMember = { id: 'm1', teamId: 't1', handle: 'lead', role: 'lead', title: 'Lead', duty: 'Lead', serverId: 'claude', cwd: '/repo', paused: false };
     const dev: TeamMember = { id: 'm2', teamId: 't1', handle: 'dev', role: 'developer', duty: 'Code', serverId: 'codex', cwd: '/repo', paused: false };
     const members = [lead, dev];
+    const developerPreset = TEAM_ROLE_PRESETS.find((preset) => preset.id === 'developer')!;
 
     expect(resolveHire({ preset: 'ios-developer' }, members, members, lead)).toMatchObject({
       handle: 'ios', role: 'developer', title: 'iOS developer', permanent: true,
@@ -236,10 +230,24 @@ describe('team role presets', () => {
       handle: 'windows', role: 'developer', title: 'Windows developer', permanent: true,
     });
     expect(resolveHire({ preset: 'mobile-developer' }, members, members, lead)).toMatchObject({
-      handle: 'mobile',
+      handle: 'developer',
+      role: 'developer',
+      title: 'Developer',
+      duty: developerPreset.duty,
+      permanent: true,
+    });
+    expect(resolveHire({ preset: 'mobile-developer', title: 'Flutter engineer', duty: 'Build cross-platform app' }, members, members, lead)).toMatchObject({
+      handle: 'developer',
+      role: 'developer',
+      title: 'Flutter engineer',
+      duty: 'Build cross-platform app',
+      permanent: true,
+    });
+    expect(resolveHire({ role: 'developer', title: 'Mobile developer', duty: 'Keep custom title' }, members, members, lead)).toMatchObject({
+      handle: 'developer',
       role: 'developer',
       title: 'Mobile developer',
-      duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
+      duty: 'Keep custom title',
       permanent: true,
     });
   });
@@ -506,8 +514,10 @@ describe('team roles in prompts, hire, and workflow', () => {
     expect(leadPrompt.prompt).toContain('You are @lead, the Lead of this team. Duty: Coordinate work.');
     expect(leadPrompt.prompt).toContain('"preset":"ux-designer|marketing|reviewer|tester|..."');
     expect(leadPrompt.prompt).toContain('ios-developer, android-developer, macos-developer, windows-developer');
-    expect(leadPrompt.prompt).toContain('Only hire windows-developer when');
-    expect(leadPrompt.prompt).toContain('default to macos-developer');
+    expect(leadPrompt.prompt).toContain('never hire a platform the user skips, defers, or excludes');
+    expect(leadPrompt.prompt).toContain('Only hire windows-developer when Windows is explicitly requested');
+    expect(leadPrompt.prompt).toContain('hire macos-developer and state macOS in the duty');
+    expect(leadPrompt.prompt).toContain("Use each platform's matching preset instead of renaming developer");
 
     store.updateMember(maya.id, { title: 'Product designer' });
     const updatedMembers = store.members(team.id);
@@ -812,172 +822,5 @@ describe('team roles in prompts, hire, and workflow', () => {
     const sysTexts = store.messages(team.id, 100).filter((m) => m.kind === 'system').map((m) => m.text);
     expect(sysTexts.some((t) => t.includes('@marketing-3 joined the team as Marketing (proposed as @marketing): Product site'))).toBe(true);
     expect(leadPrompts.some((p) => p.includes('joined as @marketing-3 because @marketing was already taken'))).toBe(true);
-  });
-
-  it('enforces desktop macOS default, explicit Windows targeting, and iOS-only restrictions during lead hires', async () => {
-    // 1. Desktop request without Windows: lead hiring windows-developer is redirected to macOS developer with macOS in duty.
-    const desktopTeam = store.createTeam('NotesDesktop', '开发笔记桌面端', [
-      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
-      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
-    ]);
-    let desktopStep = 0;
-    const desktopEngine = new TeamEngine(store, new FakeTransport((turn) => {
-      if (turn.handle === 'lead') {
-        desktopStep++;
-        if (desktopStep === 1) {
-          return {
-            say: 'Proposing desktop developer.',
-            actions: [
-              { type: 'plan', title: '桌面端', understanding: '开发笔记桌面端' },
-              { type: 'hire', preset: 'windows-developer', duty: '开发笔记桌面端界面' },
-            ],
-          };
-        }
-        return { say: 'Done.', actions: [{ type: 'finish' }] };
-      }
-      return { say: 'Ok.', actions: [] };
-    }), () => {}, { pollInterval: 0, settleTime: 0 });
-    desktopEngine.say(desktopTeam, '开发笔记桌面端');
-    await runUntilQuiet(desktopEngine);
-
-    const desktopQs = store.openQuestions(desktopTeam.id);
-    expect(desktopQs).toHaveLength(1);
-    expect(desktopQs[0].payload.hire).toMatchObject({
-      handle: 'macos',
-      role: 'developer',
-      title: 'macOS developer',
-      duty: '开发笔记桌面端界面（macOS）',
-    });
-
-    // 2. Explicit Windows request preserves Windows developer hire.
-    const winTeam = store.createTeam('NotesWin', '开发笔记桌面端', [
-      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
-      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
-    ]);
-    let winStep = 0;
-    const winEngine = new TeamEngine(store, new FakeTransport((turn) => {
-      if (turn.handle === 'lead') {
-        winStep++;
-        if (winStep === 1) {
-          return {
-            say: 'Proposing Windows developer.',
-            actions: [
-              { type: 'plan', title: 'Windows 版', understanding: '开发笔记 Windows 版' },
-              { type: 'hire', preset: 'windows-developer', duty: '开发 Windows 桌面端' },
-            ],
-          };
-        }
-        return { say: 'Done.', actions: [{ type: 'finish' }] };
-      }
-      return { say: 'Ok.', actions: [] };
-    }), () => {}, { pollInterval: 0, settleTime: 0 });
-    winEngine.say(winTeam, '开发笔记 Windows 版');
-    await runUntilQuiet(winEngine);
-
-    const winQs = store.openQuestions(winTeam.id);
-    expect(winQs).toHaveLength(1);
-    expect(winQs[0].payload.hire).toMatchObject({
-      handle: 'windows',
-      role: 'developer',
-      title: 'Windows developer',
-      duty: '开发 Windows 桌面端',
-    });
-
-    // 3. iOS-only request blocks android-developer and windows-developer hires and maps legacy mobile-developer to iOS developer.
-    const iosTeam = store.createTeam('NotesIOS', '开发笔记 iOS 版', [
-      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
-      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
-    ]);
-    let iosStep = 0;
-    const iosEngine = new TeamEngine(store, new FakeTransport((turn) => {
-      if (turn.handle === 'lead') {
-        iosStep++;
-        if (iosStep === 1) {
-          return {
-            say: 'Trying platform hires.',
-            actions: [
-              { type: 'plan', title: 'iOS 版', understanding: '开发笔记 iOS 版' },
-              { type: 'hire', preset: 'android-developer', duty: 'Android' },
-              { type: 'hire', preset: 'windows-developer', duty: 'Windows' },
-              { type: 'hire', preset: 'mobile-developer', duty: '开发 iOS 界面' },
-            ],
-          };
-        }
-        return { say: 'Done.', actions: [{ type: 'finish' }] };
-      }
-      return { say: 'Ok.', actions: [] };
-    }), () => {}, { pollInterval: 0, settleTime: 0 });
-    iosEngine.say(iosTeam, '开发笔记 iOS 版');
-    await runUntilQuiet(iosEngine);
-
-    const iosQs = store.openQuestions(iosTeam.id);
-    expect(iosQs).toHaveLength(1);
-    expect(iosQs[0].payload.hire).toMatchObject({
-      handle: 'ios',
-      role: 'developer',
-      title: 'iOS developer',
-      duty: '开发 iOS 界面',
-    });
-
-    // 4. Explicit negation ("只做 macOS，不做 Windows") rejects windows-developer hire (both by preset and custom title).
-    const noWinTeam = store.createTeam('NotesMacOnly', '开发笔记桌面端，只做 macOS，不做 Windows', [
-      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
-      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
-    ]);
-    let noWinStep = 0;
-    const noWinEngine = new TeamEngine(store, new FakeTransport((turn) => {
-      if (turn.handle === 'lead') {
-        noWinStep++;
-        if (noWinStep === 1) {
-          return {
-            say: 'Trying excluded Windows hires.',
-            actions: [
-              { type: 'plan', title: 'macOS 版', understanding: '开发笔记桌面端，只做 macOS，不做 Windows' },
-              { type: 'hire', preset: 'windows-developer', duty: '开发 Windows 桌面端' },
-              { type: 'hire', preset: 'developer', title: 'Windows developer', duty: '开发 Windows 客户端' },
-              { type: 'hire', role: 'developer', title: 'Windows 开发', duty: '开发 Windows 客户端' },
-            ],
-          };
-        }
-        return { say: 'Done.', actions: [{ type: 'finish' }] };
-      }
-      return { say: 'Ok.', actions: [] };
-    }), () => {}, { pollInterval: 0, settleTime: 0 });
-    noWinEngine.say(noWinTeam, '开发笔记桌面端，只做 macOS，不做 Windows');
-    await runUntilQuiet(noWinEngine);
-    expect(store.openQuestions(noWinTeam.id)).toHaveLength(0);
-
-    // 5. Custom title on preset:developer or role:developer cannot sneak Windows developer or retired Mobile developer through.
-    const bypassTeam = store.createTeam('NotesBypass', '开发笔记桌面端', [
-      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
-      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
-    ]);
-    let bypassStep = 0;
-    const bypassEngine = new TeamEngine(store, new FakeTransport((turn) => {
-      if (turn.handle === 'lead') {
-        bypassStep++;
-        if (bypassStep === 1) {
-          return {
-            say: 'Proposing developers with custom titles.',
-            actions: [
-              { type: 'plan', title: '桌面端', understanding: '开发笔记桌面端' },
-              { type: 'hire', preset: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端' },
-              { type: 'hire', role: 'developer', title: 'Mobile developer', duty: '维护跨端工具' },
-            ],
-          };
-        }
-        return { say: 'Done.', actions: [{ type: 'finish' }] };
-      }
-      return { say: 'Ok.', actions: [] };
-    }), () => {}, { pollInterval: 0, settleTime: 0 });
-    bypassEngine.say(bypassTeam, '开发笔记桌面端');
-    await runUntilQuiet(bypassEngine);
-
-    const bypassQs = store.openQuestions(bypassTeam.id);
-    expect(bypassQs).toHaveLength(2);
-    expect(bypassQs.map((q) => q.payload.hire)).toEqual([
-      expect.objectContaining({ handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 桌面端' }),
-      expect.objectContaining({ handle: 'developer', role: 'developer', title: 'Developer', duty: '维护跨端工具' }),
-    ]);
   });
 });

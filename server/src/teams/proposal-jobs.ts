@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { MonitorServer, ProposedMember, TeamProject, TeamProposal, TeamProposalJob } from '../types.js';
 import type { TeamTransport } from './transport.js';
 import { chinese, covers, developer, goalName, memberHandle, noProject, proposeTeam, rank } from './propose.js';
-import { LEGACY_ROLE_PRESETS, resolvePlatformPreset, TEAM_ROLE_PRESETS } from './roles.js';
+import { resolveProposalPresetId, TEAM_ROLE_PRESETS } from './roles.js';
 
 const repoCode = (index: number) => `repo_${index + 1}`;
 
@@ -13,7 +13,7 @@ Return ONLY this JSON shape:
 Write the name, duties and reasons in the language of the goal. Do not copy a repository name as the team name.
 In all reasons, refer to repositories by name. Use the listed repository codes (e.g. repo_1) only in projects[].id and members[].project.
 Select only clearly relevant repositories. Do not guess from order, generic words or unrelated names. If a named product is missing or a goal needs no repository, return projects: [] and null project for every member.
-Use 2 to 6 people including kept members, exactly one lead. Use the smallest suitable team. No filler roles. Give each selected project an owner. Choose preset IDs below, optionally specializing with a custom title. Match platform roles to the project's target platforms: do not suggest android-developer for an iOS-only project (or ios-developer for an Android-only project); for a cross-platform mobile project, suggest both ios-developer and android-developer or one developer with both platforms stated in the duty; only suggest windows-developer when the goal or a selected project explicitly targets Windows, and when the goal asks for a desktop app without specifying a platform, default to macos-developer and state macOS in the duty. Use different handles (letters, numbers, - or _, not gate or user). Keep existing members by handle. Use a tool ID available on that project, preferably a different tool for review than development. No extra fields.
+Use 2 to 6 people including kept members, exactly one lead. Use the smallest suitable team. No filler roles. Give each selected project an owner. Choose preset IDs below, optionally specializing with a custom title. Pick only platforms the user actually asks to build; never pick a platform the user says to skip, defer, or exclude. Only pick windows-developer when Windows is explicitly requested; for an unspecified desktop app, pick macos-developer and state macOS in the duty. Use each platform's matching preset instead of renaming developer with a custom title, and keep duties and reasons consistent with the chosen platform. Use different handles (letters, numbers, - or _, not gate or user). Keep existing members by handle. Use a tool ID available on that project, preferably a different tool for review than development. No extra fields.
 ${JSON.stringify({
     goal, keptMembers: keep.map(({ handle, role, title, duty }) => ({ handle, role, title, duty })),
     presets: TEAM_ROLE_PRESETS.map(({ id, title, role, duty }) => ({ id, title, role, duty })),
@@ -62,43 +62,21 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
   }
 
   const selected = projects.filter(p => p.suggested);
-  const rawMembers: unknown[] = data.members;
-  const hasExplicitMacos = (projectKey?: string) => rawMembers.some((entry) =>
-    object(entry) && entry.preset === 'macos-developer' && projectAt(entry.project)?.key === projectKey);
   const members: ProposedMember[] = [];
-  for (const row of rawMembers) {
+  for (const row of data.members) {
     if (!object(row)) continue;
-    const rawPreset = typeof row.preset === 'string'
-      ? TEAM_ROLE_PRESETS.find(p => p.id === row.preset) ?? LEGACY_ROLE_PRESETS.find(p => p.id === row.preset)
-      : undefined;
-    const rawDuty = field(row.duty, 500), reason = proposalReason(row.reason, candidates);
-    if (!rawPreset || !rawDuty || !reason) continue;
+    const preset = resolveProposalPresetId(row.preset);
+    const duty = field(row.duty, 500), reason = proposalReason(row.reason, candidates);
+    if (!preset || !duty || !reason) continue;
     const project = projectAt(row.project);
     if (selected.length ? !project?.suggested : row.project != null) continue;
-    // Place repository paths before the user goal so explicit exclusions in the goal win.
-    const contextText = [...(project ? [project.name, project.path] : selected.flatMap(p => [p.name, p.path])), goal].join('\n');
-    const rawTitle = field(row.title, 40);
-    const candidate = field(row.handle, 40);
-    const validCandidate = /^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(candidate) ? candidate : undefined;
-    const resolved = resolvePlatformPreset(rawPreset, contextText, {
-      duty: rawDuty,
-      reason,
-      title: rawTitle || undefined,
-      handle: validCandidate,
-      hintText: `${rawDuty}\n${reason}`,
-    });
-    if (!resolved) continue;
-    if (resolved.convertedFrom === 'windows-developer' && (
-      hasExplicitMacos(project?.key) || members.some((m) => m.title === 'macOS developer' && m.projectKey === project?.key)
-    )) continue;
-    const { preset } = resolved;
     // Resolve IDs and paths ourselves. A tool on another machine can never be paired with this path.
     const available = project?.tools ?? tools.map(t => ({ serverId: t.id, tool: t.tool }));
     const tool = available.find(t => t.tool === row.tool) ?? available[0];
     if (!tool) continue;
-    const handle = memberHandle(resolved.handle || preset.handle, members);
-    members.push({ handle, role: preset.role, title: resolved.title || preset.title, duty: resolved.duty || rawDuty,
-      reason: resolved.reason || reason,
+    const candidate = field(row.handle, 40);
+    const handle = memberHandle(/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(candidate) ? candidate : preset.handle, members);
+    members.push({ handle, role: preset.role, title: field(row.title, 40) || preset.title, duty, reason,
       serverId: tool.serverId, cwd: project?.path ?? '', ...(project && { projectKey: project.key }) });
   }
   if (members.length < 2 || members.length > 6 || members.filter(m => m.role === 'lead').length !== 1 ||

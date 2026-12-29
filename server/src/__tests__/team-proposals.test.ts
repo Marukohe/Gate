@@ -46,9 +46,11 @@ describe('team suggestions', () => {
     for (const term of [goal, '/host', 'machine', 'codex', 'ios-developer', 'android-developer', 'macos-developer', 'windows-developer', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
     expect(prompt).toContain('refer to repositories by name');
     expect(prompt).toContain('"project":"repo_1"');
-    expect(prompt).toContain('do not suggest android-developer for an iOS-only project');
-    expect(prompt).toContain('only suggest windows-developer when the goal or a selected project explicitly targets Windows');
-    expect(prompt).toContain('default to macos-developer and state macOS in the duty');
+    expect(prompt).toContain('never pick a platform the user says to skip, defer, or exclude');
+    expect(prompt).toContain('Only pick windows-developer when Windows is explicitly requested');
+    expect(prompt).toContain('pick macos-developer and state macOS in the duty');
+    expect(prompt).toContain("Use each platform's matching preset instead of renaming developer with a custom title");
+    expect(prompt).toContain('keep duties and reasons consistent with the chosen platform');
     const payload = JSON.parse(prompt.split('\n').at(-1)!);
     expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('mobile-developer');
     expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('desktop-developer');
@@ -115,19 +117,7 @@ describe('team suggestions', () => {
     expect(JSON.stringify(p.members)).not.toMatch(/internal|secret|"model"/);
   });
 
-  it('enforces platform constraints on AI proposals and converts retired mobile-developer to valid roles', async () => {
-    const notesRepo = async () => {
-      const host = server('claude', 'demo');
-      host.sessions = [{ ...host.sessions[0], cwd: '/demo/notes' }];
-      return [host];
-    };
-    const notesWinRepo = async () => {
-      const host = server('claude', 'demo');
-      host.sessions = [{ ...host.sessions[0], cwd: '/demo/notes-windows' }];
-      return [host];
-    };
-
-    // Explicit multi-platform goal allows all four platform presets.
+  it('accepts new platform presets and treats retired mobile-developer preset id as ordinary developer without inspecting custom titles', async () => {
     const platformReply = await proposal({
       name: '跨端客户端开发',
       projects: [{ id: 'repo_1', reason: '客户端代码' }],
@@ -138,7 +128,7 @@ describe('team suggestions', () => {
         { ...member('macos-developer'), handle: 'macos', duty: '开发 macOS 桌面端' },
         { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
       ],
-    }, servers, '开发 iOS、Android、macOS 和 Windows 跨端客户端');
+    });
     expect(platformReply.source).toBe('ai');
     expect(platformReply.members).toMatchObject([
       { role: 'lead', title: 'Lead' },
@@ -148,238 +138,21 @@ describe('team suggestions', () => {
       { handle: 'windows', role: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端' },
     ]);
 
-    // Desktop goal without Windows converts windows-developer to macOS developer and synchronizes both duty and reason.
-    const desktopFromWin = await proposal({
-      name: 'Notes 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes 桌面端代码' }],
+    const retiredIdReply = await proposal({
+      name: '移动优化',
+      projects: [{ id: 'repo_1', reason: '客户端代码' }],
       members: [
         member('lead'),
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
-      ],
-    }, notesRepo, '开发 notes 桌面端');
-    expect(desktopFromWin.source).toBe('ai');
-    expect(desktopFromWin.members).toMatchObject([
-      { role: 'lead', title: 'Lead' },
-      { handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 界面', reason: '负责 macOS 客户端' },
-    ]);
-
-    // Windows-specific tech in converted duty/reason is replaced cleanly without leaving WinUI/WPF contradictions.
-    const desktopFromWinUi = await proposal({
-      name: 'Notes Desktop',
-      projects: [{ id: 'repo_1', reason: 'notes code' }],
-      members: [
-        member('lead'),
-        { ...member('windows-developer'), handle: 'windows', duty: 'Build WinUI desktop client', reason: 'Owns WPF desktop client' },
-      ],
-    }, notesRepo, 'Build a notes desktop app');
-    expect(desktopFromWinUi.source).toBe('ai');
-    expect(desktopFromWinUi.members[1]).toMatchObject({
-      handle: 'macos', role: 'developer', title: 'macOS developer',
-    });
-    expect(desktopFromWinUi.members[1].duty).toMatch(/macOS/i);
-    expect(desktopFromWinUi.members[1].duty).not.toMatch(/Windows|WinUI|WPF/i);
-    expect(desktopFromWinUi.members[1].reason).toMatch(/macOS/i);
-    expect(desktopFromWinUi.members[1].reason).not.toMatch(/Windows|WinUI|WPF/i);
-
-    // Explicit negation ("不做 Windows" / "without Windows") blocks windows-developer even when Windows is mentioned.
-    const negatedWinKeepMac = await proposal({
-      name: 'Notes macOS 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('macos-developer'), handle: 'macos', duty: '开发 macOS 界面' },
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
-      ],
-    }, notesRepo, '开发笔记桌面端，只做 macOS，不做 Windows');
-    expect(negatedWinKeepMac.source).toBe('ai');
-    expect(negatedWinKeepMac.members.map((m) => m.title)).toEqual(['Lead', 'macOS developer']);
-
-    const negatedWinOnly = await proposal({
-      name: 'Notes 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
-      ],
-    }, notesRepo, '开发笔记桌面端，只做 macOS，不做 Windows');
-    expect(negatedWinOnly).toMatchObject({ source: 'rules', fallback: 'invalid' });
-    expect(negatedWinOnly.members.some((m) => m.title === 'Windows developer')).toBe(false);
-
-    const negatedWinEnglish = await proposal({
-      name: 'Notes Desktop',
-      projects: [{ id: 'repo_1', reason: 'notes code' }],
-      members: [
-        member('lead'),
-        { ...member('macos-developer'), handle: 'macos', duty: 'Build macOS desktop UI' },
-        { ...member('windows-developer'), handle: 'windows', duty: 'Build Windows UI' },
-      ],
-    }, notesRepo, 'Build a notes desktop app without Windows support');
-    expect(negatedWinEnglish.source).toBe('ai');
-    expect(negatedWinEnglish.members.map((m) => m.title)).toEqual(['Lead', 'macOS developer']);
-
-    // Custom titles on generic developer preset cannot bypass platform constraints or reintroduce Mobile developer.
-    const customWinOnDesktop = await proposal({
-      name: 'Notes 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('developer'), handle: 'windows', title: 'Windows developer', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
-      ],
-    }, notesRepo, '开发笔记桌面端');
-    expect(customWinOnDesktop.source).toBe('ai');
-    expect(customWinOnDesktop.members[1]).toMatchObject({
-      handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 界面', reason: '负责 macOS 客户端',
-    });
-
-    const customWinExcluded = await proposal({
-      name: 'Notes 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('developer'), handle: 'dev', title: 'Windows developer', duty: '开发 Windows 界面' },
-      ],
-    }, notesRepo, '开发笔记桌面端，只做 macOS，不做 Windows');
-    expect(customWinExcluded).toMatchObject({ source: 'rules', fallback: 'invalid' });
-
-    const customMobileTitle = await proposal({
-      name: 'Notes 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('developer'), handle: 'mobile', title: 'Mobile developer', duty: '维护跨端代码' },
-      ],
-    }, notesRepo, '开发笔记桌面端');
-    expect(customMobileTitle.source).toBe('ai');
-    expect(customMobileTitle.members[1]).toMatchObject({
-      handle: 'developer', role: 'developer', title: 'Developer',
-    });
-    expect(customMobileTitle.members.some((m) => m.title === 'Mobile developer')).toBe(false);
-
-    // Desktop goal without platform appends macOS to generic macos-developer duty and drops redundant windows-developer.
-    const desktopDefaultMac = await proposal({
-      name: 'Notes 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes 桌面端代码' }],
-      members: [
-        member('lead'),
-        { ...member('macos-developer'), handle: 'macos', duty: '开发桌面端界面' },
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
-      ],
-    }, notesRepo, '开发 notes 桌面端');
-    expect(desktopDefaultMac.source).toBe('ai');
-    expect(desktopDefaultMac.members).toHaveLength(2);
-    expect(desktopDefaultMac.members[1]).toMatchObject({
-      handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发桌面端界面（macOS）',
-    });
-
-    // Explicit Windows goal or Windows repository preserves Windows developer.
-    const winByGoal = await proposal({
-      name: 'Notes Windows 版',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
-      ],
-    }, notesRepo, '开发 notes Windows 版');
-    expect(winByGoal.source).toBe('ai');
-    expect(winByGoal.members[1]).toMatchObject({
-      handle: 'windows', role: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端',
-    });
-
-    const winByRepo = await proposal({
-      name: 'Notes 桌面端',
-      projects: [{ id: 'repo_1', reason: 'notes-windows 代码' }],
-      members: [
-        member('lead'),
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
-      ],
-    }, notesWinRepo, '开发 notes 桌面端');
-    expect(winByRepo.source).toBe('ai');
-    expect(winByRepo.members[1]).toMatchObject({
-      handle: 'windows', role: 'developer', title: 'Windows developer',
-    });
-
-    // iOS-only goal drops android-developer and windows-developer; Android-only goal drops ios-developer.
-    const iosOnly = await proposal({
-      name: 'Notes iOS 版',
-      projects: [{ id: 'repo_1', reason: 'notes iOS 代码' }],
-      members: [
-        member('lead'),
-        { ...member('ios-developer'), handle: 'ios', duty: '开发 iOS 界面' },
-        { ...member('android-developer'), handle: 'android', duty: '开发 Android 界面' },
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面' },
-      ],
-    }, notesRepo, '开发 notes iOS 版');
-    expect(iosOnly.source).toBe('ai');
-    expect(iosOnly.members.map((m) => m.title)).toEqual(['Lead', 'iOS developer']);
-
-    const iosOnlyWithWrongPlatform = await proposal({
-      name: 'Notes iOS 版',
-      projects: [{ id: 'repo_1', reason: 'notes iOS 代码' }],
-      members: [
-        member('lead'),
-        { ...member('android-developer'), handle: 'android', duty: '开发 Android 界面' },
-      ],
-    }, notesRepo, '开发 notes iOS 版');
-    expect(iosOnlyWithWrongPlatform).toMatchObject({ source: 'rules', fallback: 'invalid' });
-    expect(iosOnlyWithWrongPlatform.members.some((m) => m.title === 'Android developer')).toBe(false);
-
-    const androidOnly = await proposal({
-      name: 'Notes Android 版',
-      projects: [{ id: 'repo_1', reason: 'notes Android 代码' }],
-      members: [
-        member('lead'),
-        { ...member('android-developer'), handle: 'android', duty: '开发 Android 界面' },
-        { ...member('ios-developer'), handle: 'ios', duty: '开发 iOS 界面' },
-      ],
-    }, notesRepo, '开发 notes Android 版');
-    expect(androidOnly.source).toBe('ai');
-    expect(androidOnly.members.map((m) => m.title)).toEqual(['Lead', 'Android developer']);
-
-    // Retired mobile-developer never appears in new AI suggestions: convert to iOS/Android/Developer.
-    const legacyIos = await proposal({
-      name: 'Notes iOS 版',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('mobile-developer'), handle: 'mobile', duty: '开发移动端界面' },
-      ],
-    }, notesRepo, '开发 notes iOS 版');
-    expect(legacyIos.source).toBe('ai');
-    expect(legacyIos.members).toMatchObject([
-      { role: 'lead', title: 'Lead' },
-      { handle: 'ios', role: 'developer', title: 'iOS developer', duty: '开发移动端界面' },
-    ]);
-
-    const legacyAndroid = await proposal({
-      name: 'Notes Android 版',
-      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
-      members: [
-        member('lead'),
-        { ...member('mobile-developer'), handle: 'mobile', duty: '开发移动端界面' },
-      ],
-    }, notesRepo, '开发 notes Android 版');
-    expect(legacyAndroid.source).toBe('ai');
-    expect(legacyAndroid.members).toMatchObject([
-      { role: 'lead', title: 'Lead' },
-      { handle: 'android', role: 'developer', title: 'Android developer', duty: '开发移动端界面' },
-    ]);
-
-    const legacyCross = await proposal({
-      name: '跨平台移动优化',
-      projects: [{ id: 'repo_1', reason: '移动仓库' }],
-      members: [
-        member('lead'),
-        { ...member('mobile-developer'), handle: 'mobile', duty: '负责 iOS 与 Android 两端实现' },
+        { ...member('mobile-developer'), handle: '', duty: '负责移动端实现' },
         { ...member('mobile-developer'), handle: 'app', title: 'Flutter 开发', duty: '维护跨端组件' },
       ],
-    }, servers, '开发跨平台移动应用（iOS 和 Android）');
-    expect(legacyCross.source).toBe('ai');
-    expect(legacyCross.members).toMatchObject([
+    });
+    expect(retiredIdReply.source).toBe('ai');
+    expect(retiredIdReply.members).toMatchObject([
       { role: 'lead', title: 'Lead' },
-      { handle: 'developer', role: 'developer', title: 'Developer', duty: '负责 iOS 与 Android 两端实现' },
+      { handle: 'developer', role: 'developer', title: 'Developer', duty: '负责移动端实现' },
       { handle: 'app', role: 'developer', title: 'Flutter 开发', duty: '维护跨端组件' },
     ]);
-    expect(legacyCross.members.some((m) => m.title === 'Mobile developer')).toBe(false);
   });
 
   it('restores repository coverage after keeping a lead with an edited directory', async () => {
