@@ -45,6 +45,7 @@ interface ActivitySessionItem {
 }
 
 interface ActivityState {
+  totalCount: number;
   runningCount: number;
   attentionCount: number;
   items: ActivitySessionItem[];
@@ -555,8 +556,10 @@ export class ApnsPushService {
 
       this.lastSessionSnaps.clear();
       for (const [k, v] of currentSnaps) this.lastSessionSnaps.set(k, v);
-      const justBecameActive = this.hasSeeded && this.lastActiveCount === 0 && (runningCount + attentionCount > 0);
-      this.lastActiveCount = runningCount + attentionCount;
+      // A running session can also need attention. Count it once, before limiting the card to three rows.
+      const totalCount = activeItems.length;
+      const justBecameActive = this.hasSeeded && this.lastActiveCount === 0 && totalCount > 0;
+      this.lastActiveCount = totalCount;
       this.hasSeeded = true;
 
       activeItems.sort((a, b) => {
@@ -574,6 +577,7 @@ export class ApnsPushService {
       for (const device of [...this.devices.values()]) {
         // 1. Live Activity push updates / end / push-to-start
         const contentState: ActivityState = {
+          totalCount,
           runningCount,
           attentionCount,
           items: topItems,
@@ -584,7 +588,7 @@ export class ApnsPushService {
         const liveTopic = `${this.config.bundleId}.push-type.liveactivity`;
 
         if (device.liveActivityToken) {
-          if (runningCount === 0 && attentionCount === 0) {
+          if (totalCount === 0) {
             const res = await this.sender.send(
               device.environment,
               device.liveActivityToken,

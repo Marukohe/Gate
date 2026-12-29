@@ -278,6 +278,39 @@ describe('team alerts', () => {
     expect(f.send.mock.calls[1][1]).toBe(tablet.deviceToken);
   });
 
+  it('counts active sessions once on remote start and updates even when only the total changes', async () => {
+    f = fixture([{ ...phone, pushToStartToken: 'start', notifyCompleted: false, notifyAttention: false }]);
+    const { sessions, sent } = f;
+    const push = f.boot();
+    await push['evaluate']();
+    const running = (id: number): Session => ({
+      id: String(id), name: `Session ${id}`, cwd: '/test', preview: '', updatedAt: 10 - id, state: 'running', canInput: true,
+    });
+    sessions.push({ ...running(1), attentionReason: 'Question' }, running(2), running(3), running(4));
+    await push['evaluate']();
+    const state = {
+      totalCount: 4, runningCount: 4, attentionCount: 1,
+      items: [{ threadId: '1', status: 'waiting' }, { threadId: '2' }, { threadId: '3' }],
+    };
+    expect(sent[0].body.aps).toMatchObject({ event: 'start', 'content-state': state });
+
+    push['devices'].get(phone.deviceId)!.liveActivityToken = 'live';
+    await push['evaluate']();
+    expect(sent[1].body.aps).toMatchObject({ event: 'update', 'content-state': state });
+
+    // The first session still needs attention. A fifth replaces it in the running count only.
+    sessions[0].state = 'waiting';
+    sessions.push(running(5));
+    await push['evaluate']();
+    await push['evaluate']();
+    expect(sent).toHaveLength(3);
+    expect(sent[2].body.aps).toMatchObject({ event: 'update', 'content-state': { ...state, totalCount: 5 } });
+
+    sessions.length = 0;
+    await push['evaluate']();
+    expect(sent[3].body.aps).toMatchObject({ event: 'end', 'content-state': { totalCount: 0, items: [] } });
+  });
+
   it('keeps Live Activities and ordinary alerts but silences member sessions even between tasks', async () => {
     f = fixture([{ ...phone, pushToStartToken: 'start' }]);
     const { store, team, dev, lead, sessions, sent } = f;
