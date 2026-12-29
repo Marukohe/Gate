@@ -48,6 +48,8 @@ test('every role preset has its own figure in the chat and in the list of roles'
   expect(roles.map(({ id }) => id)).toEqual(expect.arrayContaining(platforms.map(([id]) => id)));
   const team = await crew(page, gate, roles.map(({ role, title }, index) => [`M${index}`, role, title]));
   roles.forEach((_, index) => team.say(`M${index}`, `Hello from ${index}.`));
+  // Writing straight to the store emits no WebSocket team event, and an empty team list does not poll.
+  await page.reload();
   await team.open();
   const seen = new Set();
   for (const [index, { id }] of roles.entries()) {
