@@ -288,19 +288,27 @@ export class TeamEngine {
     const starting = new Set([...this.inFlight.values()].map(d => d.memberId));
     const bindings = this.store.unobservedSessions().filter(b => !starting.has(b.memberId));
     if (!bindings.length) return;
-    const servers = await this.transport.servers(interval).catch(() => []);
-    for (const server of servers) {
-      if (server.state !== 'connected') continue;
-      const members = new Map(bindings.filter(b => b.serverId === server.id).map(b => [b.sessionId, b]));
-      if (!members.size) continue;
-      for (const session of server.sessions) {
-        const member = members.get(session.id);
-        if (!member || session.state === 'unknown' || session.compacting) continue;
-        const asking = sessionAsking(session);
+    const servers = await this.transport.servers(interval).catch(() => undefined);
+    if (!servers) return;
+    const byId = new Map(servers.map(s => [s.id, s]));
+    for (const member of bindings) {
+      const server = byId.get(member.serverId);
+      // Preserve waits while a machine or tool is temporarily disconnected or still loading.
+      if (!server || server.state !== 'connected') continue;
+      const session = server.sessions.find(s => s.id === member.sessionId);
+      if (session) {
+        if (session.state === 'unknown' || session.compacting) continue;
+        const archived = this.transport.isArchived?.(server.id, session.id) ?? false;
+        const asking = !archived && sessionAsking(session);
         if (asking === Boolean(member.waiting)) continue;
         const teamId = this.store.observeSessionQuestion(member.memberId, server.id, session.id, asking);
         if (teamId) this.publish(teamId);
+        continue;
       }
+      if (!member.waiting) continue;
+      // Session disappeared from a connected server (deleted or archived on a remote monitor).
+      const teamId = this.store.observeSessionQuestion(member.memberId, server.id, member.sessionId, false);
+      if (teamId) this.publish(teamId);
     }
   }
 
@@ -605,13 +613,15 @@ export class TeamEngine {
     this.store.transaction(() => { this.cancelTask(task); });
     this.publish(task.teamId);
     await this.interruptDeliveries(running);
+    this.nextQuestionCheck = 0;
   }
   private interruptDeliveries(deliveries: Delivery[]) {
     return Promise.allSettled(deliveries.map(async (delivery) => {
       if (delivery.purpose === 'review' || delivery.purpose === 'report') return this.interruptCancelledSend(delivery);
       const { serverId, sessionId } = delivery;
       if (!serverId || !sessionId) return;
-      const { turnId } = await this.transport.read(serverId, sessionId);
+      const { turnId, asking } = await this.transport.read(serverId, sessionId);
+      if (!asking) this.sessionQuestion(delivery, false);
       if (turnId) await this.transport.interrupt(serverId, sessionId, turnId);
     }));
   }
@@ -651,6 +661,7 @@ export class TeamEngine {
     taken();
     this.store.saveSession(memberId, { serverId, cwd, sessionId, told: { adopted: true } });
     this.progressCache.delete(memberId);
+    this.nextQuestionCheck = 0;
   }
 
   forgetTeam(teamId: string) {
@@ -1038,11 +1049,12 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     try { state = await this.transport.read(delivery.serverId!, delivery.sessionId!); } catch { return; }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
     // A follow-up holds the report, but the lead's tool can still need an answer.
-    if (state.asking !== watch.asked) {
+    const asking = state.asking && !(this.transport.isArchived?.(delivery.serverId!, delivery.sessionId!) ?? false);
+    if (asking !== watch.asked) {
       const wasAsking = watch.asked;
-      watch.asked = state.asking;
-      this.sessionQuestion(delivery, state.asking);
-      if (wasAsking) this.publish(delivery.teamId);
+      watch.asked = asking;
+      const published = this.sessionQuestion(delivery, asking);
+      if (wasAsking && !published) this.publish(delivery.teamId);
     }
     if (this.reportHeld(delivery)) return;
     const tag = deliveryTag(delivery.id);
@@ -1180,9 +1192,11 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     }
   }
   private sessionQuestion(delivery: Delivery, asking: boolean) {
-    if (!delivery.serverId || !delivery.sessionId) return;
+    if (!delivery.serverId || !delivery.sessionId) return false;
     const teamId = this.store.observeSessionQuestion(delivery.memberId, delivery.serverId, delivery.sessionId, asking, delivery);
-    if (teamId) this.publish(teamId);
+    if (!teamId) return false;
+    this.publish(teamId);
+    return true;
   }
   private gateNotice(delivery: Delivery, text: string) {
     const task = this.store.task(delivery.taskId);

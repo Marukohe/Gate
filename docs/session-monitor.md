@@ -359,9 +359,15 @@ Routine member updates and problems the lead can resolve stay in the chat. Indiv
 do not generate separate push alerts.
 
 Live Activity starts and updates replace individual member rows with one row per active team. It carries `teamId`,
-`name` and `members` (distinct members sending or running). An open team question sets `status` to `waiting` even
-when members are working. Otherwise it is `running`. Each team contributes once to `totalCount` and to exactly one
-of `attentionCount` or `runningCount` before the three-row limit. The independent `GET /teams` counts stay unchanged.
+`name` and `members` (distinct members sending or running). An open team question or an active native member-session
+wait sets `status` to `waiting` even when no member is working or the team is paused. Otherwise it is `running`. Each
+team contributes once to `totalCount` and to exactly one of `attentionCount` or `runningCount` before the three-row
+limit. On `GET /teams`, `needsUser` equals open group questions plus active `waitingSessions` (`[{ memberId, handle,
+serverId, sessionId }]`, omitted when empty); `GET /teams/:id` carries the same `waitingSessions` field and includes
+it in `TeamDelta` whenever it changes (including `[]` when cleared). `questions` and `latest` remain limited to group
+messages. Wait start and end both broadcast team updates and refresh Live Activities. Stale waits are cleared when
+answered, interrupted, replaced (`new-session` / `adopt`), removed, mismatched after tool/directory edits, or absent
+from/archived on a connected server, while waits are kept across temporary disconnects and rechecked on reconnect.
 New apps open the team by `teamId`. Legacy session fields remain present for older decoders.
 
 ## Team handbook

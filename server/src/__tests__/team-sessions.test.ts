@@ -4,6 +4,7 @@ import type { AgentService } from '../agents/service.js';
 import { createDb } from '../db.js';
 import type { Gateways } from '../gateways.js';
 import { routes } from '../routes.js';
+import { teamRoutes } from '../routes/teams.js';
 import { openSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
 import { deliveryTag } from '../teams/protocol.js';
@@ -320,4 +321,372 @@ it.each([false, true])('flags a pre-existing question once while a queued turn w
     expect(engine.activity(team.id)[0].note).toContain('answer inside the session');
     expect(store.messages(team.id, 20)).toMatchObject([{ to: 'user', serverId: 'local', sessionId: 'mine' }]);
   } finally { db.close(); }
+});
+
+it('counts native session waits in GET /teams, GET /teams/:id, and deltas alongside group questions and multiple members', async () => {
+  const db = createDb(':memory:');
+  const store = db.teams;
+  const team = store.createTeam('Demo', 'Goal', [
+    lead,
+    { ...lead, handle: 'dev1', role: 'developer' },
+    { ...lead, handle: 'dev2', role: 'developer' },
+  ]);
+  const [, dev1, dev2] = store.members(team.id);
+  store.saveSession(dev1.id, binding('s1'));
+  store.saveSession(dev2.id, binding('s2'));
+  const s1 = { id: 's1', state: 'idle', attentionReason: '' };
+  const s2 = { id: 's2', state: 'idle', attentionReason: '' };
+  const server = { id: 'local', state: 'connected', sessions: [s1, s2] };
+  const agents = { detail: vi.fn(), monitor: () => ({ servers: [server] }) };
+  const gateways = { call: vi.fn(async () => undefined), monitor: async () => ({ servers: [] }) };
+  const transport = createTeamTransport(
+    agents as unknown as AgentService,
+    gateways as unknown as Gateways,
+    (serverId, sessionId) => db.cachedVisibility(serverId).archivedIds.has(sessionId),
+  );
+  const published: string[] = [];
+  const engine = new TeamEngine(store, transport, (id) => published.push(id), { pollInterval: 0 });
+  const app = express().use(express.json()).use('/api', teamRoutes(db, engine, transport, (id) => published.push(id)));
+  const http = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => http.once('listening', resolve));
+  const address = http.address();
+  const base = 'http://127.0.0.1:' + (typeof address === 'object' && address?.port);
+  const list = async () => (await (await fetch(`${base}/api/teams`)).json()).teams[0];
+  const detail = async (version?: string) => (await fetch(`${base}/api/teams/${team.id}`,
+    version ? { headers: { 'X-Gate-Team-Version': version } } : undefined)).json();
+  try {
+    expect(await list()).toMatchObject({ needsUser: 0 });
+    expect((await list()).waitingSessions).toBeUndefined();
+    const initial = await detail('init');
+    expect(initial.waitingSessions).toBeUndefined();
+    expect(initial.questions).toEqual([]);
+
+    // One member starts waiting in its own session -> publishes, increments needsUser, enters delta; questions/latest unchanged.
+    s1.state = 'waiting';
+    await engine.tick();
+    expect(published).toEqual([team.id]);
+    const summary1 = await list();
+    expect(summary1.needsUser).toBe(1);
+    expect(summary1.latest).toBeUndefined();
+    expect(summary1.waitingSessions).toEqual([{ memberId: dev1.id, handle: 'dev1', serverId: 'local', sessionId: 's1' }]);
+    const d1 = await detail(initial.version);
+    expect(d1).toMatchObject({
+      delta: true,
+      waitingSessions: [{ memberId: dev1.id, handle: 'dev1', serverId: 'local', sessionId: 's1' }],
+    });
+    expect((await detail(d1.version)).waitingSessions).toBeUndefined();
+
+    // Add an open group question + a second waiting member -> needsUser = 3, questions/latest stay scoped to group messages.
+    const task = store.createTask(team.id, 'Ship', 10);
+    const question = store.addMessage({
+      teamId: team.id, taskId: task.id, from: store.members(team.id)[0].id, to: 'user',
+      kind: 'question', text: 'Ship today?', payload: { open: true, options: ['Yes', 'No'] },
+    });
+    s2.state = 'running';
+    s2.attentionReason = 'Approve command';
+    await engine.tick();
+    expect(published).toHaveLength(2);
+    const summary2 = await list();
+    expect(summary2.needsUser).toBe(3);
+    expect(summary2.latest).toMatchObject({ id: question.id, kind: 'question', text: 'Ship today?' });
+    expect(summary2.waitingSessions).toEqual([
+      { memberId: dev1.id, handle: 'dev1', serverId: 'local', sessionId: 's1' },
+      { memberId: dev2.id, handle: 'dev2', serverId: 'local', sessionId: 's2' },
+    ]);
+    const full = await detail();
+    expect(full.questions).toHaveLength(1);
+    expect(full.waitingSessions).toEqual(summary2.waitingSessions);
+
+    // First member answers -> publishes on wait end, delta carries remaining waiting member.
+    s1.state = 'idle';
+    await engine.tick();
+    expect(published).toHaveLength(3);
+    expect((await list()).needsUser).toBe(2);
+    const d2 = await detail(d1.version);
+    expect(d2).toMatchObject({
+      delta: true,
+      waitingSessions: [{ memberId: dev2.id, handle: 'dev2', serverId: 'local', sessionId: 's2' }],
+    });
+
+    // Second member answers -> publishes on wait end, delta sends empty array [], full endpoints omit waitingSessions.
+    s2.attentionReason = '';
+    await engine.tick();
+    expect(published).toHaveLength(4);
+    const summary3 = await list();
+    expect(summary3.needsUser).toBe(1);
+    expect(summary3.waitingSessions).toBeUndefined();
+    const d3 = await detail(d2.version);
+    expect(d3).toMatchObject({ delta: true, waitingSessions: [] });
+    expect((await detail()).waitingSessions).toBeUndefined();
+    expect(store.messages(team.id, 50).filter(m => m.text.includes('Open the session to reply'))).toHaveLength(2);
+  } finally {
+    await new Promise<void>(resolve => http.close(() => resolve()));
+    db.close();
+  }
+});
+
+it('clears native session waits on interrupt/stop, renew, adopt, member edits, removal, delete/archive, and restart while preserving across disconnects', async () => {
+  const db = createDb(':memory:');
+  const srv = db.createServer({ name: 'Local', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'codex' });
+  const localId = srv.id;
+  const localLead = { ...lead, serverId: localId };
+  const localBinding = (sessionId: string) => ({ serverId: localId, cwd: lead.cwd, sessionId, told: {} });
+  const store = db.teams;
+  const team = store.createTeam('Demo', 'Goal', [
+    localLead,
+    { ...localLead, handle: 'dev', role: 'developer' },
+    { ...localLead, handle: 'helper', role: 'developer' },
+  ]);
+  const [, dev, helper] = store.members(team.id);
+  const sessions: { id: string; state: string; attentionReason?: string; cwd?: string }[] = [
+    { id: 'sess-1', state: 'waiting', cwd: lead.cwd },
+    { id: 'sess-2', state: 'idle', cwd: lead.cwd },
+  ];
+  let serverState: 'connected' | 'error' | 'connecting' = 'connected';
+  let throwServers = false;
+  const detailState = { busy: true, asking: true, turnId: 'turn-1', items: [] as unknown[], cwd: lead.cwd };
+  const interrupt = vi.fn(async () => {
+    detailState.busy = false;
+    detailState.asking = false;
+    detailState.turnId = '';
+    const found = sessions.find(s => s.id === 'sess-1');
+    if (found) found.state = 'idle';
+  });
+  const agents = {
+    detail: vi.fn(async (_serverId: string, sessionId: string) => ({
+      session: { id: sessionId, state: detailState.asking ? 'waiting' : 'idle', cwd: lead.cwd },
+      requests: detailState.asking ? [{ id: 'req-1' }] : [],
+      turnId: detailState.turnId || null,
+      items: detailState.items,
+    })),
+    interrupt,
+    monitor: () => {
+      if (throwServers) throw new Error('offline');
+      return { servers: [{ id: localId, state: serverState, sessions }] };
+    },
+  };
+  const gateways = { call: vi.fn(async () => undefined), monitor: async () => ({ servers: [] }) };
+  const transport = createTeamTransport(
+    agents as unknown as AgentService,
+    gateways as unknown as Gateways,
+    (serverId, sessionId) => db.cachedVisibility(serverId).archivedIds.has(sessionId),
+  );
+  const published: string[] = [];
+  let engine = new TeamEngine(store, transport, (id) => published.push(id), { pollInterval: 0 });
+  const app = express().use(express.json()).use('/api', teamRoutes(db, engine, transport, (id) => published.push(id)));
+  const http = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => http.once('listening', resolve));
+  const address = http.address();
+  const base = 'http://127.0.0.1:' + (typeof address === 'object' && address?.port);
+  const waitCount = () => store.teamWaitingSessions(team.id).length;
+  const notices = () => store.messages(team.id, 100).filter(m => m.text.includes('Open the session to reply')).length;
+
+  try {
+    // 1. Disconnect + restart preserves wait; reconnect while still waiting keeps 1 notice; reconnect after answer clears + publishes.
+    store.saveSession(dev.id, localBinding('sess-1'));
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    expect(notices()).toBe(1);
+
+    serverState = 'error';
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    serverState = 'connecting';
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    throwServers = true;
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+
+    // Service restart while offline still preserves the wait and does not duplicate notice on reconnect.
+    engine = new TeamEngine(store, transport, (id) => published.push(id), { pollInterval: 0 });
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    throwServers = false;
+    serverState = 'connected';
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    expect(notices()).toBe(1);
+
+    // Answer while disconnected, then reconnect -> clears wait and publishes.
+    serverState = 'error';
+    sessions[0].state = 'idle';
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const beforeReconnect = published.length;
+    serverState = 'connected';
+    await engine.tick();
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeReconnect + 1);
+
+    // 2. Stop/interrupt a running turn that is waiting -> clears wait and publishes on next tick immediately.
+    sessions[0].state = 'waiting';
+    detailState.busy = true;
+    detailState.asking = true;
+    detailState.turnId = 'turn-1';
+    const task = store.createTask(team.id, 'Run', 10);
+    const d = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev.id, purpose: 'work', event: 'test' });
+    store.updateDelivery(d.id, { status: 'running', serverId: localId, sessionId: 'sess-1' });
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    await engine.cancel(task.id);
+    expect(interrupt).toHaveBeenCalledOnce();
+    const beforeAfterCancelTick = published.length;
+    await engine.tick();
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeAfterCancelTick + 1);
+
+    // 3. Running delivery after service restart where user answered during downtime -> first poll clears + publishes.
+    sessions[0].state = 'waiting';
+    detailState.asking = true;
+    detailState.busy = true;
+    const task2 = store.createTask(team.id, 'Restart running', 10);
+    const d2 = store.addDelivery({ teamId: team.id, taskId: task2.id, memberId: dev.id, purpose: 'work', event: 'test' });
+    store.updateDelivery(d2.id, { status: 'running', serverId: localId, sessionId: 'sess-1' });
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    detailState.asking = false;
+    detailState.busy = true;
+    sessions[0].state = 'running';
+    engine = new TeamEngine(store, transport, (id) => published.push(id), { pollInterval: 0 });
+    const beforeRestartPoll = published.length;
+    await engine.tick();
+    expect(waitCount()).toBe(0);
+    expect(published.slice(beforeRestartPoll)).toContain(team.id);
+    store.updateDelivery(d2.id, { status: 'done' });
+    sessions[0].state = 'idle';
+
+    // 4. Renew (new-session) clears wait and triggers changed.
+    sessions[0].state = 'waiting';
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const beforeRenew = published.length;
+    expect((await fetch(`${base}/api/teams/${team.id}/members/${dev.id}/new-session`, { method: 'POST' })).status).toBe(204);
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeRenew + 1);
+
+    // 5. Adopt another session clears previous wait and triggers changed.
+    store.saveSession(dev.id, localBinding('sess-1'));
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const beforeAdopt = published.length;
+    expect((await fetch(`${base}/api/teams/${team.id}/members/${dev.id}/session`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: 'sess-2' }),
+    })).status).toBe(204);
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeAdopt + 1);
+
+    // 6. Changing member's directory or tool connection via PUT /api/teams/:id while idle clears wait and publishes.
+    const [leadMember] = store.members(team.id);
+    const saveMembers = (list: { id?: string; handle: string; role: string; serverId: string; cwd: string; duty: string }[]) =>
+      fetch(`${base}/api/teams/${team.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ members: list }),
+      });
+    store.saveSession(dev.id, localBinding('sess-1'));
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const beforeCwdEdit = published.length;
+    expect((await saveMembers([
+      { id: leadMember.id, handle: leadMember.handle, role: leadMember.role, serverId: leadMember.serverId, cwd: leadMember.cwd, duty: leadMember.duty },
+      { id: dev.id, handle: dev.handle, role: dev.role, serverId: dev.serverId, cwd: '/other', duty: dev.duty },
+      { id: helper.id, handle: helper.handle, role: helper.role, serverId: helper.serverId, cwd: helper.cwd, duty: helper.duty },
+    ])).status).toBe(200);
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeCwdEdit + 1);
+    store.updateMember(dev.id, { cwd: lead.cwd });
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const beforeServerEdit = published.length;
+    expect((await saveMembers([
+      { id: leadMember.id, handle: leadMember.handle, role: leadMember.role, serverId: leadMember.serverId, cwd: leadMember.cwd, duty: leadMember.duty },
+      { id: dev.id, handle: dev.handle, role: dev.role, serverId: 'other-server', cwd: dev.cwd, duty: dev.duty },
+      { id: helper.id, handle: helper.handle, role: helper.role, serverId: helper.serverId, cwd: helper.cwd, duty: helper.duty },
+    ])).status).toBe(200);
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeServerEdit + 1);
+    store.updateMember(dev.id, { serverId: localId });
+
+    // 7. Changing directory during a running delivery preserves wait until delivery ends, then clears.
+    const task3 = store.createTask(team.id, 'Dir edit running', 10);
+    const d3 = store.addDelivery({ teamId: team.id, taskId: task3.id, memberId: dev.id, purpose: 'work', event: 'test' });
+    store.updateDelivery(d3.id, { status: 'running', serverId: localId, sessionId: 'sess-1' });
+    detailState.asking = true;
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    store.updateMember(dev.id, { cwd: '/moved' });
+    expect(waitCount()).toBe(1);
+    store.updateDelivery(d3.id, { status: 'dropped' });
+    expect(waitCount()).toBe(0);
+    store.updateMember(dev.id, { cwd: lead.cwd });
+
+    // 8. Removing a member via PUT /api/teams/:id clears wait immediately and publishes.
+    store.saveSession(helper.id, localBinding('sess-1'));
+    store.forgetSession(dev.id);
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const beforeRemove = published.length;
+    expect((await saveMembers([
+      { id: leadMember.id, handle: leadMember.handle, role: leadMember.role, serverId: leadMember.serverId, cwd: leadMember.cwd, duty: leadMember.duty },
+      { id: dev.id, handle: dev.handle, role: dev.role, serverId: dev.serverId, cwd: dev.cwd, duty: dev.duty },
+    ])).status).toBe(200);
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeRemove + 1);
+
+    // 9. Deleted session (vanished from connected server) clears wait and publishes.
+    store.saveSession(dev.id, localBinding('sess-1'));
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const beforeDelete = published.length;
+    sessions.splice(0, 1);
+    await engine.tick();
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeDelete + 1);
+
+    // 10. Archived session (local archive) clears wait and publishes, and does not re-alert while archived.
+    sessions.unshift({ id: 'sess-1', state: 'waiting', cwd: lead.cwd });
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    const noticeCountBeforeArchive = notices();
+    const beforeArchive = published.length;
+    db.archiveSession(localId, { id: 'sess-1', name: 'Demo', cwd: lead.cwd });
+    await engine.tick();
+    expect(waitCount()).toBe(0);
+    expect(published.length).toBe(beforeArchive + 1);
+    await engine.tick();
+    expect(waitCount()).toBe(0);
+    expect(notices()).toBe(noticeCountBeforeArchive);
+
+    // 11. Deleting the team cascades and removes active waits.
+    db.restoreSession(localId, 'sess-1');
+    await engine.tick();
+    expect(waitCount()).toBe(1);
+    expect((await fetch(`${base}/api/teams/${team.id}`, { method: 'DELETE' })).status).toBe(204);
+    expect(store.waitingSessions().size).toBe(0);
+  } finally {
+    await new Promise<void>(resolve => http.close(() => resolve()));
+    db.close();
+  }
+});
+
+it('migrates legacy team_session_waits rows without createdAt cleanly', () => {
+  const raw = openSqlite(':memory:');
+  try {
+    raw.exec('PRAGMA foreign_keys = ON');
+    const initial = createTeamStore(raw);
+    const team = initial.createTeam('Legacy', 'Goal', [lead]);
+    const [member] = initial.members(team.id);
+    initial.saveSession(member.id, binding('s1'));
+    // Recreate table without createdAt to simulate an existing database before this change.
+    raw.exec(`DROP TABLE team_session_waits;
+      CREATE TABLE team_session_waits (
+        memberId TEXT PRIMARY KEY REFERENCES team_sessions(memberId) ON DELETE CASCADE,
+        serverId TEXT NOT NULL, sessionId TEXT NOT NULL
+      );
+      INSERT INTO team_session_waits (memberId, serverId, sessionId) VALUES ('${member.id}', 'local', 's1');`);
+    const upgraded = createTeamStore(raw);
+    expect(upgraded.teamWaitingSessions(team.id)).toEqual([
+      { memberId: member.id, handle: 'lead', serverId: 'local', sessionId: 's1' },
+    ]);
+    expect(upgraded.liveTeams()).toMatchObject([{ id: team.id, members: 0, waiting: 1 }]);
+  } finally { raw.close(); }
 });

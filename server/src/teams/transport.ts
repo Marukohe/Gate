@@ -19,6 +19,7 @@ export interface TurnState {
 }
 export interface TeamTransport {
   servers(maxAgeMs?: number): Promise<MonitorServer[]>;
+  isArchived?(serverId: string, sessionId: string): boolean;
   suggest?(id: string, prompt: string, signal: AbortSignal): Promise<string | undefined>;
   unfilteredDirectories?(serverId: string): Promise<string[] | undefined>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
@@ -43,7 +44,11 @@ export const locksWorktreeContainer = (transport: TeamTransport) =>
   containerLockedTransports.has(transport) || containerLockedAddWorktree.has(transport.addWorktree);
 
 // Members live on this Gate, its account Gates or a peer. All of them expose the same session API.
-export function createTeamTransport(agents: AgentService, gateways: Gateways): TeamTransport {
+export function createTeamTransport(
+  agents: AgentService,
+  gateways: Gateways,
+  isArchived?: (serverId: string, sessionId: string) => boolean,
+): TeamTransport {
   const session = (id: string) => `/sessions/${encodeURIComponent(id)}`;
   const draftGit = (id: string, cwd: string) => new SessionGit((command) => agents.shell(id, { cwd }, command));
   const addWorktree: TeamTransport['addWorktree'] = async (id, cwd, branch, directory, base, sessionId) => {
@@ -107,6 +112,7 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
   };
   containerLockedAddWorktree.add(addWorktree);
   const transport: TeamTransport = {
+    ...(isArchived && { isArchived }),
     async servers(maxAgeMs) {
       const remote = await gateways.monitor(false, maxAgeMs);
       // Local backends return all sessions directly. Remote monitors can omit hidden and archived sessions.
