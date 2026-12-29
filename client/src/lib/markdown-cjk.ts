@@ -47,7 +47,6 @@ interface MicromarkExtension {
 const ASTERISK = 42;
 const HYPHEN = 45;
 const DOT = 46;
-const SLASH = 47;
 const UNDERSCORE = 95;
 const TILDE = 126;
 
@@ -115,10 +114,6 @@ function classify(code: MicromarkCode): 0 | 1 | 2 {
   if (UNICODE_SPACE.test(ch)) return WHITESPACE;
   if (UNICODE_PUNCT.test(ch)) return PUNCTUATION;
   return 0;
-}
-
-function isAsciiDigit(code: MicromarkCode): boolean {
-  return code !== null && code >= 48 && code <= 57;
 }
 
 function isCjk(code: MicromarkCode): boolean {
@@ -211,21 +206,10 @@ const cjkAttentionConstruct: MicromarkConstruct = {
         return inside;
       }
       const token = effects.exit('attentionSequence');
-      // Keep numeric exponentiation (`2**3**4`), directory/recursive globs (`src/**`, `**/*.ts`),
-      // and slash-dot globs (`/*.tsx`) literal so they never pair with later bold spans
-      // and rendered Markdown matches plain-text previews.
-      if (
-        (marker === ASTERISK && size === 2 && isAsciiDigit(previous) && isAsciiDigit(code)) ||
-        (marker === ASTERISK && size === 2 && (previous === SLASH || code === SLASH)) ||
-        (marker === ASTERISK && size === 1 && previous === SLASH && code === DOT)
-      ) {
-        token._open = false;
-        token._close = false;
-        return ok(code);
-      }
       const after = classify(code);
       // Only relax strong sequences (`**`, `__`, length >= 2); keep single `*` / `_` strictly CommonMark
       // so arithmetic like `单价*(1+税率)*数量` and `长*（宽+高）*2` keep their multiplication signs.
+      // Never disable standard CommonMark openings/closings (additive only).
       const allowCjk = size >= 2;
       const cjkOpen = allowCjk && isCjkOpenFlank(previous, code, after);
       const cjkClose = allowCjk && isCjkCloseFlank(previous, code, before);
@@ -384,8 +368,8 @@ function stripStrongAsterisks(s: string): string {
  * file globs (`*.ts`, `**.ts`, `**-test.ts`, `src/**`, `**\/*.tsx`), and path underscores (`__tests__`) intact.
  */
 export function plainMarkdownPreview(text: string): string {
-  // Mask inline code spans, numeric exponentiation, and directory/recursive globs with collision-free
-  // tokens. Inline code keeps surrounding backticks during strong pairing so boundary flanking checks
+  // Mask inline code spans and numeric exponentiation with collision-free tokens.
+  // Inline code keeps surrounding backticks during strong pairing so boundary flanking checks
   // match the Markdown parser (e.g. `运行**`npm run build`**命令` and `**请看 `file.ts`** 文档`).
   let sentinel = '\uE000';
   while (text.includes(sentinel)) sentinel += '\uE000';
@@ -397,8 +381,6 @@ export function plainMarkdownPreview(text: string): string {
   };
   let s = text.replace(/`([^`\n]+)`/g, (_match, inner: string) => `\`${stash(inner)}\``);
   s = s.replace(/(?<=\d)\*\*(?=\d)/g, () => stash('**'));
-  s = s.replace(/\/\*\*(?!\*)/g, () => stash('/**'));
-  s = s.replace(/(?<!\*)\*\*\//g, () => stash('**/'));
 
   s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1');
   s = stripStrongAsterisks(s);

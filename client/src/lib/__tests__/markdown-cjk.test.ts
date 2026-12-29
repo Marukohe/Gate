@@ -53,14 +53,46 @@ describe('remarkCjkEmphasis', () => {
     expect(render('Edit **.env**.')).toBe('<p>Edit <strong>.env</strong>.</p>');
     expect(render('**中文**.')).toBe('<p><strong>中文</strong>.</p>');
     expect(render('请看**版本**-v2')).toBe('<p>请看<strong>版本</strong>-v2</p>');
+    expect(render('Run **/compact** now')).toBe('<p>Run <strong>/compact</strong> now</p>');
+    expect(render('使用 **/compact** 命令')).toBe('<p>使用 <strong>/compact</strong> 命令</p>');
+    expect(render('**/api/teams** returns')).toBe('<p><strong>/api/teams</strong> returns</p>');
+    expect(render('The **src/** folder')).toBe('<p>The <strong>src/</strong> folder</p>');
+    expect(render('- **/help**: show')).toBe('<ul>\n<li><strong>/help</strong>: show</li>\n</ul>');
+    expect(render('目录 **src/**：')).toBe('<p>目录 <strong>src/</strong>：</p>');
     expect(render('匹配**.ts和**.tsx，**注意：**先备份')).toBe('<p>匹配**.ts和**.tsx，<strong>注意：</strong>先备份</p>');
     expect(render('匹配**.ts,**注意：**先备份')).toBe('<p>匹配**.ts,<strong>注意：</strong>先备份</p>');
-    expect(render('匹配src/**和test/**目录，使用**--fast**选项。')).toBe(
-      '<p>匹配src/**和test/**目录，使用<strong>--fast</strong>选项。</p>',
-    );
-    expect(render('匹配**/*.ts和**/*.tsx，**注意：**先备份')).toBe(
-      '<p>匹配**/*.ts和**/*.tsx，<strong>注意：</strong>先备份</p>',
-    );
+  });
+
+  it('never loses any strong, emphasis, or strikethrough recognized by standard CommonMark', () => {
+    const paritySamples = [
+      'Run **/compact** now',
+      '使用 **/compact** 命令',
+      '**/api/teams** returns',
+      'The **src/** folder',
+      '- **/help**: show',
+      '目录 **src/**：',
+      '**foo**/**bar**',
+      'Edit **.env**.',
+      '**中文**.',
+      '请看**版本**-v2',
+      'Hello **world**, *italic*, _under_, ~~strike~~, and `code`.',
+      'Read *this* and _that_.',
+      '请看 *重点* 和 _注意_。',
+      '普通 **粗体** 和 **多个** 词组。',
+      '（**括号里**）和 “**引号里**”',
+      '2**3**4',
+      '**/*.ts 和 **/*.tsx',
+      '匹配src/**和test/**目录，使用**--fast**选项。',
+      '已更新为**“稍大”**那版，同时 **保留** *斜体* 和 ~~删除线~~。',
+    ];
+    const extractTags = (html: string) => html.match(/<(strong|em|del)>.*?<\/\1>/g) ?? [];
+    for (const sample of paritySamples) {
+      const baselineTags = extractTags(renderDefault(sample));
+      const actualHtml = render(sample);
+      for (const tag of baselineTags) {
+        expect(actualHtml, `baseline tag missing for: ${sample}`).toContain(tag);
+      }
+    }
   });
 
   it('keeps single * and _ on standard CommonMark rules so Chinese arithmetic keeps multiplication signs', () => {
@@ -106,17 +138,14 @@ describe('remarkCjkEmphasis', () => {
     expect(mathHtml).not.toContain('<em>');
   });
 
-  it('preserves literal visible text for 2**3**4 and file globs, and matches CommonMark on pure English', () => {
+  it('matches standard CommonMark on pure English, 2**3**4, and globs while keeping CJK globs literal', () => {
     const literalPreserved = [
-      '2**3**4',
       '2 ** 3 ** 4',
       'a * b * c',
-      '**/*.ts 和 **/*.tsx',
       '匹配*.ts和*.tsx',
       '匹配**.ts和**.tsx',
       '匹配**.ts和**-test.ts',
       '匹配**-test.ts和**-spec.ts',
-      '匹配**/*.ts和**/*.tsx',
       '匹配src/**和test/**目录',
       '进入**src/**目录',
       '目录src/*和lib/*下的文件',
@@ -129,7 +158,9 @@ describe('remarkCjkEmphasis', () => {
       expect(plainMarkdownPreview(sample)).toBe(sample);
     }
 
-    const englishUnchanged = [
+    const standardUnchanged = [
+      '2**3**4',
+      '**/*.ts 和 **/*.tsx',
       'a**"b"**c',
       'Read**“this”**now',
       'run**`cmd`**now',
@@ -140,8 +171,14 @@ describe('remarkCjkEmphasis', () => {
       'a*"b"*c',
       '~~"old"~~new',
       'Hello **world**, *italic*, _under_, ~~strike~~, and `code`.',
+      'Run **/compact** now',
+      '使用 **/compact** 命令',
+      '**/api/teams** returns',
+      'The **src/** folder',
+      '- **/help**: show',
+      '目录 **src/**：',
     ];
-    for (const sample of englishUnchanged) {
+    for (const sample of standardUnchanged) {
       expect(render(sample)).toBe(renderDefault(sample));
     }
     expect(render('Read**“this”**now')).toBe('<p>Read**“this”**now</p>');
@@ -173,14 +210,16 @@ describe('plainMarkdownPreview', () => {
     expect(plainMarkdownPreview('Edit **.env**.')).toBe('Edit .env.');
     expect(plainMarkdownPreview('**中文**.')).toBe('中文.');
     expect(plainMarkdownPreview('请看**版本**-v2')).toBe('请看版本-v2');
+    expect(plainMarkdownPreview('Run **/compact** now')).toBe('Run /compact now');
+    expect(plainMarkdownPreview('使用 **/compact** 命令')).toBe('使用 /compact 命令');
+    expect(plainMarkdownPreview('**/api/teams** returns')).toBe('/api/teams returns');
+    expect(plainMarkdownPreview('The **src/** folder')).toBe('The src/ folder');
+    expect(plainMarkdownPreview('- **/help**: show')).toBe('- /help: show');
+    expect(plainMarkdownPreview('目录 **src/**：')).toBe('目录 src/：');
     expect(plainMarkdownPreview('***“既粗又斜”***那版')).toBe('“既粗又斜”那版');
     expect(plainMarkdownPreview('Read**“this”**now')).toBe('Read**“this”**now');
     expect(plainMarkdownPreview('匹配**.ts和**.tsx，**注意：**先备份')).toBe('匹配**.ts和**.tsx，注意：先备份');
     expect(plainMarkdownPreview('匹配**.ts,**注意：**先备份')).toBe('匹配**.ts,注意：先备份');
-    expect(plainMarkdownPreview('匹配src/**和test/**目录，使用**--fast**选项。')).toBe(
-      '匹配src/**和test/**目录，使用--fast选项。',
-    );
-    expect(plainMarkdownPreview('匹配**/*.ts和**/*.tsx，**注意：**先备份')).toBe('匹配**/*.ts和**/*.tsx，注意：先备份');
     expect(plainMarkdownPreview('匹配**.ts和**-test.ts')).toBe('匹配**.ts和**-test.ts');
     expect(plainMarkdownPreview('运行**`npm run build`**命令')).toBe('运行npm run build命令');
     expect(plainMarkdownPreview('匹配**.ts和**.tsx 和 匹配**-test.ts和**-spec.ts')).toBe(
