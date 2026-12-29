@@ -367,23 +367,29 @@ for (const [width, panel] of [[1440, beside], [390, sheet]]) test(`pausing and r
   await expect(panel(page)).toBeVisible();
 
   const row = panel(page).getByRole('button', { name: /^Rae, / });
-  await row.click();
+  await row.focus();
+  await page.keyboard.press('Enter');
   const group = panel(page).getByRole('group', { name: 'Rae', exact: true });
   const pauseButton = group.getByRole('button', { name: 'Pause member', exact: true });
   await expect(pauseButton).toBeVisible();
   await expect(group.getByRole('button')).toHaveCount(1);
 
-  await pauseButton.click();
-  await expect(group.getByRole('button', { name: 'Resume member', exact: true })).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(pauseButton).toBeFocused();
+  await page.keyboard.press('Enter');
+  const resumeButton = group.getByRole('button', { name: 'Resume member', exact: true });
+  await expect(resumeButton).toBeVisible();
+  await expect(resumeButton).toBeFocused();
   await expect(panel(page).getByRole('button', { name: 'Rae, Reviewer, Paused' })).toBeVisible();
   expect(team.store.member(team.members.rae)?.paused).toBe(true);
 
-  await group.getByRole('button', { name: 'Resume member', exact: true }).click();
+  await page.keyboard.press('Enter');
   await expect(pauseButton).toBeVisible();
+  await expect(pauseButton).toBeFocused();
   await expect(panel(page).getByRole('button', { name: 'Rae, Reviewer, Idle' })).toBeVisible();
   expect(team.store.member(team.members.rae)?.paused).toBe(false);
 
-  // A failure appears right above the Pause button inside the expanded member.
+  // A failure appears right above the Pause button and keeps keyboard focus on it.
   const prevBeforeApi = gate.native.beforeApi;
   gate.native.beforeApi = async (req, res, next) => {
     if (req.method === 'PUT' && req.path === `/teams/${team.id}/members/${team.members.rae}`) {
@@ -391,8 +397,9 @@ for (const [width, panel] of [[1440, beside], [390, sheet]]) test(`pausing and r
     }
     return prevBeforeApi ? prevBeforeApi(req, res, next) : next();
   };
-  await pauseButton.click();
+  await page.keyboard.press('Enter');
   await expect(group.getByRole('alert')).toHaveText('Could not pause member.');
+  await expect(pauseButton).toBeFocused();
   await row.click();
   await row.click();
   await expect(group.getByRole('alert')).toHaveCount(0);

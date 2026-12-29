@@ -86,7 +86,7 @@ function MemberEntry({ team, member, open, queued, onOpen, activity, questions, 
       })}
       <div className="team-member-pause-area">
         {pauseError && <p role="alert" className="mb-1.5 text-xs break-words text-destructive">{pauseError}</p>}
-        <button type="button" className="team-member-pause" disabled={pausing} onClick={() => void togglePause()}>
+        <button type="button" className="team-member-pause" aria-disabled={pausing || undefined} onClick={() => void togglePause()}>
           {member.paused ? <Play aria-hidden="true" className="size-3.5" /> : <Pause aria-hidden="true" className="size-3.5" />}
           {member.paused ? 'Resume member' : 'Pause member'}
         </button>

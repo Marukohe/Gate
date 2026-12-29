@@ -757,11 +757,11 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   display: inline-flex; align-items: center; gap: 0.375rem; min-height: 2rem; padding: 0.375rem 0.75rem; border-radius: 0.5rem;
   background: var(--row-selected); color: var(--foreground); font-size: 0.8125rem; font-weight: 500; line-height: 1.25rem;
 }
-.team-member-pause:disabled { opacity: 0.5; pointer-events: none; }
+.team-member-pause[aria-disabled="true"] { opacity: 0.6; }
 .team-member-pause:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 @media (hover: hover) {
-  .team-member-pause:enabled:hover { background: oklch(0 0 0 / 11%); }
-  .dark .team-member-pause:enabled:hover { background: oklch(1 0 0 / 16%); }
+  .team-member-pause:not([aria-disabled="true"]):hover { background: oklch(0 0 0 / 11%); }
+  .dark .team-member-pause:not([aria-disabled="true"]):hover { background: oklch(1 0 0 / 16%); }
 }
 @media (pointer: coarse) {
   .panel-row { min-height: 2.75rem; padding-block: 0.75rem; }

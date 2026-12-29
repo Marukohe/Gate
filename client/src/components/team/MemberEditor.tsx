@@ -144,6 +144,9 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
   const [renewing, setRenewing] = useState(false);
   const [renewed, setRenewed] = useState(false);
   const [renewError, setRenewError] = useState('');
+  const renewButton = useRef<HTMLButtonElement>(null);
+  const renewStatus = useRef<HTMLParagraphElement>(null);
+  const focusRenewStatus = useRef(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -156,16 +159,26 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
   const running = Boolean(live && memberTurns?.get(live.id)?.running);
   const session = servers?.find(({ id }) => id === member.serverId)?.sessions.find(({ id }) => id === sessionId);
   const moved = !live && liveMembers?.some(({ id, sessionId: earlier }) => id === member.id && earlier);
+  useLayoutEffect(() => {
+    if (!focusRenewStatus.current || sessionId || !renewed) return;
+    focusRenewStatus.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active.getAttribute('role') === 'dialog') {
+      renewStatus.current?.focus({ preventScroll: true });
+    }
+  }, [renewed, sessionId]);
   const handleRenew = async () => {
     if (!onRenew || !live?.sessionId || disabled || running || renewing) return;
     const name = member.handle || live.handle;
     if (!window.confirm(`Start a new session for ${name}? It no longer remembers earlier conversations. The old session stays in its tool.`)) return;
+    focusRenewStatus.current = document.activeElement === renewButton.current;
     setRenewing(true);
     setRenewError('');
     try {
       await onRenew(live);
       if (alive.current) setRenewed(true);
     } catch (error) {
+      focusRenewStatus.current = false;
       if (alive.current) setRenewError((error as Error).message || 'Could not start a new session.');
     } finally {
       if (alive.current) setRenewing(false);
@@ -199,13 +212,14 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
     {onRenew && (sessionId || renewed) && <div className="col-span-full space-y-1.5">
       {renewError && <p role="alert" className="text-xs break-words text-destructive">{renewError}</p>}
       {sessionId ? <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={disabled || running || renewing} onClick={() => void handleRenew()}>
+        <Button ref={renewButton} type="button" variant="outline" size="sm" className={renewing ? 'opacity-60' : undefined}
+          disabled={disabled || running} aria-disabled={renewing || undefined} onClick={() => void handleRenew()}>
           {renewing ? 'Starting new session…' : 'New session'}
         </Button>
         <span className="text-xs text-muted-foreground">
           {running ? 'Available when idle.' : 'Starts fresh on the next turn. The old session stays in its tool.'}
         </span>
-      </div> : <p role="status" className="text-xs text-muted-foreground">New session ready. It starts on the next turn.</p>}
+      </div> : <p ref={renewStatus} role="status" tabIndex={-1} className="text-xs text-muted-foreground outline-none">New session ready. It starts on the next turn.</p>}
     </div>}
     <div className={`col-span-full flex flex-wrap items-center gap-2${onRenew ? ' border-t pt-3' : ''}`}>
       <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-destructive" aria-label={`Remove ${member.handle || 'member'} from team`}

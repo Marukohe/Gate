@@ -464,18 +464,26 @@ for (const width of [1440, 390]) test(`starting a new session lives in Team sett
   expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
 
   failRenew = true;
+  const renewButton = button(kai, 'New session');
+  await renewButton.focus();
   page.once('dialog', (dialog) => dialog.accept());
-  await button(kai, 'New session').click();
+  await page.keyboard.press('Enter');
   await expect(kai.getByRole('alert')).toHaveText('Tool is busy.');
+  await expect(renewButton).toBeFocused();
   expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
 
   failRenew = false;
   page.once('dialog', (dialog) => dialog.accept());
-  await button(kai, 'New session').click();
-  await expect(kai.getByRole('status')).toHaveText('New session ready. It starts on the next turn.');
+  await page.keyboard.press('Enter');
+  const status = kai.getByRole('status');
+  await expect(status).toHaveText('New session ready. It starts on the next turn.');
+  await expect(status).toBeFocused();
   await expect(button(kai, 'New session')).toHaveCount(0);
   expect(store.session(byHandle.Kai.id)?.sessionId).toBeFalsy();
   await expect(kai.getByLabel('Duty', { exact: true })).toHaveValue('Keep this draft');
-  if (!beside) await button(page, 'Done').click();
+  if (!beside) {
+    await page.keyboard.press('Escape');
+    await expect(form.locator('.team-roster-row').filter({ hasText: 'Kai' })).toBeFocused();
+  }
   await expect(form.getByText('Unsaved changes')).toBeVisible();
 });
