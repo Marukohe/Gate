@@ -278,13 +278,13 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
     const showRecipient = !!(recipient && recipient.role !== 'lead');
     const showHeader = !!(taskTag || showRecipient || showTime);
     return <article className={`flex justify-end ${previous?.from === from && sameTask ? 'pt-2' : 'pt-[1.375rem]'}`} data-kind={kind} data-message-id={message.id}>
-      <div className="max-w-[85%] min-w-0">
-        {showHeader && <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">{taskTag}{showRecipient && <span>to @{recipient.handle}</span>}
-          {showTime && <time dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}</div>}
-        {message.text && <p className="rounded-[1.125rem] bg-muted px-[0.9375rem] py-[0.5625rem] text-[0.9375rem] leading-6 break-words whitespace-pre-wrap">{splitMentions(message.text, context.active).map((part, index) =>
+      <div className="flex max-w-[85%] min-w-0 flex-col items-end">
+        {showHeader && <div className="mb-1 flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-xs text-muted-foreground">{taskTag}{showRecipient && <span className="min-w-0 break-all">to @{recipient.handle}</span>}
+          {showTime && <time className="whitespace-nowrap" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}</div>}
+        {message.text && <p className="max-w-full min-w-0 rounded-[1.125rem] bg-muted px-[0.9375rem] py-[0.5625rem] text-[0.9375rem] leading-6 break-words whitespace-pre-wrap">{splitMentions(message.text, context.active).map((part, index) =>
           typeof part === 'string' ? part : part.member ? <MentionTag key={index} member={part.member} index={context.order.get(part.member.id)} text={part.text} />
             : <span key={index} className="team-mention">{part.text}</span>)}</p>}
-        {images.length > 0 && <div className={`flex flex-wrap justify-end gap-2 ${message.text ? 'mt-2' : ''}`}>
+        {images.length > 0 && <div className={`flex max-w-full flex-wrap justify-end gap-2 ${message.text ? 'mt-2' : ''}`}>
           {images.map((image, index) => <ChatImage key={image.id}
             src={`/api/teams/${encodeURIComponent(message.teamId)}/images/${encodeURIComponent(image.id)}`} index={index} />)}
         </div>}

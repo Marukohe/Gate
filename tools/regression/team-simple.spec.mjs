@@ -520,3 +520,81 @@ test('simple mode announces only what it shows, and keeps folded text for find i
   await expect(line.getByText('Quiet needle')).toBeHidden();
   expect(await line.evaluate((element) => element.textContent.includes('Quiet needle'))).toBe(true);
 });
+
+test('user message bubbles fit short text on the right and wrap long words without horizontal overflow', async ({ page, gate }) => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAW0lEQVR4nO3PQQ0AMAgAse9f2gn4QDg0aN+77+wD0P88gAEGGAADDDAAAwxgAAYYgAEGMIABBmCAARhggAEYYAAGGIABBmCAARhggAEYYAAGGIABBmCAARhggAEYsAEdnQGBg5h9NwAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await gate.open(page);
+  const { id, store, members, task, say, open } = await team(page, gate, 'Bubbles');
+  const task2 = store.createTask(id, 'Second task', 40);
+  const directedShort = say('user', 'message', '工具机器人', { to: 'kai', taskId: task.id });
+  const consecutiveShort = say('user', 'message', '好', { to: 'mira', taskId: task.id });
+  say('kai', 'message', 'Got it.', { taskId: task.id });
+  const withImage = store.addMessage(
+    { teamId: id, taskId: task2.id, from: 'user', to: members.kai, kind: 'message', text: '看图', payload: {} },
+    [{ type: 'image/png', data: pngBytes }],
+  );
+  const multiline = say('user', 'message', '第一行短字\n第二行稍微长一点点\n第三行', { to: 'mira', taskId: task2.id });
+  const longToken = say('user', 'message',
+    'https://example.com/very/long/unbreakable/url/segment/without/spaces/1234567890abcdef1234567890abcdef\nsupercalifragilisticexpialidocious_unbreakable_token_1234567890',
+    { to: 'kai', taskId: task2.id });
+  await open();
+  await expect(row(page, withImage).getByRole('img', { name: 'Attached image 1' })).toBeVisible();
+
+  const measure = (entry) => row(page, entry).evaluate((article) => {
+    const a = article.getBoundingClientRect();
+    const p = article.querySelector('p');
+    const pb = p.getBoundingClientRect();
+    const header = p.previousElementSibling?.getBoundingClientRect();
+    const img = article.querySelector('img')?.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const textWidth = range.getBoundingClientRect().width;
+    const style = getComputedStyle(p);
+    const pad = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    return {
+      articleWidth: a.width, articleRight: a.right,
+      bubbleWidth: pb.width, bubbleRight: pb.right, bubbleHeight: pb.height,
+      expectedMinWidth: textWidth + pad,
+      headerWidth: header?.width ?? null, headerRight: header?.right ?? null,
+      imgWidth: img?.width ?? null, imgRight: img?.right ?? null,
+    };
+  });
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const a = await measure(directedShort);
+    const b = await measure(consecutiveShort);
+    const c = await measure(withImage);
+    const d = await measure(multiline);
+    const e = await measure(longToken);
+
+    // Short bubbles shrink to fit their text rather than stretching to the header or image width.
+    expect(a.headerWidth, `width=${width} directed header`).toBeGreaterThan(a.bubbleWidth + 20);
+    expect(Math.abs(a.bubbleWidth - a.expectedMinWidth), `width=${width} directed fit`).toBeLessThan(6);
+    expect(Math.abs(a.bubbleRight - a.headerRight), `width=${width} directed right align`).toBeLessThan(1.5);
+
+    expect(b.headerWidth, `width=${width} consecutive has no header`).toBeNull();
+    expect(Math.abs(b.bubbleWidth - b.expectedMinWidth), `width=${width} consecutive fit`).toBeLessThan(6);
+    expect(Math.abs(b.bubbleRight - a.bubbleRight), `width=${width} consecutive right align`).toBeLessThan(1.5);
+
+    expect(c.imgWidth, `width=${width} image wider than short caption`).toBeGreaterThan(c.bubbleWidth + 40);
+    expect(Math.abs(c.bubbleWidth - c.expectedMinWidth), `width=${width} image caption fit`).toBeLessThan(6);
+    expect(Math.abs(c.bubbleRight - c.imgRight), `width=${width} image right align`).toBeLessThan(2);
+    expect(Math.abs(c.bubbleRight - c.headerRight), `width=${width} image header right align`).toBeLessThan(1.5);
+
+    expect(d.bubbleHeight, `width=${width} multiline wraps`).toBeGreaterThan(60);
+    expect(Math.abs(d.bubbleRight - a.bubbleRight), `width=${width} multiline right align`).toBeLessThan(1.5);
+
+    expect(e.bubbleWidth, `width=${width} long token respects max-w-[85%]`).toBeLessThanOrEqual(e.articleWidth * 0.85 + 2);
+    expect(Math.abs(e.bubbleRight - a.bubbleRight), `width=${width} long token right align`).toBeLessThan(1.5);
+
+    const overflow = await page.evaluate(() => ({
+      doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      log: document.querySelector('[role="log"]').scrollWidth - document.querySelector('[role="log"]').clientWidth,
+    }));
+    expect(overflow, `width=${width} overflow`).toEqual({ doc: 0, log: 0 });
+  }
+});
