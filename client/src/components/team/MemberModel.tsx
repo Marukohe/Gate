@@ -5,7 +5,7 @@ import { useTeamStore, type TeamModelCatalog } from '@/stores/team-store';
 import type { ModelOption, Session, TeamMemberInput } from '@shared/types';
 
 export interface MemberTurnState {
-  lastMessageId?: number;
+  lastMessageId?: number; lastMessageAt?: number;
   running?: boolean;
 }
 

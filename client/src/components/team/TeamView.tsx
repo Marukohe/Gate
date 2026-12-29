@@ -65,9 +65,12 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const [shortViewport, setShortViewport] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-height: 500px)').matches);
   const [clock, setClock] = useState(() => Date.now());
   const [pane, setPane] = useState(0);
-  const panel = useMembersPanel(pane);
+  const panel = useMembersPanel(pane), resetMembers = panel.reset;
   const [backlogOpen, setBacklogOpen] = useState(false);
   const backlogButton = useRef<HTMLButtonElement>(null);
+  const membersButton = useRef<HTMLButtonElement>(null);
+  // The row that opened the members.
+  const membersFrom = useRef<HTMLElement | null>(null);
   const backlogChanges = useBacklogStore((state) => state.changes[id]);
   const scroller = useRef<HTMLDivElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -139,7 +142,9 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     setPendingJumpId(null);
     setHighlightedMessageId(null);
     setBacklogOpen(false);
-  }, [id]);
+    membersFrom.current = null;
+    resetMembers();
+  }, [id, resetMembers]);
 
   const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
   const taskId = detail?.tasks.some((task) => task.id === draft?.taskId) ? draft?.taskId : undefined;
@@ -483,12 +488,12 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     const map = new Map<string, MemberTurnState>();
     for (const message of detail?.messages ?? []) {
       const entry = map.get(message.from);
-      if (!entry || (entry.lastMessageId ?? 0) < message.id) map.set(message.from, { lastMessageId: message.id, running: entry?.running ?? false });
+      if (!entry || (entry.lastMessageId ?? 0) < message.id) map.set(message.from, { lastMessageId: message.id, lastMessageAt: message.createdAt, running: entry?.running ?? false });
     }
     for (const entry of detail?.activity ?? []) {
       if (entry.state !== 'running') continue;
       const prev = map.get(entry.memberId);
-      map.set(entry.memberId, { lastMessageId: prev?.lastMessageId, running: true });
+      map.set(entry.memberId, { ...prev, running: true });
     }
     return map;
   }, [detail?.messages, detail?.activity]);
@@ -556,6 +561,25 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     if (backlogDocked) backlogButton.current?.focus({ preventScroll: true });
   };
 
+  const showMember = (member: string, details: boolean, row: HTMLElement) => {
+    membersFrom.current = row;
+    setBacklogOpen(false);
+    panel.show(member, details);
+  };
+  // The row may be drawn anew, joined with others or gone by then.
+  const membersOpener = () => {
+    const row = membersFrom.current;
+    if (!row || row.isConnected) return row ?? membersButton.current;
+    const find = (key = '') => scroller.current?.querySelector<HTMLElement>(`[data-working="${CSS.escape(key)}"]`);
+    return find(row.dataset.working) ?? find('all') ?? membersButton.current;
+  };
+  const closeMembers = () => {
+    const active = document.activeElement;
+    // The sheet returns the focus by itself.
+    if (panel.docked && (!active || active === document.body || active.closest('.team-members'))) membersOpener()?.focus({ preventScroll: true });
+    panel.setOpen(false);
+  };
+
   const working = new Set(activity.filter(({ state }) => state === 'running').map(({ memberId }) => memberId));
   const faces = [...members].sort((a, b) => Number(working.has(b.id)) - Number(working.has(a.id))).slice(0, 3);
 
@@ -588,7 +612,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           </div>)}
         </MenuContent></Menu>}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 @[640px]:gap-1">
-          <button type="button" className="team-tool" aria-expanded={panel.open && !showBacklog} aria-label={`Members${working.size ? `, ${working.size} working` : ''}`} title="Members" onClick={() => { if (showBacklog) setBacklogOpen(false); else panel.setOpen(!panel.open); }}>
+          <button ref={membersButton} type="button" className="team-tool" aria-expanded={panel.open && !showBacklog} aria-label={`Members${working.size ? `, ${working.size} working` : ''}`} title="Members" onClick={() => { membersFrom.current = null; if (showBacklog) setBacklogOpen(false); else panel.setOpen(!panel.open); }}>
             <span className="team-faces">{faces.map((member) => <MemberAvatar key={member.id} member={member} index={context.order.get(member.id)} size="size-5" />)}</span>
             {working.size > 0 && <span className="hidden tabular-nums @[560px]:inline">{working.size} working</span>}</button>
           {noted && <button ref={backlogButton} type="button" className="team-tool text-muted-foreground" aria-expanded={showBacklog} aria-label={`Backlog${undecided ? `, ${undecided} open` : ''}`} title="Backlog" onClick={() => setBacklogOpen(!backlogOpen)}>
@@ -625,7 +649,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
         {messages.length > 0 && <TeamMessageList filter={taskId} rows={rows} simple={simple} context={context} showTask={!taskId && detail.tasks.length > 1}
           atBottom={atBottom} onLeaveEnd={leaveEnd} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
-        <WorkingNow live={live} waiting={waiting} context={context} simple={simple} />
+        <WorkingNow live={live} waiting={waiting} context={context} simple={simple} onShow={showMember} />
         {team.paused && <p role="status" className="mt-3 text-center text-sm text-muted-foreground">The team is paused. Turns that already started will finish.</p>}
       </div>
     </div>
@@ -750,9 +774,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       </div>
     </div>
   </main>
-  {showBacklog && !settings && visible && <BacklogPanel team={id} rows={noted} docked={backlogDocked} context={context} returnTo={backlogButton} onClose={closeBacklog}
+  {showBacklog && !settings && visible && <BacklogPanel team={id} rows={noted} docked={backlogDocked} context={context} returnTo={() => backlogButton.current} onClose={closeBacklog}
     onView={(next) => { selectTask(next); closeBacklog(); }} />}
-  {panel.open && !settings && visible && !(showBacklog && backlogDocked) && <MembersPanel docked={panel.docked} onClose={() => panel.setOpen(false)} members={members} activity={activity} context={context} turns={memberTurns} simple={simple}
+  {panel.open && !settings && visible && !(showBacklog && backlogDocked) && <MembersPanel docked={panel.docked} returnTo={membersOpener} onClose={closeMembers} team={id} members={members} activity={activity} questions={openQuestions} context={context} turns={memberTurns}
+    opened={panel.opened} onOpened={panel.setOpened} target={panel.target} onReached={panel.reached}
     canMention={(member) => mentionable.includes(member)} onMention={mentionMember}
     onPause={(member, paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
     onRenew={(member) => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />}

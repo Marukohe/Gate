@@ -136,6 +136,11 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   // Interleave another task while reviewer is running so the approve message displays its #1 task tag.
   await reviewReady;
   await expect(log.getByRole('list', { name: 'Working now' })).toContainText('reviewer is reviewing Write the export');
+  // The real session has said nothing in this turn yet.
+  await log.getByRole('list', { name: 'Working now' }).getByRole('button', { name: /^reviewer is reviewing/ }).click();
+  const reviewing = page.getByRole('group', { name: 'Progress' });
+  await expect(reviewing).toContainText('Write the export');
+  await expect(reviewing).toContainText('Has not said anything yet');
   const teamId = page.url().split('#team/')[1];
   const headers = { Origin: gate.origin };
   expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Quick check 1' } })).status()).toBe(201);

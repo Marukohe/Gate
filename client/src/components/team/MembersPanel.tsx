@@ -1,66 +1,95 @@
-import { useRef, useState } from 'react';
-import { AtSign, ChevronRight, ExternalLink, Pause, Play, RotateCcw } from 'lucide-react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUpRight, AtSign, ChevronDown, Pause, Play, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
-import type { TeamActivity, TeamMember } from '@shared/types';
+import type { TeamActivity, TeamMember, TeamMessage } from '@shared/types';
 import { doingText, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberSessionSummary, type MemberTurnState } from './MemberModel';
+import { MemberProgress } from './MemberProgress';
 import { SidePanel } from './SidePanel';
 import type { RowContext } from './TeamMessageRow';
-import { Elapsed } from './WorkingNow';
 
 interface PanelProps {
-  members: TeamMember[]; activity: TeamActivity[]; context: RowContext; turns: Map<string, MemberTurnState>; simple: boolean;
+  team: string; members: TeamMember[]; activity: TeamActivity[]; questions: TeamMessage[]; context: RowContext; turns: Map<string, MemberTurnState>;
   canMention: (member: TeamMember) => boolean; onMention: (handle: string) => void; onPause: (member: TeamMember, paused: boolean) => void; onRenew: (member: TeamMember) => void;
 }
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-function MemberEntry({ member, open, onOpen, activity, context, turns, simple, canMention, onMention, onPause, onRenew }: Omit<PanelProps, 'members'> & { member: TeamMember; open: boolean; onOpen: () => void }) {
+/** The turn that the open details are about. It stays there after its end, until they are closed. */
+function useTurn(running: TeamActivity | undefined, open: boolean, last = 0) {
+  const [turn, setTurn] = useState<{ entry: TeamActivity; ended?: boolean; endedAt?: number } | null>(null);
+  if (!open) { if (turn) setTurn(null); }
+  else if (running) { if (turn?.entry !== running || turn.ended) setTurn({ entry: running }); }
+  else if (turn && !turn.endedAt) {
+    // The message that ends a turn says when. A stopped turn has none.
+    const endedAt = last > (turn.entry.startedAt ?? 0) ? last : undefined;
+    if (!turn.ended || endedAt) setTurn({ ...turn, ended: true, endedAt });
+  }
+  return open ? turn : null;
+}
+
+function MemberEntry({ team, member, open, onOpen, activity, questions, context, turns, canMention, onMention, onPause, onRenew }: Omit<PanelProps, 'members'> & { member: TeamMember; open: boolean; onOpen: () => void }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
   const session = server?.sessions.find(({ id }) => id === member.sessionId);
   const running = activity.find(({ state }) => state === 'running'), offline = !!server && server.state !== 'connected';
   // Opening the panel should not replay the pulse for work already underway.
   const [initialStart] = useState(running?.startedAt);
-  const state = member.paused ? 'Paused' : running ? 'Working' : activity.length ? 'Up next' : offline ? 'Offline' : 'Idle';
-  return <li>
+  const turn = useTurn(running, open, turns.get(member.id)?.lastMessageAt);
+  // Nothing is known about the work on a machine that is not connected.
+  const state = member.paused ? 'Paused' : offline ? 'Offline' : running ? 'Working' : activity.length ? 'Up next' : turn ? 'Just finished' : 'Idle';
+  // The details name the work, so the line above them does not repeat it.
+  const line = running && !offline ? capital(doingText(running, running.itemId ? context.items.get(running.itemId) : undefined, open)) : state;
+  return <li data-member={member.id}>
     <button type="button" className="team-member" data-new-turn={running && running.startedAt !== initialStart ? '' : undefined} aria-expanded={open} aria-label={`${member.handle}, ${roleLabel(member)}, ${state}`} onClick={onOpen}>
-      <MemberAvatar member={member} index={context.order.get(member.id)} active={!!running} size="size-9" />
+      <MemberAvatar member={member} index={context.order.get(member.id)} active={!!running && !offline} size="size-9" />
       <span className="min-w-0 flex-1"><span className="block truncate"><strong className="text-sm font-semibold">{member.handle}</strong> <span className="text-xs text-muted-foreground">{roleLabel(member)}</span></span>
-        <span className={`block truncate text-xs ${offline && !running ? 'monitor-error' : 'text-muted-foreground'}`}>{running ? capital(doingText(running, running.itemId ? context.items.get(running.itemId) : undefined)) : state}</span></span>
-      <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-90' : ''}`} />
+        <span className={`block truncate text-xs ${offline ? 'monitor-error' : 'text-muted-foreground'}`}>{line}</span></span>
+      <ChevronDown aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-180' : ''}`} />
     </button>
-    {open && <div role="group" aria-label={member.handle} className="space-y-3 pb-4 pl-16 pr-4 text-sm">
-      <p className="break-words text-muted-foreground">{member.duty}{member.taskId ? ' For one task.' : ''}</p>
-      <p className="text-xs break-all text-muted-foreground">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
-      <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')} serverId={member.serverId} sessionId={member.sessionId} snapshot={session}
-        lastMessageId={turns.get(member.id)?.lastMessageId} running={!!running} savedModel={member.model} savedEffort={member.effort} />
-      {activity.map((entry, index) => <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
-        <p className="font-medium">{entry.state === 'running' ? <>Working, <Elapsed from={entry.startedAt} /></> : 'Up next'}</p>
-        {entry.note && (!simple || entry.state === 'queued') && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
+    {open && <div role="group" aria-label={member.handle} className="space-y-3 px-4 pt-1 pb-4 text-sm">
+      {turn && <MemberProgress key={`${turn.entry.taskId}:${turn.entry.itemId}:${turn.entry.startedAt}`} team={team} turn={turn.entry} ended={!!turn.ended} endedAt={turn.endedAt} offline={offline} context={context} questions={questions} />}
+      {activity.map((entry, index) => entry.state === 'queued' && <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
+        <p className="font-medium">Up next</p>
+        {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
       </div>)}
-      <div className="flex flex-wrap gap-2">
+      <div className="team-member-actions">
+        {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => context.onOpenSession(member.serverId, member.sessionId!)}><ArrowUpRight />Open session</Button>}
         {canMention(member) && <Button type="button" variant="outline" size="sm" onClick={() => onMention(member.handle)}><AtSign />Mention</Button>}
-        {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => context.onOpenSession(member.serverId, member.sessionId!)}><ExternalLink />Open session</Button>}
         <Button type="button" variant="outline" size="sm" onClick={() => onPause(member, !member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
         {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
           if (window.confirm(`Start a new session for ${member.handle}? It no longer remembers earlier conversations. The old session stays in its tool.`)) onRenew(member);
         }}><RotateCcw />New session</Button>}
       </div>
+      <div className="space-y-2 border-t pt-3 text-xs text-muted-foreground">
+        <p className="break-words">{member.duty}{member.taskId ? ' For one task.' : ''}</p>
+        <p className="break-all">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
+        <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')} serverId={member.serverId} sessionId={member.sessionId} snapshot={session}
+          lastMessageId={turns.get(member.id)?.lastMessageId} running={!!running} savedModel={member.model} savedEffort={member.effort} />
+      </div>
     </div>}
   </li>;
 }
-function List({ members, activity, ...props }: PanelProps) {
-  const [opened, setOpened] = useState<string | null>(null);
-  return <ul className="min-h-0 flex-1 overflow-y-auto py-1.5">{members.map((member) => <MemberEntry key={member.id} {...props} member={member}
-    activity={activity.filter(({ memberId }) => memberId === member.id)} open={opened === member.id} onOpen={() => setOpened(opened === member.id ? null : member.id)} />)}</ul>;
+interface Choice { opened: string | null; onOpened: (id: string | null) => void; target: { id: string } | null; onReached: () => void }
+function List({ members, activity, opened, onOpened, target, onReached, ...props }: PanelProps & Choice) {
+  const list = useRef<HTMLUListElement>(null);
+  // Before the sheet looks for something to focus.
+  useLayoutEffect(() => {
+    const entry = target && list.current?.querySelector<HTMLElement>(`[data-member="${CSS.escape(target.id)}"]`);
+    if (!entry) return;
+    list.current!.scrollTop += entry.getBoundingClientRect().top - list.current!.getBoundingClientRect().top;
+    entry.querySelector('button')!.focus({ preventScroll: true });
+    onReached();
+  }, [target, onReached]);
+  return <ul ref={list} className="min-h-0 flex-1 overflow-y-auto py-1.5">{members.map((member) => <MemberEntry key={member.id} {...props} member={member}
+    activity={activity.filter(({ memberId }) => memberId === member.id)} open={opened === member.id} onOpen={() => onOpened(opened === member.id ? null : member.id)} />)}</ul>;
 }
 
-export function MembersPanel({ docked, onClose, ...props }: PanelProps & { docked: boolean; onClose: () => void }) {
+export function MembersPanel({ docked, returnTo, onClose, ...props }: PanelProps & Choice & { docked: boolean; returnTo: () => HTMLElement | null; onClose: () => void }) {
   const mention = useRef<string | null>(null);
   // In the sheet the message takes the focus, not the button that opened this.
-  return <SidePanel title="Members" docked={docked} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
+  return <SidePanel title="Members" docked={docked} returnTo={returnTo} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
     <List {...props} onMention={docked ? props.onMention : (handle) => { mention.current = handle; onClose(); }} />
   </SidePanel>;
 }
