@@ -23,8 +23,12 @@ function renderDefault(markdown: string): string {
   );
 }
 
+function visibleText(html: string): string {
+  return html.replace(/<[^>]+>/g, '');
+}
+
 describe('remarkCjkEmphasis', () => {
-  it('renders CJK bold, italic, and strikethrough with Chinese or English punctuation adjacent to CJK characters', () => {
+  it('renders CJK strong and strikethrough with Chinese or English punctuation, code spans, and tech tokens', () => {
     expect(render('**“稍大”**那版')).toBe('<p><strong>“稍大”</strong>那版</p>');
     expect(render('请看**“稍大”**那版')).toBe('<p>请看<strong>“稍大”</strong>那版</p>');
     expect(render('**注意：**先备份')).toBe('<p><strong>注意：</strong>先备份</p>');
@@ -34,10 +38,6 @@ describe('remarkCjkEmphasis', () => {
     expect(render('**注意:**先备份')).toBe('<p><strong>注意:</strong>先备份</p>');
     expect(render('**注意：**API会返回404')).toBe('<p><strong>注意：</strong>API会返回404</p>');
     expect(render('请看**（重点）**和**【注意】**说明')).toBe('<p>请看<strong>（重点）</strong>和<strong>【注意】</strong>说明</p>');
-    expect(render('*“斜体”*文字')).toBe('<p><em>“斜体”</em>文字</p>');
-    expect(render('请看*《说明》*第二页')).toBe('<p>请看<em>《说明》</em>第二页</p>');
-    expect(render('请看_“斜体”_文字')).toBe('<p>请看<em>“斜体”</em>文字</p>');
-    expect(render('请看_注意：_先备份')).toBe('<p>请看<em>注意：</em>先备份</p>');
     expect(render('请看__注意：__先备份')).toBe('<p>请看<strong>注意：</strong>先备份</p>');
     expect(render('请看__《说明》__第二页')).toBe('<p>请看<strong>《说明》</strong>第二页</p>');
     expect(render('~~“旧版”~~新版')).toBe('<p><del>“旧版”</del>新版</p>');
@@ -46,12 +46,79 @@ describe('remarkCjkEmphasis', () => {
     expect(render('运行**`npm run build`**命令')).toBe('<p>运行<strong><code>npm run build</code></strong>命令</p>');
     expect(render('**`file.ts`**文档')).toBe('<p><strong><code>file.ts</code></strong>文档</p>');
     expect(render('**先看`a.ts`**再改')).toBe('<p><strong>先看<code>a.ts</code></strong>再改</p>');
+    expect(render('**C++**语言')).toBe('<p><strong>C++</strong>语言</p>');
+    expect(render('使用**--fast**选项')).toBe('<p>使用<strong>--fast</strong>选项</p>');
+    expect(render('编辑**.env**文件')).toBe('<p>编辑<strong>.env</strong>文件</p>');
+    expect(render('编辑**.env**和**.env.local**文件')).toBe('<p>编辑<strong>.env</strong>和<strong>.env.local</strong>文件</p>');
+    expect(render('Edit **.env**.')).toBe('<p>Edit <strong>.env</strong>.</p>');
+    expect(render('**中文**.')).toBe('<p><strong>中文</strong>.</p>');
+    expect(render('请看**版本**-v2')).toBe('<p>请看<strong>版本</strong>-v2</p>');
+    expect(render('Run **/compact** now')).toBe('<p>Run <strong>/compact</strong> now</p>');
+    expect(render('使用 **/compact** 命令')).toBe('<p>使用 <strong>/compact</strong> 命令</p>');
+    expect(render('**/api/teams** returns')).toBe('<p><strong>/api/teams</strong> returns</p>');
+    expect(render('The **src/** folder')).toBe('<p>The <strong>src/</strong> folder</p>');
+    expect(render('- **/help**: show')).toBe('<ul>\n<li><strong>/help</strong>: show</li>\n</ul>');
+    expect(render('目录 **src/**：')).toBe('<p>目录 <strong>src/</strong>：</p>');
+    expect(render('匹配**.ts和**.tsx，**注意：**先备份')).toBe('<p>匹配**.ts和**.tsx，<strong>注意：</strong>先备份</p>');
+    expect(render('匹配**.ts,**注意：**先备份')).toBe('<p>匹配**.ts,<strong>注意：</strong>先备份</p>');
+  });
+
+  it('never loses any strong, emphasis, or strikethrough recognized by standard CommonMark', () => {
+    const paritySamples = [
+      'Run **/compact** now',
+      '使用 **/compact** 命令',
+      '**/api/teams** returns',
+      'The **src/** folder',
+      '- **/help**: show',
+      '目录 **src/**：',
+      '**foo**/**bar**',
+      'Edit **.env**.',
+      '**中文**.',
+      '请看**版本**-v2',
+      'Hello **world**, *italic*, _under_, ~~strike~~, and `code`.',
+      'Read *this* and _that_.',
+      '请看 *重点* 和 _注意_。',
+      '普通 **粗体** 和 **多个** 词组。',
+      '（**括号里**）和 “**引号里**”',
+      '2**3**4',
+      '**/*.ts 和 **/*.tsx',
+      '匹配src/**和test/**目录，使用**--fast**选项。',
+      '已更新为**“稍大”**那版，同时 **保留** *斜体* 和 ~~删除线~~。',
+    ];
+    const extractTags = (html: string) => html.match(/<(strong|em|del)>.*?<\/\1>/g) ?? [];
+    for (const sample of paritySamples) {
+      const baselineTags = extractTags(renderDefault(sample));
+      const actualHtml = render(sample);
+      for (const tag of baselineTags) {
+        expect(actualHtml, `baseline tag missing for: ${sample}`).toContain(tag);
+      }
+    }
+  });
+
+  it('keeps single * and _ on standard CommonMark rules so Chinese arithmetic keeps multiplication signs', () => {
+    const singleMarkerCases = [
+      '单价*(1+税率)*数量',
+      '长*（宽+高）*2',
+      '*“斜体”*文字',
+      '请看*《说明》*第二页',
+      '请看_注意：_先备份',
+      '请看_“斜体”_文字',
+      'Read *this* and _that_.',
+      '请看 *重点* 和 _注意_。',
+    ];
+    for (const sample of singleMarkerCases) {
+      expect(render(sample)).toBe(renderDefault(sample));
+    }
+    expect(render('单价*(1+税率)*数量')).toBe('<p>单价*(1+税率)*数量</p>');
+    expect(render('长*（宽+高）*2')).toBe('<p>长*（宽+高）*2</p>');
+    expect(render('Read *this* and _that_.')).toBe('<p>Read <em>this</em> and <em>that</em>.</p>');
+    expect(render('请看 *重点* 和 _注意_。')).toBe('<p>请看 <em>重点</em> 和 <em>注意</em>。</p>');
   });
 
   it('inserts no invisible characters into rendered text', () => {
     const html = render('已更新为**“稍大”**那版，**注意：**先备份，请看**《说明》**第二页。');
     expect(html).not.toMatch(/\u200A|\u200B|\u200C|\u200D|\uFEFF/);
-    expect(html.replace(/<[^>]+>/g, '')).toBe('已更新为“稍大”那版，注意：先备份，请看《说明》第二页。');
+    expect(visibleText(html)).toBe('已更新为“稍大”那版，注意：先备份，请看《说明》第二页。');
   });
 
   it('preserves code blocks, inline code, math, links, tables, and escaped markers', () => {
@@ -71,33 +138,49 @@ describe('remarkCjkEmphasis', () => {
     expect(mathHtml).not.toContain('<em>');
   });
 
-  it('does not alter 2**3**4, file globs, snake_case, or pure English Markdown behavior', () => {
-    const unchanged = [
-      '2**3**4',
+  it('matches standard CommonMark on pure English, 2**3**4, and globs while keeping CJK globs literal', () => {
+    const literalPreserved = [
       '2 ** 3 ** 4',
       'a * b * c',
-      '*.ts and **/*.tsx',
       '匹配*.ts和*.tsx',
-      '匹配**/*.ts和**/*.tsx',
+      '匹配**.ts和**.tsx',
+      '匹配**.ts和**-test.ts',
+      '匹配**-test.ts和**-spec.ts',
+      '匹配src/**和test/**目录',
+      '进入**src/**目录',
       '目录src/*和lib/*下的文件',
       '匹配*-test.ts和*-spec.ts',
       'foo_bar_baz',
       '变量_1_值',
+    ];
+    for (const sample of literalPreserved) {
+      expect(visibleText(render(sample))).toBe(sample);
+      expect(plainMarkdownPreview(sample)).toBe(sample);
+    }
+
+    const standardUnchanged = [
+      '2**3**4',
+      '**/*.ts 和 **/*.tsx',
       'a**"b"**c',
       'Read**“this”**now',
       'run**`cmd`**now',
+      'edit**.env**file',
+      'use**--fast**flag',
+      'use**C++**now',
       'foo**bar:**baz',
       'a*"b"*c',
       '~~"old"~~new',
-      'Hello **world**, *italic*, ~~strike~~, and `code`.',
+      'Hello **world**, *italic*, _under_, ~~strike~~, and `code`.',
+      'Run **/compact** now',
+      '使用 **/compact** 命令',
+      '**/api/teams** returns',
+      'The **src/** folder',
+      '- **/help**: show',
+      '目录 **src/**：',
     ];
-    for (const sample of unchanged) {
+    for (const sample of standardUnchanged) {
       expect(render(sample)).toBe(renderDefault(sample));
     }
-    expect(render('匹配*.ts和*.tsx')).toBe('<p>匹配*.ts和*.tsx</p>');
-    expect(render('匹配**/*.ts')).toBe('<p>匹配**/*.ts</p>');
-    expect(render('目录src/*和lib/*下的文件')).toBe('<p>目录src/*和lib/*下的文件</p>');
-    expect(render('匹配*-test.ts和*-spec.ts')).toBe('<p>匹配*-test.ts和*-spec.ts</p>');
     expect(render('Read**“this”**now')).toBe('<p>Read**“this”**now</p>');
     expect(render('foo**bar:**baz')).toBe('<p>foo**bar:**baz</p>');
   });
@@ -112,10 +195,35 @@ describe('remarkCjkEmphasis', () => {
 });
 
 describe('plainMarkdownPreview', () => {
-  it('strips bold, italic, strikethrough, and code backticks cleanly while preserving code internals, globs, and math', () => {
+  it('strips strong, standard italic, strikethrough, and code backticks cleanly while preserving arithmetic, globs, code internals, and path underscores', () => {
     expect(plainMarkdownPreview('**“稍大”**那版')).toBe('“稍大”那版');
-    expect(plainMarkdownPreview('已更新为**“稍大”**那版，支持*“斜体”*和~~“旧版”~~新版对比。')).toBe(
-      '已更新为“稍大”那版，支持“斜体”和“旧版”新版对比。',
+    expect(plainMarkdownPreview('**C++**语言、使用**--fast**选项、编辑**.env**文件')).toBe('C++语言、使用--fast选项、编辑.env文件');
+    expect(plainMarkdownPreview('已更新为**“稍大”**那版，支持~~“旧版”~~新版对比。')).toBe(
+      '已更新为“稍大”那版，支持“旧版”新版对比。',
+    );
+    expect(plainMarkdownPreview('Read *this* and _that_.')).toBe('Read this and that.');
+    expect(plainMarkdownPreview('请看 *重点* 和 _注意_。')).toBe('请看 重点 和 注意。');
+    expect(plainMarkdownPreview('单价*(1+税率)*数量 和 长*（宽+高）*2')).toBe('单价*(1+税率)*数量 和 长*（宽+高）*2');
+    expect(plainMarkdownPreview('匹配src/**和test/**目录')).toBe('匹配src/**和test/**目录');
+    expect(plainMarkdownPreview('进入**src/**目录')).toBe('进入**src/**目录');
+    expect(plainMarkdownPreview('**/*.ts 和 **/*.tsx')).toBe('**/*.ts 和 **/*.tsx');
+    expect(plainMarkdownPreview('Edit **.env**.')).toBe('Edit .env.');
+    expect(plainMarkdownPreview('**中文**.')).toBe('中文.');
+    expect(plainMarkdownPreview('请看**版本**-v2')).toBe('请看版本-v2');
+    expect(plainMarkdownPreview('Run **/compact** now')).toBe('Run /compact now');
+    expect(plainMarkdownPreview('使用 **/compact** 命令')).toBe('使用 /compact 命令');
+    expect(plainMarkdownPreview('**/api/teams** returns')).toBe('/api/teams returns');
+    expect(plainMarkdownPreview('The **src/** folder')).toBe('The src/ folder');
+    expect(plainMarkdownPreview('- **/help**: show')).toBe('- /help: show');
+    expect(plainMarkdownPreview('目录 **src/**：')).toBe('目录 src/：');
+    expect(plainMarkdownPreview('***“既粗又斜”***那版')).toBe('“既粗又斜”那版');
+    expect(plainMarkdownPreview('Read**“this”**now')).toBe('Read**“this”**now');
+    expect(plainMarkdownPreview('匹配**.ts和**.tsx，**注意：**先备份')).toBe('匹配**.ts和**.tsx，注意：先备份');
+    expect(plainMarkdownPreview('匹配**.ts,**注意：**先备份')).toBe('匹配**.ts,注意：先备份');
+    expect(plainMarkdownPreview('匹配**.ts和**-test.ts')).toBe('匹配**.ts和**-test.ts');
+    expect(plainMarkdownPreview('运行**`npm run build`**命令')).toBe('运行npm run build命令');
+    expect(plainMarkdownPreview('匹配**.ts和**.tsx 和 匹配**-test.ts和**-spec.ts')).toBe(
+      '匹配**.ts和**.tsx 和 匹配**-test.ts和**-spec.ts',
     );
     expect(plainMarkdownPreview('**请看 `file.ts`** 文档')).toBe('请看 file.ts 文档');
     expect(plainMarkdownPreview('**请看 `**star**`** 文档')).toBe('请看 **star** 文档');
