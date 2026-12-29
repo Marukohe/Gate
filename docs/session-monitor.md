@@ -281,6 +281,21 @@ New sessions, periodic introductions and a visible Claude compaction summary aft
 restore the full team profile, handbook and current request. When work resumes, Gate also restores the complete
 assignment and prerequisite results. Reintroducing the team does not create a new native session.
 
+## Team push notifications
+
+Gate sends Apple push alerts for new decisions from the lead (including approval of a permanent member),
+task problems escalated to the user, and tasks entering the done phase. The alert carries `teamId`, `taskId`
+and `kind` at the top level. `team-question` and `team-failed` follow the device's `notifyAttention` preference.
+`team-done` follows `notifyCompleted`. The device controls language and sound. The title names the team,
+and the body includes the task title and a short result or question. All alerts for that team share
+`aps.thread-id`. Team alerts omit session identifiers.
+
+Only committed changes observed while push devices are registered can generate alerts. Gate checks again
+before sending and skips settled questions, stopped or merged tasks, and completions superseded by new work.
+Delivery is best effort. Gate neither retries failed sends nor replays past alerts after a restart.
+Routine member updates and problems the lead can resolve stay in the chat. Individual member sessions
+do not generate separate push alerts. Live Activity tracking continues as usual.
+
 ## Team handbook
 
 Open **Handbook** from the chat or team settings. Search the numbered entries, expand a long entry

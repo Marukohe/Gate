@@ -6,7 +6,8 @@ import { Router } from 'express';
 import type { Database } from './db.js';
 import type { AgentService } from './agents/service.js';
 import type { Gateways } from './gateways.js';
-import type { MonitorServer } from './types.js';
+import type { MonitorServer, TeamMessage } from './types.js';
+import type { TaskNotice } from './teams/store.js';
 import { visibleSessions } from './visibility.js';
 import { log } from './logger.js';
 
@@ -56,8 +57,27 @@ interface SessionSnap {
   attention: string;
 }
 
+type PendingTeamNotice = TaskNotice & { tokens: Set<string> };
+
 const HEX_TOKEN = /^[0-9a-fA-F]{32,512}$/;
 const DEVICE_ID = /^[A-Za-z0-9._-]{4,128}$/;
+
+function preview(text: string, limit: number) {
+  const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+  return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : chars.join('');
+}
+
+function teamResult(question: TeamMessage | undefined, chinese: boolean) {
+  if (!question) return { kind: 'team-done', text: chinese ? '任务已完成。' : 'Task completed.' };
+  const { deliveryId, mergeId, blocked, hire, budget } = question.payload;
+  if (deliveryId || mergeId || blocked) {
+    return { kind: 'team-failed', text: chinese ? '任务遇到问题，需要你处理。' : 'Work is blocked and needs your attention.' };
+  }
+  const text = hire ? (chinese ? `同意 @${hire.handle} 成为长期成员吗？` : `Approve @${hire.handle} as a permanent member?`)
+    : budget ? (chinese ? '已达到回合上限，要继续吗？' : 'Turn limit reached. Continue?')
+      : (chinese ? '等你决定：' : 'Needs your decision: ') + question.text;
+  return { kind: 'team-question', text: preview(text, 120) };
+}
 
 export function loadApnsConfig(): ApnsConfig | undefined {
   const keyPath = process.env.GATE_APNS_KEY_PATH?.trim();
@@ -184,6 +204,9 @@ export class ApnsPushService {
   private readonly devices = new Map<string, ApnsDevice>();
   private readonly lastLiveState = new Map<string, string>();
   private readonly lastSessionSnaps = new Map<string, SessionSnap>();
+  private readonly teamNotices = new Map<string, PendingTeamNotice>();
+  private teamTimer?: NodeJS.Timeout;
+  private seedTimer?: NodeJS.Timeout;
   private hasSeeded = false;
   private lastActiveCount = 0;
   private debounceTimer?: NodeJS.Timeout;
@@ -202,6 +225,7 @@ export class ApnsPushService {
     if (this.config) {
       this.sender = new ApnsSender(this.config);
       this.loadDevices();
+      this.watchTeams();
       log.info('APNs push enabled', { bundleId: this.config.bundleId, devices: this.devices.size });
     }
   }
@@ -226,6 +250,7 @@ export class ApnsPushService {
   }
 
   private saveDevices() {
+    this.watchTeams();
     try {
       const tmp = `${this.storeFile}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify([...this.devices.values()], null, 2), { mode: 0o600 });
@@ -301,7 +326,9 @@ export class ApnsPushService {
   start() {
     if (!this.enabled) return;
     // Seed initial state shortly after startup so boot never triggers false notifications.
-    setTimeout(() => { void this.evaluate(); }, 2_000).unref();
+    this.seedTimer = setTimeout(() => {
+      if (this.devices.size > 0) void this.evaluate();
+    }, 2_000).unref();
     this.pollTimer = setInterval(() => {
       if (this.devices.size > 0) void this.evaluate();
     }, 4_000);
@@ -319,9 +346,90 @@ export class ApnsPushService {
   }
 
   stop() {
+    if (this.seedTimer) clearTimeout(this.seedTimer);
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     if (this.pollTimer) clearInterval(this.pollTimer);
+    this.unwatchTeams();
     this.sender?.close();
+  }
+
+  private unwatchTeams() {
+    this.db.teams.onTaskNotice(undefined);
+    if (this.teamTimer) clearTimeout(this.teamTimer);
+    this.teamTimer = undefined;
+    this.teamNotices.clear();
+  }
+
+  private watchTeams() {
+    if (!this.enabled || ![...this.devices.values()].some(device => device.deviceToken)) return this.unwatchTeams();
+    // A device starts with the next committed change. Never scan history or
+    // reconstruct events from the monitor, including after a process restart.
+    this.db.teams.onTaskNotice(event => {
+      const tokens = new Set<string>();
+      for (const device of this.devices.values()) {
+        if (device.deviceToken && (event.questionId === undefined ? device.notifyCompleted : device.notifyAttention)) {
+          tokens.add(device.deviceToken);
+        }
+      }
+      if (!tokens.size) return;
+      this.teamNotices.set(event.questionId === undefined ? event.taskId : `q:${event.questionId}`, { ...event, tokens });
+      this.teamTimer ??= setTimeout(() => {
+        this.teamTimer = undefined;
+        const batch = [...this.teamNotices.values()];
+        this.teamNotices.clear();
+        for (const notice of batch) {
+          try { this.sendTeamNotice(notice); }
+          catch (error) { log.warn('APNs team evaluation error', { error: (error as Error).message }); }
+        }
+      }, 600).unref();
+    });
+  }
+
+  private sendTeamNotice({ taskId, questionId, tokens }: PendingTeamNotice) {
+    if (!this.sender || !this.config) return;
+    const store = this.db.teams;
+    const task = store.task(taskId);
+    if (!task || task.phase === 'cancelled') return;
+    const question = questionId === undefined ? undefined : store.message(questionId);
+    if (questionId === undefined) {
+      if (task.phase !== 'done') return;
+    } else {
+      if (!question?.payload.open || question.taskId !== taskId) return;
+      if (question.from !== 'gate' && store.member(question.from)?.role !== 'lead') return;
+    }
+    const team = store.team(task.teamId);
+    if (!team) return;
+    const title = preview(team.name, 64);
+    const taskName = preview(task.title, 64);
+    for (const device of this.devices.values()) {
+      const token = device.deviceToken;
+      if (!token || !(question ? device.notifyAttention : device.notifyCompleted) || !tokens.delete(token)) continue;
+      const { kind, text } = teamResult(question, device.isChinese);
+      const body = `${taskName} · ${text}`;
+      // Dispatch independently. A slow or rejected push must not delay the
+      // team, another device, or the ordinary session / Live Activity poll.
+      void this.sender.send(device.environment, token, {
+        'apns-push-type': 'alert',
+        'apns-topic': this.config.bundleId,
+        'apns-priority': '10',
+      }, {
+        aps: {
+          alert: { title, body },
+          ...(device.sound ? { sound: 'default' } : {}),
+          'thread-id': `team:${team.id}`,
+          'interruption-level': question ? 'time-sensitive' : 'active',
+        },
+        teamId: team.id, taskId, kind,
+      }).then(({ status, reason }) => {
+        if (status === 410 || reason === 'BadDeviceToken' || reason === 'Unregistered') {
+          const current = this.devices.get(device.deviceId);
+          if (current?.deviceToken === token) {
+            current.deviceToken = undefined;
+            this.saveDevices();
+          }
+        } else if (status !== 200) log.warn('APNs team alert failed', { status, reason });
+      }).catch(error => log.warn('APNs team alert failed', { error: (error as Error).message }));
+    }
   }
 
   private async collectServers(): Promise<MonitorServer[]> {
@@ -382,7 +490,7 @@ export class ApnsPushService {
         reason?: string;
       }[] = [];
 
-      const teamSessions = new Set(this.db.teams.activeSessions());
+      const teamSessions = new Set(this.db.teams.activeSessions(true));
       for (const server of connected) {
         const epKey = `${server.gatewayId ?? ''}\0${server.host.trim().toLowerCase()}\0${server.port ?? 22}`;
         const serverName = hostNames.get(epKey) ?? server.name;
@@ -395,15 +503,15 @@ export class ApnsPushService {
           const isRunning = session.state === 'running';
           const snapKey = `${server.id}\0${session.id}`;
           const nextSnap: SessionSnap = { state: session.state, attention: session.attentionReason ?? '' };
-          currentSnaps.set(snapKey, nextSnap);
+          const member = teamSessions.has(JSON.stringify([server.id, session.id]));
+          if (!member) currentSnaps.set(snapKey, nextSnap);
 
-          if (this.hasSeeded) {
+          if (this.hasSeeded && !member) {
             const prev = this.lastSessionSnaps.get(snapKey);
             if (prev) {
               const prevAttention = prev.state === 'waiting' || prev.state === 'error' || Boolean(prev.attention);
               const enteredAttention = needs && (!prevAttention || (Boolean(nextSnap.attention) && nextSnap.attention !== prev.attention));
-              const finishedRun = prev.state === 'running' && session.state === 'idle' && !needs &&
-                !teamSessions.has(JSON.stringify([server.id, session.id]));
+              const finishedRun = prev.state === 'running' && session.state === 'idle' && !needs;
               if (enteredAttention) {
                 notices.push({
                   kind: 'attention',

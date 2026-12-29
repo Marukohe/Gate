@@ -75,6 +75,7 @@ const message = (row: Row): TeamMessage => {
 const delivery = (row: Row): Delivery => ({ ...present(row), nudged: !!row.nudged, superseded: !!row.superseded, priority: Number(row.priority ?? 0) }) as unknown as Delivery;
 
 export type NewMessage = Omit<TeamMessage, 'id' | 'createdAt' | 'payload'> & { payload?: TeamMessagePayload };
+export type TaskNotice = { taskId: string; questionId?: number };
 
 export interface MergeJob {
   commit: string;
@@ -397,6 +398,12 @@ export function createTeamStore(db: GateSqlite) {
   }
 
   let txDepth = 0;
+  let listener: ((notice: TaskNotice) => void) | undefined;
+  const pendingNotices: TaskNotice[] = [];
+  const notice = (event: TaskNotice) => {
+    if (txDepth) pendingNotices.push(event);
+    else listener?.(event);
+  };
   const backlog = createBacklogStore(db);
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
@@ -450,12 +457,21 @@ export function createTeamStore(db: GateSqlite) {
         }),
       };
     },
+    // Observe new decisions and transitions only. A rollback must never wake a
+    // device, even when SQLite later reuses the same message ID.
+    onTaskNotice(callback?: (event: TaskNotice) => void) { listener = callback; },
     transaction: <T>(work: () => T): T => {
       if (txDepth > 0) return work();
-      return db.transaction(() => {
-        txDepth++;
-        try { return work(); } finally { txDepth--; }
-      })();
+      let result: T;
+      txDepth++;
+      try {
+        result = db.transaction(work)();
+      } catch (error) {
+        pendingNotices.length = 0;
+        throw error;
+      } finally { txDepth--; }
+      if (pendingNotices.length) for (const event of pendingNotices.splice(0)) listener?.(event);
+      return result;
     },
     backlog,
     teams: () => all(team, 'SELECT * FROM teams ORDER BY createdAt'),
@@ -518,8 +534,10 @@ export function createTeamStore(db: GateSqlite) {
       return store.task(id)!;
     },
     updateTask(id: string, values: Partial<TeamTask>) {
+      const completed = listener && values.phase === 'done' && store.task(id)?.phase !== 'done';
       patch('team_tasks', id, values);
       if (values.phase === 'done') backlog.completeForTask(id);
+      if (completed) notice({ taskId: id });
     },
     items: (taskId: string) => all(item, 'SELECT * FROM team_items WHERE taskId = ? ORDER BY rowid', taskId),
     teamItems: (teamId: string) => all(item, `SELECT i.* FROM team_tasks t JOIN team_items i ON i.taskId = t.id
@@ -593,6 +611,9 @@ export function createTeamStore(db: GateSqlite) {
         for (const record of records) {
           db.prepare('INSERT INTO team_images (id, teamId, messageId, mimeType, data, size, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)')
             .run(record.id, value.teamId, created.id, record.type, record.data, record.data.byteLength, now);
+        }
+        if (listener && created.kind === 'question' && created.to === 'user' && created.taskId && payload.open) {
+          notice({ taskId: created.taskId, questionId: created.id });
         }
         return created;
       };
@@ -716,8 +737,10 @@ export function createTeamStore(db: GateSqlite) {
         WHERE s.serverId = ? AND s.sessionId = ? AND s.memberId <> ? AND m.removed = 0`, serverId, sessionId, memberId),
     forgetSession: (memberId: string) => run('DELETE FROM team_sessions WHERE memberId = ?', memberId),
     // Sessions with turns for open and just finished tasks. The team reports their results, so single turns need no notice.
-    activeSessions: () => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d
-      JOIN team_tasks t ON t.id = d.taskId WHERE d.sessionId IS NOT NULL AND (t.finishedAt IS NULL OR t.finishedAt > ?)`, Date.now() - 10 * 60_000),
+    activeSessions: (includeMembers = false) => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d
+      JOIN team_tasks t ON t.id = d.taskId WHERE d.sessionId IS NOT NULL AND (t.finishedAt IS NULL OR t.finishedAt > ?)
+      ${includeMembers ? `UNION SELECT s.serverId, s.sessionId FROM team_sessions s JOIN team_members m
+        ON s.memberId = m.id AND s.serverId = m.serverId AND s.cwd = m.cwd WHERE m.removed = 0` : ''}`, Date.now() - 10 * 60_000),
   };
   return store;
 }
