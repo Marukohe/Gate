@@ -6,7 +6,7 @@ const chat = (page) => page.getByRole('log', { name: 'Group messages' });
 const face = (page, text) => chat(page).locator('article').filter({ hasText: text }).locator('.team-avatar').first();
 async function crew(page, gate, entries) {
   const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1);
-  const { id } = store.createTeam('Crew', 'Draw', entries.map(([handle, role, title]) => ({ handle, role, title, duty: '', serverId, cwd: '/repo' })));
+  const { id } = store.createTeam('Crew', 'Draw', entries.map(([handle, role, title, duty = '']) => ({ handle, role, title, duty, serverId, cwd: '/repo' })));
   store.updateTeam(id, { paused: true });
   const members = Object.fromEntries(store.members(id).map((member) => [member.handle, member.id]));
   const say = (from, text, kind = 'message', more = {}) => store.addMessage({ teamId: id, from: members[from] ?? from, kind, text, payload: {}, ...more });
@@ -27,10 +27,25 @@ const drawn = (page, url) => page.evaluate(async (src) => {
   const image = new Image(); image.src = src; await image.decode(); return image.naturalWidth > 0;
 }, url);
 
+// Phones and desktops each have a preset of their own. A Gate that still offers the common one for phones is brought up to date.
+const platforms = [['ios-developer', 'iOS developer'], ['android-developer', 'Android developer'], ['desktop-developer', 'Desktop developer']];
+function offerPlatforms(gate) {
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path.endsWith('/teams')) {
+      const json = res.json.bind(res);
+      res.json = (body) => json(body.roles?.some(({ id }) => id === 'mobile-developer') ? { ...body, roles: body.roles.flatMap((role) => role.id !== 'mobile-developer' ? [role]
+        : platforms.map(([id, title]) => ({ ...role, id, title, handle: id.split('-')[0], duty: `Build ${title} apps`, description: `Focuses on ${title} work.` }))) } : body);
+    }
+    next();
+  };
+}
+
 test('every role preset has its own figure in the chat and in the list of roles', async ({ page, gate }) => {
+  offerPlatforms(gate);
   await gate.open(page);
   const { roles } = await (await page.request.get(`${gate.origin}/api/teams`)).json();
-  expect(roles).toHaveLength(12);
+  expect(roles).toHaveLength(14);
+  expect(roles.map(({ id }) => id)).toEqual(expect.arrayContaining(platforms.map(([id]) => id)));
   const team = await crew(page, gate, roles.map(({ role, title }, index) => [`M${index}`, role, title]));
   roles.forEach((_, index) => team.say(`M${index}`, `Hello from ${index}.`));
   await team.open();
@@ -45,7 +60,7 @@ test('every role preset has its own figure in the chat and in the list of roles'
     expect(await drawn(page, url), id).toBe(true);
     seen.add(url);
   }
-  expect(seen.size).toBe(12);
+  expect(seen.size).toBe(14);
   // The sidebar's picture shows the same figures.
   await expect(page.getByRole('navigation', { name: 'Teams' }).locator('.team-disc > [data-figure]')).toHaveCount(4);
 
@@ -53,7 +68,7 @@ test('every role preset has its own figure in the chat and in the list of roles'
   await page.getByRole('button', { name: 'Team settings', exact: true }).first().click();
   await page.getByRole('form', { name: 'Team settings' }).getByRole('button', { name: /^Role: / }).first().click();
   const dialog = page.getByRole('dialog', { name: /^Role for / });
-  await expect(dialog.locator('.team-avatar')).toHaveCount(12);
+  await expect(dialog.locator('.team-avatar')).toHaveCount(14);
   expect(new Set(await dialog.locator('.team-avatar').evaluateAll((all) => all.map(({ dataset }) => dataset.figure)))).toEqual(new Set(roles.map(({ id }) => id)));
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
@@ -73,6 +88,36 @@ test('own role names and members from before the presets have the figure of thei
   await team.save([['Ann', 'lead'], ['Ben', 'developer', 'Marketing'], ['Cat', 'reviewer', 'Data analyst'], ['Dan', 'tester'], ['Eve', 'developer', 'UX designer']]);
   await expect(face(page, 'This is Ben.')).toHaveAttribute('data-figure', 'marketing');
   expect(await hue()).toBe(before);
+});
+
+test('a member whose role is no longer offered keeps it and its figure until the user picks another', async ({ page, gate }) => {
+  offerPlatforms(gate);
+  const duty = 'Build native mobile interfaces, client networking, and simulator or device checks';
+  const team = await crew(page, gate, [['Ann', 'lead'], ['Moe', 'developer', 'Mobile developer', duty]]);
+  team.say('Moe', 'This is Moe.');
+  await gate.open(page); await team.open();
+  await expect(face(page, 'This is Moe.')).toHaveAttribute('data-figure', 'mobile-developer');
+  const settings = page.getByRole('form', { name: 'Team settings' }), row = settings.locator('.team-roster-row').filter({ hasText: 'Moe' });
+  const open = async () => {
+    if (!await page.getByRole('button', { name: 'Team settings', exact: true }).first().isVisible()) await page.getByRole('button', { name: /^Members/ }).click();
+    await page.getByRole('button', { name: 'Team settings', exact: true }).first().click();
+    await row.click();
+  };
+  await open();
+  await expect(row.locator('.team-avatar')).toHaveAttribute('data-figure', 'mobile-developer');
+  await expect(settings.getByRole('button', { name: 'Role: Mobile developer' })).toBeVisible();
+  // Saving something else leaves the role as it is.
+  await settings.getByRole('textbox', { name: 'Name', exact: true }).last().fill('Moe2');
+  await settings.getByRole('button', { name: /^Save/ }).click();
+  await expect.poll(() => team.store.members(team.id).find(({ id }) => id === team.members.Moe)).toMatchObject({ handle: 'Moe2', title: 'Mobile developer', duty });
+  await open();
+  await settings.getByRole('button', { name: 'Role: Mobile developer' }).click();
+  const dialog = page.getByRole('dialog', { name: /^Role for / });
+  await expect(dialog.getByRole('button', { name: /^Mobile developer/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: /^iOS developer/ }).click();
+  await expect(row.locator('.team-avatar')).toHaveAttribute('data-figure', 'ios-developer');
+  // The duty came with the old role, so it goes with it.
+  await expect(settings.getByRole('textbox', { name: /^Duty/ })).not.toHaveValue(duty);
 });
 
 test('a long chat loads each picture once, whatever its size', async ({ page, gate }) => {

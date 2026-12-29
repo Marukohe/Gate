@@ -251,6 +251,7 @@ keep other project workflows out.
   a title have the robot of their workflow role. One file serves every size, centred at 90% of the circle. Load it by URL as a background,
   never inline in rows. Members with the same role differ only by the ground, so keep it on the member's colour, the same in the chat and in
   team pictures. `groundOf` lists the ten grounds, neighbouring hues alternating in lightness; the iOS app has the same values. `@` tags keep letters, and Gate keeps its own white cat. A new preset needs a file with an outline of its own.
+  A preset that is no longer offered moves to `retiredRoles`, so its members keep the robot and their duty still counts as a preset's.
   Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
   Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
   Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
