@@ -50,9 +50,19 @@ export function registerMonitorRoutes(router: Router, { db, agents, gateways, ma
           const name = names.get(session.id);
           return name === undefined ? session : { ...session, name };
         }) : visible;
+        const hasFilters = visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0;
+        const visibleIds = hasFilters ? new Set(visible.map((session) => session.id)) : undefined;
+        const hiddenBusySessions = visibleIds
+          ? server.sessions
+            .filter((session) => !visibleIds.has(session.id) &&
+              (!session || typeof session.state !== 'string' || !session.state || session.state === 'running' || session.state === 'waiting'))
+            .map((session) => session.id)
+          : [];
         return {
           ...server, sessions,
-          hasFilters: visibility.excludedDirectories.length > 0 || visibility.archivedSessions.length > 0,
+          hasFilters,
+          ...(hasFilters && { hiddenBusy: hiddenBusySessions.length > 0 }),
+          ...(hiddenBusySessions.length ? { hiddenBusySessions } : {}),
         };
       })];
       const remoteServers = (remote?.servers ?? []).map((server) =>

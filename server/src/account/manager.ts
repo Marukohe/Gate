@@ -136,9 +136,26 @@ export class AccountGates {
     for (const server of snapshot.servers) {
       if (!server || typeof server !== 'object' || !Array.isArray(server.sessions)) return 'disconnected';
       if (server.tool !== 'ssh' && server.state === 'connecting') return 'disconnected';
+      // An older account Gate with active visibility filters omits hiddenBusy; never treat it as safe to drain/restart.
+      if (server.hasFilters && typeof server.hiddenBusy !== 'boolean') {
+        hasStandaloneBusy = true;
+      }
       if (server.compacting) {
         if (this.teamObserver?.isCompacting(server.id)) hasTeamBusy = true;
         else hasStandaloneBusy = true;
+      }
+      const hiddenIds = Array.isArray(server.hiddenBusySessions) ? server.hiddenBusySessions : [];
+      if (server.hiddenBusy || hiddenIds.length > 0) {
+        if (hiddenIds.length === 0) {
+          hasStandaloneBusy = true;
+        } else {
+          for (const sessionId of hiddenIds) {
+            const ownedByTeam = Boolean(sessionId && (owners.get(server.id)?.has(sessionId) ||
+              activeTeamSessions?.get(server.id)?.has(sessionId)));
+            if (ownedByTeam) hasTeamBusy = true;
+            else hasStandaloneBusy = true;
+          }
+        }
       }
       for (const session of server.sessions) {
         const isBusy = !session || typeof session.state !== 'string' || !session.state ||
@@ -335,9 +352,9 @@ export class AccountGates {
     return url;
   }
 
-  private async deploy(accountId: string, known?: AccountGateRecord) {
+  private async deploy(accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) {
     const ssh = await connectSsh(this.account(accountId), AbortSignal.timeout(300_000));
-    try { return await deployAccountGate(ssh, { cacheDir: this.cacheDir, known }); } finally { ssh.end(); }
+    try { return await deployAccountGate(ssh, { cacheDir: this.cacheDir, known, beforeStop }); } finally { ssh.end(); }
   }
 
   private save(accountId: string, { socket, token, instanceId, release }: AccountGate) {
@@ -384,8 +401,17 @@ export class AccountGates {
     const wasUpdating = entry.updateYield?.state === 'updating';
     let startDrain = false;
     entry.nextUpdate = Number.POSITIVE_INFINITY;
+    const beforeStop = reason === 'update' ? () => {
+      if (this.closed || this.entries.get(accountId) !== entry) return false;
+      this.syncServerIds(accountId, entry);
+      if (this.teamObserver?.hasActiveWork(entry.serverIds)) return false;
+      if (entry.updateYield?.state !== 'updating') {
+        this.setYield(accountId, entry, { state: 'updating', startedAt: Date.now() });
+      }
+      return true;
+    } : undefined;
     entry.recovering = (async () => {
-      const gate = await this.deploy(accountId, entry.record);
+      const gate = await this.deploy(accountId, entry.record, beforeStop);
       if (this.entries.get(accountId) !== entry) return;
       const changed = Boolean(gate.restarted) || gate.token !== entry.record.token ||
         gate.instanceId !== entry.record.instanceId || gate.socket !== entry.record.socket;
@@ -399,8 +425,8 @@ export class AccountGates {
       }
       if (gate.outdated) {
         entry.nextUpdate = Date.now() + this.retryIntervalMs;
-        if (wasUpdating) this.setYield(accountId, entry, undefined);
-        else if (reason === 'update') startDrain = true;
+        if (entry.updateYield) this.setYield(accountId, entry, undefined);
+        if (!wasUpdating && reason === 'update') startDrain = true;
       } else {
         this.setYield(accountId, entry, undefined);
       }

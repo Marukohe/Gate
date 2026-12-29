@@ -322,13 +322,25 @@ async function identify(ssh: Client, socket: string, token: string): Promise<{ i
   return { instanceId: gate.instanceId, release, pid };
 }
 
-// The tool-level flag survives visibility filters. Older account Gates only report session states.
-type AccountMonitor = { servers?: { compacting?: boolean; sessions?: { state?: string }[] }[] };
+// The tool-level flags survive visibility filters. Older account Gates with active filters omit hiddenBusy,
+// so unfiltered activity cannot be confirmed and updates must wait instead of risking interrupting hidden work.
+type AccountMonitor = {
+  servers?: {
+    compacting?: boolean;
+    hasFilters?: boolean;
+    hiddenBusy?: boolean;
+    hiddenBusySessions?: string[];
+    sessions?: { state?: string }[];
+  }[];
+};
 export function accountBusy(monitor: AccountMonitor | undefined) {
   if (!Array.isArray(monitor?.servers)) return true;
   return monitor.servers.some((server) => {
     if (!server || typeof server !== 'object') return true;
     if (server.compacting) return true;
+    if (server.hiddenBusy) return true;
+    if (Array.isArray(server.hiddenBusySessions) && server.hiddenBusySessions.length > 0) return true;
+    if (server.hasFilters && typeof server.hiddenBusy !== 'boolean') return true;
     if (!Array.isArray(server.sessions)) return true;
     return server.sessions.some((session) => !session || typeof session.state !== 'string' || !session.state || session.state === 'running' || session.state === 'waiting');
   });
@@ -880,7 +892,14 @@ async function syncMetadata(ssh: Client, root: string, recordedRelease: string, 
 // detached from SSH. An older running build keeps serving until it is idle.
 export async function deployAccountGate(
   ssh: Client,
-  options: { cacheDir?: string; known?: Pick<AccountGate, 'token'>; installDir?: string; startupTimeoutMs?: number; stopTimeoutMs?: number } = {},
+  options: {
+    cacheDir?: string;
+    known?: Pick<AccountGate, 'token'>;
+    installDir?: string;
+    startupTimeoutMs?: number;
+    stopTimeoutMs?: number;
+    beforeStop?: () => boolean | Promise<boolean>;
+  } = {},
 ) {
   const target = await accountTarget(ssh);
   const mac = target.startsWith('darwin-');
@@ -1002,7 +1021,11 @@ chmod 700 "$2"
 mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
 
   if (current) {
-    // Re-check busy after upload/unpack so active conversations are never interrupted.
+    // Hold new team dispatches before the final busy check so nothing sneaks in right before stopping the old Gate.
+    if (options.beforeStop && !(await options.beforeStop())) {
+      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
+    }
+    // Re-check busy after upload/unpack and holding new starts so active conversations are never interrupted.
     if (await busy(ssh, socket, saved).catch(() => true)) {
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
     }

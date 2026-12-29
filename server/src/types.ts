@@ -80,6 +80,9 @@ export interface MonitorTool {
 export interface MonitorServer {
   /** Keep account updates from interrupting even a hidden session. */
   compacting?: boolean;
+  /** Unfiltered busy status for sessions hidden by directory exclusion or archive filters. */
+  hiddenBusy?: boolean;
+  hiddenBusySessions?: string[];
   installableTools?: MonitorTool[];
   id: string; name: string; host: string; username: string;
   port?: number; createdAt?: number;

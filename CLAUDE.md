@@ -24,8 +24,10 @@ keep other project workflows out.
   Check each account Gate's build once per parent start and retry every ten minutes while it is busy. When an update is
   pending and only team sessions are busy on that account, defer queued automatic team turns on that account (up to five
   minutes, keeping user-triggered messages immediate and never interrupting running work or yielding for standalone user
-  sessions), update immediately once idle while holding new team starts across the restart, and resume on completion,
-  timeout, failure, disconnect, or parent restart.
+  sessions), update immediately once idle while holding new team starts before the final busy check and across any
+  restart (including direct idle upgrades), and resume on completion, timeout, failure, disconnect, or parent restart.
+  Busy checks account for sessions hidden by directory or archive filters (`hiddenBusy`), refusing to drain or restart
+  when unfiltered status cannot be confirmed.
   Never fall back to a release older than the first one that runs as an account Gate. Download release builds with
   fetch and fall back to curl for proxies; reuse a verified build and manifest placed in the cache when offline.
   Peers read account Gate connections and events as the Gate's own local data.

@@ -1,15 +1,19 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deployAccountGate, type AccountGate } from '../account/deploy.js';
+import { accountBusy, deployAccountGate, type AccountGate } from '../account/deploy.js';
 import { AccountGates, type AccountGatesOptions } from '../account/manager.js';
 import type { AccountGateRecord } from '../account/store.js';
 import { createDb } from '../db.js';
 import { Gateways } from '../gateways.js';
 import { connectLocal } from '../local.js';
+import { routes } from '../routes.js';
 import { TeamEngine } from '../teams/engine.js';
 import { deliveryTag } from '../teams/protocol.js';
 import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
@@ -808,11 +812,11 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       db.accountGates.markAdopted(account.id);
 
       const internal = manager as unknown as {
-        deploy: (accountId: string, known?: AccountGateRecord) => Promise<AccountGate>;
+        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
       };
-      internal.deploy = async (_accountId, known) => {
+      internal.deploy = async (_accountId, known, beforeStop) => {
         const ssh = connectLocal();
-        try { return await deployAccountGate(ssh, { cacheDir, known, installDir: join(base, 'no-local-install'), startupTimeoutMs: 10_000, stopTimeoutMs: 5_000 }); }
+        try { return await deployAccountGate(ssh, { cacheDir, known, installDir: join(base, 'no-local-install'), startupTimeoutMs: 10_000, stopTimeoutMs: 5_000, beforeStop }); }
         finally { ssh.end(); }
       };
 
@@ -874,4 +878,331 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       rmSync(base, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('holds new team turns before stopping an already-idle old account Gate on first direct upgrade and runs each turn once after reconnect', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gate-iso-direct-'));
+    const fakeHome = join(base, 'home');
+    const parentData = join(base, 'parent');
+    const cacheDir = join(parentData, 'cache', 'standalone');
+    const root = join(fakeHome, '.gate', 'account-v1');
+    const accountData = join(root, 'data');
+    const socket = join(root, 'gate.sock');
+    mkdirSync(accountData, { recursive: true, mode: 0o700 });
+    mkdirSync(parentData, { recursive: true, mode: 0o700 });
+
+    let oldChild: ReturnType<typeof spawn> | undefined;
+    let newPid: number | undefined;
+    const db = createDb(join(parentData, 'gate.db'));
+    const gateways = new Gateways(db, () => {});
+    const manager = new AccountGates(db, gateways, cacheDir, { yieldTimeoutMs: 10_000, retryIntervalMs: 10 * 60_000, settlePollMs: 50 });
+
+    try {
+      vi.stubEnv('HOME', fakeHome);
+      const oldRel = 'olddirect0000001';
+      const oldDir = join(root, 'releases', oldRel);
+      mkdirSync(join(oldDir, 'server', 'dist'), { recursive: true });
+      writeFileSync(join(oldDir, 'package.json'), JSON.stringify({ type: 'module', version }));
+      const oldRt = join(oldDir, 'runtime');
+      writeFileSync(oldRt, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; exit 0; fi\nif [ "$1" = "--smol" ]; then shift; fi\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+      chmodSync(oldRt, 0o700);
+      writeMockAccountGateServer(join(oldDir, 'server', 'dist', 'index.js'), oldRel, 'inst-direct');
+      writeFileSync(join(accountData, 'token'), 'iso-token\n', { mode: 0o600 });
+      writeFileSync(join(root, 'release'), `${oldRel}\n`, { mode: 0o600 });
+      // No busy-team file: the old account Gate is IDLE on the very first check!
+
+      const realPkg = makeStandaloneArchive(cacheDir, (file) => {
+        writeMockAccountGateServer(file, 'placeholder', 'inst-direct');
+        const patched = readFileSync(file, 'utf8').replaceAll(
+          'release: "placeholder"',
+          'release: process.env.GATE_ACCOUNT_RELEASE || "placeholder"',
+        );
+        writeFileSync(file, patched);
+      });
+      const newRel = realPkg.releaseId;
+      vi.stubEnv('GATE_STANDALONE_DIR', join(cacheDir, version));
+
+      oldChild = spawn(process.execPath, [join(oldDir, 'server', 'dist', 'index.js')], {
+        env: { ...process.env, HOME: fakeHome, GATE_DATA_DIR: accountData, GATE_SOCKET: socket, GATE_ACCOUNT: '1', GATE_ACCOUNT_RELEASE: oldRel, GATE_PID_FILE: join(root, 'gate.pid') },
+        stdio: 'ignore',
+      });
+      await waitUntil(() => existsSync(socket) && existsSync(join(root, 'gate.pid')), 5_000);
+      const oldPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+
+      const account = db.createServer({ name: 'IsoDirect', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'ssh' });
+      db.accountGates.save({ accountId: account.id, instanceId: 'inst-direct', token: 'iso-token', socket, release: oldRel });
+      db.accountGates.markAdopted(account.id);
+
+      let reachedBeforeStop!: () => void;
+      const beforeStopReached = new Promise<void>((resolve) => { reachedBeforeStop = resolve; });
+      let releaseStop!: () => void;
+      const stopReleased = new Promise<void>((resolve) => { releaseStop = resolve; });
+
+      const internal = manager as unknown as {
+        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
+      };
+      internal.deploy = async (_accountId, known, beforeStop) => {
+        const ssh = connectLocal();
+        try {
+          return await deployAccountGate(ssh, {
+            cacheDir, known, installDir: join(base, 'no-local-install'), startupTimeoutMs: 10_000, stopTimeoutMs: 5_000,
+            beforeStop: async () => {
+              const allowed = beforeStop ? await beforeStop() : true;
+              reachedBeforeStop();
+              await stopReleased;
+              return allowed;
+            },
+          });
+        } finally { ssh.end(); }
+      };
+
+      const agents = { monitor: () => ({ servers: [] }) } as unknown as AgentService;
+      const transport = createTeamTransport(agents, gateways);
+      const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0, accountUpdateYield: manager.yieldHook() });
+      manager.attachTeams(engine.accountUpdateObserver());
+
+      const team = db.teams.createTeam('DirectTeam', 'Direct upgrade test', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'tool-1', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Dev1', serverId: 'tool-1', cwd: '/repo' },
+      ]);
+      const [lead, dev1] = db.teams.members(team.id);
+      const task = db.teams.createTask(team.id, 'Direct', 40);
+      db.teams.saveSession(lead.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s1', told: {} });
+      db.teams.saveSession(dev1.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s2', told: {} });
+
+      manager.start();
+      await waitUntil(() => gateways.accountServerIds(account.id).includes('tool-1'), 5_000);
+      expect(manager.yieldMode('tool-1')).toBeUndefined();
+
+      // Trigger first direct update check -> pauses right after beforeStop, before final busy check / stop!
+      manager.reconcile();
+      await beforeStopReached;
+      expect(manager.yieldMode('tool-1')).toBe('updating');
+
+      // Queue both an automatic turn and a priority turn while paused before stopping the old process.
+      const qAuto = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'auto-direct' });
+      const qUser = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: lead.id, purpose: 'lead', event: 'user-direct', priority: 1 });
+      await engine.tick();
+      await engine.tick();
+      expect(db.teams.delivery(qAuto.id)?.status).toBe('queued');
+      expect(db.teams.delivery(qUser.id)?.status).toBe('queued');
+      expect(existsSync(join(accountData, 'sent.log'))).toBe(false);
+
+      // Release stop -> old process exits, new process starts, both queued turns execute once each on newRel!
+      releaseStop();
+      await waitUntil(() => db.accountGates.get(account.id)?.release === newRel && !manager.yieldMode('tool-1'), 15_000);
+      newPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+      expect(newPid).not.toBe(oldPid);
+      expect(isAlive(oldPid)).toBe(false);
+      expect(isAlive(newPid)).toBe(true);
+
+      await waitUntil(() => {
+        if (!existsSync(join(accountData, 'sent.log'))) return false;
+        return readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').length === 2;
+      }, 5_000);
+      await engine.tick();
+      const sentLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string });
+      expect(sentLines.map(({ release, sid }) => ({ release, sid })).sort((a, b) => a.sid.localeCompare(b.sid))).toEqual([
+        { release: newRel, sid: 'team-s1' },
+        { release: newRel, sid: 'team-s2' },
+      ]);
+    } finally {
+      manager.close();
+      gateways.close();
+      db.close();
+      if (oldChild?.pid && isAlive(oldChild.pid)) { try { process.kill(oldChild.pid, 'SIGKILL'); } catch { /* ignore */ } }
+      if (newPid && isAlive(newPid)) { try { process.kill(newPid, 'SIGKILL'); } catch { /* ignore */ } }
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe('Unfiltered busy visibility for hidden and archived standalone sessions', () => {
+  it('refuses to drain or restart when a running standalone session is hidden by directory exclusion or archive in real /api/monitor', async () => {
+    const accountDb = createDb(':memory:');
+    const parentDb = createDb(':memory:');
+    const localAcc = accountDb.ensureLocalAccount('Box', 'me');
+    const toolSrv = accountDb.createServer({ name: 'Codex', host: 'localhost', port: 0, username: 'me', authType: 'local', tool: 'codex', sshAccountId: localAcc.id });
+    const rawSessions = [
+      { id: 'team-s1', name: 'Team 1', cwd: '/repo', preview: '', updatedAt: 10, state: 'running' as const, canInput: true },
+      { id: 'solo-hidden', name: 'Hidden Solo', cwd: '/secret', preview: '', updatedAt: 11, state: 'running' as const, canInput: true },
+      { id: 'solo-arch', name: 'Archived Solo', cwd: '/repo', preview: '', updatedAt: 12, state: 'idle' as const, canInput: true },
+    ];
+    let monitorRev = 1;
+    const fakeAgents = {
+      monitor: () => ({
+        servers: [{
+          id: toolSrv.id, name: 'Codex', host: 'localhost', port: 0, username: 'me',
+          tool: 'codex', state: 'connected' as const, sessions: rawSessions.map((s) => ({ ...s })), hasMore: false,
+        }],
+      }),
+      monitorVersion: () => monitorRev,
+      sync: () => {},
+    } as unknown as AgentService;
+
+    const app = express();
+    app.use('/api', routes(accountDb, fakeAgents));
+    const http = createServer(app);
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+    const parentGateways = new Gateways(parentDb, () => {});
+    const manager = new AccountGates(parentDb, parentGateways, tmpdir(), { yieldTimeoutMs: 500, retryIntervalMs: 10 * 60_000, settlePollMs: 20 });
+
+    try {
+      const acc = parentDb.createServer({ name: 'Box', host: 'box', port: 22, username: 'me', authType: 'privateKey', tool: 'ssh' });
+      const rec: AccountGateRecord = { accountId: acc.id, instanceId: accountDb.instanceId, token: 'tok', socket: '/tmp/f.sock', release: 'oldrel0000000000', adopted: 1 };
+      parentDb.accountGates.save(rec);
+      parentDb.accountGates.markAdopted(acc.id);
+      parentGateways.attachAccount({ id: acc.id, name: 'Box', url: origin, instanceId: accountDb.instanceId, token: 'tok' }, () => acc);
+
+      const team = parentDb.teams.createTeam('Demo', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: toolSrv.id, cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Code', serverId: toolSrv.id, cwd: '/repo' },
+      ]);
+      const [, dev1] = parentDb.teams.members(team.id);
+      parentDb.teams.saveSession(dev1.id, { serverId: toolSrv.id, cwd: '/repo', sessionId: 'team-s1', told: {} });
+
+      const deploys = vi.fn<() => Promise<AccountGate>>();
+      const internal = manager as unknown as {
+        entries: Map<string, { tunnel: { reset(): void; close(): void; listen(): Promise<string> }; record: AccountGateRecord; recovering?: Promise<void>; checkingDrain?: Promise<void>; recoveredAt: number; nextUpdate: number; updateYield?: { state: 'draining' | 'updating'; startedAt: number }; serverIds: Set<string> }>;
+        started: boolean;
+        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
+        open: (record: AccountGateRecord) => Promise<string>;
+      };
+      internal.started = true;
+      internal.deploy = async () => deploys();
+      internal.open = async () => origin;
+      const entry: {
+        tunnel: { reset(): void; close(): void; listen(): Promise<string> };
+        record: AccountGateRecord;
+        recovering?: Promise<void>;
+        checkingDrain?: Promise<void>;
+        recoveredAt: number;
+        nextUpdate: number;
+        updateYield?: { state: 'draining' | 'updating'; startedAt: number };
+        serverIds: Set<string>;
+      } = {
+        tunnel: { reset() {}, close() {}, listen: async () => origin },
+        record: rec, recoveredAt: 0, nextUpdate: Number.POSITIVE_INFINITY, serverIds: new Set([toolSrv.id]),
+      };
+      internal.entries.set(acc.id, entry);
+      manager.attachTeams({
+        hasActiveWork: () => rawSessions[0].state === 'running',
+        isCompacting: () => false,
+        activeSessions: () => new Map([[toolSrv.id, new Set(['team-s1'])]]),
+        onYieldChanged: () => {},
+      });
+
+      const fetchMonitor = async () => (await fetch(`${origin}/api/monitor?local=1`)).json() as Promise<{ servers: MonitorServer[] }>;
+
+      // Case 1: Exclude standalone session's directory while it is running alongside team-s1.
+      accountDb.setExcludedDirectories(toolSrv.id, ['/secret']);
+      let mon = await fetchMonitor();
+      let srv = mon.servers.find((s) => s.id === toolSrv.id)!;
+      expect(srv.sessions.map((s) => s.id)).toEqual(['team-s1', 'solo-arch']);
+      expect(srv.hasFilters).toBe(true);
+      expect(srv.hiddenBusy).toBe(true);
+      expect(srv.hiddenBusySessions).toEqual(['solo-hidden']);
+      expect(accountBusy(mon)).toBe(true);
+
+      deploys.mockResolvedValue({ socket: rec.socket, token: rec.token, instanceId: rec.instanceId, release: rec.release, outdated: true });
+      entry.nextUpdate = 0;
+      manager.reconcile();
+      await waitUntil(() => deploys.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+
+      // Even after team-s1 finishes, hidden solo-hidden is still running -> accountBusy MUST stay true!
+      rawSessions[0].state = 'idle';
+      monitorRev++;
+      mon = await fetchMonitor();
+      expect(mon.servers.find((s) => s.id === toolSrv.id)?.sessions.every((s) => s.state === 'idle')).toBe(true);
+      expect(accountBusy(mon)).toBe(true);
+
+      // Case 2: Un-exclude directory, let solo-hidden finish, and archive solo-arch while it is running!
+      rawSessions[1].state = 'idle';
+      rawSessions[2].state = 'running';
+      rawSessions[0].state = 'running';
+      accountDb.setExcludedDirectories(toolSrv.id, []);
+      accountDb.archiveSession(toolSrv.id, { id: 'solo-arch', name: 'Archived Solo', cwd: '/repo' });
+      monitorRev++;
+      mon = await fetchMonitor();
+      srv = mon.servers.find((s) => s.id === toolSrv.id)!;
+      expect(srv.sessions.map((s) => s.id)).toEqual(['team-s1', 'solo-hidden']);
+      expect(srv.hasFilters).toBe(true);
+      expect(srv.hiddenBusy).toBe(true);
+      expect(srv.hiddenBusySessions).toEqual(['solo-arch']);
+      expect(accountBusy(mon)).toBe(true);
+
+      entry.nextUpdate = 0;
+      manager.reconcile();
+      await waitUntil(() => deploys.mock.calls.length === 2 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+
+      // Even after team-s1 finishes, archived solo-arch is still running -> accountBusy MUST stay true!
+      rawSessions[0].state = 'idle';
+      monitorRev++;
+      expect(accountBusy(await fetchMonitor())).toBe(true);
+
+      // Once archived solo-arch finishes (still archived -> hasFilters: true, hiddenBusy: false), account is safe!
+      rawSessions[2].state = 'idle';
+      rawSessions[0].state = 'running';
+      monitorRev++;
+      mon = await fetchMonitor();
+      srv = mon.servers.find((s) => s.id === toolSrv.id)!;
+      expect(srv.hasFilters).toBe(true);
+      expect(srv.hiddenBusy).toBe(false);
+      expect(srv.hiddenBusySessions).toBeUndefined();
+
+      // Now only team-s1 is running -> AccountGates enters draining cleanly!
+      entry.nextUpdate = 0;
+      manager.reconcile();
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+
+      // When team-s1 finishes, monitor confirms hiddenBusy: false and accountBusy returns false!
+      rawSessions[0].state = 'idle';
+      monitorRev++;
+      expect(accountBusy(await fetchMonitor())).toBe(false);
+    } finally {
+      manager.close();
+      parentGateways.close();
+      http.close();
+      accountDb.close();
+      parentDb.close();
+    }
+  });
+
+  it('refuses to drain or restart an older account Gate with hasFilters: true when hiddenBusy is absent', async () => {
+    expect(accountBusy({ servers: [{ hasFilters: true, sessions: [] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: false, sessions: [] }] })).toBe(false);
+    expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: true, sessions: [] }] })).toBe(true);
+
+    const h = createHarness();
+    try {
+      const accId = h.accountIds[0];
+      const team = h.db.teams.createTeam('Demo', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Code', serverId: 'srv-a', cwd: '/repo' },
+      ]);
+      const [, dev1] = h.db.teams.members(team.id);
+      h.db.teams.saveSession(dev1.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's1', told: {} });
+      h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true });
+
+      // Simulate an older account Gate reporting hasFilters: true without hiddenBusy.
+      const toolServer = h.snapshots.get(accId)!.servers.find((s) => s.id === 'srv-a')!;
+      toolServer.hasFilters = true;
+      delete toolServer.hiddenBusy;
+
+      const entry = h.internal.entries.get(accId)!;
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true,
+      });
+      entry.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => h.deploys.get(accId)!.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+    } finally {
+      h.cleanup();
+    }
+  });
 });

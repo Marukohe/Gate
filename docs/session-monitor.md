@@ -34,10 +34,13 @@ account Gate confirms, the parent deletes its schedules and todos, so they run o
 and retrying adoption keeps existing rows. The account Gate moves to the parent's build only while none of its
 conversations is running or waiting. When a newer build is waiting and only team sessions keep that account Gate busy,
 teams defer new automatic turns on that account for up to five minutes (direct user messages still run immediately, and
-standalone user conversations never trigger yielding). As soon as the account Gate becomes idle, the parent holds new
-team starts on that account, updates and reconnects immediately, and then resumes queued turns once each. Timeout,
-update failure, disconnect, or parent restart restores normal scheduling with the standard ten-minute retry interval. An
-older Mac desktop child is stopped once its account has moved.
+standalone user conversations never trigger yielding). As soon as the account Gate becomes idle (or on a direct idle
+upgrade), the parent holds new team starts on that account before the final busy check, updates and reconnects
+immediately, and then resumes queued turns once each. Monitor snapshots include unfiltered `hiddenBusy` status whenever
+directory or archive filters are active; if unfiltered activity cannot be confirmed (such as an older account Gate with
+filters enabled), the parent refuses to drain or restart. Timeout, update failure, disconnect, or parent restart
+restores normal scheduling with the standard ten-minute retry interval. An older Mac desktop child is stopped once its
+account has moved.
 
 ## Gateways
 
