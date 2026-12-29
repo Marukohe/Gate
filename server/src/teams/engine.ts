@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DecodedImage } from '../images.js';
-import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
+import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTeamItem as TeamItem, TeamMember, TeamMemberProgress, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
 import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from '../agents/activity.js';
 import { applyBacklogActions } from './backlog.js';
 import { COMPACT_NOTE, TeamCompactor } from './compact.js';
@@ -39,6 +39,37 @@ const byUser = ({ kind, text }: Item) => kind === 'user' && !text.startsWith(COM
 const userRequests = (messages: TeamMessage[]) => JSON.stringify(messages.filter(m => m.from === 'user').map(m => m.id));
 const teamPrompt = ({ kind, text }: Item) => kind === 'user' && text.startsWith('[team message ');
 const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assistant' && text.trim()).map(({ text }) => text).join('\n\n');
+const MAX_PROGRESS_SAYS = 3;
+const MAX_PROGRESS_SAY_CHARS = 200;
+
+export function stripGateTeamBlocks(text: string): string {
+  return text
+    .replace(/^[ \t]*(`{3,})gate-team[^\n]*\r?\n(?:(?:[\s\S]*?\r?\n)?[ \t]*\1`*[ \t]*(?=\r?\n|$)|[\s\S]*$)/gm, '')
+    .replace(/`{3,}gate-team\b[\s\S]*$/g, '');
+}
+
+function truncateCodePoints(text: string, max: number): string {
+  const chars = [...text];
+  if (chars.length <= max) return text;
+  return `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+}
+
+export function extractRecentSays(items: Item[]): string[] {
+  const says: string[] = [];
+  for (let i = items.length - 1; i >= 0 && says.length < MAX_PROGRESS_SAYS; i--) {
+    const item = items[i];
+    if (item.kind !== 'assistant') continue;
+    const cleaned = stripGateTeamBlocks(item.text).replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    says.push(truncateCodePoints(cleaned, MAX_PROGRESS_SAY_CHARS));
+  }
+  return says;
+}
+
+function trimBeforeNextTeamPrompt(items: Item[]): Item[] {
+  const next = items.findIndex(teamPrompt);
+  return next < 0 ? items : items.slice(0, next);
+}
 
 // The member's machine or tool is away. The turn has not started, so it can wait.
 export class Unavailable extends Error {}
@@ -47,12 +78,20 @@ interface Inspection { head: string | null; dirty: boolean; base?: string }
 interface Checkout { root: string; head: string; branch: string; status: string; logSize: number }
 interface Watch {
   next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; lastStamp?: string; quiet?: boolean; asked?: boolean;
+  sawPrompt?: boolean;
   doing?: TeamActivityDoing; pendingDoing?: TeamActivityDoing; pendingDoingSince?: number;
+}
+interface MemberProgressRecord {
+  teamId: string;
+  deliveryId: string;
+  says?: string[];
+  changedAt?: number;
 }
 
 export class TeamEngine {
   private readonly inFlight = new Map<string, Delivery>();
   private readonly watches = new Map<string, Watch>();
+  private readonly progressCache = new Map<string, MemberProgressRecord>();
   private readonly endpoints = new Map<string, string>();
   private readonly missingEndpoints = new Map<string, number>();
   private readonly machines = new Map<string, string>();
@@ -487,6 +526,7 @@ export class TeamEngine {
   renew(memberId: string) {
     this.settled(memberId);
     this.store.forgetSession(memberId);
+    this.progressCache.delete(memberId);
   }
 
   // Lets a session the user already works in take a member's place, with everything it knows.
@@ -499,6 +539,33 @@ export class TeamEngine {
     this.settled(memberId);
     taken();
     this.store.saveSession(memberId, { serverId, cwd, sessionId, told: { adopted: true } });
+    this.progressCache.delete(memberId);
+  }
+
+  forgetTeam(teamId: string) {
+    for (const [memberId, record] of this.progressCache) {
+      if (record.teamId === teamId) this.progressCache.delete(memberId);
+    }
+  }
+
+  memberProgress(teamId: string, memberId: string): TeamMemberProgress {
+    const active = this.store.deliveries('sending', 'running')
+      .find((delivery) => delivery.teamId === teamId && delivery.memberId === memberId)
+      ?? this.store.deliveries('queued')
+        .find((delivery) => delivery.teamId === teamId && delivery.memberId === memberId && !!this.compactor.activity(delivery.id));
+    const record = this.progressCache.get(memberId);
+    if (active) {
+      if (!record || record.deliveryId !== active.id) return {};
+      return {
+        ...(record.says !== undefined && { says: [...record.says] }),
+        ...(record.changedAt !== undefined && { changedAt: record.changedAt }),
+      };
+    }
+    if (!record || record.teamId !== teamId) return {};
+    return {
+      ...(record.says !== undefined && { says: [...record.says] }),
+      ...(record.changedAt !== undefined && { changedAt: record.changedAt }),
+    };
   }
   private settled(memberId: string) {
     if ([...this.inFlight.values()].some((delivery) => delivery.memberId === memberId) ||
@@ -855,15 +922,19 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     // A live tail is useful for progress even after the prompt scrolls out of the latest page.
     // A visible prompt for a different delivery makes that tail unsafe to attribute.
     const tail = state.items.some(teamPrompt) ? [] : state.items;
+    if (tagged !== undefined) watch.sawPrompt = true;
     if (state.busy) {
-      this.observe(delivery, watch, state, tagged ?? tail, now);
+      const hasTurnItems = tagged !== undefined || (!state.items.some(teamPrompt) && (watch.sawPrompt || !state.items.some(byUser)));
+      const turnItems = tagged ? trimBeforeNextTeamPrompt(tagged) : tail;
+      this.observe(delivery, watch, state, turnItems, now, hasTurnItems, tagged !== undefined);
       watch.idleSince = undefined;
       return;
     }
     let items = tagged;
     try { items ??= await this.olderDeliveryItems(delivery, state); } catch { return; }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
-    this.observe(delivery, watch, state, items ?? [], now);
+    const turnItems = items ? trimBeforeNextTeamPrompt(items) : [];
+    this.observe(delivery, watch, state, turnItems, now, items !== undefined, items !== undefined);
     watch.idleSince ??= now;
     const settling = now - watch.idleSince < (this.options.settleTime ?? SETTLE_TIME);
     if (!items) {
@@ -921,7 +992,7 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     if (current !== name) void this.transport.rename(serverId!, sessionId!, name).catch(() => {});
   }
 
-  private observe(delivery: Delivery, watch: Watch, state: TurnState, items: Item[], now: number) {
+  private observe(delivery: Delivery, watch: Watch, state: TurnState, items: Item[], now: number, hasTurnItems = true, hasExactStart = true) {
     const last = items.findLast(({ kind }) => kind === 'tool' || kind === 'assistant');
     const note = last ? short((last.kind === 'tool' ? last.title || last.text : last.text).replace(/```gate-team[\s\S]*/, '').replace(/\s+/g, ' ').trim(), 140) : undefined;
     const lastStamp = `${items.length}:${last?.id}:${last?.status ?? ''}:${last?.text.length}`;
@@ -954,6 +1025,21 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         this.gateNotice(delivery, `@${this.handle(delivery.memberId)} has shown no progress for ${Math.round(QUIET_NOTICE / 60_000)} minutes. Open the session to check.`);
       }
     }
+    const previous = this.progressCache.get(delivery.memberId);
+    const sameDelivery = previous?.deliveryId === delivery.id;
+    let says = sameDelivery ? previous.says : undefined;
+    if (hasTurnItems) {
+      const extracted = extractRecentSays(items);
+      if (extracted.length > 0 || hasExactStart || !says?.length) {
+        says = extracted;
+      }
+    }
+    this.progressCache.set(delivery.memberId, {
+      teamId: delivery.teamId,
+      deliveryId: delivery.id,
+      ...(says !== undefined && { says }),
+      changedAt: watch.changedAt,
+    });
     if (state.asking && !watch.asked) {
       watch.asked = true;
       this.gateNotice(delivery, `@${this.handle(delivery.memberId)} is waiting for an answer inside its session. Open the session to reply.`);
