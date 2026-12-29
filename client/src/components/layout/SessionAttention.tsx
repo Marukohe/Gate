@@ -3,6 +3,7 @@ import { Popover } from 'radix-ui';
 import { Activity, CheckCircle2, CircleAlert, X } from 'lucide-react';
 import { useBusyTeams } from '@/hooks/use-busy-teams';
 import { api } from '@/lib/api';
+import { plainMarkdownPreview } from '@/lib/markdown-cjk';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
@@ -37,7 +38,7 @@ function useTeamQuestions(teams: TeamSummary[], active: boolean) {
           if (request.signal.aborted) return;
           // An older Gate returns only its newest page of messages.
           const question = (questions ?? messages).filter(({ kind, payload }) => kind === 'question' && payload.open).at(-1);
-          setPreviews((old) => ({ ...old, [id]: { state, text: question?.text.slice(0, 300).replace(/\*\*|`/g, '') ?? '' } }));
+          setPreviews((old) => ({ ...old, [id]: { state, text: question ? plainMarkdownPreview(question.text.slice(0, 600)).slice(0, 300) : '' } }));
         }).catch(() => { /* The row stays general without a confirmed question. */ });
     }
     return () => { request.abort(); setPreviews({}); };

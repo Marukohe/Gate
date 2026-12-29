@@ -517,7 +517,7 @@ keep other project workflows out.
 - `client/src/lib/server-groups.ts`: server display groups, owning connection metadata and tool labels.
 - `client/src/components/chat/SessionView.tsx`: conversation history, live events, input, and approvals.
 - `client/src/components/files/FileBrowser.tsx`: session-scoped directory browsing and read-only previews in the right sidebar.
-- `client/src/components/Markdown.tsx` / `client/src/lib/html-preview.ts`: shared Markdown rendering and isolated static HTML preparation.
+- `client/src/components/Markdown.tsx` / `client/src/lib/markdown-cjk.ts` / `client/src/lib/html-preview.ts`: shared Markdown rendering (including parser-level CJK punctuation flanking for emphasis/strong/strikethrough and plain-text preview stripping) and isolated static HTML preparation.
 - `client/src/components/layout/SessionAttention.tsx`: cross-session status, transient notices, and quick switching.
 - `client/src/stores/monitor-store.ts` / `session-view-store.ts`: shared polling and per-conversation view state.
 - `client/src/components/monitor/SessionFilters.tsx`: available directories, collapsed blocked-directory list, custom parent paths, and Gate archive restoration.
