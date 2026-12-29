@@ -931,10 +931,10 @@ it('does not flap or repeat alerts with a queued turn when session is locally ar
   }
 });
 
-it('clears waits on real Codex native delete/archive errors under hasFilters while preserving disconnects and timeouts', async () => {
+it('clears waits on real Codex native delete/archive errors under hasFilters while preserving unsupported-items, disconnects, and timeouts', async () => {
   const db = createDb(':memory:');
   const codexSrv = db.createServer({ name: 'Codex', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'codex' });
-  let listedIds = ['thread-del', 'thread-arch', 'thread-net'];
+  let listedIds = ['thread-del', 'thread-arch', 'thread-unsupported', 'thread-net'];
   let netError = 'Disconnected from Codex; reconnecting automatically.';
   const codexRpc = Object.assign(new EventEmitter(), {
     close: vi.fn(),
@@ -959,9 +959,20 @@ it('clears waits on real Codex native delete/archive errors under hasFilters whi
         }
         return {};
       }
+      if (method === 'thread/items/list') {
+        // Real Codex fails thread/items/list immediately (-32601) before thread/read settles.
+        if ((id === 'thread-del' || id === 'thread-unsupported') && !listedIds.includes(id)) {
+          throw new Error('thread/items/list is not supported yet');
+        }
+        return { data: [], nextCursor: null };
+      }
       if (method === 'thread/read') {
         if (id === 'thread-del' && !listedIds.includes(id)) {
+          await new Promise(resolve => setTimeout(resolve, 15));
           throw new Error('thread not loaded: thread-del');
+        }
+        if (id === 'thread-unsupported' && !listedIds.includes(id)) {
+          await new Promise(resolve => setTimeout(resolve, 15));
         }
         return {
           thread: {
@@ -970,9 +981,9 @@ it('clears waits on real Codex native delete/archive errors under hasFilters whi
           },
         };
       }
-      if (method === 'thread/items/list') return { data: [], nextCursor: null };
       if (method === 'thread/turns/list') {
         if (id === 'thread-del' && !listedIds.includes(id)) {
+          await new Promise(resolve => setTimeout(resolve, 15));
           throw new Error('thread not loaded: thread-del');
         }
         return { data: [] };
@@ -989,14 +1000,17 @@ it('clears waits on real Codex native delete/archive errors under hasFilters whi
     { ...lead, serverId: codexSrv.id, handle: 'lead' },
     { ...lead, serverId: codexSrv.id, handle: 'dev1', role: 'developer' },
     { ...lead, serverId: codexSrv.id, handle: 'dev2', role: 'developer' },
+    { ...lead, serverId: codexSrv.id, handle: 'dev3', role: 'developer' },
   ]);
-  const [mDel, mArch, mNet] = store.members(team.id);
+  const [mDel, mArch, mUnsupported, mNet] = store.members(team.id);
   store.saveSession(mDel.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'thread-del', told: {} });
   store.saveSession(mArch.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'thread-arch', told: {} });
+  store.saveSession(mUnsupported.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'thread-unsupported', told: {} });
   store.saveSession(mNet.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'thread-net', told: {} });
 
-  // Pre-subscribe thread-del via real CodexService.detail so subsequent reads skip thread/resume and hit thread/read.
+  // Pre-subscribe thread-del and thread-unsupported via real CodexService.detail so reads skip thread/resume.
   await codex.detail(codexSrv.id, 'thread-del');
+  await codex.detail(codexSrv.id, 'thread-unsupported');
 
   // Simulate an account Gate monitor with hasFilters: true wrapping real CodexService.
   const gateways = {
@@ -1018,21 +1032,24 @@ it('clears waits on real Codex native delete/archive errors under hasFilters whi
 
   try {
     await engine.tick();
-    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-del', 'thread-arch', 'thread-net']);
+    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual([
+      'thread-del', 'thread-arch', 'thread-unsupported', 'thread-net',
+    ]);
 
-    // Delete thread-del and archive thread-arch in Codex; remove thread-net from filtered list while transient errors occur.
+    // Delete thread-del (items/list fails first with unsupported, then read fails with thread not loaded) and archive thread-arch;
+    // thread-unsupported has thread/read succeeding while items/list reports unsupported -> must preserve wait.
     listedIds = [];
     await codex.refresh(codexSrv.id);
     const beforeClear = published.length;
     await engine.tick();
-    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-net']);
+    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-unsupported', 'thread-net']);
     expect(published.length).toBe(beforeClear + 2);
 
     // Timeout error on thread-net also preserves its wait.
     netError = 'Request timed out';
     const beforeTimeout = published.length;
     await engine.tick();
-    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-net']);
+    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-unsupported', 'thread-net']);
     expect(published.length).toBe(beforeTimeout);
   } finally {
     codex.close();

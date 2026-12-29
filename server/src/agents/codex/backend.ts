@@ -325,11 +325,21 @@ export class CodexService extends EventEmitter implements AgentBackend {
     const rpc = await this.subscribe(entry, threadId);
     const settling = entry.compacting.get(threadId) === 'settling';
     const revision = entry.compactRevision;
-    const [thread, history, turns] = await Promise.all([
-      rpc.request('thread/read', { threadId }),
-      rpc.request('thread/items/list', { threadId, limit: 50, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }),
-      rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
-    ]);
+    const readReq = rpc.request('thread/read', { threadId });
+    const historyReq = rpc.request('thread/items/list', { threadId, limit: 50, sortDirection: 'desc', ...(cursor ? { cursor } : {}) });
+    const turnsReq = rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+    // Avoid unhandled rejections when another request in the batch settles first.
+    void readReq.catch(() => {});
+    void historyReq.catch(() => {});
+    void turnsReq.catch(() => {});
+    let thread: any, history: any, turns: any;
+    try {
+      [thread, history, turns] = await Promise.all([readReq, historyReq, turnsReq]);
+    } catch (error) {
+      // Let thread/read decide whether the thread still exists even if another RPC fails first.
+      await readReq;
+      throw error;
+    }
     const latest = turns.data[0];
     const activeTurnId: string | null = latest?.status === 'inProgress' ? latest.id : null;
     if (!cursor) {
