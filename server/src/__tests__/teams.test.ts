@@ -1148,7 +1148,8 @@ describe('team engine', () => {
 
         it('retries offline machines and failed commands without messages or monitor polling', async () => {
           const { transport, directory, due } = completed();
-          const subject = engine(transport);
+          // Measure cleanup retries independently of the engine's native question checks.
+          const subject = new TeamCleanup(store, transport, () => {}, () => false);
           const lookup = vi.spyOn(transport, 'servers');
           transport.list[0].state = 'error';
           await subject.tick(due);

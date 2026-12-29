@@ -59,8 +59,17 @@ export function registerMonitorRoutes(router: Router, { db, agents, gateways, ma
         server.installableTools?.length
           ? { ...server, installableTools: enrich(server.installableTools) }
           : server);
+      const owners = db.teams.sessionOwners();
+      const servers = [...local, ...remoteServers].map(server => {
+        const owned = owners.get(server.id);
+        if (!owned) return server;
+        return { ...server, sessions: server.sessions.map(session => {
+          const teamId = owned.get(session.id);
+          return teamId ? { ...session, teamId } : session;
+        }) };
+      });
       const json = JSON.stringify({
-        servers: [...local, ...remoteServers],
+        servers,
         gateways: remote?.gateways ?? [],
         simpleMode: db.simpleMode(),
         pinnedSessions: isLocal ? undefined : db.pinnedSessions(),
