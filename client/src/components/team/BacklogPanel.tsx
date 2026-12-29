@@ -6,7 +6,7 @@ import { useBacklogStore, type BacklogRow } from '@/stores/team-backlog-store';
 import { shortDate } from './labels';
 import type { RowContext } from './TeamMessageRow';
 import { MemberAvatar } from './MemberAvatar';
-import { SidePanel } from './SidePanel';
+import { SidePanel, type PanelPlace } from './SidePanel';
 
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -60,15 +60,15 @@ function Entry({ team, row, context, onView }: { team: string; row: BacklogRow; 
 }
 
 /** Problems that members noticed outside their task. Nothing here waits for an answer. */
-export function BacklogPanel({ team, rows, docked, context, returnTo, onClose, onView }: {
-  team: string; rows: BacklogRow[]; docked: boolean; context: RowContext; returnTo: () => HTMLElement | null; onClose: () => void; onView: (task: string) => void;
+export function BacklogPanel({ team, rows, context, onView, ...place }: PanelPlace & {
+  team: string; rows: BacklogRow[]; context: RowContext; onView: (task: string) => void;
 }) {
   const notice = useBacklogStore((state) => state.notice);
   useEffect(() => {
     useBacklogStore.getState().watch(team);
     return () => useBacklogStore.getState().tidy(team);
   }, [team]);
-  return <SidePanel title="Backlog" docked={docked} wide takeFocus returnTo={returnTo} onClose={onClose}>
+  return <SidePanel title="Backlog" {...place}>
     {rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{rows.map((row) => <Entry key={row.entry.id} team={team} row={row} context={context} onView={onView} />)}</ul>
       : <p className="p-4 text-sm text-muted-foreground">Problems that members notice outside their current task are collected here, and only you decide which ones to start.</p>}
     <p role="status" className="sr-only">{notice}</p>

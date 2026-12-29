@@ -79,7 +79,7 @@ export function MentionInput({ ref, value, onChange, members, order, disabled, p
         {value.slice(index ? names[index - 1].end : 0, start)}
         <mark style={member && { '--team-hue': hueOf(order.get(member.id)) } as React.CSSProperties}>{value.slice(start, end)}</mark></span>)}</div>
     </div>
-    <MessageInput ref={ref} aria-label="Message the team" value={value} disabled={disabled} placeholder={placeholder} className="relative max-h-32 min-h-10 w-full resize-none px-3 py-[9px] leading-5 [scrollbar-width:none]"
+    <MessageInput ref={ref} aria-label="Message the team" value={value} disabled={disabled} placeholder={placeholder} className="relative max-h-32 min-h-(--compose-height) w-full resize-none border-transparent bg-transparent px-2 py-(--compose-pad) leading-5 shadow-none [scrollbar-width:none] focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
       aria-controls={options.length ? listId : undefined} aria-activedescendant={options.length ? `${listId}-${selected}` : undefined} aria-autocomplete="list"
       onKey={onKey} onScroll={(event) => setScroll(event.currentTarget.scrollTop)} onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
       onChange={(event) => { setCaret(event.target.selectionStart); setOpen(true); setActive(0); onChange(event.target.value); }} />

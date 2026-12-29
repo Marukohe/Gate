@@ -8,9 +8,9 @@ import { doingText, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberSessionSummary, type MemberTurnState } from './MemberModel';
 import { MemberProgress } from './MemberProgress';
-import { SidePanel } from './SidePanel';
+import { SidePanel, type PanelPlace } from './SidePanel';
 import type { RowContext } from './TeamMessageRow';
-import type { OpenedMember } from './use-members-panel';
+import type { OpenedMember } from './use-side-panel';
 
 interface PanelProps {
   team: string; members: TeamMember[]; activity: TeamActivity[]; questions: TeamMessage[]; context: RowContext; turns: Map<string, MemberTurnState>;
@@ -96,7 +96,7 @@ function List({ members, activity, opened, onOpened, target, onReached, ...props
     onOpen={() => onOpened(opened?.id === member.id ? null : { id: member.id })} />)}</ul>;
 }
 
-export function MembersPanel({ docked, returnTo, onClose, ...props }: PanelProps & Choice & { docked: boolean; returnTo: () => HTMLElement | null; onClose: () => void }) {
+export function MembersPanel({ docked, returnTo, onClose, ...props }: PanelProps & Choice & PanelPlace) {
   const mention = useRef<string | null>(null);
   // In the sheet the message takes the focus, not the button that opened this.
   return <SidePanel title="Members" docked={docked} returnTo={returnTo} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>

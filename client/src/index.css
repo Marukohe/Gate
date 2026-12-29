@@ -658,12 +658,68 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 }
 /* Side by side, the first one on the line of the avatars above. */
 .team-working-faces { display: inline-flex; flex-shrink: 0; gap: 0.25rem; margin-left: 0.25rem; }
-:is(.team-line, .team-working, .team-member, .team-tool, .team-backlog-title):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+:is(.team-line, .team-working, .team-member, .team-tool, .team-backlog-title, .task-row, .task-steps):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 @media (hover: hover) { :is(.team-line, button.team-working):hover { color: var(--foreground); } }
 @media (max-width: 767px), (pointer: coarse) { .team-line, .team-working { min-height: 2.75rem; } .team-line-messages { margin-left: 0.5625rem; padding-left: 1rem; } }
-.team-members { display: flex; flex-direction: column; width: 18.5rem; flex-shrink: 0; min-height: 0; background: var(--background); }
-.team-members-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; height: 2.75rem; padding: 0 0.5rem 0 1rem; border-bottom: 1px solid var(--border); font-size: 0.875rem; font-weight: 600; }
-.team-members-wide.fixed { width: 24rem; }
+/* Tasks, members, backlog and handbook: one place, one width and one title row, beside the chat or as a sheet above it. */
+.team-panel { display: flex; flex-direction: column; width: 23.75rem; flex-shrink: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--background); }
+.team-sheet { position: fixed; inset: 0 0 0 auto; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+.team-panel-header { display: flex; flex-shrink: 0; align-items: center; gap: 0.5rem; height: 3rem; padding: 0 0.5rem 0 1rem; }
+.team-panel-header > h2 { font-size: 0.9375rem; font-weight: 600; }
+.team-panel-count { color: var(--muted-foreground); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+@media (max-width: 639px) { .team-sheet { width: 100%; border-left: 0; } }
+@media (pointer: coarse) { .team-panel-header [data-slot="button"] { width: 2.75rem; height: 2.75rem; } }
+/* The list of tasks. */
+.task-find { position: relative; display: block; flex-shrink: 0; margin: 0 1rem 0.5rem; }
+.task-find > svg { position: absolute; top: 50%; left: 0.625rem; width: 1rem; height: 1rem; color: var(--muted-foreground); translate: 0 -50%; pointer-events: none; }
+.task-find > input { width: 100%; height: 2.125rem; padding: 0 0.625rem 0 2.0625rem; border: 1px solid var(--border); border-radius: 0.5rem; background: transparent; font-size: 0.8125rem; outline: none; }
+.task-find > input:focus { border-color: var(--ring); }
+.task-find > input::placeholder { color: var(--muted-foreground); }
+.task-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 0.5rem 1rem; }
+.task-list h3 { display: flex; gap: 0.375rem; padding: 0.875rem 0.5rem 0.375rem; font-size: 0.75rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.task-list h3:not(.monitor-waiting) { color: var(--muted-foreground); }
+.task-list h4 { padding: 0.5rem 0.5rem 0.125rem; color: var(--muted-foreground); font-size: 0.75rem; }
+.task-finished { margin-top: 0.625rem; border-top: 1px solid var(--hairline); }
+.task-row { position: relative; display: flex; width: 100%; min-width: 0; gap: 0.625rem; padding: 0.5625rem 0.5rem; border-radius: 0.5rem; text-align: left; font-size: 0.8125rem; line-height: 1.25rem; }
+.task-row[data-short] { padding-block: 0.375rem; }
+.task-row[aria-current] { border-radius: 0 0.5rem 0.5rem 0; background: var(--row-selected); box-shadow: inset 2px 0 var(--foreground); }
+.task-row > small { flex-shrink: 0; color: var(--muted-foreground); font-size: 0.75rem; }
+.task-row-title { display: -webkit-box; overflow: hidden; font-size: 0.875rem; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.task-row-note { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.125rem; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1.125rem; font-variant-numeric: tabular-nums; }
+@media (hover: hover) { .task-row:not([aria-current]):hover { background: var(--row-hover); } }
+@media (pointer: coarse) { .task-find > input { height: 2.75rem; font-size: 1rem; } .task-row, .task-row[data-short] { min-height: 2.75rem; padding-block: 0.75rem; } }
+/* Black is done, blue under way, amber waits for the user and grey is not started. */
+.task-ring { width: 1.125rem; height: 1.125rem; flex-shrink: 0; margin-top: 0.0625rem; fill: none; stroke: color-mix(in srgb, var(--foreground) 16%, var(--background)); stroke-width: 2.6; }
+.task-row.items-center > .task-ring, .task-strip .task-ring { margin-top: 0; }
+.task-ring[data-state] { stroke: var(--muted-foreground); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.task-ring [data-step="done"] { stroke: var(--foreground); }
+.task-ring [data-step="active"] { stroke: var(--status-running); }
+.task-ring [data-step="waiting"] { stroke: var(--status-waiting-dot); }
+/* The task that the chat is limited to. */
+.task-strip { container: task-strip / inline-size; flex-shrink: 0; border-bottom: 1px solid var(--hairline); }
+.task-strip-top { display: flex; align-items: center; min-height: 3rem; gap: 0.25rem; padding-block: 0.25rem; }
+.task-strip-top > .task-ring { margin-right: 0.375rem; }
+.task-strip-text { min-width: 0; flex: 1; font-size: 0.8125rem; line-height: 1.1875rem; }
+.task-strip .task-strip-wide { display: none; }
+@container task-strip (min-width: 480px) { .task-strip .task-strip-wide { display: inline-flex; } .task-strip .task-strip-narrow { display: none; } }
+@container task-strip (min-width: 800px) { .task-strip-text { display: flex; align-items: baseline; gap: 0.75rem; } .task-strip-text > :first-child { flex: 1; } }
+.task-steps { max-height: min(17rem, 38dvh); overflow-y: auto; margin-bottom: 0.5rem; padding-left: 1.75rem; border-radius: 0.25rem; font-size: 0.8125rem; line-height: 1.125rem; }
+.task-steps li { display: flex; align-items: center; gap: 0.5rem; min-height: 1.75rem; padding-block: 0.1875rem; }
+.task-step { width: 0.875rem; height: 0.875rem; flex-shrink: 0; border: 2px solid color-mix(in srgb, var(--foreground) 22%, var(--background)); border-radius: 50%; scale: 0.86; }
+.task-step[data-step="active"] { border-color: var(--status-running); }
+@media (pointer: coarse) { .task-strip [data-slot="button"] { min-width: 2.75rem; height: 2.75rem; } }
+/* Messages, question and composer share one column. A scrollbar beside the messages must not move the boxes below out of line. */
+.team-chat { --team-gutter: 1rem; }
+@media (min-width: 640px) { .team-chat { --team-gutter: 1.5rem; } }
+.team-column { --edge: max(var(--team-gutter), calc((100% - var(--team-scrollbar, 0px) - 45rem) / 2)); min-width: 0; margin-left: var(--edge); margin-right: calc(var(--edge) + var(--team-scrollbar, 0px)); }
+.team-compose { --compose-height: 2.5rem; --compose-pad: 9px; padding: 0.125rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--background); }
+.team-compose:focus-within { border-color: var(--ring); }
+.team-compose-row { display: flex; align-items: flex-end; gap: 0.125rem; }
+.team-compose-row > [data-slot="button"], .team-compose-slot { flex-shrink: 0; width: 2.25rem; height: 2.25rem; margin: 0.125rem; border-radius: 0.375rem; }
+@media (pointer: coarse) {
+  .team-compose { --compose-height: 2.75rem; --compose-pad: 11px; }
+  .team-compose-row > [data-slot="button"], .team-compose-slot { width: 2.75rem; height: 2.75rem; margin: 0; }
+}
 .team-backlog-entry { position: relative; padding-bottom: 0.625rem; }
 .team-backlog-entry + .team-backlog-entry::before { content: ''; position: absolute; inset: 0 0 auto 1rem; border-top: 1px solid var(--border); }
 .team-backlog-entry[data-settled] .team-backlog-title { color: var(--muted-foreground); }
@@ -724,16 +780,33 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   :is(.team-note, .team-section, .team-frame, .team-editor-bar, .team-dialog) [data-slot="button"], :is(.team-note, .team-dialog) [role="combobox"], .team-dialog [data-slot="input"] { min-width: 2.75rem; min-height: 2.75rem; }
   .team-roster-add, .team-role { min-height: 3rem; }
 }
-.team-tool { display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; height: 2rem; gap: 0.375rem; padding: 0 0.5rem; border-radius: 0.5rem; font-size: 0.8125rem; white-space: nowrap; }
-.team-tool:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--row-selected); color: var(--foreground); }
-@media (hover: hover) { .team-tool:hover { color: var(--foreground); } }
+/* The team's name and tools share the header of the page and follow its width. */
+div:has(> .team-heading) > .gate-title { display: none; }
+.team-heading { display: flex; align-items: center; min-width: 0; height: 2rem; gap: 0.5rem; }
+.team-title { overflow: hidden; min-width: 2.5rem; padding-inline: 0.5rem 0; font-size: 0.9375rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.team-toolbar { display: flex; flex-shrink: 0; align-items: center; margin-left: auto; gap: 0.125rem; }
+.team-tool { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; height: 2rem; gap: 0.375rem; padding: 0 0.5rem; border-radius: 0.5rem; font-size: 0.8125rem; white-space: nowrap; }
+.team-tool:is([aria-expanded="true"], [data-state="open"]) { background: var(--row-selected); }
+.team-tool:disabled { opacity: 0.6; }
+.team-tool-icon { width: 1rem; height: 1rem; }
+.team-tool-count { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+@media (hover: hover) { .team-tool:not([aria-expanded="true"]):hover { background: var(--row-hover); } }
+.team-toolbar .team-tool-wide, .team-tool-full, .gate-header[data-team] > [aria-label="Search Gate"] { display: none; }
+@container session-heading (min-width: 640px) {
+  .team-toolbar .team-tool-wide, .gate-header[data-team] > [aria-label="Search Gate"] { display: inline-flex; }
+  .team-toolbar .team-tool-more { display: none; }
+}
+@container session-heading (min-width: 840px) { .team-tool-full { display: inline; } .team-toolbar { gap: 0.25rem; } }
+@container session-heading (max-width: 345px) { .team-toolbar .team-faces > .team-avatar + .team-avatar, .team-toolbar .team-tool-icon { display: none; } }
+@media (pointer: coarse) { .team-tool { min-width: 2.75rem; } .team-tool::after { content: ''; position: absolute; inset: -0.375rem 0; } }
+.team-menu { min-width: 13rem; }
+.team-menu .gate-menu-item > small { margin-left: auto; font-size: 0.75rem; }
+@media (pointer: coarse) { .team-menu .gate-menu-item { min-height: 2.75rem; } }
 .team-switch { position: relative; width: 1.625rem; height: 1rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--foreground) 45%, transparent); }
 .team-switch::after { content: ''; position: absolute; top: 0.125rem; left: 0.125rem; width: 0.75rem; height: 0.75rem; border-radius: 50%; background: var(--background); }
-[aria-pressed="true"] > * > .team-switch { background: var(--foreground); }
-[aria-pressed="true"] > * > .team-switch::after { transform: translateX(0.625rem); }
+[aria-pressed="true"] > .team-switch { background: var(--foreground); }
+[aria-pressed="true"] > .team-switch::after { transform: translateX(0.625rem); }
 @media (prefers-reduced-motion: no-preference) { .team-switch::after { transition: transform 0.12s; } }
-/* The switch already shows its state, so only the icon needs the fill. */
-@container (min-width: 560px) { .team-simple[aria-pressed="true"] { background: none; } }
 /* Two lines beside the team's picture. Every team has the same height, whatever its size or state. */
 .team-row.team-row { min-height: var(--team-height); gap: 0.5625rem; }
 .team-row .team-name { font-weight: 600; }
@@ -751,7 +824,7 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 
 /* Lies behind the transparent text area with the same text metrics, so names look like tags while they stay editable text. */
 .team-input-tags {
-  position: absolute; inset: 0; overflow: hidden; border: 1px solid transparent; padding: 9px 0.75rem; pointer-events: none;
+  position: absolute; inset: 0; overflow: hidden; border: 1px solid transparent; padding: var(--compose-pad) 0.5rem; pointer-events: none;
   color: transparent; font-size: 1rem; line-height: 1.25rem; white-space: pre-wrap; overflow-wrap: break-word;
 }
 @media (min-width: 48rem) { .team-input-tags { font-size: 0.875rem; } }
@@ -779,35 +852,6 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 .gate-menu-item small, .gate-menu-label { font-size: 0.6875rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .gate-menu-label { padding: 0.375rem 0.5rem 0.125rem; }
 
-/* Team page toolbar sizes itself from the team pane's own width rather than the window width. */
-.team-toolbar {
-  container-type: inline-size;
-}
-.task-trigger {
-  display: flex; flex-shrink: 0; align-items: center; min-width: 0; max-width: 7.5rem; overflow: hidden;
-  height: 2rem; gap: 0.5rem; margin-left: -0.5rem; padding: 0 0.5rem;
-  border-radius: 0.375rem; font-size: 0.8125rem; font-weight: 500; text-align: left;
-}
-/* Room for every button on the narrowest phones. */
-@container (max-width: 340px) {
-  .team-toolbar .task-trigger { flex-shrink: 1; }
-  .team-toolbar .team-faces > .team-avatar + .team-avatar { display: none; }
-}
-.task-trigger[data-state="open"] { background: var(--row-hover); }
-@media (hover: hover) { .task-trigger:hover { background: var(--row-hover); } }
-.task-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-@container (min-width: 360px) {
-  .task-trigger { max-width: 8rem; }
-}
-@container (min-width: 440px) {
-  .task-trigger { max-width: 11.5rem; }
-}
-@container (min-width: 560px) {
-  .task-trigger { max-width: min(50cqi, 22rem); }
-}
-@container (min-width: 780px) {
-  .task-trigger { max-width: min(44cqi, 26rem); }
-}
 /* Secondary message controls wait for the pointer or keyboard focus. Touch screens always show them. */
 @media (hover: hover) and (pointer: fine) {
   .message-action { opacity: 0; }
@@ -825,7 +869,6 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 }
 @media (pointer: coarse) {
   .gate-menu-item { min-height: 2.5rem; font-size: 0.875rem; }
-  .task-trigger { height: 2.5rem; }
 }
 
 /* Team question dock: single vertical layout everywhere, capped at max(40%, 20rem) within available space. */
@@ -835,6 +878,17 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   min-height: 0;
   max-height: max(40%, 20rem);
   overflow-y: auto;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--muted) 60%, var(--background));
+}
+.question-dock :is([data-slot="input"], [data-slot="button"][data-variant="outline"]) { background-color: var(--background); }
+/* 44px for the finger. The small buttons of the title row take it from the space around them. */
+@media (pointer: coarse) and (min-height: 501px) {
+  .question-dock form :is([data-slot="button"], [data-slot="input"]), .question-attach-slot, .question-dock-options > [data-slot="button"] { min-width: 2.75rem; height: auto; min-height: 2.75rem; }
+  .question-dock [data-size$="xs"] { position: relative; min-width: 2.75rem; }
+  .question-dock [data-size$="xs"]::after { content: ''; position: absolute; inset: -0.5rem 0; }
 }
 .question-dock-body {
   min-height: 0;
