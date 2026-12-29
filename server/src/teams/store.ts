@@ -412,14 +412,18 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
   };
   const backlog = createBacklogStore(db);
   const owners = createSessionOwners(db, onSessionsChanged);
-  const currentSessions = `FROM team_sessions s JOIN team_members m ON m.id = s.memberId
+  const sessionBindings = `FROM team_sessions s JOIN team_members m ON m.id = s.memberId
     LEFT JOIN team_session_waits w ON w.memberId = s.memberId AND w.serverId = s.serverId AND w.sessionId = s.sessionId
-    WHERE NOT m.removed AND s.serverId = m.serverId AND s.cwd = m.cwd`;
+    WHERE NOT m.removed`;
+  const matchesSettings = 's.serverId = m.serverId AND s.cwd = m.cwd';
   const unobserved = db.prepare(`SELECT s.memberId, s.serverId, s.sessionId, w.memberId IS NOT NULL AS waiting
-    ${currentSessions} AND NOT EXISTS (SELECT 1 FROM team_deliveries d
+    ${sessionBindings} AND ${matchesSettings} AND NOT EXISTS (SELECT 1 FROM team_deliveries d
       WHERE d.memberId = s.memberId AND d.status IN ('sending','running'))`);
+  // A directory or connection edit applies to the next turn. The running one still owns its original session.
   const binding = db.prepare(`SELECT m.teamId, m.handle, w.memberId IS NOT NULL AS waiting
-    ${currentSessions} AND s.memberId = ? AND s.serverId = ? AND s.sessionId = ?`);
+    ${sessionBindings} AND s.memberId = ? AND s.serverId = ? AND s.sessionId = ?
+    AND ((${matchesSettings}) OR EXISTS (SELECT 1 FROM team_deliveries d WHERE d.id = ? AND d.status = 'running'
+      AND d.memberId = s.memberId AND d.serverId = s.serverId AND d.sessionId = s.sessionId))`);
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -760,7 +764,7 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     unobservedSessions: () => unobserved.all() as { memberId: string; serverId: string; sessionId: string; waiting: number }[],
     // One waiting interval can span a queue, a turn, a pause and a restart. Record it with the chat notice.
     observeSessionQuestion(memberId: string, serverId: string, sessionId: string, asking: boolean, delivery?: Delivery): string | undefined {
-      const current = binding.get(memberId, serverId, sessionId) as { teamId: string; handle: string; waiting: number } | undefined;
+      const current = binding.get(memberId, serverId, sessionId, delivery?.id ?? null) as { teamId: string; handle: string; waiting: number } | undefined;
       if (!current || Boolean(current.waiting) === asking) return;
       if (!asking) {
         run('DELETE FROM team_session_waits WHERE memberId = ?', memberId);

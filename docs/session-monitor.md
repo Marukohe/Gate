@@ -269,7 +269,9 @@ renewal, prompt resets and rollback.
 
 When a current member's tool asks for input, Gate posts a reminder in team chat with the session link.
 This includes direct chats outside team turns, paused members and paused teams. Gate checks the shared monitor
-between turns and reads session details during turns. It remembers the wait across restarts and reconnects,
+between turns and reads session details during turns. A running turn keeps its original session link if you
+change the member's directory or connection. While a follow-up delays the final report, Gate still checks the
+lead's session for questions. It remembers the wait across restarts and reconnects,
 and can notify again once it sees the session leave that state. Answer the tool inside the session.
 
 ## Team turns

@@ -1025,7 +1025,6 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
   }
 
   private async poll(delivery: Delivery) {
-    if (this.reportHeld(delivery)) return;
     const now = Date.now();
     const watch: Watch = this.watches.get(delivery.id) ?? { next: 0, changedAt: now, stamp: '' };
     this.watches.set(delivery.id, watch);
@@ -1034,6 +1033,14 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     // An unreachable machine does not end the turn that runs there.
     try { state = await this.transport.read(delivery.serverId!, delivery.sessionId!); } catch { return; }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
+    // A follow-up holds the report, but the lead's tool can still need an answer.
+    if (state.asking !== watch.asked) {
+      const wasAsking = watch.asked;
+      watch.asked = state.asking;
+      this.sessionQuestion(delivery, state.asking);
+      if (wasAsking) this.publish(delivery.teamId);
+    }
+    if (this.reportHeld(delivery)) return;
     const tag = deliveryTag(delivery.id);
     const sent = state.items.findLastIndex((item) => teamPrompt(item) && item.text.startsWith(tag));
     const tagged = sent < 0 ? undefined : state.items.slice(sent + 1);
@@ -1056,6 +1063,7 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     let items = tagged;
     try { items ??= await this.olderDeliveryItems(delivery, state); } catch { return; }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
+    if (this.reportHeld(delivery)) return;
     const sliced = items ? sliceTurnItems(items, false, []) : undefined;
     if (sliced?.endedByUser) watch.endedByUser = true;
     this.observe(delivery, watch, state, sliced ? sliced.items : [], now, items !== undefined, items !== undefined);
@@ -1165,12 +1173,6 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         says: extractRecentSays(observed),
         changedAt: watch.changedAt,
       });
-    }
-    if (state.asking !== watch.asked) {
-      const wasAsking = watch.asked;
-      watch.asked = state.asking;
-      this.sessionQuestion(delivery, state.asking);
-      if (wasAsking) this.publish(delivery.teamId);
     }
   }
   private sessionQuestion(delivery: Delivery, asking: boolean) {

@@ -6,6 +6,7 @@ import type { Gateways } from '../gateways.js';
 import { routes } from '../routes.js';
 import { openSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
+import { deliveryTag } from '../teams/protocol.js';
 import { createTeamStore } from '../teams/store.js';
 import { createTeamTransport } from '../teams/transport.js';
 import { placeTeamMessage } from '../team-visibility.js';
@@ -154,6 +155,60 @@ it('shows a native question in team chat once per waiting interval, including as
       expect(placeTeamMessage(m)).toBe('alert');
     }
     expect(store.openQuestions(team.id)).toHaveLength(0);
+  } finally { db.close(); }
+});
+
+it.each(['directory change', 'connection change', 'held report'])('keeps native questions on the running delivery after a %s', async mode => {
+  const db = createDb(':memory:');
+  try {
+    const store = db.teams;
+    const team = store.createTeam('Demo', 'Goal', [lead, { ...lead, handle: 'dev', role: 'developer' }]);
+    const [member, dev] = store.members(team.id);
+    const task = store.createTask(team.id, 'Example', 10);
+    store.saveSession(member.id, binding('original'));
+    const d = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: member.id, purpose: 'report', event: 'test' });
+    store.updateTask(task.id, { phase: 'reporting' });
+    store.updateDelivery(d.id, { serverId: lead.serverId, sessionId: 'original', status: 'running' });
+    const session = { state: 'running' };
+    const detail = vi.fn(async () => ({ session, requests: [], items: [
+      { id: 'prompt', kind: 'user', text: deliveryTag(d.id) },
+      { id: 'reply', kind: 'assistant', text: '```gate-team\n{"actions":[{"type":"report","text":"Ready."}]}\n```' },
+    ] }));
+    const agents = { detail, monitor: () => ({ servers: [] }) };
+    const gateways = { call: async () => undefined, monitor: async () => ({ servers: [] }) };
+    const transport = createTeamTransport(agents as unknown as AgentService, gateways as unknown as Gateways);
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    await engine.tick();
+    if (mode === 'directory change') store.updateMember(member.id, { cwd: '/other' });
+    if (mode === 'connection change') store.updateMember(member.id, { serverId: 'other' });
+    if (mode === 'held report') {
+      store.updateMember(dev.id, { paused: true });
+      engine.say(team, 'Follow up', { taskId: task.id, memberIds: [dev.id] });
+    }
+    session.state = 'waiting';
+    for (let i = 0; i < 5; i++) await engine.tick();
+    expect(detail).toHaveBeenLastCalledWith('local', 'original', undefined);
+    const notices = () => store.taskMessages(task.id).filter(m => m.text.includes('Open the session to reply'));
+    expect(notices()).toMatchObject([{ serverId: 'local', sessionId: 'original', to: 'user', taskId: task.id }]);
+    const note = () => engine.activity(team.id).find(a => a.memberId === member.id)?.note;
+    expect(note()).toContain('answer inside the session');
+    session.state = 'idle';
+    await engine.tick();
+    if (mode === 'held report') {
+      expect(note() ?? '').not.toContain('answer inside the session');
+      expect(store.delivery(d.id)?.status).toBe('running');
+      expect(store.taskMessages(task.id).some(m => m.kind === 'report')).toBe(false);
+      const followup = store.deliveries('queued').find(turn => turn.memberId === dev.id)!;
+      store.updateDelivery(followup.id, { status: 'done' });
+      await engine.tick();
+    }
+    expect(store.delivery(d.id)?.status).toBe('done');
+    expect(store.taskMessages(task.id).filter(m => m.kind === 'report')).toHaveLength(1);
+    if (mode !== 'held report') {
+      // A late read cannot keep the old session eligible once this delivery has ended.
+      expect(store.observeSessionQuestion(member.id, 'local', 'original', true, d)).toBeUndefined();
+    }
+    expect(notices()).toHaveLength(1);
   } finally { db.close(); }
 });
 
