@@ -1,10 +1,14 @@
 import { useCallback, useState } from 'react';
+import type { TeamActivity } from '@shared/types';
+
+/** The member with open details, and the waiting turn they were opened from. */
+export interface OpenedMember { id: string; queued?: TeamActivity }
 
 const PANEL = 'gate-team-members';
 /** Whether the panel fits beside the chat and is open, and whose details it shows. The choice is kept only for the panel beside the chat. */
 export function useMembersPanel(pane: number) {
   const [choice, setChoice] = useState(() => localStorage.getItem(PANEL)), [sheet, setSheet] = useState(false);
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, setOpened] = useState<OpenedMember | null>(null);
   // The member to scroll to and focus, once.
   const [target, setTarget] = useState<{ id: string } | null>(null);
   const docked = pane >= 800;
@@ -18,7 +22,7 @@ export function useMembersPanel(pane: number) {
     localStorage.setItem(PANEL, next ? 'open' : 'closed');
     setChoice(next ? 'open' : 'closed');
   };
-  /** Opens the panel at a member, with the details of that member or with all of them closed. */
-  const show = (id: string, details: boolean) => { setOpened(details ? id : null); setTarget({ id }); setOpen(true); };
+  /** Opens the panel at a member, with the details for a row of the chat or with all of them closed. */
+  const show = (id: string, entry?: TeamActivity) => { setOpened(entry ? { id, queued: entry.state === 'queued' ? entry : undefined } : null); setTarget({ id }); setOpen(true); };
   return { docked, open, setOpen, show, opened, setOpened, target, reached, reset };
 }

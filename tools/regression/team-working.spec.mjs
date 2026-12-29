@@ -90,6 +90,88 @@ for (const simple of [true, false]) test(`a working member opens in Members and 
   await expect(page).not.toHaveURL(url);
 });
 
+for (const simple of [true, false]) test(`a waiting row is not about other work of the same member, ${simple ? 'simple' : 'full'} mode`, async ({ page, gate }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const team = await busy(page, gate, { simple });
+  const next = team.store.createTask(team.id, 'Timetable', 40);
+  const waits = team.at('kai', { taskId: next.id, itemId: undefined, state: 'queued', doing: undefined, startedAt: undefined, note: 'is finishing #1 and will read your message next' });
+  team.state.activity = [team.at('kai'), waits];
+  team.state.progress = (_req, res) => res.json({ says: ['About refunds.'], changedAt: Date.now() });
+  await team.open();
+  const kai = sheet(page).getByRole('group', { name: 'Kai' }), progress = kai.getByRole('group', { name: 'Progress' });
+  const close = () => page.keyboard.press('Escape');
+  const queued = working(page).getByRole('button', { name: /^Kai is finishing #1/ });
+  await queued.click();
+  await expect(kai).toContainText('Up next · Timetable');
+  await expect(kai).toContainText('is finishing #1');
+  await page.waitForTimeout(600);
+  await expect(progress).toHaveCount(0);
+  await expect(kai).not.toContainText('Refunds in one step');
+  expect(team.state.reads).toBe(0);
+  // The work that waited has started.
+  team.state.activity = [team.at('kai', { taskId: next.id, itemId: undefined, startedAt: Date.now() })];
+  await team.refresh();
+  await expect(progress).toContainText('Timetable');
+  await close();
+  // The running row is about what runs, and so is the member in the list.
+  team.state.activity = [team.at('kai'), waits];
+  await team.refresh();
+  await working(page).getByRole('button', { name: /^Kai is (changing|working)/ }).click();
+  await expect(progress).toContainText('Refunds in one step');
+  await close();
+  await queued.click();
+  await expect(progress).toHaveCount(0);
+  await sheet(page).getByRole('button', { name: /^Kai, / }).click();
+  await sheet(page).getByRole('button', { name: /^Kai, / }).click();
+  await expect(progress).toContainText('Refunds in one step');
+});
+
+test('from a message only a button with words leaves the chat', async ({ browser, gate }) => {
+  for (const [width, hasTouch] of [[390, true], [834, true], [1440, false]]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch }), page = await context.newPage();
+    try {
+      const team = await busy(page, gate, { simple: false }), name = `Harbor ${width}`;
+      team.store.updateTeam(team.id, { name });
+      const serverId = gate.serverUrl.split('/').at(-1), session = { serverId, sessionId: 'session-kai' };
+      const add = (kind, text, extra = {}) => team.store.addMessage({ teamId: team.id, taskId: team.task.id, from: team.members.kai, to: team.members.mira, kind, text, payload: {}, ...session, ...extra });
+      add('done', 'Refund page is ready.', { itemId: team.items[1], payload: { evidence: ['12 passed'] } });
+      add('notify', 'The test account is locked.', { payload: { blocked: true, open: true } });
+      add('system', 'is waiting for an answer inside the session.', { to: undefined });
+      await page.setViewportSize({ width: 1440, height: 844 });
+      await page.reload();
+      await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: new RegExp(`^${name}`) }).click();
+      await page.setViewportSize({ width, height: 844 });
+      const links = chat(page).locator('.message-session');
+      await expect(links).toHaveCount(3);
+      await expect(links).toHaveText(['Open session', 'Open session', 'Open session']);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      if (hasTouch) for (const link of await links.all()) {
+        await expect(link).toHaveCSS('opacity', '1');
+        // What a finger reaches, and the text it must not cover.
+        const { height, covered } = await link.evaluate((element) => {
+          const box = element.getBoundingClientRect(), area = getComputedStyle(element, '::after');
+          const top = box.top + parseFloat(area.top), bottom = box.bottom - parseFloat(area.bottom);
+          return { height: bottom - top, covered: [...element.closest('article').querySelectorAll('summary, header button, p')].filter((other) => {
+            const { left, right, top: from, bottom: to } = other.getBoundingClientRect();
+            return left < box.right && right > box.left && from < bottom - 0.5 && to > top + 0.5;
+          }).map((other) => other.textContent) };
+        });
+        if (/coarse/.test(await page.evaluate(() => matchMedia('(pointer: coarse)').matches ? 'coarse' : ''))) expect(height).toBeGreaterThanOrEqual(43.9);
+        expect(covered).toEqual([]);
+      }
+      const url = page.url();
+      expect((await page.request.put(gate.origin + '/api/preferences/simple-mode', { headers: { Origin: gate.origin }, data: { enabled: true } })).ok()).toBe(true);
+      await page.reload();
+      await expect(chat(page).getByRole('heading', { name: 'Kai is stuck' })).toBeVisible();
+      await expect(links).toHaveCount(0);
+      expect((await page.request.put(gate.origin + '/api/preferences/simple-mode', { headers: { Origin: gate.origin }, data: { enabled: false } })).ok()).toBe(true);
+      await page.reload();
+      await links.first().click();
+      await expect(page).not.toHaveURL(url);
+    } finally { await context.close(); }
+  }
+});
+
 test('the keyboard opens a member and closing returns to the row', async ({ page, gate }) => {
   test.setTimeout(60_000);
   const team = await busy(page, gate);

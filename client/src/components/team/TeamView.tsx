@@ -11,7 +11,7 @@ import { useMonitorStore } from '@/stores/monitor-store';
 import { backlogRows, useBacklogStore } from '@/stores/team-backlog-store';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
-import type { TeamMember, TeamMessage } from '@shared/types';
+import type { TeamActivity, TeamMember, TeamMessage } from '@shared/types';
 import { BacklogPanel } from './BacklogPanel';
 import { MembersPanel } from './MembersPanel';
 import { useMembersPanel } from './use-members-panel';
@@ -561,10 +561,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     if (backlogDocked) backlogButton.current?.focus({ preventScroll: true });
   };
 
-  const showMember = (member: string, details: boolean, row: HTMLElement) => {
+  const showMember = (member: string, entry: TeamActivity | undefined, row: HTMLElement) => {
     membersFrom.current = row;
     setBacklogOpen(false);
-    panel.show(member, details);
+    panel.show(member, entry);
   };
   // The row may be drawn anew, joined with others or gone by then.
   const membersOpener = () => {

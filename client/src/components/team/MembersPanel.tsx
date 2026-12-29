@@ -10,11 +10,16 @@ import { MemberSessionSummary, type MemberTurnState } from './MemberModel';
 import { MemberProgress } from './MemberProgress';
 import { SidePanel } from './SidePanel';
 import type { RowContext } from './TeamMessageRow';
+import type { OpenedMember } from './use-members-panel';
 
 interface PanelProps {
   team: string; members: TeamMember[]; activity: TeamActivity[]; questions: TeamMessage[]; context: RowContext; turns: Map<string, MemberTurnState>;
   canMention: (member: TeamMember) => boolean; onMention: (handle: string) => void; onPause: (member: TeamMember, paused: boolean) => void; onRenew: (member: TeamMember) => void;
 }
+const waitingFor = ({ itemId = '', taskId = '' }: TeamActivity, { items, tasks }: RowContext) => {
+  const title = (items.get(itemId) ?? tasks.get(taskId))?.title;
+  return title ? ` · ${title}` : '';
+};
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The turn that the open details are about. It stays there after its end, until they are closed. */
@@ -30,17 +35,19 @@ function useTurn(running: TeamActivity | undefined, open: boolean, last = 0) {
   return open ? turn : null;
 }
 
-function MemberEntry({ team, member, open, onOpen, activity, questions, context, turns, canMention, onMention, onPause, onRenew }: Omit<PanelProps, 'members'> & { member: TeamMember; open: boolean; onOpen: () => void }) {
+function MemberEntry({ team, member, open, queued, onOpen, activity, questions, context, turns, canMention, onMention, onPause, onRenew }: Omit<PanelProps, 'members'> & { member: TeamMember; open: boolean; queued?: TeamActivity; onOpen: () => void }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
   const session = server?.sessions.find(({ id }) => id === member.sessionId);
   const running = activity.find(({ state }) => state === 'running'), offline = !!server && server.state !== 'connected';
   // Opening the panel should not replay the pulse for work already underway.
   const [initialStart] = useState(running?.startedAt);
-  const turn = useTurn(running, open, turns.get(member.id)?.lastMessageAt);
+  // Opened from work that waits, the details are not about something else that runs meanwhile.
+  const elsewhere = !!queued && !!running && (running.taskId !== queued.taskId || running.itemId !== queued.itemId);
+  const turn = useTurn(running, open && !elsewhere, turns.get(member.id)?.lastMessageAt);
   // Nothing is known about the work on a machine that is not connected.
   const state = member.paused ? 'Paused' : offline ? 'Offline' : running ? 'Working' : activity.length ? 'Up next' : turn ? 'Just finished' : 'Idle';
   // The details name the work, so the line above them does not repeat it.
-  const line = running && !offline ? capital(doingText(running, running.itemId ? context.items.get(running.itemId) : undefined, open)) : state;
+  const line = running && !offline ? capital(doingText(running, running.itemId ? context.items.get(running.itemId) : undefined, !!turn)) : state;
   return <li data-member={member.id}>
     <button type="button" className="team-member" data-new-turn={running && running.startedAt !== initialStart ? '' : undefined} aria-expanded={open} aria-label={`${member.handle}, ${roleLabel(member)}, ${state}`} onClick={onOpen}>
       <MemberAvatar member={member} index={context.order.get(member.id)} active={!!running && !offline} size="size-9" />
@@ -51,7 +58,7 @@ function MemberEntry({ team, member, open, onOpen, activity, questions, context,
     {open && <div role="group" aria-label={member.handle} className="space-y-3 px-4 pt-1 pb-4 text-sm">
       {turn && <MemberProgress key={`${turn.entry.taskId}:${turn.entry.itemId}:${turn.entry.startedAt}`} team={team} turn={turn.entry} ended={!!turn.ended} endedAt={turn.endedAt} offline={offline} context={context} questions={questions} />}
       {activity.map((entry, index) => entry.state === 'queued' && <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
-        <p className="font-medium">Up next</p>
+        <p className="font-medium break-words">Up next{waitingFor(entry, context)}</p>
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
       </div>)}
       <div className="team-member-actions">
@@ -71,7 +78,7 @@ function MemberEntry({ team, member, open, onOpen, activity, questions, context,
     </div>}
   </li>;
 }
-interface Choice { opened: string | null; onOpened: (id: string | null) => void; target: { id: string } | null; onReached: () => void }
+interface Choice { opened: OpenedMember | null; onOpened: (member: OpenedMember | null) => void; target: { id: string } | null; onReached: () => void }
 function List({ members, activity, opened, onOpened, target, onReached, ...props }: PanelProps & Choice) {
   const list = useRef<HTMLUListElement>(null);
   // Before the sheet looks for something to focus.
@@ -83,7 +90,8 @@ function List({ members, activity, opened, onOpened, target, onReached, ...props
     onReached();
   }, [target, onReached]);
   return <ul ref={list} className="min-h-0 flex-1 overflow-y-auto py-1.5">{members.map((member) => <MemberEntry key={member.id} {...props} member={member}
-    activity={activity.filter(({ memberId }) => memberId === member.id)} open={opened === member.id} onOpen={() => onOpened(opened === member.id ? null : member.id)} />)}</ul>;
+    activity={activity.filter(({ memberId }) => memberId === member.id)} open={opened?.id === member.id} queued={opened?.id === member.id ? opened.queued : undefined}
+    onOpen={() => onOpened(opened?.id === member.id ? null : { id: member.id })} />)}</ul>;
 }
 
 export function MembersPanel({ docked, returnTo, onClose, ...props }: PanelProps & Choice & { docked: boolean; returnTo: () => HTMLElement | null; onClose: () => void }) {

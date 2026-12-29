@@ -813,6 +813,16 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   .message-action { opacity: 0; }
   article:is(:hover, :focus-within) .message-action { opacity: 1; }
 }
+/* The way from a message to the session behind it: at the end of a narrow message, otherwise beside the name. */
+.message-session { position: relative; display: inline-flex; flex-shrink: 0; align-items: center; gap: 0.125rem; border-radius: 0.25rem; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1rem; white-space: nowrap; }
+.message-foot { display: flex; margin-top: 0.5rem; }
+@media (min-width: 640px) { .message-foot { position: absolute; top: 0.125rem; right: 0; margin: 0; } }
+@media (hover: hover) { .message-session:hover { color: var(--foreground); } }
+/* The finger gets 44px, taken from the space between two messages rather than from the text. */
+@media (pointer: coarse) {
+  .message-session::after { content: ''; position: absolute; inset: -0.5rem -0.5rem -1.25rem; }
+  @media (min-width: 640px) { .message-foot > .message-session::after { inset: -1.5rem -0.5rem -0.25rem; } }
+}
 @media (pointer: coarse) {
   .gate-menu-item { min-height: 2.5rem; font-size: 0.875rem; }
   .task-trigger { height: 2.5rem; }
