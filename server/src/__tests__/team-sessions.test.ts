@@ -6,6 +6,7 @@ import type { AcpRpc } from '../agents/acp/rpc.js';
 import { CodexService } from '../agents/codex/backend.js';
 import type { CodexRpc } from '../agents/codex/connection.js';
 import type { AgentService } from '../agents/service.js';
+import { ApnsPushService } from '../apns.js';
 import { createDb } from '../db.js';
 import type { Gateways } from '../gateways.js';
 import { routes } from '../routes.js';
@@ -14,7 +15,7 @@ import { openSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
 import { deliveryTag } from '../teams/protocol.js';
 import { createTeamStore } from '../teams/store.js';
-import { createTeamTransport } from '../teams/transport.js';
+import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
 import { placeTeamMessage } from '../team-visibility.js';
 
 const lead = { serverId: 'local', cwd: '/demo', handle: 'lead', duty: 'Lead', role: 'lead' as const };
@@ -1053,6 +1054,157 @@ it('clears waits on real Codex native delete/archive errors under hasFilters whi
     expect(published.length).toBe(beforeTimeout);
   } finally {
     codex.close();
+    db.close();
+  }
+});
+
+it.each([
+  { name: 'running + deleted', error: new Error('thread not loaded: run-s'), clears: true },
+  { name: 'running + archived', error: new Error('session run-s is archived. Run `codex unarchive run-s` to unarchive it first.'), clears: true },
+  { name: 'running + disconnect', error: new Error('Disconnected from Codex; reconnecting automatically.'), clears: false },
+  { name: 'running + timeout', error: new Error('Request timed out'), clears: false },
+  { name: 'running + still asking', error: null, clears: false },
+] as const)('handles running-delivery session wait across 5 consecutive polls ($name)', async ({ error, clears }) => {
+  const db = createDb(':memory:');
+  const store = db.teams;
+  const team = store.createTeam('Demo', 'Goal', [lead]);
+  const [member] = store.members(team.id);
+  const task = store.createTask(team.id, 'Work', 40);
+  store.saveSession(member.id, binding('run-s'));
+  const delivery = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: member.id, purpose: 'lead', event: 'go' });
+  store.updateDelivery(delivery.id, { status: 'running', serverId: lead.serverId, sessionId: 'run-s', startedAt: 100 });
+
+  let phase: 'asking' | 'after' = 'asking';
+  const send = vi.fn(async () => ({ sessionId: 'run-s' }));
+  const transport = {
+    servers: async () => [{ id: lead.serverId, state: 'connected', sessions: [] }],
+    read: vi.fn(async () => {
+      if (phase === 'after' && error) throw error;
+      return {
+        busy: true,
+        asking: true,
+        turnId: 't1',
+        items: [{ id: 'p1', kind: 'user', text: `${deliveryTag(delivery.id)}\ngo` }],
+      };
+    }),
+    send,
+    create: vi.fn(),
+    interrupt: vi.fn(),
+    shell: vi.fn(),
+    rename: vi.fn(),
+    archived: async () => false,
+  };
+  const published: string[] = [];
+  const engine = new TeamEngine(store, transport as unknown as TeamTransport, (id) => published.push(id), { pollInterval: 0 });
+
+  const liveStates: { event?: string; state?: { totalCount: number; runningCount: number; attentionCount: number; items: { teamId?: string; members?: number; status: string }[] } }[] = [];
+  const agents = { monitor: () => ({ servers: [] }) } as unknown as AgentService;
+  const gateways = { monitor: async () => ({ servers: [] }) } as unknown as Gateways;
+  vi.stubEnv('GATE_APNS_KEY_PATH', '');
+  const push = new ApnsPushService('', db, agents, gateways);
+  vi.unstubAllEnvs();
+  Object.assign(push, {
+    config: { bundleId: 'test' },
+    sender: {
+      send: async (_env: string, _token: string, _headers: unknown, body: { aps: { event?: string; 'content-state'?: { totalCount: number; runningCount: number; attentionCount: number; items: { teamId?: string; members?: number; status: string }[] } } }) => {
+        liveStates.push({ event: body.aps.event, state: body.aps['content-state'] });
+        return { status: 200 };
+      },
+      close: () => {},
+    },
+  });
+  push['devices'].set('phone', {
+    deviceId: 'phone', deviceToken: 'fake-phone', liveActivityToken: 'live', environment: 'sandbox', accentName: 'blue',
+    isChinese: false, notifyCompleted: true, notifyAttention: true, sound: true, liveActivityEnabled: true, updatedAt: 1,
+  });
+
+  try {
+    // Establish native wait during the running turn.
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id)).toHaveLength(1);
+    expect(store.liveTeams()).toEqual([expect.objectContaining({ id: team.id, members: 1, waiting: 1 })]);
+    expect(engine.activity(team.id)[0]?.note).toBe('is waiting for an answer inside the session');
+    await push['evaluate']();
+    expect(liveStates.at(-1)?.state).toMatchObject({
+      totalCount: 1, runningCount: 0, attentionCount: 1,
+      items: [{ teamId: team.id, members: 1, status: 'waiting' }],
+    });
+
+    phase = 'after';
+    const publishedBefore = published.length;
+    const noticesBefore = store.messages(team.id, 50).length;
+
+    for (let i = 0; i < 5; i++) {
+      await engine.tick();
+      await push['evaluate']();
+      if (clears) {
+        expect(store.teamWaitingSessions(team.id)).toEqual([]);
+        expect(store.liveTeams()).toEqual([expect.objectContaining({ id: team.id, members: 1, waiting: 0 })]);
+        expect(engine.activity(team.id)[0]?.note).not.toBe('is waiting for an answer inside the session');
+        expect(liveStates.at(-1)?.state).toMatchObject({
+          totalCount: 1, runningCount: 1, attentionCount: 0,
+          items: [{ teamId: team.id, members: 1, status: 'running' }],
+        });
+      } else {
+        expect(store.teamWaitingSessions(team.id)).toHaveLength(1);
+        expect(store.liveTeams()).toEqual([expect.objectContaining({ id: team.id, members: 1, waiting: 1 })]);
+        expect(engine.activity(team.id)[0]?.note).toBe('is waiting for an answer inside the session');
+        expect(liveStates.at(-1)?.state).toMatchObject({
+          totalCount: 1, runningCount: 0, attentionCount: 1,
+          items: [{ teamId: team.id, members: 1, status: 'waiting' }],
+        });
+      }
+      // Delivery itself stays running and is never retried or resent.
+      expect(store.delivery(delivery.id)?.status).toBe('running');
+      expect(send).not.toHaveBeenCalled();
+    }
+
+    // Notify exactly once when cleared, and never emit duplicate publishes or chat notices across 5 polls.
+    expect(published.length).toBe(publishedBefore + (clears ? 1 : 0));
+    expect(store.messages(team.id, 50).length).toBe(noticesBefore);
+    expect(liveStates).toHaveLength(clears ? 2 : 1);
+  } finally {
+    push.stop();
+    db.close();
+  }
+});
+
+it('clears a persisted running-delivery wait once after restart when the session is missing', async () => {
+  const db = createDb(':memory:');
+  const store = db.teams;
+  const team = store.createTeam('Demo', 'Goal', [lead]);
+  const [member] = store.members(team.id);
+  const task = store.createTask(team.id, 'Work', 40);
+  store.saveSession(member.id, binding('run-s'));
+  const delivery = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: member.id, purpose: 'lead', event: 'go' });
+  store.updateDelivery(delivery.id, { status: 'running', serverId: lead.serverId, sessionId: 'run-s', startedAt: 100 });
+  // Simulate a wait persisted before Gate restarted (fresh TeamEngine has no in-memory watch.asked yet).
+  expect(store.observeSessionQuestion(member.id, lead.serverId, 'run-s', true, store.delivery(delivery.id))).toBe(team.id);
+
+  const send = vi.fn();
+  const transport = {
+    servers: async () => [{ id: lead.serverId, state: 'connected', sessions: [] }],
+    read: vi.fn(async () => { throw new Error('Session not found'); }),
+    send,
+    create: vi.fn(),
+    interrupt: vi.fn(),
+    shell: vi.fn(),
+    rename: vi.fn(),
+    archived: async () => false,
+  };
+  const published: string[] = [];
+  const engine = new TeamEngine(store, transport as unknown as TeamTransport, (id) => published.push(id), { pollInterval: 0 });
+
+  try {
+    for (let i = 0; i < 5; i++) {
+      await engine.tick();
+      expect(store.teamWaitingSessions(team.id)).toEqual([]);
+      expect(store.liveTeams()).toEqual([expect.objectContaining({ id: team.id, members: 1, waiting: 0 })]);
+      expect(store.delivery(delivery.id)?.status).toBe('running');
+      expect(send).not.toHaveBeenCalled();
+    }
+    expect(published).toEqual([team.id]);
+  } finally {
     db.close();
   }
 });
