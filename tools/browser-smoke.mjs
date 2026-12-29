@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { posix } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -62,6 +63,7 @@ const separateDetails = new Map();
 let sshHostsUnavailable = false;
 let releaseSshHost;
 let modelsUnavailable = false;
+let holdDetail = null;
 let holdInput = false;
 let releaseInput;
 let holdShell = false;
@@ -92,11 +94,28 @@ const wss = new WebSocketServer({ noServer: true });
 const terminalWss = new WebSocketServer({ noServer: true });
 const terminalConnections = [];
 const terminalPrompt = Buffer.from('gate fixture> \uE0A0 \uE73C \x1b[41m \x1b[48;2;17;111;201m \x1b[0m');
+const heldUpgrades = new Map();
+const holdUpgrades = (path) => {
+  const pending = [];
+  heldUpgrades.set(path, pending);
+  return () => {
+    heldUpgrades.delete(path);
+    for (const resume of pending) resume();
+  };
+};
 http.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, 'http://localhost');
   const hub = url.pathname === '/ws/terminal' ? terminalWss : url.pathname === '/ws' ? wss : null;
   if (!hub || !access.auth(req)) { socket.destroy(); return; }
-  hub.handleUpgrade(req, socket, head, (client) => hub.emit('connection', client, url.searchParams));
+  const complete = () => {
+    if (socket.destroyed) return;
+    hub.handleUpgrade(req, socket, head, (client) => hub.emit('connection', client, url.searchParams));
+  };
+  const queue = heldUpgrades.get(url.pathname);
+  if (queue) {
+    socket.once('close', () => { const i = queue.indexOf(complete); if (i >= 0) queue.splice(i, 1); });
+    queue.push(complete);
+  } else complete();
 });
 terminalWss.on('connection', (socket, params) => {
   const connection = { socket, params, input: '', sizes: [] };
@@ -148,6 +167,7 @@ app.get('/api/servers/:id/models', (_req, res) => modelsUnavailable
   ] }));
 
 async function sessionDetail(serverId, threadId, cursor) {
+  if (holdDetail) await holdDetail;
   const separate = separateDetails.get(`${serverId}/${threadId}`); if (separate) return separate;
   if (simpleHistoryProbe && threadId === 'gate') {
     const result = { ...detail, toolName: 'Claude Code', historyVersion: simpleHistoryProbe };
@@ -1421,8 +1441,13 @@ try {
   terminalConnections[1].socket.send(statusQuery);
   for (let i = 0; i < 20 && !terminalConnections[1].input.endsWith('\x1b[0n'); i++) await page.waitForTimeout(50);
   assert.equal(terminalConnections[1].input, '\x1b[0n');
-  terminalConnections[1].socket.terminate();
-  await terminalPanel.getByText('Reconnecting to the same terminal…', { exact: true }).waitFor();
+  const releaseTerminalWs = holdUpgrades('/ws/terminal');
+  try {
+    terminalConnections[1].socket.terminate();
+    await terminalPanel.getByText('Reconnecting to the same terminal…', { exact: true }).waitFor();
+  } finally {
+    releaseTerminalWs();
+  }
   await terminalPanel.getByRole('status').waitFor({ state: 'hidden' });
   assert.equal(terminalConnections.length, 3);
   assert.equal(terminalConnections[2].params.get('resume'), 'fixture-2');
@@ -2233,13 +2258,32 @@ try {
   assert.deepEqual(writes.at(-1).answers, { scope: 'Current' });
   await bounded(); await shot('chat-mobile');
   const beforeReconnect = writes.length;
-  // Open the details first, because the page reconnects after 1.5 seconds.
   await page.getByRole('button', { name: 'Session details', exact: true }).click();
   await page.getByText('Idle', { exact: true }).waitFor();
-  for (const socket of wss.clients) socket.close();
-  await page.getByText('Reconnecting…', { exact: true }).waitFor();
-  await page.getByText('Idle', { exact: true }).waitFor();
+  const releaseWs = holdUpgrades('/ws');
+  let releaseDetail;
+  holdDetail = new Promise(resolve => { releaseDetail = resolve; });
+  let reconnected;
+  try {
+    for (const socket of wss.clients) socket.close();
+    await page.getByText('Reconnecting…', { exact: true }).waitFor();
+    reconnected = once(wss, 'connection', { signal: AbortSignal.timeout(10_000) });
+  } finally {
+    holdDetail = null;
+    releaseDetail();
+    releaseWs();
+  }
+  await Promise.all([
+    reconnected,
+    page.getByText('Reconnecting…', { exact: true }).waitFor({ state: 'hidden' }),
+    page.getByText('Idle', { exact: true }).waitFor(),
+  ]);
   await page.keyboard.press('Escape');
+  const afterReconnect = { id: 'reconnected-note', kind: 'assistant', text: 'Live updates resumed after reconnect.' };
+  // Push over WebSocket before updating HTTP fixture state so periodic polling cannot mask a dead socket.
+  emit({ type: 'item', item: afterReconnect });
+  await page.getByText(afterReconnect.text, { exact: true }).waitFor();
+  detail.items = [...detail.items, afterReconnect];
   assert.equal(writes.length, beforeReconnect, 'Reconnect must never replay writes');
   await showSidebar();
   const beforeNew = writes.length;
