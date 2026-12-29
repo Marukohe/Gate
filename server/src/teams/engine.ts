@@ -44,6 +44,7 @@ const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assis
 export class Unavailable extends Error {}
 
 interface Inspection { head: string | null; dirty: boolean; base?: string }
+interface Checkout { root: string; head: string; branch: string; status: string; logSize: number }
 interface Watch {
   next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; lastStamp?: string; quiet?: boolean; asked?: boolean;
   doing?: TeamActivityDoing; pendingDoing?: TeamActivityDoing; pendingDoingSince?: number;
@@ -58,7 +59,7 @@ export class TeamEngine {
   private readonly busySessions = new Map<string, Set<string>>();
   private readonly serverStates = new Map<string, Pick<MonitorServer, 'state' | 'name' | 'error'>>();
   private readonly imageSupport = new Map<string, boolean>();
-  private readonly checkouts = new Map<string, { root: string; state: string }>();
+  private readonly checkouts = new Map<string, Checkout>();
   private readonly gitBusy = new Set<string>();
   private readonly mergeRetry = new Map<string, number>();
   private readonly cleanup: TeamCleanup;
@@ -746,10 +747,37 @@ export class TeamEngine {
     const work = delivery.itemId && this.store.itemWork(delivery.itemId);
     const root = (work && work.checkoutRoot) || (task && member && this.workspaceOf(task, member)?.root);
     if (!root) throw new Error('No checkout to compare.');
-    const { stdout, exitCode } = await this.transport.shell(delivery.serverId!, delivery.sessionId!,
-      `git -C ${quote(root)} rev-parse HEAD && git -C ${quote(root)} status --porcelain | cksum`);
-    if (exitCode !== 0) throw new Error('Could not read the checkout.');
-    return { root, state: stdout.trim() };
+    // Remember the byte position, not just the commit: a reset can revisit the old HEAD before a merge.
+    const script = `cd ${quote(root)} || exit 1
+git rev-parse HEAD || exit 1
+git symbolic-ref -q HEAD || echo detached
+changes=$(git status --porcelain) && printf '%s' "$changes" | cksum || echo unknown
+log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || :`;
+    const result = await this.transport.shell(delivery.serverId!, delivery.sessionId!, `exec /bin/sh -c ${quote(script)}`);
+    if (result.exitCode !== 0 || result.truncated || result.timedOut || result.error) throw new Error('Could not read the checkout.');
+    const [head, branch, status, size] = result.stdout.trimEnd().split('\n');
+    return { root, head, branch, status, logSize: Number(size) };
+  }
+
+  private async checkoutChanged(delivery: Delivery, before: Checkout, after: Checkout) {
+    if (before.root !== after.root || before.branch !== after.branch || before.status !== after.status) return true;
+    if (before.head === after.head) return false;
+    if (!before.branch?.startsWith('refs/heads/') || !before.status || before.status === 'unknown' ||
+        !Number.isSafeInteger(before.logSize) || !Number.isSafeInteger(after.logSize) || after.logSize <= before.logSize) return true;
+
+    // Only suppress a notice for a complete chain of fast-forward merges in this worktree's HEAD log.
+    const script = `cd ${quote(after.root)} && log=$(git rev-parse --git-path logs/HEAD) &&
+[ -f "$log" ] && tail -c +${before.logSize + 1} "$log"`;
+    const result = await this.transport.shell(delivery.serverId!, delivery.sessionId!, `exec /bin/sh -c ${quote(script)}`);
+    if (result.exitCode !== 0 || result.truncated || result.timedOut || result.error ||
+        !result.stdout.endsWith('\n') || Buffer.byteLength(result.stdout) !== after.logSize - before.logSize) return true;
+    let head = before.head;
+    for (const line of result.stdout.slice(0, -1).split('\n')) {
+      const entry = /^([0-9a-f]+) ([0-9a-f]+) [^\t]+\tmerge .+: Fast-forward$/.exec(line);
+      if (!entry || entry[1] !== head) return true;
+      head = entry[2];
+    }
+    return head !== after.head;
   }
 
   // Reviewers do not log in to other machines, so Gate brings them the change.
@@ -1020,7 +1048,7 @@ export class TeamEngine {
     const before = this.checkouts.get(delivery.id);
     this.checkouts.delete(delivery.id);
     const after = before && await this.checkout(delivery).catch(() => undefined);
-    const moved = before && after && before.state !== after.state ? after.root : undefined;
+    const moved = before && after && await this.checkoutChanged(delivery, before, after).catch(() => true) ? after.root : undefined;
     if (this.store.delivery(delivery.id)?.status !== 'running' || this.reportHeld(delivery)) return;
     this.watches.delete(delivery.id);
     if (delivery.serverId && delivery.sessionId) this.busySessions.get(delivery.serverId)?.delete(delivery.sessionId);
