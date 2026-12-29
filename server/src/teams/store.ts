@@ -14,8 +14,9 @@ export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | '
 export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
-  // Member IDs aligned with the roster inside `team`, kept separate so older Gates still parse `team`.
+  // Member IDs and native session IDs aligned with the roster inside `team`, kept separate so older Gates still parse `team`.
   rosterIds?: string[];
+  rosterSessions?: (string | null)[];
   // Assignment snapshots expire on reintroduction, reading positions last for the session.
   assignments?: Record<string, { length: number; hash: string }>;
   discussion?: Record<string, number>;
@@ -427,6 +428,59 @@ export function createTeamStore(db: GateSqlite) {
   // start by a non-lead links the plan to the user's request.
   const directPlanWhere = "p.kind = 'plan' AND m.role <> 'lead' AND json_type(p.payload, '$.replyTo') = 'integer'";
 
+  const backfillLegacyRoster = (teamId?: string, excludeMemberId?: string) => {
+    const rows = (teamId
+      ? db.prepare(`SELECT s.memberId, s.told, m.teamId FROM team_sessions s JOIN team_members m ON m.id = s.memberId
+          WHERE m.teamId = ? AND instr(s.told, '"team":') > 0 AND instr(s.told, '"rosterIds":') = 0`).all(teamId)
+      : db.prepare(`SELECT s.memberId, s.told, m.teamId FROM team_sessions s JOIN team_members m ON m.id = s.memberId
+          WHERE instr(s.told, '"team":') > 0 AND instr(s.told, '"rosterIds":') = 0`).all()
+    ) as { memberId: string; told: string; teamId: string }[];
+    if (!rows.length) return;
+    type RosterMember = { id: string; handle: string; serverId: string; cwd: string; removed: number; sessionId: string | null };
+    const membersByTeam = new Map<string, RosterMember[]>();
+    const loadMembers = (tid: string) => {
+      let list = membersByTeam.get(tid);
+      if (!list) {
+        list = db.prepare(`SELECT m.id, m.handle, m.serverId, m.cwd, m.removed, s.sessionId
+          FROM team_members m LEFT JOIN team_sessions s ON s.memberId = m.id AND s.serverId = m.serverId AND s.cwd = m.cwd
+          WHERE m.teamId = ? ORDER BY m.removed ASC, m.rowid DESC`).all(tid) as RosterMember[];
+        membersByTeam.set(tid, list);
+      }
+      return list;
+    };
+    const update = db.prepare('UPDATE team_sessions SET told = ? WHERE memberId = ?');
+    for (const row of rows) {
+      if (excludeMemberId && row.memberId === excludeMemberId) continue;
+      const told = json<Partial<Told>>(row.told, {});
+      if (!told.team || told.rosterIds !== undefined) continue;
+      let profile: unknown;
+      try { profile = JSON.parse(told.team); } catch { continue; }
+      if (!Array.isArray(profile) || profile.length !== 4 || !Array.isArray(profile[3])) continue;
+      const roster = profile[3];
+      if (!roster.every((entry: unknown) => Array.isArray(entry) && entry.length === 5)) continue;
+      const candidates = loadMembers(row.teamId);
+      const used = new Set<string>();
+      const ids: string[] = [];
+      const sessions: (string | null)[] = [];
+      let resolvedAll = true;
+      for (const [handle, , , serverId, cwd] of roster as [string, string, string, string, string][]) {
+        const pool = candidates.filter((m) => m.handle === handle && !used.has(m.id));
+        const pick =
+          pool.find((m) => m.removed === 0 && m.serverId === serverId && m.cwd === cwd) ??
+          pool.find((m) => m.removed === 0) ??
+          pool.find((m) => m.serverId === serverId && m.cwd === cwd) ??
+          (pool.length === 1 ? pool[0] : undefined);
+        if (!pick) { resolvedAll = false; break; }
+        used.add(pick.id);
+        ids.push(pick.id);
+        sessions.push(pick.sessionId ?? null);
+      }
+      if (!resolvedAll) continue;
+      update.run(JSON.stringify({ ...told, rosterIds: ids, rosterSessions: sessions }), row.memberId);
+    }
+  };
+  backfillLegacyRoster();
+
   const store = {
     handbook: createHandbook(db),
     // The log contains IDs only. TEMP triggers share the write transaction, including
@@ -512,7 +566,14 @@ export function createTeamStore(db: GateSqlite) {
         id, teamId, value.handle, value.role, value.title ?? null, value.duty, value.serverId, value.cwd, value.model ?? null, value.effort ?? null, taskId ?? null);
       return store.member(id)!;
     },
-    updateMember: (id: string, values: Partial<TeamMember>) => patch('team_members', id, values),
+    updateMember(id: string, values: Partial<TeamMember>) {
+      if (values.handle !== undefined || values.removed !== undefined || values.paused !== undefined ||
+          values.serverId !== undefined || values.cwd !== undefined) {
+        const current = store.member(id);
+        if (current) backfillLegacyRoster(current.teamId);
+      }
+      return patch('team_members', id, values);
+    },
     tasks: (teamId: string) => all(task, 'SELECT * FROM team_tasks WHERE teamId = ? ORDER BY number', teamId),
     task: (id: string) => one(task, 'SELECT * FROM team_tasks WHERE id = ?', id),
     openTasks: () => all(task, "SELECT * FROM team_tasks WHERE phase NOT IN ('done', 'cancelled') ORDER BY createdAt"),
@@ -731,14 +792,21 @@ export function createTeamStore(db: GateSqlite) {
     updateDelivery: (id: string, values: Partial<Delivery>) => patch('team_deliveries', id, values),
     claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
     session: (memberId: string) => one((row) => ({ ...row, told: json(row.told, {}) }) as unknown as MemberSession, 'SELECT * FROM team_sessions WHERE memberId = ?', memberId),
-    saveSession: (memberId: string, { serverId, cwd, sessionId, told }: MemberSession) =>
-      run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
+    saveSession(memberId: string, { serverId, cwd, sessionId, told }: MemberSession) {
+      const current = store.member(memberId);
+      if (current) backfillLegacyRoster(current.teamId, memberId);
+      return run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
         DO UPDATE SET serverId = excluded.serverId, cwd = excluded.cwd, sessionId = excluded.sessionId, told = excluded.told`,
-      memberId, serverId, cwd, sessionId, JSON.stringify(told)),
+      memberId, serverId, cwd, sessionId, JSON.stringify(told));
+    },
     sessionTaken: (serverId: string, sessionId: string, memberId: string) =>
       !!one((row) => row, `SELECT 1 FROM team_sessions s JOIN team_members m ON m.id = s.memberId
         WHERE s.serverId = ? AND s.sessionId = ? AND s.memberId <> ? AND m.removed = 0`, serverId, sessionId, memberId),
-    forgetSession: (memberId: string) => run('DELETE FROM team_sessions WHERE memberId = ?', memberId),
+    forgetSession(memberId: string) {
+      const current = store.member(memberId);
+      if (current) backfillLegacyRoster(current.teamId, memberId);
+      return run('DELETE FROM team_sessions WHERE memberId = ?', memberId);
+    },
     // Sessions with turns for open and just finished tasks. The team reports their results, so single turns need no notice.
     activeSessions: (includeMembers = false) => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d
       JOIN team_tasks t ON t.id = d.taskId WHERE d.sessionId IS NOT NULL AND (t.finishedAt IS NULL OR t.finishedAt > ?)

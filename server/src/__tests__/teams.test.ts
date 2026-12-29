@@ -3639,9 +3639,9 @@ exec ${quote(nativeGit)} "$@"
         return transport.turns.at(-1)!.prompt;
       };
 
-      // Introduce lead and dev so both sessions have told.team + told.rosterIds.
-      expect(await turnFor(lead.id)).toContain('Members:');
+      // Introduce dev first so lead's snapshot records dev's real native session ID.
       expect(await turnFor(dev.id)).toContain('Members:');
+      expect(await turnFor(lead.id)).toContain('Members:');
 
       // Verify downgrade compatibility: persisted told.team keeps the legacy 4-element / 5-column shape.
       const savedLead = store.session(lead.id)!;
@@ -3713,7 +3713,9 @@ exec ${quote(nativeGit)} "$@"
 
     it('upgrades legacy told.team snapshots without rosterIds cleanly without false replacements or missed changes', async () => {
       const [lead, dev, reviewer, tester] = store.members(team.id);
-      const transport = new FakeTransport(() => ({ say: 'OK', actions: [{ type: 'finish' }] }));
+      const transport = new FakeTransport((turn) => turn.handle === 'lead'
+        ? { say: 'OK', actions: [{ type: 'finish' }] }
+        : { say: 'OK' });
       const subject = engine(transport);
       const turnForLead = async () => {
         subject.say(team, 'Ping', { memberIds: [lead.id] });
@@ -3757,6 +3759,97 @@ exec ${quote(nativeGit)} "$@"
       expect(Array.isArray(downgraded) && downgraded.length === 4).toBe(true);
       expect(downgraded[3].every((row: unknown) => Array.isArray(row) && row.length === 5)).toBe(true);
       expect(downgraded[3].map((row: string[]) => row[0])).toEqual(['lead', 'anti', 'reviewer', 'verifier']);
+
+      // Case D: Rename immediately after upgrade (before any turn!) — both startup backfill and pre-update backfill.
+      const stripAll = (ids: string[]) => {
+        for (const id of ids) {
+          const saved = store.session(id);
+          if (!saved) continue;
+          const { rosterIds: _ids, rosterSessions: _sessions, ...legacyTold } = saved.told;
+          store.saveSession(id, { ...saved, told: legacyTold });
+        }
+      };
+      // Ensure dev (now @anti) also has a session, plus a second identical-duty developer for swap-on-upgrade.
+      const dev2 = store.addMember(team.id, { ...members[1], handle: 'twin', duty: 'Own API' });
+      const turnFor = async (memberId: string) => {
+        subject.say(team, 'Ping', { memberIds: [memberId] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+      await turnFor(lead.id);
+      await turnFor(dev.id);
+      await turnFor(dev2.id);
+
+      // Re-open store on the same DB after stripping IDs (simulating real Gate upgrade startup) then rename before any turn.
+      stripAll([lead.id, dev.id, dev2.id]);
+      const reopened = createTeamStore(db);
+      reopened.updateMember(dev.id, { handle: 'anti2' });
+      const leadPrompt = await turnFor(lead.id);
+      expect(leadPrompt).toContain('- Renamed @anti to @anti2 (same member, same session)');
+      expect(leadPrompt).not.toMatch(/No longer available: @anti|Added @anti2/);
+      const selfPrompt = await turnFor(dev.id);
+      expect(selfPrompt).toContain('You are now @anti2 (renamed from @anti, same session).');
+      expect(selfPrompt).not.toMatch(/No longer available: @anti|Added @anti2/);
+
+      // Two identical-duty members swap handles right after legacy snapshot without even restarting store.
+      await turnFor(dev2.id);
+      stripAll([lead.id, dev.id, dev2.id]);
+      store.updateMember(dev.id, { handle: 'twin' });
+      store.updateMember(dev2.id, { handle: 'anti2' });
+      const leadAfterSwap = await turnFor(lead.id);
+      expect(leadAfterSwap).toContain('- Renamed @anti2 to @twin (same member, same session)');
+      expect(leadAfterSwap).toContain('- Renamed @twin to @anti2 (same member, same session)');
+      expect(leadAfterSwap).not.toMatch(/No longer available:|Added /);
+      expect(await turnFor(dev.id)).toContain('You are now @twin (renamed from @anti2, same session).');
+      expect(await turnFor(dev2.id)).toContain('You are now @anti2 (renamed from @twin, same session).');
+    });
+
+    it('preserves rename notice on periodic reintroduction and reports new session after adopt or renew', async () => {
+      const [lead, dev] = store.members(team.id);
+      const transport = new FakeTransport((turn) => turn.handle === 'lead'
+        ? { say: 'OK', actions: [{ type: 'finish' }] }
+        : { say: 'OK' });
+      const subject = engine(transport);
+      const turnFor = async (memberId: string) => {
+        subject.say(team, 'Ping', { memberIds: [memberId] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+
+      // Start dev first so lead records dev's real native session ID.
+      await turnFor(dev.id);
+      await turnFor(lead.id);
+
+      // 1. Periodic reintroduction (turn 20) still announces renames for both lead and the renamed member.
+      for (const id of [lead.id, dev.id]) {
+        const saved = store.session(id)!;
+        store.saveSession(id, { ...saved, told: { ...saved.told, turns: 20 } });
+      }
+      store.updateMember(dev.id, { handle: 'anti' });
+      const leadReintro = await turnFor(lead.id);
+      expect(leadReintro).toContain('Members:');
+      expect(leadReintro).toContain('- @anti (renamed from @dev, same member, same session; developer, Linux:/repo/server): Build');
+      const devReintro = await turnFor(dev.id);
+      expect(devReintro).toContain('You are now @anti (renamed from @dev, same session), the developer of this team. Duty: Build.');
+      expect(devReintro).toContain('- @anti (renamed from @dev, same member, same session; developer, Linux:/repo/server): Build');
+
+      // 2. Adopting a different native session in the same serverId + cwd before renaming reports "new session".
+      const adoptedId = 'adopted-session-b';
+      transport.sessions.set(adoptedId, {
+        serverId: dev.serverId, cwd: dev.cwd, items: [], busy: false, asking: false, turnId: null,
+      });
+      await subject.adopt(dev.id, adoptedId);
+      store.updateMember(dev.id, { handle: 'atlas' });
+      const leadAfterAdopt = await turnFor(lead.id);
+      expect(leadAfterAdopt).toContain('- Renamed @anti to @atlas (same member, new session)');
+      expect(leadAfterAdopt).not.toContain('same session');
+
+      // 3. Renewing the session before renaming also reports "new session".
+      subject.renew(dev.id);
+      store.updateMember(dev.id, { handle: 'nova' });
+      const leadAfterRenew = await turnFor(lead.id);
+      expect(leadAfterRenew).toContain('- Renamed @atlas to @nova (same member, new session)');
+      expect(leadAfterRenew).not.toContain('same session');
     });
 
     it.each(['periodic', 'renewal', 'compact', 'ordinary'])('resends prerequisites for %s context and combines unsent additions', async mode => {

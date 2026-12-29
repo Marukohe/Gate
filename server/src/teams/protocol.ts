@@ -212,6 +212,26 @@ function previousRosterIds(ids: unknown, length: number): string[] | undefined {
   return ids;
 }
 
+function previousRosterSessions(sessions: unknown, length: number): (string | null)[] | undefined {
+  if (!Array.isArray(sessions) || sessions.length !== length) return;
+  if (!sessions.every((id): id is string | null => id === null || (typeof id === 'string' && id.length > 0))) return;
+  return sessions;
+}
+
+function renameSessionNote(
+  old: { row: ProfileRow; session?: string | null },
+  current: Pick<TeamMember, 'id' | 'serverId' | 'cwd' | 'sessionId'>,
+  isSelf: boolean,
+): 'same session' | 'new session' | undefined {
+  if (old.row[3] !== current.serverId || old.row[4] !== current.cwd) return 'new session';
+  if (isSelf) return 'same session';
+  if (old.session === undefined) return 'same session';
+  const currSession = current.sessionId ?? null;
+  if (old.session !== null && old.session !== currSession) return 'new session';
+  if (old.session === currSession) return 'same session';
+  return undefined;
+}
+
 export function mentions(entry: TeamMessage, member: TeamMember, members: TeamMember[] = []) {
   if (entry.to === member.id || entry.payload.asked?.some(person => person.id === member.id)) return true;
   if (entry.kind !== 'message') return false;
@@ -287,38 +307,51 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   const roster: ProfileRow[] = active
     .map(entry => [entry.handle, memberRoleLabel(entry), entry.duty, entry.serverId, entry.cwd]);
   const rosterIds = active.map(entry => entry.id);
+  const rosterSessions = active.map(entry => entry.sessionId ?? null);
   const about = JSON.stringify([team.name, team.goal, member.duty, roster]);
 
   const parts = [`${deliveryTag(delivery.id)} Team "${team.name}", task #${task.number}`];
   const idsChanged = told.rosterIds !== undefined &&
     (told.rosterIds.length !== rosterIds.length || told.rosterIds.some((id, index) => id !== rosterIds[index]));
   if (introduce || told.team !== about || idsChanged) {
-    const previous = introduce ? undefined : previousProfile(told.team);
+    // Keep prior roster even during periodic reintroduction so renames since the last turn are still announced.
+    const previous = previousProfile(told.team);
     const priorIds = previous ? previousRosterIds(told.rosterIds, previous[3].length) : undefined;
-    const priorById = priorIds ? new Map(priorIds.map((id, index) => [id, previous![3][index]])) : undefined;
-    const priorByHandle = previous ? new Map(previous[3].map(row => [row[0], row])) : undefined;
+    const priorSessions = previous ? previousRosterSessions(told.rosterSessions, previous[3].length) : undefined;
+    const priorById = priorIds
+      ? new Map(priorIds.map((id, index) => [id, { row: previous![3][index], session: priorSessions?.[index] }]))
+      : undefined;
+    const priorByHandle = previous ? new Map(previous[3].map(row => [row[0], { row }])) : undefined;
     const selfPrior = priorById ? priorById.get(member.id) : priorByHandle?.get(member.handle);
-    const selfRenamed = !!selfPrior && selfPrior[0] !== member.handle;
-    const selfSameSession = !!selfPrior && selfPrior[3] === member.serverId && selfPrior[4] === member.cwd;
-    const selfDetailsChanged = !previous || previous[2] !== member.duty || selfPrior?.[1] !== memberRoleLabel(member);
+    const selfRenamed = !!selfPrior && selfPrior.row[0] !== member.handle;
+    const selfSessionNote = selfPrior ? renameSessionNote(selfPrior, member, true) : undefined;
+    const selfDetailsChanged = introduce || !previous || previous[2] !== member.duty || selfPrior?.row[1] !== memberRoleLabel(member);
     if (selfRenamed && !selfDetailsChanged) {
-      parts.push(`You are now @${member.handle} (renamed from @${selfPrior[0]}, ${selfSameSession ? 'same' : 'new'} session).`);
+      parts.push(`You are now @${member.handle} (renamed from @${selfPrior.row[0]}${selfSessionNote ? `, ${selfSessionNote}` : ''}).`);
     } else if (selfRenamed) {
-      parts.push(`You are now @${member.handle} (renamed from @${selfPrior[0]}, ${selfSameSession ? 'same' : 'new'} session), the ${memberSelfRole(member)} of this team. Duty: ${member.duty || member.title || member.role}.`);
+      parts.push(`You are now @${member.handle} (renamed from @${selfPrior.row[0]}${selfSessionNote ? `, ${selfSessionNote}` : ''}), the ${memberSelfRole(member)} of this team. Duty: ${member.duty || member.title || member.role}.`);
     } else if (selfDetailsChanged) {
       parts.push(`You are @${member.handle}, the ${memberSelfRole(member)} of this team. Duty: ${member.duty || member.title || member.role}.`);
     }
-    if (!previous || previous[1] !== team.goal) parts.push(`Team goal: ${team.goal}`);
+    if (introduce || !previous || previous[1] !== team.goal) parts.push(`Team goal: ${team.goal}`);
 
     const lines: string[] = [];
-    if (!previous) {
-      for (const [handle, role, duty, serverId, cwd] of roster) {
-        lines.push(`- @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+    if (introduce || !previous) {
+      for (let i = 0; i < active.length; i++) {
+        const id = rosterIds[i];
+        const [handle, role, duty, serverId, cwd] = roster[i];
+        const old = priorById?.get(id);
+        if (old && old.row[0] !== handle) {
+          const note = renameSessionNote(old, active[i], id === member.id);
+          lines.push(`- @${handle} (renamed from @${old.row[0]}, same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+        } else {
+          lines.push(`- @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+        }
       }
     } else if (priorById) {
       const currentIds = new Set(rosterIds);
-      for (const [id, row] of priorById) {
-        if (!currentIds.has(id)) lines.push(`- No longer available: @${row[0]}`);
+      for (const [id, old] of priorById) {
+        if (!currentIds.has(id)) lines.push(`- No longer available: @${old.row[0]}`);
       }
       for (let i = 0; i < active.length; i++) {
         const id = rosterIds[i];
@@ -326,13 +359,13 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
         const old = priorById.get(id);
         if (!old) {
           lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
-        } else if (old[0] !== handle) {
-          const sameDetails = old[1] === role && old[2] === duty && old[3] === serverId && old[4] === cwd;
-          const sameSession = old[3] === serverId && old[4] === cwd;
+        } else if (old.row[0] !== handle) {
+          const sameDetails = old.row[1] === role && old.row[2] === duty && old.row[3] === serverId && old.row[4] === cwd;
+          const note = renameSessionNote(old, active[i], id === member.id);
           lines.push(sameDetails
-            ? `- Renamed @${old[0]} to @${handle} (same member, same session)`
-            : `- Renamed @${old[0]} to @${handle} (same member, ${sameSession ? 'same' : 'new'} session; ${role}, ${machine(serverId)}:${cwd}): ${duty}`);
-        } else if (old[1] !== role || old[2] !== duty || old[3] !== serverId || old[4] !== cwd) {
+            ? `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''})`
+            : `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+        } else if (old.row[1] !== role || old.row[2] !== duty || old.row[3] !== serverId || old.row[4] !== cwd) {
           lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
         }
       }
@@ -345,12 +378,12 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
         const old = priorByHandle!.get(handle);
         if (!old) {
           lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
-        } else if (old[1] !== role || old[2] !== duty || old[3] !== serverId || old[4] !== cwd) {
+        } else if (old.row[1] !== role || old.row[2] !== duty || old.row[3] !== serverId || old.row[4] !== cwd) {
           lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
         }
       }
     }
-    if (lines.length) parts.push([previous ? 'Member changes:' : 'Members:', ...lines].join('\n'));
+    if (lines.length) parts.push([introduce || !previous ? 'Members:' : 'Member changes:', ...lines].join('\n'));
   }
   const reread = delivery.nudged && purpose === 'lead' && told.handbook !== team.handbook;
   parts.push(...handbookPrompt(team.handbook, introduce || reread ? undefined : told.handbook, member.role === 'lead'));
@@ -512,7 +545,7 @@ If a decision is essential, use {"type":"ask_user","text":"..."} before starting
   const sentSet = new Set(nextImages);
   const nextNoted = [...new Set([...(introduce ? [] : told.notedImages ?? []), ...(notedImages ?? [])].filter((id) => !sentSet.has(id)))].slice(-200);
   return { prompt: parts.join('\n\n'), told: {
-    turns: introduce ? 1 : told.turns! + 1, team: about, rosterIds, handbook: team.handbook, suggestions: context.handbook.pending,
+    turns: introduce ? 1 : told.turns! + 1, team: about, rosterIds, rosterSessions, handbook: team.handbook, suggestions: context.handbook.pending,
     guides: [...new Set([...explained, guide])],
     assignments, discussion, lastNotice: notices.at(-1)?.id ?? told.lastNotice,
     tasks: [...new Set([...(introduce ? [] : told.tasks ?? []), task.id])].slice(-50), directory, settings: context.settings,
