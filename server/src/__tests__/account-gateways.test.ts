@@ -16,7 +16,8 @@ it('shows account Gate connections as the parent SSH account and routes their re
     { id: 'remote-account', name: 'host', host: 'localhost', port: 0, username: 'me', tool: 'ssh', state: 'connected', sessions: [], hasMore: false },
     { id: 'conn-1', name: 'host', host: 'localhost', port: 0, username: 'me', tool: 'codex', state: 'connected', sessions: [], hasMore: false },
   ];
-  peer.get('/api/monitor', (_req, res) => res.json({ servers: remote }));
+  let monitorReads = 0;
+  peer.get('/api/monitor', (_req, res) => { monitorReads++; res.json({ servers: remote }); });
   peer.get('/api/servers', (_req, res) => res.json([]));
   peer.get('/api/schedules', (_req, res) => res.json({ schedules: [{ id: 's', serverId: 'conn-1' }] }));
   peer.use('/api/servers/:id', (req, res) => { seen.push(req.params.id + req.url); res.json({ ok: true }); });
@@ -35,8 +36,13 @@ it('shows account Gate connections as the parent SSH account and routes their re
     expect(listed).toEqual([]);
     expect(servers).toEqual([expect.objectContaining({ id: 'conn-1', name: 'Build box', host: 'build.example', port: 2222, sshAccountId: account.id })]);
     expect(servers[0].gatewayId).toBeUndefined();
+    // Between turns the team engine can reuse this snapshot. Normal polls still revalidate.
+    const reads = monitorReads;
+    expect((await gateways.monitor(false, 3000)).servers).toEqual(servers);
+    expect(monitorReads).toBe(reads);
     // Peers read local data only; account Gates serve this Gate's own connections, so they are included.
     expect((await gateways.monitor(true)).servers.map(({ id }) => id)).toEqual(['conn-1']);
+    expect(monitorReads).toBe(reads + 1);
     expect((await gateways.schedules(true)).schedules).toEqual([expect.objectContaining({ serverId: 'conn-1' })]);
     // A connection saved here before adoption keeps its owning profile, whose name it displays.
     const other = db.createServer({ name: 'Older profile', host: 'build.example', port: 2222, username: 'me', authType: 'privateKey', tool: 'ssh' });

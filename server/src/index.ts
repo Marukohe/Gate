@@ -74,9 +74,13 @@ if (apns) {
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
 if (process.env.GATE_ACCOUNT !== '1') accountGates.start();
 const teamTransport = createTeamTransport(agents, gateways);
+const teamChanged = (teamId: string) => {
+  broadcast({ type: 'team', serverId: '', teamId }, true);
+  apns?.notifyEvent();
+};
 // Teams belong to the Gate the user opens. Account Gates only run the members' sessions.
 const teams = process.env.GATE_ACCOUNT === '1' ? undefined
-  : new TeamEngine(db.teams, teamTransport, (teamId) => broadcast({ type: 'team', serverId: '', teamId }, true));
+  : new TeamEngine(db.teams, teamTransport, teamChanged);
 const manager = new ToolManager(db, agents);
 const terminals = new Terminals(db, agents, gateways, manager);
 const updates = createUpdateControl(() => manager.busy || terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy || !!teams?.busy);
@@ -112,7 +116,7 @@ if (apns) app.use('/api', apns.router());
 app.use('/api', accountGates.router());
 if (process.env.GATE_ACCOUNT === '1') app.use('/api', adoptionRouter(db, agents));
 app.use('/api', gateways.router());
-if (teams) app.use('/api', teamRoutes(db, teams, teamTransport, (teamId) => broadcast({ type: 'team', serverId: '', teamId }, true)));
+if (teams) app.use('/api', teamRoutes(db, teams, teamTransport, teamChanged));
 app.use('/api', routes(db, agents, undefined, undefined, gateways, manager, accountGates));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
