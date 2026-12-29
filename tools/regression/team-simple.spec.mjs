@@ -1,5 +1,6 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
+import { chooseTask, teamTool } from './team-tools.mjs';
 
 // A paused team whose messages are written straight into the real store and read through the real routes.
 async function team(page, gate, name = 'Quiet chat') {
@@ -28,7 +29,9 @@ async function team(page, gate, name = 'Quiet chat') {
 const chat = (page) => page.getByRole('log', { name: 'Group messages' });
 const row = (page, { id }) => chat(page).locator(`article[data-message-id="${id}"]`);
 const lines = (page) => chat(page).locator('article[data-line]');
-const mode = (page) => page.getByRole('button', { name: 'Simple mode', exact: true });
+// A phone has the switch in a menu, so the state is read where the browser keeps it.
+const switchMode = (page) => teamTool(page, 'Simple mode');
+const expectMode = (page, on) => expect.poll(() => page.evaluate(() => localStorage.getItem('gate-simple-mode'))).toBe(on);
 // Another page may have changed the mode, so the test page starts again with it.
 async function startSimple(page, gate) {
   expect((await page.request.put(gate.origin + '/api/preferences/simple-mode', { headers: { Origin: gate.origin }, data: { enabled: true } })).ok()).toBe(true);
@@ -62,10 +65,10 @@ test('simple mode shows what concerns the user, folds the rest into lines and hi
   };
   await open();
   await expect(chat(page).locator('article')).toHaveCount(Object.keys(said).length);
-  await expect(mode(page)).toHaveAttribute('aria-pressed', 'false');
+  await expectMode(page, 'false');
 
-  await mode(page).click();
-  await expect(mode(page)).toHaveAttribute('aria-pressed', 'true');
+  await switchMode(page);
+  await expectMode(page, 'true');
   // The switch in Settings is the same one.
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('switch', { name: 'Simple mode' })).toBeChecked();
@@ -100,10 +103,10 @@ test('simple mode shows what concerns the user, folds the rest into lines and hi
   await expect(row(page, said.blocked).getByRole('heading', { name: 'Kai was stuck, sorted out' })).toBeVisible();
   await expect(row(page, said.blocked)).toHaveAttribute('data-alert', 'calm');
   await expect(work.getByText('npm run build finished in dist/refund.js')).toBeVisible();
-  await mode(page).click();
+  await switchMode(page);
   await expect(chat(page).locator('article')).toHaveCount(Object.keys(said).length + 1);
   await expect(row(page, said.blocked)).toContainText('Was stuck');
-  await mode(page).click();
+  await switchMode(page);
   await expect(work.getByText('npm run build finished in dist/refund.js')).toBeVisible();
 });
 
@@ -155,8 +158,8 @@ test('switching the mode keeps the reading position, also far up in a long chat'
       await page.waitForTimeout(300);
       const before = await at(shown[n]);
       for (const pressed of ['true', 'false']) {
-        await mode(page).click();
-        await expect(mode(page)).toHaveAttribute('aria-pressed', pressed);
+        await switchMode(page);
+        await expectMode(page, pressed);
         await page.waitForTimeout(150);
         expect(Math.abs(await at(shown[n]) - before), `${width}px, request ${n}, simple ${pressed}`).toBeLessThan(2);
         await expect(row(page, shown[n])).toBeInViewport();
@@ -166,13 +169,13 @@ test('switching the mode keeps the reading position, also far up in a long chat'
     await chat(page).evaluate((log) => { log.parentElement.scrollTop = log.parentElement.scrollHeight; });
     await expect(chat(page).getByText('Request 39.')).toBeInViewport();
     for (let n = 0; n < 2; n++) {
-      await mode(page).click();
+      await switchMode(page);
       await expect.poll(() => chat(page).evaluate((log) => { const el = log.parentElement; return el.scrollHeight - el.scrollTop - el.clientHeight; })).toBeLessThan(2);
     }
     // Everything in simple mode is one row for each request and one for its work.
-    await mode(page).click();
+    await switchMode(page);
     await expect(chat(page).locator('article')).toHaveCount(80);
-    await mode(page).click();
+    await switchMode(page);
     await expect(chat(page).locator('article')).toHaveCount(160);
   }
 });
@@ -192,7 +195,7 @@ test('switching the mode inside a long log keeps the log in view and comes back 
     scroller.scrollTop += element.querySelector(`[data-message-id="${id}"]`).getBoundingClientRect().top - scroller.getBoundingClientRect().top + by;
   }, [id, by]);
   const at = (locator) => locator.evaluate((element) => element.getBoundingClientRect().top - element.closest('.team-scroller').getBoundingClientRect().top);
-  const change = async (pressed) => { await mode(page).click(); await expect(mode(page)).toHaveAttribute('aria-pressed', pressed); await page.waitForTimeout(300); };
+  const change = async (pressed) => { await switchMode(page); await expectMode(page, pressed); await page.waitForTimeout(300); };
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     if (width === 390) await page.goto(gate.origin);
@@ -253,27 +256,27 @@ for (const [width, count, scroll] of [[1440, 39, 1000], [1440, 38, 1000], [390, 
     const before = await at(), folded = row(page, long).locator('summary', { hasText: 'Log, 150 lines' });
     expect(Math.abs(before + scroll)).toBeLessThan(2);
     for (let round = 0; round < 2; round++) {
-      await mode(page).click();
+      await switchMode(page);
       await expect(folded).toBeInViewport({ ratio: 1 });
       await page.waitForTimeout(1200); // Every height near the view is known by now.
       await expect(folded).toBeInViewport({ ratio: 1 });
-      await mode(page).click();
-      await expect(mode(page)).toHaveAttribute('aria-pressed', 'false');
+      await switchMode(page);
+      await expectMode(page, 'false');
       await page.waitForTimeout(1200);
       expect(Math.abs(await at() - before), `round ${round}`).toBeLessThan(2);
     }
     // A new message at the end is followed, and switching back still finds the place in the log.
-    await mode(page).click();
+    await switchMode(page);
     await expect(folded).toBeInViewport({ ratio: 1 });
     await page.waitForTimeout(600);
     say('mira', 'message', 'One more thing.');
     await refresh();
     await expect(chat(page).getByText('One more thing.')).toBeInViewport();
-    await mode(page).click();
+    await switchMode(page);
     await page.waitForTimeout(600);
     expect(Math.abs(await at() - before)).toBeLessThan(2);
     // Opening the log in simple mode does not move its heading.
-    await mode(page).click();
+    await switchMode(page);
     await expect(folded).toBeInViewport({ ratio: 1 });
     await page.waitForTimeout(600);
     const heading = await at();
@@ -347,25 +350,22 @@ test('long logs and long runs of work fold, and several workers share one line',
   await expect(more.getByText('Finished 0.')).toBeVisible();
 
   // Four at once are one line. Commands belong to full mode.
-  const busyLine = page.getByRole('button', { name: '4 working', exact: true });
-  await expect(busyLine).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByRole('list', { name: 'Working now' })).toHaveCount(0);
-  await busyLine.click();
-  const now = page.getByRole('list', { name: 'Working now' });
-  await expect(now.getByRole('listitem')).toHaveCount(4);
-  await expect(now).toContainText('Mira is running tests');
-  await expect(now).not.toContainText('secret-command');
-  await mode(page).click();
+  const busyLine = page.getByRole('button', { name: '4 working', exact: true }), now = page.getByRole('list', { name: 'Working now' });
+  await expect(busyLine).toBeVisible();
+  await expect(now).toHaveCount(0);
+  await switchMode(page);
   await expect(now).toContainText('secret-command');
   await expect(chat(page).getByText('step 11')).toBeVisible();
   await expect(code).toHaveCount(0);
   await page.evaluate(() => localStorage.setItem('busy', '3'));
-  await mode(page).click();
+  await switchMode(page);
   await page.reload();
   await expect(now.getByRole('listitem')).toHaveCount(3);
+  await expect(now).toContainText('Mira is running tests');
+  await expect(now).not.toContainText('secret-command');
 });
 
-test('the faces of working members keep their distance, open and folded', async ({ page, gate }) => {
+test('the faces of working members keep their distance, listed and on one line', async ({ page, gate }) => {
   await gate.open(page);
   await startSimple(page, gate);
   const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1), handles = ['Mira', 'Kai', 'Rae', 'Tess', 'June', 'Otto'];
@@ -374,13 +374,15 @@ test('the faces of working members keep their distance, open and folded', async 
   const members = store.members(id), task = store.createTask(id, 'Faster refunds', 40);
   store.addMessage({ teamId: id, taskId: task.id, from: members[0].id, kind: 'message', text: 'Everybody is on it.', payload: {} });
   const activity = members.map(({ id: memberId }) => ({ memberId, taskId: task.id, state: 'running', serverId, sessionId: `session-${memberId}`, doing: 'editing' }));
+  let shown = 6;
   gate.native.beforeApi = (req, res, next) => {
     if (req.method === 'GET' && req.path.endsWith(`/teams/${id}`)) {
       const json = res.json.bind(res);
-      res.json = (body) => json({ ...body, activity });
+      res.json = (body) => json({ ...body, activity: activity.slice(0, shown) });
     }
     next();
   };
+  const work = async (count) => { shown = count; expect((await page.request.put(`${gate.origin}/api/teams/${id}`, { headers: { Origin: gate.origin }, data: { paused: true } })).ok()).toBe(true); };
   await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Busy/ }).click();
   const folded = page.getByRole('button', { name: '6 working', exact: true }), list = page.getByRole('list', { name: 'Working now' });
   // Every circle, with its ring when it has one.
@@ -401,14 +403,14 @@ test('the faces of working members keep their distance, open and folded', async 
     expect(label.height).toBeLessThan(24);
     expect(label.over).toBeLessThanOrEqual(0);
     expect((await folded.boundingBox()).height).toBeCloseTo(height, 1);
-    await folded.click();
-    await expect(list.getByRole('listitem')).toHaveCount(6);
-    await expect(list.locator('.team-avatar[data-active]')).toHaveCount(6);
+    await work(3);
+    await expect(list.getByRole('listitem')).toHaveCount(3);
+    await expect(list.locator('.team-avatar[data-active]')).toHaveCount(3);
     const faces = await circles(list);
     faces.forEach((face) => { expect(face.x).toBeCloseTo(above.x, 1); expect(face.width).toBe(24); });
     faces.slice(1).forEach((face, index) => expect(face.top - faces[index].bottom).toBeGreaterThanOrEqual(12));
     expect((await list.getByRole('button').first().boundingBox()).height).toBeCloseTo(height, 1);
-    await folded.click();
+    await work(6);
   }
 });
 
@@ -424,13 +426,12 @@ test('a waiting question stays in reach in simple mode, whatever task is chosen'
   await expect(dock.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
   await dock.getByRole('button', { name: 'View question in chat' }).click();
   await expect(row(page, question)).toBeInViewport();
-  await expect(row(page, question)).toContainText('asked you a question, answer below');
+  await expect(row(page, question)).toContainText('asked you a question · answer below');
   // Folding the dock away puts the whole question back into the chat.
   await dock.getByRole('button', { name: 'Collapse questions', exact: true }).click();
   await expect(row(page, question)).toContainText('Needs you');
   await expect(row(page, question).getByRole('button', { name: 'Answer', exact: true })).toBeInViewport();
-  await page.getByRole('button', { name: 'Filter by task' }).click();
-  await page.getByRole('menuitem', { name: /Another task/ }).click();
+  await chooseTask(page, 2);
   await expect(dock).toContainText('Release today or tomorrow?');
   await dock.getByRole('button', { name: 'Expand questions', exact: true }).click();
   await expect(dock).toContainText(`#${task.number}`);

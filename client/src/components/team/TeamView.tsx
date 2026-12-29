@@ -1,9 +1,9 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { AlignLeft, ArrowUp, Check, Text as LinesIcon, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleStop, CornerLeftUp, ListTodo, LoaderCircle, Paperclip, Pause, Play, Settings2, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CornerLeftUp, LoaderCircle, Paperclip, X } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { Markdown } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/components/ui/menu';
 import { useEvents } from '@/hooks/use-events';
 import { api, post } from '@/lib/api';
 import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
@@ -11,19 +11,24 @@ import { useMonitorStore } from '@/stores/monitor-store';
 import { backlogRows, useBacklogStore } from '@/stores/team-backlog-store';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
-import type { TeamMember, TeamMessage } from '@shared/types';
+import type { TeamActivity, TeamMember, TeamMessage } from '@shared/types';
 import { BacklogPanel } from './BacklogPanel';
 import { MembersPanel } from './MembersPanel';
-import { useMembersPanel } from './use-members-panel';
+import { useSidePanel, type PanelName } from './use-side-panel';
 import type { MemberTurnState } from './MemberModel';
 import { TeamSettings } from './TeamEditor';
 import { QuestionCard, type RowContext } from './TeamMessageRow';
 import { NewMessageNotice, TeamMessageList } from './TeamMessageList';
-import { isOpen, itemStatusNames, phaseNames } from './labels';
+import { isOpen } from './labels';
 import { MentionInput } from './MentionInput';
 import { addressTo, everyone, mentionPlugin, recipients } from './mentions';
+import { taskProgress } from './progress';
 import { MemberAvatar } from './MemberAvatar';
 import { createArranger, fullRows } from './simple';
+import { groupTasks } from './task-list';
+import { TasksPanel } from './TasksPanel';
+import { TaskStrip } from './TaskStrip';
+import { TeamHeading, type HeadingButton } from './TeamHeading';
 import { WorkingNow } from './WorkingNow';
 
 const quietMembers: TeamMember[] = [];
@@ -35,7 +40,9 @@ const waitElapsed = (from: number, now: number) => {
 };
 const questionPreview = (text: string) => text.replace(/\s+/g, ' ').trim();
 
-export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: string; visible?: boolean; onOpenSession: RowContext['onOpenSession']; onClosed: () => void }) {
+export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSearch, onClosed }: {
+  id: string; visible?: boolean; headerTarget?: HTMLElement | null; onOpenSession: RowContext['onOpenSession']; onSearch?: () => void; onClosed: () => void;
+}) {
   const loaded = useTeamStore((state) => state.details[id]);
   // The mode decides which rows there are. Drawing the chat before it is known would move everything a moment later.
   const modeReady = useMonitorStore((state) => state.modeReady);
@@ -65,9 +72,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   const [shortViewport, setShortViewport] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-height: 500px)').matches);
   const [clock, setClock] = useState(() => Date.now());
   const [pane, setPane] = useState(0);
-  const panel = useMembersPanel(pane);
-  const [backlogOpen, setBacklogOpen] = useState(false);
-  const backlogButton = useRef<HTMLButtonElement>(null);
+  const panel = useSidePanel(pane), resetMembers = panel.reset;
+  const buttons = useRef<Partial<Record<HeadingButton, HTMLButtonElement | null>>>({});
+  // The row that opened the members.
+  const membersFrom = useRef<HTMLElement | null>(null);
   const backlogChanges = useBacklogStore((state) => state.changes[id]);
   const scroller = useRef<HTMLDivElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -138,8 +146,9 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     setSettledNotice('');
     setPendingJumpId(null);
     setHighlightedMessageId(null);
-    setBacklogOpen(false);
-  }, [id]);
+    membersFrom.current = null;
+    resetMembers();
+  }, [id, resetMembers]);
 
   const members = useMemo(() => detail?.members.filter(({ removed }) => !removed) ?? quietMembers, [detail?.members]);
   const taskId = detail?.tasks.some((task) => task.id === draft?.taskId) ? draft?.taskId : undefined;
@@ -398,6 +407,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   }, [composerHidden, dockCollapsed, id, setDraft, taskId]);
 
   const order = useMemo(() => new Map(detail?.members.map((member, index) => [member.id, index])), [detail?.members]);
+  const everybody = useMemo(() => new Map(detail?.members.map((member) => [member.id, member])), [detail?.members]);
   const names = useMemo(() => mentionPlugin(members, order), [members, order]);
   // Rows keep these handlers while the handlers themselves change with every question or draft.
   const handlers = useRef({ onOpenSession, onTask: selectTask, onAnswer: answer, onSelectQuestion: selectQuestion });
@@ -408,10 +418,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   }));
   const context = useMemo<RowContext>(() => ({
     active: members, names, order, supportsImages, docked: !dockCollapsed, ...rowHandlers,
-    members: new Map(detail?.members.map((member) => [member.id, member])), items: new Map(detail?.items.map((item) => [item.id, item])),
+    members: everybody, items: new Map(detail?.items.map((item) => [item.id, item])),
     tasks: new Map(detail?.tasks.map((entry) => [entry.id, entry])),
     working: new Set(detail?.activity.flatMap(({ state, itemId }) => state === 'running' && itemId ? [itemId] : [])),
-  }), [detail?.members, detail?.items, detail?.tasks, detail?.activity, dockCollapsed, members, names, order, supportsImages, rowHandlers]);
+  }), [everybody, detail?.items, detail?.tasks, detail?.activity, dockCollapsed, members, names, order, supportsImages, rowHandlers]);
 
   const dockLayoutKey = `${openQuestions.length > 0 ? (dockCollapsed ? 'collapsed' : 'open') : 'none'}:${activeQuestion?.id ?? ''}:${settledNotice ? 1 : 0}`;
 
@@ -459,6 +469,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     if (!element || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (settings || element.clientHeight === 0) return;
+      element.parentElement?.style.setProperty('--team-scrollbar', `${element.offsetWidth - element.clientWidth}px`);
       lastClientHeight.current = element.clientHeight;
       if (pendingJumpRef.current !== null) {
         setJumpLayoutTick((n) => n + 1);
@@ -468,7 +479,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [settings]);
+  }, [settings, hasDetail]);
 
   const openSettings = () => {
     const element = scroller.current;
@@ -483,15 +494,21 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     const map = new Map<string, MemberTurnState>();
     for (const message of detail?.messages ?? []) {
       const entry = map.get(message.from);
-      if (!entry || (entry.lastMessageId ?? 0) < message.id) map.set(message.from, { lastMessageId: message.id, running: entry?.running ?? false });
+      if (!entry || (entry.lastMessageId ?? 0) < message.id) map.set(message.from, { lastMessageId: message.id, lastMessageAt: message.createdAt, running: entry?.running ?? false });
     }
     for (const entry of detail?.activity ?? []) {
       if (entry.state !== 'running') continue;
       const prev = map.get(entry.memberId);
-      map.set(entry.memberId, { lastMessageId: prev?.lastMessageId, running: true });
+      map.set(entry.memberId, { ...prev, running: true });
     }
     return map;
   }, [detail?.messages, detail?.activity]);
+
+  const tasksOpen = panel.name === 'tasks';
+  const taskGroups = useMemo(() => tasksOpen && detail ? groupTasks(detail.tasks, detail.items, openQuestions, detail.activity, detail.members) : undefined,
+    // Anything else in the details, above all a new message, leaves the list as it is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tasksOpen, detail?.tasks, detail?.items, detail?.activity, detail?.members, openQuestions]);
 
   if (!detail) return <p role="status" className="p-6 text-sm text-muted-foreground">{loadError || 'Loading team…'}</p>;
 
@@ -538,8 +555,7 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
   };
   const live = activity.filter((entry) => entry.state === 'running' && (!taskId || entry.taskId === taskId));
   const waiting = activity.filter((entry) => entry.state === 'queued' && entry.note && (!taskId || entry.taskId === taskId));
-  const openTasks = detail.tasks.filter(({ phase }) => isOpen(phase));
-  const finished = detail.tasks.filter(({ id: task, phase }) => phase === 'done' || (phase === 'cancelled' && detail.items.some((item) => item.taskId === task)));
+  const taskItems = task ? detail.items.filter((item) => item.taskId === task.id && item.status !== 'dropped') : [];
   const collapseForMobileInput = () => {
     if (openQuestions.length > 0 && !dockCollapsed && window.matchMedia('(max-width: 639px)').matches) setDockCollapsed(true);
   };
@@ -548,18 +564,46 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
     if (name) mentionMember(name);
   };
 
-  const showBacklog = !!noted && backlogOpen;
-  // It takes the place of the members beside the chat, otherwise it lies above. Neither changes the width of the chat.
-  const backlogDocked = panel.docked && panel.open;
-  const closeBacklog = () => {
-    setBacklogOpen(false);
-    if (backlogDocked) backlogButton.current?.focus({ preventScroll: true });
+  // A panel that was open for another team may not exist here.
+  const shown = settings || !visible || (panel.name === 'backlog' && !noted) || panel.name === 'handbook' ? null : panel.name;
+  // On phones the menu stands for the buttons that are not shown.
+  const openerOf = (name: PanelName) => {
+    const button = buttons.current[name];
+    return (button?.getClientRects().length ? button : buttons.current.more) ?? null;
   };
+  const closePanel = () => {
+    const active = document.activeElement;
+    // The sheet returns the focus by itself.
+    if (panel.docked && panel.name && (!active || active === document.body || active.closest('.team-panel'))) (panel.name === 'members' ? membersOpener() : openerOf(panel.name))?.focus({ preventScroll: true });
+    panel.open(null);
+  };
+  const togglePanel = (name: PanelName) => {
+    membersFrom.current = null;
+    panel.open(shown === name ? null : name);
+  };
+  const place = (name: PanelName) => ({ docked: panel.docked, takeFocus: panel.fresh, returnTo: () => openerOf(name), onClose: closePanel });
+  const showMember = (member: string, entry: TeamActivity | undefined, row: HTMLElement) => {
+    membersFrom.current = row;
+    panel.show(member, entry);
+  };
+  // The row may be drawn anew, joined with others or gone by then.
+  function membersOpener() {
+    const row = membersFrom.current;
+    if (!row || row.isConnected) return row ?? openerOf('members');
+    const find = (key = '') => scroller.current?.querySelector<HTMLElement>(`[data-working="${CSS.escape(key)}"]`);
+    return find(row.dataset.working) ?? find('all') ?? openerOf('members');
+  }
 
   const working = new Set(activity.filter(({ state }) => state === 'running').map(({ memberId }) => memberId));
   const faces = [...members].sort((a, b) => Number(working.has(b.id)) - Number(working.has(a.id))).slice(0, 3);
 
   return <>
+    {headerTarget && createPortal(<div className="team-heading"><h1 className="team-title" title={team.name}>{team.name}</h1>
+      {!settings && <TeamHeading paused={team.paused} tasks={detail.tasks.filter(({ phase }) => isOpen(phase)).length} backlog={noted && undecided} faces={faces} working={working.size} order={order}
+        panel={shown} simple={simple} savingSimple={savingSimpleMode} buttonRef={(name, node) => { buttons.current[name] = node; }}
+        onPanel={togglePanel} handbook={openSettings} onSettings={openSettings} onSearch={onSearch}
+        onSimple={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}
+        onPause={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))} />}</div>, headerTarget)}
     {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
       onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} />}
     <div ref={wrapper} className={settings ? 'hidden' : 'flex h-full min-h-0'}>
@@ -572,38 +616,10 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         event.preventDefault();
         attachToDock(files);
       }}
-      className={settings ? 'hidden' : 'flex h-full min-h-0 min-w-0 flex-1 flex-col'}>
-    <div className="@container team-toolbar flex h-11 shrink-0 items-center gap-2 border-b px-4 @[640px]:gap-3 @[640px]:px-6">
-      {detail.tasks.length > 0 && <Menu>
-        <MenuTrigger asChild><button type="button" className="task-trigger" aria-label="Filter by task" title={task?.request}>
-          <span className="min-w-0 flex-1 truncate">{task ? `#${task.number} ${task.title}` : 'All tasks'}</span>
-          <span className="hidden shrink-0 whitespace-nowrap font-normal text-muted-foreground @[560px]:block">{task ? phaseNames[task.phase] : openTasks.length ? `${openTasks.length} open` : ''}</span>
-          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" /></button></MenuTrigger>
-        <MenuContent align="start" className="w-96">
-          <MenuItem onSelect={() => selectTask()}><Check className={taskId ? 'opacity-0' : ''} />All tasks</MenuItem>
-          {([['Open', openTasks], ['Finished', [...finished].reverse()]] as const).map(([label, entries]) => entries.length > 0 && <div key={label}>
-            <MenuLabel>{label}</MenuLabel>
-            {entries.map((entry) => <MenuItem key={entry.id} title={entry.request} onSelect={() => selectTask(entry.id)}>
-              <Check className={entry.id === taskId ? '' : 'opacity-0'} /><span className="min-w-0 flex-1 truncate">#{entry.number} {entry.title}</span><small>{phaseNames[entry.phase]}</small></MenuItem>)}
-          </div>)}
-        </MenuContent></Menu>}
-      <div className="ml-auto flex shrink-0 items-center gap-0.5 @[640px]:gap-1">
-          <button type="button" className="team-tool" aria-expanded={panel.open && !showBacklog} aria-label={`Members${working.size ? `, ${working.size} working` : ''}`} title="Members" onClick={() => { if (showBacklog) setBacklogOpen(false); else panel.setOpen(!panel.open); }}>
-            <span className="team-faces">{faces.map((member) => <MemberAvatar key={member.id} member={member} index={context.order.get(member.id)} size="size-5" />)}</span>
-            {working.size > 0 && <span className="hidden tabular-nums @[560px]:inline">{working.size} working</span>}</button>
-          {noted && <button ref={backlogButton} type="button" className="team-tool text-muted-foreground" aria-expanded={showBacklog} aria-label={`Backlog${undecided ? `, ${undecided} open` : ''}`} title="Backlog" onClick={() => setBacklogOpen(!backlogOpen)}>
-            <ListTodo aria-hidden="true" className="size-4" />{undecided > 0 && <span className="tabular-nums">{undecided}</span>}</button>}
-          <span aria-hidden="true" className="mx-1 hidden h-4.5 border-l @[560px]:block" />
-          <button type="button" className="team-tool team-simple" aria-pressed={simple} aria-label="Simple mode" title={simple ? 'Show work details' : 'Hide work details'} disabled={savingSimpleMode}
-            onClick={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}>
-            {/* A switch with room for it, otherwise an icon that is filled while on. */}
-            <span className="hidden items-center gap-2 @[560px]:inline-flex">Simple<span aria-hidden="true" className="team-switch" /></span>
-            {simple ? <AlignLeft aria-hidden="true" className="size-4 @[560px]:hidden" /> : <LinesIcon aria-hidden="true" className="size-4 @[560px]:hidden" />}</button>
-          <Button variant={team.paused ? 'default' : 'ghost'} size={team.paused ? 'sm' : 'icon-sm'} aria-label={team.paused ? 'Resume team' : 'Pause team'} title={team.paused ? 'Resume team' : 'Pause team'}
-            className={`transition-none ${team.paused ? '' : 'text-muted-foreground'}`} onClick={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))}>{team.paused ? <><Play /><span className="hidden @[480px]:inline">Resume</span></> : <Pause />}</Button>
-          <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="Team settings" title="Team settings" onClick={openSettings}><Settings2 /></Button>
-      </div>
-    </div>
+      className={settings ? 'hidden' : 'team-chat flex h-full min-h-0 min-w-0 flex-1 flex-col'}>
+    {task && <TaskStrip key={`task:${task.id}`} task={task} items={taskItems} progress={taskProgress(task, taskItems, openQuestions.some((question) => question.taskId === task.id))} context={context}
+      onClear={() => { selectTask(); openerOf('tasks')?.focus({ preventScroll: true }); }}
+      onStop={() => { if (window.confirm(`Stop #${task.number}? Running turns are interrupted. Finished work stays on its branch.`)) void act(() => post(`${path}/tasks/${task.id}/stop`, {})); }} />}
     <NewMessageNotice key={taskId ?? ''} messages={messages} members={context.members} simple={simple} />
     <div ref={scroller} className="team-scroller min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
       if (settings || element.clientHeight === 0) return;
@@ -620,17 +636,17 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
           atBottom.current = false;
           void useTeamStore.getState().loadOlder(id).catch((error: Error) => setError(error.message)).finally(() => setLoadingOlder(false));
         }}>Show earlier messages</Button></div>}
-        {!messages.length && <div className="py-16 text-center"><h1 className="text-lg font-medium tracking-tight">{team.name}</h1>
+        {!messages.length && (task ? <p className="py-8 text-center text-xs text-muted-foreground">Messages about #{task.number} show here.</p> : <div className="py-16 text-center"><p className="text-lg font-medium tracking-tight">{team.name}</p>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
-          <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>}
+          <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>)}
         {messages.length > 0 && <TeamMessageList filter={taskId} rows={rows} simple={simple} context={context} showTask={!taskId && detail.tasks.length > 1}
           atBottom={atBottom} onLeaveEnd={leaveEnd} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
-        <WorkingNow live={live} waiting={waiting} context={context} simple={simple} />
-        {team.paused && <p role="status" className="mt-3 text-center text-sm text-muted-foreground">The team is paused. Turns that already started will finish.</p>}
+        <WorkingNow live={live} waiting={waiting} context={context} simple={simple} onShow={showMember} />
+        {team.paused && <p role="status" className="mt-3 text-center text-xs text-muted-foreground">The team is paused. Turns that already started will finish.</p>}
       </div>
     </div>
-    {settledNotice && <div role="status" className="shrink-0 border-t bg-muted/40 px-4 py-2 sm:px-6">
-      <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2 text-xs text-muted-foreground">
+    {settledNotice && <div role="status" className="team-column shrink-0 pb-2">
+      <div className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>{settledNotice}</span>
         <button type="button" aria-label="Dismiss notice" className="rounded p-0.5 hover:text-foreground" onClick={() => setSettledNotice('')}><X className="size-3.5" /></button>
       </div>
@@ -641,8 +657,8 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
       const questionFileEndpoint = activeQuestion.serverId && activeQuestion.sessionId
         ? `/api/servers/${encodeURIComponent(activeQuestion.serverId)}/sessions/${encodeURIComponent(activeQuestion.sessionId)}/file` : '';
       if (dockCollapsed) {
-        return <section aria-label="Questions needing your answer" className="shrink-0 border-t bg-background px-4 py-2 sm:px-6">
-          <div className="mx-auto flex w-full max-w-3xl min-w-0 items-center gap-2">
+        return <section aria-label="Questions needing your answer" className="question-dock team-column px-3 py-2">
+          <div className="flex w-full min-w-0 items-center gap-2">
             <button ref={dockToggle} type="button" aria-expanded={false} aria-label="Expand questions"
               onClick={() => { composingComposer.current = false; focusToggleAfterChange.current = true; setDockCollapsed(false); }}
               className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
@@ -658,15 +674,15 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </section>;
       }
       return <section ref={dockRef} aria-label="Questions needing your answer"
-        className="question-dock @container flex flex-col border-t bg-muted/25 px-4 py-1.5 sm:px-6 @[560px]:py-2.5">
-        <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center gap-2">
+        className="question-dock team-column @container flex flex-col px-3 py-1.5 sm:pt-2 sm:pb-3">
+        <div className="flex w-full shrink-0 items-center gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
             <CircleHelp aria-hidden="true" className="size-3.5 shrink-0 monitor-waiting" />
             <span className="hidden shrink-0 font-medium monitor-waiting @[480px]:inline">Needs you</span>
             {questionSender
               ? <span className="hidden shrink-0 @[360px]:inline-flex"><MemberAvatar member={questionSender} index={context.order.get(activeQuestion.from)} size="size-5" /></span>
               : <span className="hidden shrink-0 @[360px]:inline-flex [&>.gate-mark]:size-5!"><GateMark variant="avatar" /></span>}
-            <span className="min-w-0 truncate font-semibold text-foreground">{questionSender?.handle ?? 'Gate'}</span>
+            <span className="min-w-0 truncate font-medium text-foreground">{questionSender?.handle ?? 'Gate'}</span>
             {questionTask && <button type="button" onClick={() => selectTask(questionTask.id)} title={questionTask.title}
               className="shrink-0 text-muted-foreground tabular-nums hover:text-foreground">#{questionTask.number}</button>}
             <span className="shrink-0 whitespace-nowrap text-muted-foreground">{waitElapsed(activeQuestion.createdAt, clock)}</span>
@@ -697,34 +713,26 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
         </div>
         <div key={activeQuestion.id} tabIndex={0} role="region" aria-label="Question text" data-long={longQuestionBody ? '' : undefined}
           onClick={handleMentionClick}
-          className="question-dock-body mx-auto mb-1 w-full max-w-3xl rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring @[560px]:mb-1.5 @[560px]:pt-1.5">
+          className="question-dock-body mb-1 w-full rounded-sm pt-1 pb-0.5 text-sm break-words focus-visible:outline-2 focus-visible:outline-ring @[560px]:mb-1.5 @[560px]:pt-1.5">
           <div ref={dockBodyContent}><Markdown text={activeQuestion.text} fileEndpoint={questionFileEndpoint} words={context.names} /></div>
         </div>
-        <div className="mx-auto w-full max-w-3xl shrink-0">
+        <div className="w-full shrink-0">
           {jumpError && <p role="alert" className="mb-1 text-xs text-destructive">{jumpError}</p>}
           <QuestionCard key={activeQuestion.id} message={activeQuestion} supportsImages={supportsImages}
             onAnswer={answer} inputRef={dockInput} attachRef={dockAttach} className="space-y-1.5 @[560px]:space-y-2" compact />
         </div>
       </section>;
     })()}
-    <div hidden={composerHidden} className={composerHidden ? 'hidden' : 'team-composer border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6'}>
-      <div className="mx-auto max-w-3xl space-y-2">
-        {task && <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 truncate">Writing in #{task.number} {task.title}{detail.items.some((item) => item.taskId === task.id) &&
-            ` · ${detail.items.filter((item) => item.taskId === task.id && item.status === 'done').length} of ${detail.items.filter((item) => item.taskId === task.id && item.status !== 'dropped').length} ${itemStatusNames.done.toLowerCase()}`}</span>
-          <button type="button" aria-label="Write a new request instead" title="Write a new request instead" className="rounded p-0.5 hover:text-foreground" onClick={() => selectTask()}><X className="size-3.5" /></button>
-          {isOpen(task.phase) && <Button type="button" variant="ghost" size="sm" className="ml-auto h-7 text-destructive" onClick={() => {
-            if (window.confirm(`Stop #${task.number}? Running turns are interrupted. Finished work stays on its branch.`)) void act(() => post(`${path}/tasks/${task.id}/stop`, {}));
-          }}><CircleStop />Stop task</Button>}
-        </div>}
+    <div hidden={composerHidden} className={composerHidden ? 'hidden' : 'team-composer team-column shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]'}>
+      <div className="space-y-2">
         {(error || loadError) && <p role="alert" className="break-words text-sm text-destructive">{error || loadError}</p>}
-        <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void send(); }}
+        <form className="team-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}
           onFocusCapture={collapseForMobileInput} onPointerDownCapture={collapseForMobileInput}
           onCompositionStartCapture={() => { composingComposer.current = true; }}
           onCompositionEndCapture={() => { composingComposer.current = false; }}
           onDragOver={(event) => { if (supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={(event) => { if (!supportsImages) return; event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
-          {images.length > 0 && <div aria-label="Attached images" className="flex items-center gap-2 overflow-x-auto py-1">
+          {images.length > 0 && <div aria-label="Attached images" className="flex items-center gap-2 overflow-x-auto px-1 pt-1 pb-1.5">
             {images.map((image) => <div key={image.id} className="relative shrink-0 rounded-lg border bg-muted/30 p-1" title={image.name}>
               <img src={image.url} alt={image.name} className="size-16 rounded object-contain" />
               <button type="button" aria-label={`Remove ${image.name}`} disabled={sending || attaching}
@@ -732,27 +740,28 @@ export function TeamView({ id, visible = true, onOpenSession, onClosed }: { id: 
                 className="absolute right-0 top-0 rounded-full border bg-background p-0.5 shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3.5" /></button>
             </div>)}
           </div>}
-          <div className="flex items-end gap-2">
+          <div className="team-compose-row">
             {/* Keep the slot even if an older server declines after typing begins. */}
-            {!supportsImages && <span aria-hidden="true" className="size-10 shrink-0" />}
+            {!supportsImages && <span aria-hidden="true" className="team-compose-slot" />}
             {supportsImages && <>
               <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Attachment images" multiple hidden
                 onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-              <Button type="button" size="icon-lg" variant="outline" aria-label="Attach images" title="Attach images (or paste / drop)"
+              <Button type="button" size="icon" variant="ghost" className="text-muted-foreground" aria-label="Attach images" title="Attach images (or paste / drop)"
                 disabled={sending || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
             </>}
             <MentionInput ref={input} value={text} disabled={sending} members={mentionable} order={context.order}
-              placeholder={task ? `Add to #${task.number}` : 'Tell the team what you want'} onChange={(next) => { collapseForMobileInput(); setDraft(id, { text: next }); }} />
-            <Button type="submit" size="icon-lg" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || attaching || !canSend}>
+              placeholder={task ? `Write in #${task.number}` : 'Tell the team what you want'} onChange={(next) => { collapseForMobileInput(); setDraft(id, { text: next }); }} />
+            <Button type="submit" size="icon" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || attaching || !canSend}>
               {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>
           </div>
         </form>
       </div>
     </div>
   </main>
-  {showBacklog && !settings && visible && <BacklogPanel team={id} rows={noted} docked={backlogDocked} context={context} returnTo={backlogButton} onClose={closeBacklog}
-    onView={(next) => { selectTask(next); closeBacklog(); }} />}
-  {panel.open && !settings && visible && !(showBacklog && backlogDocked) && <MembersPanel docked={panel.docked} onClose={() => panel.setOpen(false)} members={members} activity={activity} context={context} turns={memberTurns} simple={simple}
+  {shown === 'tasks' && taskGroups && <TasksPanel {...place('tasks')} groups={taskGroups} selected={taskId} context={context} onSelect={selectTask} />}
+  {shown === 'backlog' && noted && <BacklogPanel {...place('backlog')} team={id} rows={noted} context={context} onView={(next) => { selectTask(next); closePanel(); }} />}
+  {shown === 'members' && <MembersPanel {...place('members')} returnTo={membersOpener} team={id} members={members} activity={activity} questions={openQuestions} context={context} turns={memberTurns}
+    opened={panel.opened} onOpened={panel.setOpened} target={panel.target} onReached={panel.reached}
     canMention={(member) => mentionable.includes(member)} onMention={mentionMember}
     onPause={(member, paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
     onRenew={(member) => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />}

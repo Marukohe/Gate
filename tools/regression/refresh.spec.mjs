@@ -447,12 +447,12 @@ for (const width of [1440, 390]) {
       'textarea[aria-label="Message the team"]',
       'button[aria-label="Send to the team"]',
       'input[aria-label="Your answer"]',
-      'button[aria-label="Filter by task"]',
-      'button[aria-label="Simple mode"]',
+      'button[aria-label^="Tasks"]',
       'button[aria-label="Members"]',
-      'button[aria-label="Resume team"]',
-      'button[aria-label="Team settings"]',
-      'header.gate-header button[aria-label="Search Gate"]',
+      // On phones these are in the menu, and so is the search from the first picture on.
+      ...width < 700 ? ['button[aria-label="More team actions"]'] : [
+        'button[aria-label="Simple mode"]', 'button[aria-label="Resume team"]', 'button[aria-label="Team settings"]',
+        'header.gate-header button[aria-label="Search Gate"]'],
     ]);
     try {
       await page.reload();

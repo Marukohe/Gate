@@ -251,6 +251,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const found = team(req.params.id);
     if (engine.activity(found.id).some(({ state }) => state === 'running')) throw new Error('Stop the open tasks before deleting this team.');
     store.deleteTeam(found.id);
+    engine.forgetTeam(found.id);
     changed(found.id);
     res.sendStatus(204);
   });
@@ -321,6 +322,12 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     if (store.task(req.params.task)?.teamId !== team(req.params.id).id) throw new Error('Task not found.');
     await engine.cancel(req.params.task);
     res.sendStatus(204);
+  });
+  router.get('/teams/:id/members/:member/progress', (req, res) => {
+    const found = team(req.params.id);
+    const member = store.member(req.params.member);
+    if (!member || member.teamId !== found.id) throw new HttpError(404, 'Member not found.');
+    res.json(engine.memberProgress(found.id, member.id));
   });
   router.put('/teams/:id/members/:member', (req, res) => {
     const found = team(req.params.id);

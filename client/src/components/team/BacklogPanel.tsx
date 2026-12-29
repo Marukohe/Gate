@@ -1,12 +1,12 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { ChevronRight, LoaderCircle } from 'lucide-react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, LoaderCircle } from 'lucide-react';
 import { Markdown } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
 import { useBacklogStore, type BacklogRow } from '@/stores/team-backlog-store';
 import { shortDate } from './labels';
 import type { RowContext } from './TeamMessageRow';
 import { MemberAvatar } from './MemberAvatar';
-import { SidePanel } from './SidePanel';
+import { SidePanel, type PanelPlace } from './SidePanel';
 
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -31,7 +31,7 @@ function Entry({ team, row, context, onView }: { team: string; row: BacklogRow; 
   return <li className="team-backlog-entry" data-settled={settled || undefined}>
     <button type="button" className="team-backlog-title" aria-expanded={open} aria-controls={open ? body : undefined} onClick={() => setOpen(!open)}>
       <span id={title} className={`min-w-0 flex-1 text-sm font-medium break-words ${open ? '' : 'line-clamp-2'}`}>{entry.title}</span>
-      <ChevronRight aria-hidden="true" className={`mt-[0.1875rem] size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-90' : ''}`} />
+      <ChevronDown aria-hidden="true" className={`mt-[0.1875rem] size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-180' : ''}`} />
     </button>
     <p className="flex min-w-0 items-center gap-1 px-4 text-xs text-muted-foreground">
       <MemberAvatar member={member} index={context.order.get(entry.by)} size="size-5" />
@@ -60,15 +60,15 @@ function Entry({ team, row, context, onView }: { team: string; row: BacklogRow; 
 }
 
 /** Problems that members noticed outside their task. Nothing here waits for an answer. */
-export function BacklogPanel({ team, rows, docked, context, returnTo, onClose, onView }: {
-  team: string; rows: BacklogRow[]; docked: boolean; context: RowContext; returnTo: RefObject<HTMLElement | null>; onClose: () => void; onView: (task: string) => void;
+export function BacklogPanel({ team, rows, context, onView, ...place }: PanelPlace & {
+  team: string; rows: BacklogRow[]; context: RowContext; onView: (task: string) => void;
 }) {
   const notice = useBacklogStore((state) => state.notice);
   useEffect(() => {
     useBacklogStore.getState().watch(team);
     return () => useBacklogStore.getState().tidy(team);
   }, [team]);
-  return <SidePanel title="Backlog" docked={docked} wide takeFocus returnTo={returnTo} onClose={onClose}>
+  return <SidePanel title="Backlog" {...place}>
     {rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{rows.map((row) => <Entry key={row.entry.id} team={team} row={row} context={context} onView={onView} />)}</ul>
       : <p className="p-4 text-sm text-muted-foreground">Problems that members notice outside their current task are collected here, and only you decide which ones to start.</p>}
     <p role="status" className="sr-only">{notice}</p>

@@ -30,6 +30,7 @@ interface ViewState {
   text: string; model: string; effort: string; serviceTier: string; busy: boolean;
   detail: SessionDetail | null; scrollTop: number; follow: boolean;
   scrollAnchor?: ScrollAnchor;
+  interrupted?: ReadonlySet<string>;
   shellRuns: ShellRun[];
   sideChatAvailable: boolean;
   sideChatDisabled: boolean;

@@ -1,0 +1,677 @@
+[
+  {
+    "name": "two-short",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2}
+    ]
+  },
+  {
+    "name": "many-updates",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"最后核对票价。"},
+        {"id":"6","kind":"tool","title":"Write","status":"completed","text":""},
+        {"id":"7","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"8","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3","5"],"keep":[],"answer":["7","8"],"count":3}
+    ]
+  },
+  {
+    "name": "one-short",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1"],"answer":["3"],"count":0}
+    ]
+  },
+  {
+    "name": "no-tools",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"再看站点。"},
+        {"id":"3","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":[],"answer":["1","2","3"],"count":0}
+    ]
+  },
+  {
+    "name": "no-answer-after-todo",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"tool","title":"TodoWrite","status":"completed","text":""}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3","5"],"answer":[],"count":0}
+    ]
+  },
+  {
+    "name": "empty-answer",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"  \n"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3"],"answer":[],"count":0}
+    ]
+  },
+  {
+    "name": "later-tool-with-reply",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"tool","title":"Commit","status":"completed","text":""},
+        {"id":"7","kind":"assistant","text":"行程表已经保存。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3","5"],"keep":[],"answer":["7"],"count":3}
+    ]
+  },
+  {
+    "name": "protected-between",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"## 去程"},
+        {"id":"3","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"4","kind":"assistant","text":"再看站点。"},
+        {"id":"5","kind":"assistant","text":"还要换乘吗？"},
+        {"id":"6","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"7","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","4"],"keep":["2","5"],"answer":["7"],"count":2}
+    ]
+  },
+  {
+    "name": "only-one-eligible",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"改到周日吗?  "},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3"],"answer":["5"],"count":0}
+    ]
+  },
+  {
+    "name": "inline-code-and-bold",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"正在读 `trip.tsv`。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"**日期**已核对。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2}
+    ]
+  },
+  {
+    "name": "no-keywords",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"建议先看出发时间。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"请确认车次。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2}
+    ]
+  },
+  {
+    "name": "markdown-blocks",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"先看这里。\n### 路线"},
+        {"id":"3","kind":"assistant","text":"- 早班\n- 晚班"},
+        {"id":"4","kind":"assistant","text":"1. 去程\n2. 回程"},
+        {"id":"5","kind":"assistant","text":"> 换乘一次"},
+        {"id":"6","kind":"assistant","text":"| 路段 | 票价 |\n| --- | --- |\n| 去程 | 12 |"},
+        {"id":"7","kind":"assistant","text":"```txt\n枫桥\n```"},
+        {"id":"8","kind":"assistant","text":"~~~\n海港\n~~~"},
+        {"id":"9","kind":"assistant","text":"再看站点。"},
+        {"id":"10","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"11","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","9"],"keep":["2","3","4","5","6","7","8"],"answer":["11"],"count":2}
+    ]
+  },
+  {
+    "name": "images-links",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"站台图","images":["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="]},
+        {"id":"3","kind":"assistant","text":"![路线](map.png)"},
+        {"id":"4","kind":"assistant","text":"[班次](https://example.invalid/trip)"},
+        {"id":"5","kind":"assistant","text":"见 https://example.invalid/time"},
+        {"id":"6","kind":"assistant","text":"再看站点。"},
+        {"id":"7","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"8","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","6"],"keep":["2","3","4","5"],"answer":["8"],"count":2}
+    ]
+  },
+  {
+    "name": "question-end",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"同意吗？\n"},
+        {"id":"3","kind":"assistant","text":"Earlier?  "},
+        {"id":"4","kind":"assistant","text":"几点？我正在查。"},
+        {"id":"5","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"6","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","4"],"keep":["2","3"],"answer":["6"],"count":2}
+    ]
+  },
+  {
+    "name": "width-zh",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站"},
+        {"id":"3","kind":"assistant","text":"站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站站"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","2"],"keep":["3"],"answer":["5"],"count":2}
+    ]
+  },
+  {
+    "name": "width-ascii",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!"},
+        {"id":"3","kind":"assistant","text":"Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Ab7!Z"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","2"],"keep":["3"],"answer":["5"],"count":2}
+    ]
+  },
+  {
+    "name": "width-mixed",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥 \n1 !"},
+        {"id":"3","kind":"assistant","text":"桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥 A1!"},
+        {"id":"4","kind":"assistant","text":"桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥桥！"},
+        {"id":"5","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"6","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","2","4"],"keep":["3"],"answer":["6"],"count":3}
+    ]
+  },
+  {
+    "name": "running",
+    "input": {
+      "toolName": "Codex",
+      "state": "running",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3"],"answer":["5"],"count":0}
+    ]
+  },
+  {
+    "name": "waiting",
+    "input": {
+      "toolName": "Codex",
+      "state": "waiting",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3"],"answer":["5"],"count":0}
+    ]
+  },
+  {
+    "name": "error",
+    "input": {
+      "toolName": "Codex",
+      "state": "error",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3"],"answer":["5"],"count":0}
+    ]
+  },
+  {
+    "name": "known-interruption",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"notice","text":"Interrupted"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3"],"answer":["5"],"count":0}
+    ]
+  },
+  {
+    "name": "failed-earlier-turn",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"notice","text":"Turn failed: offline"},
+        {"id":"7","kind":"user","text":"再试一次。"},
+        {"id":"8","kind":"assistant","text":"先核对日期。"},
+        {"id":"9","kind":"assistant","text":"再看站点。"},
+        {"id":"10","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"11","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","3"],"answer":["5"],"count":0},
+      {"fold":["8","9"],"keep":[],"answer":["11"],"count":2}
+    ]
+  },
+  {
+    "name": "tool-recovered",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"failed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2}
+    ]
+  },
+  {
+    "name": "working-tail",
+    "input": {
+      "toolName": "Codex",
+      "state": "running",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"user","text":"再查回程。"},
+        {"id":"7","kind":"assistant","text":"再看站点。"},
+        {"id":"8","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"9","kind":"assistant","text":"最后核对票价。"},
+        {"id":"10","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"11","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2},
+      {"fold":[],"keep":["7","9"],"answer":["11"],"count":0}
+    ]
+  },
+  {
+    "name": "steer",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"再看站点。"},
+        {"id":"3","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"4","kind":"user","text":"改查周日。"},
+        {"id":"5","kind":"assistant","text":"最后核对票价。"},
+        {"id":"6","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"7","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","2"],"answer":[],"count":0},
+      {"fold":[],"keep":["5"],"answer":["7"],"count":0}
+    ]
+  },
+  {
+    "name": "compaction-after-reply",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"tool","title":"contextCompaction","status":"completed","text":""}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2}
+    ]
+  },
+  {
+    "name": "compaction-split",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"tool","title":"contextCompaction","status":"completed","text":""},
+        {"id":"7","kind":"assistant","text":"最后核对票价。"},
+        {"id":"8","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"9","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2},
+      {"fold":[],"keep":["7"],"answer":["9"],"count":0}
+    ]
+  },
+  {
+    "name": "compaction-no-cross",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"assistant","text":"再看站点。"},
+        {"id":"3","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"4","kind":"tool","title":"contextCompaction","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":[],"keep":["1","2"],"answer":[],"count":0},
+      {"fold":[],"keep":[],"answer":["5","6"],"count":0}
+    ]
+  },
+  {
+    "name": "summary-split",
+    "input": {
+      "toolName": "Claude Code",
+      "state": "saved",
+      "hasMore": false,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"user","text":"This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\nA fictional trip."},
+        {"id":"7","kind":"assistant","text":"再看站点。"},
+        {"id":"8","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"9","kind":"assistant","text":"最后核对票价。"},
+        {"id":"10","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"11","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2},
+      {"fold":["7","9"],"keep":[],"answer":["11"],"count":2}
+    ]
+  },
+  {
+    "name": "page-partial",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": true,
+      "items": [
+        {"id":"0","kind":"assistant","text":"先核对日期。"},
+        {"id":"1","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"2","kind":"assistant","text":"再看站点。"},
+        {"id":"3","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"4","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"5","kind":"user","text":"查回程。"},
+        {"id":"6","kind":"assistant","text":"再看站点。"},
+        {"id":"7","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"8","kind":"assistant","text":"最后核对票价。"},
+        {"id":"9","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"10","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":["0","2"],"keep":[],"answer":["4"],"count":null},
+      {"fold":["6","8"],"keep":[],"answer":["10"],"count":2}
+    ]
+  },
+  {
+    "name": "page-loaded",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": true,
+      "items": [
+        {"id":"0","kind":"user","text":"请看看行程表。"},
+        {"id":"1","kind":"assistant","text":"先核对日期。"},
+        {"id":"2","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"3","kind":"assistant","text":"再看站点。"},
+        {"id":"4","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"5","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"6","kind":"user","text":"查回程。"},
+        {"id":"7","kind":"assistant","text":"再看站点。"},
+        {"id":"8","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"9","kind":"assistant","text":"最后核对票价。"},
+        {"id":"10","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"11","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":["1","3"],"keep":[],"answer":["5"],"count":2},
+      {"fold":["7","9"],"keep":[],"answer":["11"],"count":2}
+    ]
+  },
+  {
+    "name": "page-then-boundary",
+    "input": {
+      "toolName": "Codex",
+      "state": "idle",
+      "hasMore": true,
+      "items": [
+        {"id":"0","kind":"assistant","text":"先核对日期。"},
+        {"id":"1","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"2","kind":"assistant","text":"再看站点。"},
+        {"id":"3","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"4","kind":"assistant","text":"周六从枫桥出发。"},
+        {"id":"5","kind":"tool","title":"contextCompaction","status":"completed","text":""},
+        {"id":"6","kind":"assistant","text":"再看站点。"},
+        {"id":"7","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"8","kind":"assistant","text":"最后核对票价。"},
+        {"id":"9","kind":"tool","title":"Read","status":"completed","text":""},
+        {"id":"10","kind":"assistant","text":"周日从海港返回。"}
+      ]
+    },
+    "expected": [
+      {"fold":["0","2"],"keep":[],"answer":["4"],"count":null},
+      {"fold":["6","8"],"keep":[],"answer":["10"],"count":2}
+    ]
+  }
+]

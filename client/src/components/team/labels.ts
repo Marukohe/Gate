@@ -17,7 +17,7 @@ const doingNames: Record<TeamActivityDoing, string> = {
 export const isOpen = (phase: TeamTaskPhase) => phase !== 'done' && phase !== 'cancelled';
 
 /** "running tests · Team data": what a member does, without the command. */
-export function doingText(entry: TeamActivity, item?: TeamItem) {
+export function doingText(entry: TeamActivity, item?: TeamItem, short = false) {
   const action = entry.doing === 'compacting'
     ? doingNames.compacting
     : item?.status === 'review'
@@ -25,7 +25,7 @@ export function doingText(entry: TeamActivity, item?: TeamItem) {
       : entry.doing
         ? (doingNames[entry.doing] ?? 'working')
         : 'working';
-  return `${action}${item ? ` · ${item.title}` : ''}`;
+  return `${action}${item && !short ? ` · ${item.title}` : ''}`;
 }
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
@@ -35,4 +35,11 @@ export function shortDate(at: number) {
   if (date === yesterday.toDateString()) return clock.format(at);
   yesterday.setDate(yesterday.getDate() - 1);
   return date === yesterday.toDateString() ? 'Yesterday' : day.format(at);
+}
+/** "Today", "Yesterday" or "Dec 24", for a list with one heading for each day. */
+export function dayLabel(at: number, now = Date.now()) {
+  const date = new Date(at).toDateString(), before = new Date(now);
+  if (date === before.toDateString()) return 'Today';
+  before.setDate(before.getDate() - 1);
+  return date === before.toDateString() ? 'Yesterday' : day.format(at);
 }

@@ -251,6 +251,7 @@ keep other project workflows out.
   a title have the robot of their workflow role. One file serves every size, centred at 90% of the circle. Load it by URL as a background,
   never inline in rows. Members with the same role differ only by the ground, so keep it on the member's colour, the same in the chat and in
   team pictures. `groundOf` lists the ten grounds, neighbouring hues alternating in lightness; the iOS app has the same values. `@` tags keep letters, and Gate keeps its own white cat. A new preset needs a file with an outline of its own.
+  A preset that is no longer offered moves to `retiredRoles`, so its members keep the robot and their duty still counts as a preset's.
   Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
   Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
   Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
@@ -271,13 +272,21 @@ keep other project workflows out.
   advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
   `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
   finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
-  The web shows the backlog behind a neutral toolbar button with the open count, and no button without `backlog` in the detail.
-  The panel replaces the members beside the chat when they are open and is a sheet otherwise, so the chat never changes width.
+  The web shows the backlog behind a neutral header button with the open count, and no button without `backlog` in the detail.
+  The team page draws its name and tools into the shared header (`TeamHeading.tsx`): Tasks, Members, Backlog, Handbook, then Simple,
+  Pause, settings and search. They follow the width of the header; below 640px all but Tasks and Members move into a ⋯ menu.
+  Tasks, members, backlog and handbook share one place on the right (`use-side-panel.ts`, `SidePanel.tsx`): one at a time, 380px wide beside
+  the chat from 800px of the team page, otherwise a sheet, which fills a phone. The browser keeps the panel beside the chat, never the sheet.
+  A panel restored after a reload never takes the focus, and closing one returns the focus to its button or to ⋯.
+  `TasksPanel` lists waiting, open and finished tasks (by day, 8 first, then 30 more) and finds them by title, number and member. Its rows
+  draw again only for what they show, so new messages leave them alone. Choosing one limits the chat; `TaskStrip` above the messages then
+  shows its progress, steps, Stop task and the way back. A ring for progress always has text beside it that says the same.
+  Messages, question box and composer share the edges of `.team-column`, also beside a visible scrollbar. Only the send button is black.
   `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
   panel closes. One request per entry at a time; a failure restores the row with the reason.
   Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
   `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]` and exposes
-  the 12 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
+  the 15 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
   four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store specialized or custom display names in optional
   `TeamMember.title` (up to 40 chars, upgraded on old databases with `ALTER TABLE team_members ADD COLUMN title TEXT`
   without modifying existing rows). `PUT /teams/:id` preserves existing `title` when omitted by older clients and clears
@@ -318,6 +327,10 @@ keep other project workflows out.
   and switching back without scrolling returns to the same spot. Inside a long message the paragraph or code block at the top edge
   is what stays; its fold line stays in view. A line the user opened never moves into "N more". Full mode keeps every message as its own row.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
+  A row of `WorkingNow` opens Members at that member, in both modes, and "N working" opens it with everybody closed. Opened from a queued
+  row, the details are about that work and never show what else runs. Only a button that reads "Open session" leaves the chat; messages have it in full mode. Closing returns the focus to the row, or to the Members button once the row is gone. `MemberProgress` shows the step, the task and the
+  last remarks from `GET /teams/:id/members/:member/progress`, read every 5 seconds only while the details are open, the turn runs and the page is in view.
+  No `says` means unknown and hides that part; an empty list means nothing was said. After the turn it stays until the details close.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
   Its picture follows iMessage groups: a neutral disc of a fixed size with up to four members as separate circles, the lead's
   first and largest. Work never reorders them. Each circle shows the member's robot, or the initial when a role has none.
@@ -445,7 +458,7 @@ keep other project workflows out.
 - `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
 - `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
 - `server/src/teams/`: team storage, role presets (`roles.ts`), reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
-- `client/src/components/team/`: team list, group chat with its windowed message list, message cards, new team page and the shared member editor.
+- `client/src/components/team/`: team list, header tools, side panels, group chat with its windowed message list, message cards, new team page and the shared member editor.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.

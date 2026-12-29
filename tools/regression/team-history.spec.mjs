@@ -1,5 +1,6 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
+import { chooseTask } from './team-tools.mjs';
 
 // A paused team with more messages than one page, of very different heights.
 async function longTeam(page, gate, count = 260, results = []) {
@@ -227,6 +228,8 @@ test('what is read stays exactly where it first appeared while other rows are me
       const text = [...log.querySelectorAll('article[data-message-id] p')].find((entry) => known ? entry.closest('article').dataset.messageId === known.id : entry.getBoundingClientRect().bottom > top);
       return { id: text.closest('article').dataset.messageId, at: text.getBoundingClientRect().top - top };
     }, known);
+    // The edge lies inside the text, not in the label above it.
+    if (by) { const { at } = await paragraph(); await scroll(at + 12); await wait(page, 100); }
     const shown = await paragraph();
     await answers('');
     await expect(page.getByRole('button', { name: 'Simple mode', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
@@ -324,12 +327,10 @@ test('details opened while heights are still being learned stay where they are a
   await expect(details(200)).toHaveAttribute('open', '');
 
   // The same after the chat is narrowed to the task of that message.
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await page.getByRole('menuitem', { name: /#199 / }).click();
+  await chooseTask(page, 199);
   await expect(chat(page).locator('article')).toHaveCount(1);
   await expect(details(199)).toHaveAttribute('open', '');
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'All tasks' }).click();
+  await chooseTask(page);
   await expect(chat(page).locator('article')).toHaveCount(200);
   await expect(details(199)).toHaveAttribute('open', '');
 });

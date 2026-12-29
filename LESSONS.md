@@ -234,3 +234,4 @@
   message kind at 1440 and 390: 16px too little per row is enough to push the scroll position back while reading upwards.
 - Do not make an inline grid or flex box the first thing in a list item. A screenshot from macOS matches the bullet's line
   being laid out inside it, which pushes its content away; no browser on Linux shows this. Position small marks absolutely with a fixed line height, as in `.team-at`.
+- Give neighbouring React elements different keys. Two siblings keyed with the same task ID left the closed one on the page.

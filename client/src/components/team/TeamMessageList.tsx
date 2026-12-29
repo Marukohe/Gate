@@ -43,9 +43,9 @@ function estimate(row: Row, width: number, simple: boolean) {
   if (simple) return (row.alert ? 42 : 44) + linesOf(text, perLine) * (row.alert ? 22 : 24) + extra
     + (payload.items?.length || payload.evidence?.length || payload.unverified?.length || payload.reasons?.length ? 30 : 0);
   if (kind === 'system' || kind === 'handoff') return 12 + linesOf(text, perLine * (kind === 'system' ? 1.25 : 1.07)) * 20;
-  const report = kind === 'report';
+  const report = kind === 'report', foot = row.message.serverId && row.message.sessionId && window.matchMedia('(max-width: 639px)').matches ? 24 : 0;
   const folded = [payload.summary, payload.understanding, payload.evidence?.length || (!report && payload.unverified?.length), payload.earlier?.length, report && payload.workspaces?.length].filter(Boolean).length;
-  return 44 + linesOf(text, perLine) * 24 + folded * 30 + (kind === 'plan' ? 12 + (payload.items?.length ?? 0) * 58 : 0) + extra
+  return 44 + foot + linesOf(text, perLine) * 24 + folded * 30 + (kind === 'plan' ? 12 + (payload.items?.length ?? 0) * 58 : 0) + extra
     + notes(payload.reasons) + (report ? notes(payload.unverified) : 0) + (payload.commit ? 24 : 0);
 }
 function heightOf(row: Row, width: number, simple: boolean) {

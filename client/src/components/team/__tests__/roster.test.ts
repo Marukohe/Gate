@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProposedMember, TeamRolePreset } from '@shared/types';
+import { retiredRoles } from '../figures';
 import { adoptRows, changeRole, draftRow, freeHandle, memberProblem, mergeKept } from '../roster';
 
 const member = (handle: string, role: ProposedMember['role'] = 'developer', extra?: Partial<ProposedMember>): ProposedMember =>
@@ -14,6 +15,14 @@ describe('team roster', () => {
       .map((row, index) => ({ ...row, key: String(index) })), '0', choice(presets[2]), presets), '1', choice(presets[2]), presets);
     expect(plain).toMatchObject({ title: 'Marketing', duty: 'Promote', keep: true });
     expect(own).toMatchObject({ title: 'Marketing', duty: 'Mine', offer: 'Promote' });
+  });
+
+  it('replaces the duty of a preset that is no longer offered', () => {
+    const [{ duty, title }] = retiredRoles;
+    const rows = ['', ' My own part.'].map((more, index) => draftRow(member('a', 'developer', { title, duty: duty + more }), { key: String(index), ownDuty: true }));
+    const [plain, own] = changeRole(changeRole(rows, '0', choice(presets[2]), presets), '1', choice(presets[2]), presets);
+    expect(plain).toMatchObject({ title: 'Marketing', duty: 'Promote', offer: undefined });
+    expect(own).toMatchObject({ title: 'Marketing', duty: `${duty} My own part.`, offer: 'Promote' });
   });
 
   it('keeps one lead', () => {

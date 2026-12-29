@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { ArrowRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ExternalLink, GitBranch, GitCommitHorizontal, Paperclip, Undo2, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleHelp, GitBranch, GitCommitHorizontal, Paperclip, Undo2, X } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { ChatImage } from '@/components/chat/ChatImage';
 import { Markdown, type TextPlugin } from '@/components/Markdown';
@@ -162,7 +162,7 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, atta
         {supportsImages && <>
           <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Answer attachment images" multiple hidden
             onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-          <Button type="button" size="icon-sm" variant="outline" className={compact ? 'h-8 w-8 shrink-0 @[560px]:h-9 @[560px]:w-9' : 'h-9 w-9 shrink-0'} aria-label="Attach images to answer" title="Attach images (or paste / drop)"
+          <Button type="button" size="icon-sm" variant={compact ? 'ghost' : 'outline'} className={compact ? 'h-8 w-8 shrink-0 @[560px]:h-9 @[560px]:w-9' : 'h-9 w-9 shrink-0'} aria-label="Attach images to answer" title="Attach images (or paste / drop)"
             disabled={busy || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         </>}
         <Input ref={inputRef} aria-label="Your answer" placeholder="Or write an answer" className={compact ? 'h-8 @[560px]:h-9' : undefined} value={text} disabled={busy}
@@ -174,7 +174,7 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, atta
             event.preventDefault();
             void attach(files);
           }} />
-        <Button size="sm" className={compact ? 'h-8 @[560px]:h-9' : 'h-9'} disabled={busy || attaching || (!text.trim() && !images.length)}>Answer</Button>
+        <Button size="sm" variant="outline" className={compact ? 'h-8 @[560px]:h-9' : 'h-9'} disabled={busy || attaching || (!text.trim() && !images.length)}>Answer</Button>
       </div>
     </form>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -239,9 +239,9 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   const showTime = !previous || previous.from !== from || message.createdAt - previous.createdAt > 5 * 60_000;
   const taskTag = showTask && !simple && task && !sameTask && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
     className="shrink-0 text-xs text-muted-foreground tabular-nums hover:text-foreground">#{task.number}</button>;
-  const link = message.serverId && message.sessionId && <button type="button" aria-label="Open session" title="Open session"
-    className="message-action mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
-    onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}><ExternalLink className="size-3.5" /></button>;
+  // In simple mode the details of the member have it.
+  const link = !simple && message.serverId && message.sessionId && <button type="button" className="message-action message-session"
+    onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}>Open session<ArrowUpRight aria-hidden="true" className="size-3.5" /></button>;
 
   // File links resolve on the machine and in the directory of the session that wrote the message.
   const fileEndpoint = message.serverId && message.sessionId
@@ -253,7 +253,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
       <CircleAlert aria-hidden="true" strokeWidth={1.5} className={`size-7 shrink-0 ${bad ? 'monitor-error' : 'text-muted-foreground'}`} />
       <div className="min-w-0 flex-1 pt-0.5">
         <header className="flex min-w-0 items-start gap-2"><h3 className={`min-w-0 flex-1 text-sm font-semibold break-words ${bad ? 'monitor-error' : 'text-muted-foreground'}`}>{title}
-          <time className="ml-2 text-xs font-normal text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></h3>{link}</header>
+          <time className="ml-2 text-xs font-normal text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></h3></header>
         <div className="text-sm leading-[1.375rem] break-words"><FoldLongCode value={!!simple}><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></FoldLongCode></div>
         <Details message={message} context={context} routine={routine} fileEndpoint={fileEndpoint} />
       </div>
@@ -263,7 +263,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   if (simple && kind === 'question' && payload.open && context.docked) return <article className="pt-[0.875rem]" data-kind={kind} data-message-id={message.id}>
     <button type="button" className={`team-line w-full ${highlighted ? 'bg-muted/70' : ''}`} onClick={() => context.onSelectQuestion?.(message.id)}>
       <span className="team-line-faces">{sender ? <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" /> : <GateMark variant="avatar" />}</span>
-      <span className="min-w-0 flex-1 truncate"><strong className="font-medium text-foreground">{sender?.handle ?? 'Gate'}</strong> <span className="font-medium monitor-waiting">asked you a question, answer below</span> {message.text.replace(/\s+/g, ' ')}</span>
+      <span className="min-w-0 flex-1 truncate"><strong className="font-medium text-foreground">{sender?.handle ?? 'Gate'}</strong> <span className="monitor-waiting">asked you a question</span> · answer below</span>
       <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" /></button></article>;
 
   if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-10 text-sm text-muted-foreground" data-kind={kind} data-message-id={message.id}>
@@ -271,7 +271,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
     <p className="min-w-0 break-words">{sender ? `@${sender.handle} ` : ''}hands over to <strong className="font-medium text-foreground">@{recipient?.handle ?? 'former member'}</strong>. {message.text}</p>
   </article>;
   if (kind === 'system') return <article className="flex min-w-0 items-start gap-2 py-1.5 pl-10 text-xs leading-relaxed text-muted-foreground" data-kind={kind} data-message-id={message.id}>
-    {taskTag}<p className="min-w-0 break-words">{sender ? `@${sender.handle}: ` : ''}{message.text}</p>{link}</article>;
+    {taskTag}<p className="min-w-0 flex-1 break-words">{sender ? `@${sender.handle}: ` : ''}{message.text}</p>{link}</article>;
 
   if (from === 'user') {
     const images = payload.images ?? [];
@@ -313,15 +313,14 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   return <article className={joined ? 'pt-2' : 'pt-[1.375rem]'} data-kind={kind} data-message-id={message.id}><div className={`flex min-w-0 gap-3 rounded-sm transition-colors ${highlighted ? 'bg-muted/70 shadow-[0_0_0_0.5rem] shadow-muted/70' : ''}`}>
     {joined ? <span className="w-7 shrink-0" /> : sender ? <button type="button" className="self-start rounded-full" data-mention={sender.handle} aria-label={`Write to ${sender.handle}`} title={`Write to ${sender.handle}, ${roleLabel(sender)}`}>
       <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" /></button> : <GateMark variant="avatar" />}
-    <div className="min-w-0 flex-1">
-      {!joined && <header className="mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2">
+    <div className="relative min-w-0 flex-1">
+      {!joined && <header className={`mb-0.5 flex min-w-0 items-start gap-1 sm:gap-2 ${link ? 'sm:pr-28' : ''}`}>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 sm:gap-x-2">
           <span className="team-name text-[0.8125rem] font-semibold" style={sender && { '--team-hue': hueOf(context.order.get(from)) } as CSSProperties}>{sender?.handle ?? 'Gate'}</span>
           {directed.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground"><span>to</span>{directed.map((member) => <button key={member.id} type="button" data-mention={member.handle} title={`Write to ${member.handle}, ${roleLabel(member)}`} className="max-w-full break-all text-left hover:text-foreground">{member.handle}</button>)}</span>}
           {badge}{taskTag}
           {showTime && <time className="text-xs whitespace-nowrap text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time>}
         </div>
-        {link}
       </header>}
       <div className={frame}>
         <div className="text-[0.9375rem] leading-6 break-words"><FoldLongCode value={!!simple}><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></FoldLongCode></div>
@@ -351,6 +350,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
           {payload.workspaces.map((workspace) => <Branch key={workspace.directory} workspace={workspace} />)}</Folded>}
         </>}
       </div>
+      {link && <div className="message-foot">{link}</div>}
     </div>
   </div></article>;
 }, sameRow);
