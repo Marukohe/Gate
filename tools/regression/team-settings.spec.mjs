@@ -487,3 +487,90 @@ for (const width of [1440, 390]) test(`starting a new session lives in Team sett
   }
   await expect(form.getByText('Unsaved changes')).toBeVisible();
 });
+
+test('unsaved member renames confirm New session with the saved handle and clear only that member', async ({ page, gate }) => {
+  const { id, store, form } = await setup(page, gate, 1440);
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const byHandle = Object.fromEntries(store.members(id).map((m) => [m.handle, m]));
+  store.saveSession(byHandle.Kai.id, { serverId, cwd: '/repo', sessionId: 'session-kai', told: {} });
+  store.saveSession(byHandle.Rae.id, { serverId, cwd: '/repo', sessionId: 'session-rae', told: {} });
+  await page.reload();
+  await expect(page.getByRole('log', { name: 'Group messages' })).toBeVisible();
+
+  await teamTool(page, 'Team settings');
+  await settingsTab(form, 'Members');
+
+  // Rename Kai -> Former, then Rae -> Kai, without saving.
+  await form.locator('.team-roster-row').filter({ hasText: 'Kai' }).click();
+  const kaiFields = page.getByRole('group', { name: 'Member Kai', exact: true });
+  await kaiFields.getByLabel('Name', { exact: true }).fill('Former');
+
+  await form.locator('.team-roster-row').filter({ hasText: 'Rae' }).click();
+  const raeFields = page.getByRole('group', { name: 'Member Rae', exact: true });
+  await raeFields.getByLabel('Name', { exact: true }).fill('Kai');
+
+  const renamedRae = page.getByRole('group', { name: 'Member Kai', exact: true });
+  const messages = [];
+  page.once('dialog', (dialog) => {
+    messages.push(dialog.message());
+    return dialog.accept();
+  });
+  await button(renamedRae, 'New session').click();
+  expect(messages[0]).toContain('Start a new session for Rae (draft name: Kai)?');
+  await expect(renamedRae.getByRole('status')).toHaveText('New session ready. It starts on the next turn.');
+  expect(store.session(byHandle.Rae.id)?.sessionId).toBeFalsy();
+  expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
+});
+
+for (const width of [1440, 390]) test(`temporary task members can start a new session in Team settings at ${width}px`, async ({ page, gate }) => {
+  const { id, store, puts, form } = await setup(page, gate, width);
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const task = store.createTask(id, 'Check payments', 40);
+  const tempIdle = store.addMember(id, { handle: 'TempRev', role: 'reviewer', duty: 'One-off check', serverId, cwd: '/repo' }, task.id);
+  const tempBusy = store.addMember(id, { handle: 'TempDev', role: 'developer', duty: 'One-off fix', serverId, cwd: '/repo' }, task.id);
+  store.saveSession(tempIdle.id, { serverId, cwd: '/repo', sessionId: 'session-temp-idle', told: {} });
+  store.saveSession(tempBusy.id, { serverId, cwd: '/repo', sessionId: 'session-temp-busy', told: {} });
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'GET' && req.path === `/teams/${id}`) {
+      const json = res.json.bind(res);
+      res.json = (body) => json({
+        ...body,
+        activity: [{ memberId: tempBusy.id, taskId: task.id, state: 'running', serverId, sessionId: 'session-temp-busy', doing: 'editing', startedAt: Date.now() - 60_000 }],
+      });
+    }
+    next();
+  };
+  await page.reload();
+  await expect(page.getByRole('log', { name: 'Group messages' })).toBeVisible();
+
+  await teamTool(page, 'Team settings');
+  await settingsTab(form, 'Members');
+  const tempSection = form.getByRole('region', { name: 'Temporary members', exact: true });
+  await expect(tempSection).toBeVisible();
+
+  // Busy temporary member: New session is disabled.
+  const busyRow = tempSection.locator(`[data-temp-member="${tempBusy.id}"]`);
+  await expect(button(busyRow, 'New session')).toBeDisabled();
+  await expect(busyRow).toContainText('Available when idle.');
+
+  // Idle temporary member: asks confirmation, clears session, moves focus to status.
+  const idleRow = tempSection.locator(`[data-temp-member="${tempIdle.id}"]`);
+  const renewBtn = button(idleRow, 'New session');
+  await expect(renewBtn).toBeEnabled();
+  await renewBtn.focus();
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toContain('Start a new session for TempRev?');
+    return dialog.dismiss();
+  });
+  await page.keyboard.press('Enter');
+  expect(store.session(tempIdle.id)?.sessionId).toBe('session-temp-idle');
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.keyboard.press('Enter');
+  const status = idleRow.getByRole('status');
+  await expect(status).toHaveText('New session ready. It starts on the next turn.');
+  await expect(status).toBeFocused();
+  expect(store.session(tempIdle.id)?.sessionId).toBeFalsy();
+  expect(puts).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+});

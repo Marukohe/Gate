@@ -10,7 +10,9 @@ import { editableMembers, settingsDraft, useSettingsDrafts, type SettingsDraft, 
 import { useTeamStore } from '@/stores/team-store';
 import type { Team, TeamDetail, TeamMember, TeamMemberInput } from '@shared/types';
 import { entryCount, splitHandbook } from './handbook';
-import { MemberEditor } from './MemberEditor';
+import { roleLabel } from './labels';
+import { MemberAvatar } from './MemberAvatar';
+import { MemberEditor, MemberRenewAction } from './MemberEditor';
 import type { MemberTurnState } from './MemberModel';
 import { memberProblem, toInput } from './roster';
 
@@ -142,6 +144,7 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onH
     await post(`${path}/members/${encodeURIComponent(member.id)}/new-session`, {});
     await useTeamStore.getState().reload(team.id);
   };
+  const temporaryMembers = current.filter(({ taskId, removed }) => taskId && !removed);
   const locked = !!busy || saved;
   const showRefreshRecovery = saved && busy !== 'saving';
   const cancel = () => {
@@ -170,9 +173,27 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onH
             if (window.confirm(`Delete ${team.name} and its group history? Sessions and branches stay.`)) void remove();
           }}>Delete team</Button></div>}
       </Tabs.Content>
-      <Tabs.Content value="members" className="pt-5 outline-none">
+      <Tabs.Content value="members" className="space-y-5 pt-5 outline-none">
         <MemberEditor members={members} originalMembers={initial.members} liveMembers={current} memberTurns={memberTurns} disabled={locked} onChange={(next) => edit({ members: next })}
           selected={selected} onSelect={setSelected} problemOf={(member) => memberProblem(member, members)} onRenew={renew} />
+        {temporaryMembers.length > 0 && <section aria-label="Temporary members" className="space-y-2">
+          <div className="team-section"><h2>For one task</h2><span className="text-xs text-muted-foreground">Not part of the permanent roster</span></div>
+          <div className="team-frame"><ul>
+            {temporaryMembers.map((member) => {
+              const running = Boolean(memberTurns?.get(member.id)?.running);
+              return <li key={member.id} className="space-y-2 px-3 py-2.5" data-temp-member={member.id}>
+                <div className="flex min-w-0 items-center gap-3">
+                  <MemberAvatar member={member} index={current.findIndex(({ id }) => id === member.id)} />
+                  <span className="min-w-0 flex-1 truncate text-sm">
+                    <strong className="font-semibold">{member.handle}</strong>{' '}
+                    <span className="text-xs text-muted-foreground">{roleLabel(member)}</span>
+                  </span>
+                </div>
+                <MemberRenewAction live={member} disabled={locked} running={running} onRenew={renew} emptyNote="No active session yet." />
+              </li>;
+            })}
+          </ul></div>
+        </section>}
       </Tabs.Content>
     </div></Tabs.Root>
     <div className="team-editor-bar"><div>
