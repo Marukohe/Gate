@@ -502,6 +502,11 @@ it('shares directory rules across credential profiles for the same SSH login', a
   expect((await readMonitor()).find((server: any) => server.id === claude.id).sessions).toEqual([sessions[0]]);
 });
 
+it('says that it marks team sessions, also without a team or a session', async () => {
+  codex.monitor.mockReturnValue({ servers: [] });
+  for (const query of ['', '?local=1']) expect(await (await fetch(`${origin}/monitor${query}`)).json()).toMatchObject({ servers: [], teamSessions: true });
+});
+
 it('exposes the same simple mode preference on monitor snapshots for all browsers', async () => {
   codex.monitor.mockReturnValue({ servers: [] });
   const preference = '/preferences/simple-mode';

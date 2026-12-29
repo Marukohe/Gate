@@ -257,6 +257,8 @@ unverified points into the report. The team does not receive a duplicate check r
 
 Open a member's conversation from the team. Standalone lists, pinned shortcuts, search and activity counts skip
 sessions carrying `teamId` in `GET /api/monitor`. They remain in the response and can still be opened by ID.
+`teamSessions: true` beside `simpleMode` is always there, so a client can tell this Gate from an older one that never
+adds `teamId`. It describes only the Gate that answers and is not forwarded from other Gateways.
 The parent Gate matches the connection ID (including any Gateway prefix) and native session ID. A changed binding
 invalidates the monitor cache even when the tool reports no change. Account Gates need no team support.
 

@@ -243,3 +243,102 @@ test('without marks from an older Gate the sessions are listed and counted as be
   await expect(filter('Running')).toHaveText(/2$/);
   await expect(filter('Needs you')).toHaveText(/1$/);
 });
+
+// From here on the Gate itself says which sessions belong to a team. Only the native sessions are made up.
+async function real(page, gate) {
+  const states = { solo: 'idle', build: 'running', next: 'idle' }, names = { solo: 'My own task', build: 'Build page', next: 'Next page' };
+  for (const id of Object.keys(states)) gate.secondary.sessions.set(id, session(id, names[id], id === 'solo' ? '/repo' : '/atlas', states[id]));
+  await gate.open(page);
+  const headers = { Origin: gate.origin }, store = gate.teamStore;
+  const ok = async (request) => { const response = await request; expect(response.ok(), await response.text()).toBe(true); };
+  // The second tool of the fixture announces no changes, but a saved preference makes the Gate read all of them again.
+  const set = async (id, state) => {
+    if (id) gate.secondary.sessions.get(id).state = state;
+    await ok(page.request.put(`${gate.origin}/api/preferences/simple-mode`, { headers, data: { enabled: true } }));
+    await page.waitForResponse('**/api/monitor');
+    await page.waitForResponse('**/api/monitor');
+  };
+  const { id: teamId } = store.createTeam('Atlas', 'Ship', [{ handle: 'Kai', role: 'lead', duty: '', serverId: gate.claudeId, cwd: '/atlas' }]);
+  store.updateTeam(teamId, { paused: true });
+  const [{ id: memberId }] = store.members(teamId);
+  const use = (sessionId) => ok(page.request.put(`${gate.origin}/api/teams/${teamId}/members/${memberId}/session`, { headers, data: { sessionId } }));
+  const turn = (sessionId, status) => {
+    const task = store.createTask(teamId, 'Build it', 40);
+    const { id } = store.addDelivery({ teamId, taskId: task.id, memberId, purpose: 'work', event: 'Build it' });
+    store.updateDelivery(id, { status, serverId: gate.claudeId, sessionId, startedAt: Date.now() });
+    store.updateTask(task.id, status === 'done' ? { phase: 'done', finishedAt: Date.now() } : { phase: 'working' });
+  };
+  const read = async (path) => (await page.request.get(`${gate.origin}/api/${path}`)).json();
+  const marks = async () => Object.fromEntries((await read('monitor')).servers.find(({ id }) => id === gate.claudeId).sessions.map((entry) => [entry.id, entry.teamId]));
+  return { teamId, headers, set, use, turn, read, marks, ok };
+}
+
+test('with the marks of the Gate, earlier work of a session never hides a busy team', async ({ page, gate }) => {
+  const { teamId, headers, set, use, turn, read, marks, ok } = await real(page, gate);
+  expect((await read('monitor')).teamSessions).toBe(true);
+  // Build finished work for the team, which then went on in another session that is hidden.
+  await use('build');
+  turn('build', 'done');
+  await set('build', 'idle');
+  expect((await marks()).build).toBe(teamId);
+  await use('next');
+  turn('next', 'running');
+  await ok(page.request.post(`${gate.origin}/api/servers/${gate.claudeId}/sessions/next/archive`, { headers, data: { name: 'Next page', cwd: '/atlas' } }));
+  await set('next', 'running');
+  await page.reload();
+  const { sidebar, row, filter, header } = parts(page);
+  await expect(sidebar.getByRole('group', { name: 'Project /atlas' })).toBeVisible();
+  await expect(row).toBeVisible();
+  // The state that misled the page before.
+  expect(await marks()).toEqual({ solo: undefined, build: undefined });
+  const list = await read('teams');
+  expect(list.teams[0].running).toBe(1);
+  expect(list.sessions.sort()).toEqual(['build', 'next'].map((id) => JSON.stringify([gate.claudeId, id])));
+  await expect(filter('Running')).toHaveText(/1$/);
+  await header('Running sessions and teams').click();
+  await expect(page.getByRole('dialog', { name: 'Running sessions and teams' }).getByRole('button', { name: /^Atlas 1 working/ })).toBeVisible();
+});
+
+test('with the marks of the Gate, a session that left its team announces new work', async ({ page, gate }) => {
+  test.slow(); // Every step waits for the page to read the monitor twice.
+  const { teamId, set, use, turn, read, marks } = await real(page, gate);
+  await use('build');
+  turn('build', 'done');
+  await page.reload();
+  const { sidebar } = parts(page), group = sidebar.getByRole('group', { name: 'Project /atlas' });
+  const notice = page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Dismiss session notice' }) });
+  await expect(group).toBeVisible(); // For the other session there.
+  await set('build', 'idle');
+  expect((await marks()).build).toBe(teamId);
+  expect(await notice.count()).toBe(0);
+  await use('next');
+  await set();
+  expect(await marks()).toEqual({ solo: undefined, build: undefined, next: teamId });
+  expect(await notice.count()).toBe(0);
+  expect((await read('teams')).sessions).toEqual([JSON.stringify([gate.claudeId, 'build'])]);
+  for (const id of ['build', 'solo']) {
+    await set(id, 'running');
+    await set(id, 'idle');
+    await expect(notice).toContainText(id === 'build' ? 'Build page' : 'My own task');
+    await notice.getByRole('button', { name: 'Dismiss session notice' }).click();
+    await expect(notice).toHaveCount(0);
+  }
+});
+
+test('scheduled prompts name a session of a team without a way into it', async ({ page, gate }) => {
+  const { set, use } = await real(page, gate);
+  // The fixture's second tool cannot hold schedules.
+  await page.route('**/api/schedules', (route) => route.fulfill({ json: { unavailable: [], schedules: ['solo', 'build'].map((id) => ({ id, serverId: gate.claudeId, sessionId: id,
+    lastSessionId: null, prompt: `Look at ${id}`, cwd: '/repo', time: '09:00', timeZone: 'UTC', weekday: null, intervalSeconds: null, nextRunAt: null, lastRunAt: null, lastStatus: null, lastError: null })) } }));
+  await use('build');
+  await set();
+  await page.getByRole('button', { name: 'Scheduled prompts', exact: true }).click();
+  const list = page.getByRole('dialog', { name: 'Scheduled prompts' });
+  const entry = (id) => list.getByRole('listitem').filter({ hasText: `Look at ${id}` }), open = (id) => entry(id).getByRole('button', { name: 'Open session' });
+  await expect(entry('build')).toContainText('Build page');
+  await expect(open('build')).toHaveCount(0);
+  await expect(open('solo')).toBeVisible();
+  // It is the user's own again.
+  await use('next');
+  await expect(open('build')).toBeVisible({ timeout: 15_000 });
+});

@@ -107,6 +107,7 @@ keep other project workflows out.
   Needs you, in the sidebar and in the conversation header, also counts each team with open questions once and lists it.
   Take teams from the team store that TeamList refreshes while mounted, even when hidden. Count a working team once.
   Exclude sessions marked `teamId` from standalone lists, pins, search, status counts and transition notices.
+  Scheduled prompts keep the name of such a session but offer no way into it.
   Preserve the full monitor snapshot for direct session access from teams.
   The header reads team details when its list opens and previews only a question that this read confirms as open, never one from cached older pages.
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
