@@ -2068,7 +2068,7 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         return;
       }
       this.post(task, 'gate', 'question', `The task has stopped moving${open.length ? ` with unfinished items: ${open.join(', ')}` : ''}. What should the team do?`,
-        { to: 'user', payload: { open: true, options: ['Continue with your best judgement'] } });
+        { to: 'user', payload: { open: true, blocked: true, options: ['Continue with your best judgement'] } });
       return;
     }
     if (final?.payload.open) {
