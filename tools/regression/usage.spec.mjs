@@ -1,14 +1,18 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
-test('usage overview dialog renders quota cards with plan, progress bars, countdown, and refresh controls', async ({ page, gate }) => {
+test('usage overview dialog renders flat account rows, supports keyboard refresh/close and focus return, and never persists labels', async ({ page, gate }) => {
   const original = gate.native.request.bind(gate.native);
   let reads = 0;
   gate.native.request = (method, params) => {
+    if (method === 'account/read') {
+      return { account: { email: 'mei@example.com' }, userId: 'usr-1' };
+    }
     if (method === 'account/rateLimits/read') {
       reads++;
       const resetsAt = Math.floor((Date.now() + (5 * 24 + 21) * 3600_000) / 1000);
       return {
+        accountId: 'acc-1',
         rateLimits: {
           limitId: 'codex',
           planType: 'pro',
@@ -21,19 +25,171 @@ test('usage overview dialog renders quota cards with plan, progress bars, countd
   };
 
   await gate.open(page);
+  const trigger = page.getByRole('button', { name: 'Usage overview', exact: true });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+
+  const dialog = page.getByRole('dialog', { name: 'Usage', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('mei@example.com', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Pro', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('progressbar', { name: 'Codex 5 hours remaining' })).toHaveAttribute('aria-valuenow', '75');
+  await expect(dialog.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '26');
+  await expect(dialog.getByText(/resets in 5d 2[01]h/)).toBeVisible();
+
+  // Keyboard Enter on Refresh keeps focus on Refresh and updates numbers.
+  const refreshBtn = dialog.getByRole('button', { name: 'Refresh usage', exact: true });
+  await refreshBtn.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByRole('progressbar', { name: 'Codex 5 hours remaining' })).toHaveAttribute('aria-valuenow', '90');
+  await expect(refreshBtn).toBeFocused();
+
+  // Account label / email must never be stored in localStorage.
+  const stored = await page.evaluate(() => localStorage.getItem('gate-usage-cache') ?? '');
+  expect(stored).not.toContain('mei@example.com');
+  expect(stored).not.toContain('"label"');
+
+  // Escape closes dialog and restores focus to Usage overview button.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
+test('usage dialog merges same account by lowest ageMs, separates different/unknown/legacy accounts, handles partial failure and stale retry', async ({ page, gate }) => {
+  const now = Date.now();
+  const servers = [
+    { id: 'studio-codex', name: 'Studio', host: 'studio.local', port: 22, username: 'mei', createdAt: 1, tool: 'codex', toolName: 'Codex', supportsUsage: true, state: 'connected', hasMore: false, sessions: [] },
+    { id: 'laptop-codex', name: 'Laptop', host: 'laptop.local', port: 22, username: 'mei', createdAt: 2, tool: 'codex', toolName: 'Codex', supportsUsage: true, state: 'connected', hasMore: false, sessions: [] },
+    { id: 'work-codex', name: 'Work', host: 'work.local', port: 22, username: 'mei', createdAt: 3, tool: 'codex', toolName: 'Codex', supportsUsage: true, state: 'connected', hasMore: false, sessions: [] },
+    { id: 'studio-agy', name: 'Studio', host: 'studio.local', port: 22, username: 'mei', createdAt: 4, tool: 'antigravity', toolName: 'Antigravity', supportsUsage: true, state: 'connected', hasMore: false, sessions: [] },
+    { id: 'legacy-claude', name: 'Legacy', host: 'legacy.local', port: 22, username: 'mei', createdAt: 5, tool: 'claude', toolName: 'Claude Code', state: 'connected', hasMore: false, sessions: [] },
+  ];
+
+  const calls = [];
+  let failLaptopCodex = false;
+  let failWorkCodex = false;
+  let studioCodexUsed = 20;
+
+  await page.route('**/api/monitor', (route) =>
+    route.fulfill({ json: { servers, simpleMode: true, teamSessions: true } }),
+  );
+  await page.route('**/api/servers/*/usage*', (route) => {
+    const url = new URL(route.request().url());
+    const id = decodeURIComponent(url.pathname.split('/')[3]);
+    const refresh = url.searchParams.get('refresh') === '1';
+    calls.push({ id, refresh });
+
+    if (id === 'studio-codex') {
+      return route.fulfill({
+        json: {
+          buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: studioCodexUsed, resetsAt: now + 3 * 86400_000 }] }],
+          account: { key: 'k-codex-mei', label: 'mei@example.com' },
+          ageMs: 9000,
+        },
+      });
+    }
+    if (id === 'laptop-codex') {
+      if (failLaptopCodex) return route.fulfill({ status: 502, json: { error: 'Laptop unreachable' } });
+      return route.fulfill({
+        json: {
+          buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: 12, resetsAt: now + 3 * 86400_000 }] }],
+          account: { key: 'k-codex-mei', label: 'mei@example.com' },
+          ageMs: 1200,
+        },
+      });
+    }
+    if (id === 'work-codex') {
+      if (failWorkCodex) return route.fulfill({ status: 502, json: { error: 'Work timeout' } });
+      return route.fulfill({
+        json: {
+          buckets: [{ id: 'codex', plan: 'Team', windows: [{ durationMinutes: 300, usedPercent: 85, resetsAt: now + 2 * 3600_000 }] }],
+          account: { key: 'k-codex-work', label: 'mei@studio.example' },
+          ageMs: 10 * 60_000,
+        },
+      });
+    }
+    if (id === 'studio-agy') {
+      return route.fulfill({
+        json: {
+          buckets: [{
+            id: 'gemini', name: 'Gemini Models',
+            windows: [
+              { durationMinutes: 10080, usedPercent: 29, resetsAt: now + 19 * 3600_000 },
+              { durationMinutes: 300, usedPercent: 15, resetsAt: now + 4 * 3600_000 },
+            ],
+          }],
+          ageMs: 2000,
+        },
+      });
+    }
+    if (id === 'legacy-claude') {
+      // Older Gate response: omits both account and ageMs.
+      return route.fulfill({
+        json: {
+          buckets: [{ id: 'claude', name: 'Claude', windows: [{ durationMinutes: 300, usedPercent: 40 }] }],
+        },
+      });
+    }
+    return route.fulfill({ json: { buckets: [] } });
+  });
+
+  await gate.open(page);
   await page.getByRole('button', { name: 'Usage overview', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Usage', exact: true });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('heading', { name: 'Codex', exact: true })).toBeVisible();
-  await expect(dialog.getByText('Pro', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('progressbar', { name: 'Codex 5h remaining' })).toHaveAttribute('aria-valuenow', '75');
-  await expect(dialog.getByRole('progressbar', { name: 'Codex 7d remaining' })).toHaveAttribute('aria-valuenow', '26');
-  await expect(dialog.getByText('26%', { exact: true })).toBeVisible();
-  await expect(dialog.getByText(/5d 2[01]h/)).toBeVisible();
 
-  await dialog.getByRole('button', { name: 'Refresh Codex usage', exact: true }).click();
-  await expect(dialog.getByRole('progressbar', { name: 'Codex 5h remaining' })).toHaveAttribute('aria-valuenow', '90');
+  // 5 connections merge into 4 sections: Codex mei (merged), Codex work, Antigravity Studio (unknown), Claude Legacy (unknown).
+  const sections = dialog.locator('section.usage-account');
+  await expect(sections).toHaveCount(4);
 
-  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
-  await expect(dialog).toBeHidden();
+  // Merged Codex mei uses laptop-codex (ageMs 1200 < 9000 -> 88% left).
+  const meiSection = dialog.getByRole('region', { name: 'Codex mei@example.com' });
+  await expect(meiSection.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '88');
+
+  // Different Codex account appears right next to mei.
+  const workSection = dialog.getByRole('region', { name: 'Codex mei@studio.example' });
+  await expect(workSection.getByRole('progressbar', { name: 'Codex 5 hours remaining' })).toHaveAttribute('aria-valuenow', '15');
+
+  // Unknown account and legacy Gate (missing account/ageMs) both display "· account unknown" cleanly.
+  await expect(dialog.getByRole('region', { name: 'Antigravity Studio' })).toContainText('Studio · account unknown');
+  await expect(dialog.getByRole('region', { name: 'Claude Code Legacy' })).toContainText('Legacy · account unknown');
+
+  // Antigravity windows are sorted shorter duration first (5 hours before 7 days).
+  const agyLabels = await dialog.getByRole('region', { name: 'Antigravity Studio' }).locator('.usage-row-name').allTextContents();
+  expect(agyLabels).toEqual(['Gemini · 5 hours', 'Gemini · 7 days']);
+
+  // Partial failure + Rule 5 fallback: fail laptop-codex (preferred), refresh falls back to studio-codex and shows no error.
+  // Meanwhile fail work-codex completely so it shows stale dimmed rows with "Try again".
+  calls.length = 0;
+  failLaptopCodex = true;
+  failWorkCodex = true;
+  studioCodexUsed = 18;
+  await dialog.getByRole('button', { name: 'Refresh usage', exact: true }).click();
+
+  await expect(meiSection.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '82');
+  await expect(meiSection.getByRole('status')).toHaveCount(0);
+  // Preferred laptop-codex was tried first with refresh=1, then fallback studio-codex with refresh=1.
+  expect(calls.filter((c) => c.id === 'laptop-codex' && c.refresh)).toHaveLength(1);
+  expect(calls.filter((c) => c.id === 'studio-codex' && c.refresh)).toHaveLength(1);
+
+  await expect(workSection).toHaveAttribute('data-stale', '');
+  // Stale timestamp reflects server read time (now - ageMs = 10 minutes earlier), not browser receive time.
+  const expectedStale = await page.evaluate(() => {
+    const d = new Date(Date.now() - 10 * 60_000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
+  await expect(workSection).toContainText(`Could not refresh. Showing usage from ${expectedStale}.`);
+
+  // Retry work-codex succeeds and clears stale state.
+  failWorkCodex = false;
+  await workSection.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(workSection).not.toHaveAttribute('data-stale', '');
+  await expect(workSection.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+
+  // localStorage must never contain any email or label.
+  const stored = await page.evaluate(() => localStorage.getItem('gate-usage-cache') ?? '');
+  expect(stored).toContain('k-codex-mei');
+  expect(stored).not.toContain('mei@example.com');
+  expect(stored).not.toContain('mei@studio.example');
+  expect(stored).not.toContain('"label"');
 });
