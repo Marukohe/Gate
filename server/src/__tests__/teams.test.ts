@@ -3852,6 +3852,60 @@ exec ${quote(nativeGit)} "$@"
       expect(leadAfterRenew).not.toContain('same session');
     });
 
+    it('preserves resolvable member IDs when a legacy roster has a stale pre-upgrade handle', async () => {
+      const [lead, dev] = store.members(team.id);
+      const qa = store.addMember(team.id, { ...members[1], handle: 'qa' });
+      const ops = store.addMember(team.id, { ...members[3], handle: 'ops' });
+      const transport = new FakeTransport((turn) => turn.handle === 'lead'
+        ? { say: 'OK', actions: [{ type: 'finish' }] }
+        : { say: 'OK' });
+      const subject = engine(transport);
+      const turnFor = async (memberId: string) => {
+        subject.say(team, 'Ping', { memberIds: [memberId] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+
+      await turnFor(dev.id);
+      await turnFor(qa.id);
+      await turnFor(lead.id);
+
+      const simulateStaleUpgrade = (fromHandle: string, toHandle: string) => {
+        // Persist legacy told (without rosterIds/rosterSessions), then rename ops in DB as older Gate would before upgrade.
+        for (const id of [lead.id, dev.id, qa.id]) {
+          const saved = store.session(id)!;
+          const { rosterIds: _ids, rosterSessions: _sessions, ...legacyTold } = saved.told;
+          db.prepare('UPDATE team_sessions SET told = ? WHERE memberId = ?').run(JSON.stringify(legacyTold), id);
+        }
+        db.prepare('UPDATE team_members SET handle = ? WHERE id = ? AND handle = ?').run(toHandle, ops.id, fromHandle);
+        return createTeamStore(db);
+      };
+
+      // Case A: Pre-upgrade ops -> support, then identical-duty dev & qa swap handles after upgrade.
+      const upgradedA = simulateStaleUpgrade('ops', 'support');
+      upgradedA.updateMember(dev.id, { handle: 'qa' });
+      upgradedA.updateMember(qa.id, { handle: 'dev' });
+
+      const leadAfterSwap = await turnFor(lead.id);
+      expect(leadAfterSwap).toContain('- No longer available: @ops');
+      expect(leadAfterSwap).toContain('- Added @support');
+      expect(leadAfterSwap).toContain('- Renamed @dev to @qa (same member, same session)');
+      expect(leadAfterSwap).toContain('- Renamed @qa to @dev (same member, same session)');
+      expect(await turnFor(dev.id)).toContain('You are now @qa (renamed from @dev, same session).');
+      expect(await turnFor(qa.id)).toContain('You are now @dev (renamed from @qa, same session).');
+
+      // Case B: Pre-upgrade support -> infra, then single rename dev (currently @qa) -> anti after upgrade.
+      const upgradedB = simulateStaleUpgrade('support', 'infra');
+      upgradedB.updateMember(dev.id, { handle: 'anti' });
+
+      const leadAfterRename = await turnFor(lead.id);
+      expect(leadAfterRename).toContain('- No longer available: @support');
+      expect(leadAfterRename).toContain('- Added @infra');
+      expect(leadAfterRename).toContain('- Renamed @qa to @anti (same member, same session)');
+      expect(leadAfterRename).not.toMatch(/No longer available: @qa|Added @anti/);
+      expect(await turnFor(dev.id)).toContain('You are now @anti (renamed from @qa, same session).');
+    });
+
     it.each(['periodic', 'renewal', 'compact', 'ordinary'])('resends prerequisites for %s context and combines unsent additions', async mode => {
       const [, dev] = store.members(team.id);
       store.updateTeam(team.id, { handbook: '- Ask before release' });

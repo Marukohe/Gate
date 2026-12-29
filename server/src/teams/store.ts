@@ -15,7 +15,8 @@ export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
   // Member IDs and native session IDs aligned with the roster inside `team`, kept separate so older Gates still parse `team`.
-  rosterIds?: string[];
+  // A null entry marks an already-stale legacy row whose pre-upgrade member could not be identified.
+  rosterIds?: (string | null)[];
   rosterSessions?: (string | null)[];
   // Assignment snapshots expire on reintroduction, reading positions last for the session.
   assignments?: Record<string, { length: number; hash: string }>;
@@ -460,9 +461,8 @@ export function createTeamStore(db: GateSqlite) {
       if (!roster.every((entry: unknown) => Array.isArray(entry) && entry.length === 5)) continue;
       const candidates = loadMembers(row.teamId);
       const used = new Set<string>();
-      const ids: string[] = [];
+      const ids: (string | null)[] = [];
       const sessions: (string | null)[] = [];
-      let resolvedAll = true;
       for (const [handle, , , serverId, cwd] of roster as [string, string, string, string, string][]) {
         const pool = candidates.filter((m) => m.handle === handle && !used.has(m.id));
         const pick =
@@ -470,12 +470,15 @@ export function createTeamStore(db: GateSqlite) {
           pool.find((m) => m.removed === 0) ??
           pool.find((m) => m.serverId === serverId && m.cwd === cwd) ??
           (pool.length === 1 ? pool[0] : undefined);
-        if (!pick) { resolvedAll = false; break; }
-        used.add(pick.id);
-        ids.push(pick.id);
-        sessions.push(pick.sessionId ?? null);
+        if (pick) {
+          used.add(pick.id);
+          ids.push(pick.id);
+          sessions.push(pick.sessionId ?? null);
+        } else {
+          ids.push(null);
+          sessions.push(null);
+        }
       }
-      if (!resolvedAll) continue;
       update.run(JSON.stringify({ ...told, rosterIds: ids, rosterSessions: sessions }), row.memberId);
     }
   };

@@ -205,10 +205,11 @@ function previousProfile(value?: string): Profile | undefined {
   } catch { /* Unknown or legacy format. Send the whole profile once. */ }
 }
 
-function previousRosterIds(ids: unknown, length: number): string[] | undefined {
+function previousRosterIds(ids: unknown, length: number): (string | null)[] | undefined {
   if (!Array.isArray(ids) || ids.length !== length) return;
-  if (!ids.every((id): id is string => typeof id === 'string' && id.length > 0)) return;
-  if (new Set(ids).size !== ids.length) return;
+  if (!ids.every((id): id is string | null => id === null || (typeof id === 'string' && id.length > 0))) return;
+  const known = ids.filter((id): id is string => id !== null);
+  if (new Set(known).size !== known.length) return;
   return ids;
 }
 
@@ -318,11 +319,21 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
     const previous = previousProfile(told.team);
     const priorIds = previous ? previousRosterIds(told.rosterIds, previous[3].length) : undefined;
     const priorSessions = previous ? previousRosterSessions(told.rosterSessions, previous[3].length) : undefined;
-    const priorById = priorIds
-      ? new Map(priorIds.map((id, index) => [id, { row: previous![3][index], session: priorSessions?.[index] }]))
-      : undefined;
-    const priorByHandle = previous ? new Map(previous[3].map(row => [row[0], { row }])) : undefined;
-    const selfPrior = priorById ? priorById.get(member.id) : priorByHandle?.get(member.handle);
+    type PriorEntry = { row: ProfileRow; session?: string | null };
+    const priorById = priorIds ? new Map<string, PriorEntry>() : undefined;
+    const unresolvedByHandle = priorIds ? new Map<string, PriorEntry>() : undefined;
+    if (priorIds && previous) {
+      for (let i = 0; i < priorIds.length; i++) {
+        const entry: PriorEntry = { row: previous[3][i], session: priorSessions?.[i] };
+        const id = priorIds[i];
+        if (id !== null) priorById!.set(id, entry);
+        else unresolvedByHandle!.set(entry.row[0], entry);
+      }
+    }
+    const priorByHandle = previous ? new Map<string, PriorEntry>(previous[3].map(row => [row[0], { row }])) : undefined;
+    const selfPrior = priorById
+      ? (priorById.get(member.id) ?? unresolvedByHandle!.get(member.handle))
+      : priorByHandle?.get(member.handle);
     const selfRenamed = !!selfPrior && selfPrior.row[0] !== member.handle;
     const selfSessionNote = selfPrior ? renameSessionNote(selfPrior, member, true) : undefined;
     const selfDetailsChanged = introduce || !previous || previous[2] !== member.duty || selfPrior?.row[1] !== memberRoleLabel(member);
@@ -350,23 +361,36 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
       }
     } else if (priorById) {
       const currentIds = new Set(rosterIds);
+      const unmatchedCurrentHandles = new Set(
+        active.filter(entry => !priorById.has(entry.id)).map(entry => entry.handle),
+      );
       for (const [id, old] of priorById) {
         if (!currentIds.has(id)) lines.push(`- No longer available: @${old.row[0]}`);
+      }
+      for (const [handle] of unresolvedByHandle!) {
+        if (!unmatchedCurrentHandles.has(handle)) lines.push(`- No longer available: @${handle}`);
       }
       for (let i = 0; i < active.length; i++) {
         const id = rosterIds[i];
         const [handle, role, duty, serverId, cwd] = roster[i];
         const old = priorById.get(id);
-        if (!old) {
-          lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
-        } else if (old.row[0] !== handle) {
-          const sameDetails = old.row[1] === role && old.row[2] === duty && old.row[3] === serverId && old.row[4] === cwd;
-          const note = renameSessionNote(old, active[i], id === member.id);
-          lines.push(sameDetails
-            ? `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''})`
-            : `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${duty}`);
-        } else if (old.row[1] !== role || old.row[2] !== duty || old.row[3] !== serverId || old.row[4] !== cwd) {
-          lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+        if (old) {
+          if (old.row[0] !== handle) {
+            const sameDetails = old.row[1] === role && old.row[2] === duty && old.row[3] === serverId && old.row[4] === cwd;
+            const note = renameSessionNote(old, active[i], id === member.id);
+            lines.push(sameDetails
+              ? `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''})`
+              : `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          } else if (old.row[1] !== role || old.row[2] !== duty || old.row[3] !== serverId || old.row[4] !== cwd) {
+            lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          }
+        } else {
+          const fallback = unresolvedByHandle!.get(handle);
+          if (!fallback) {
+            lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          } else if (fallback.row[1] !== role || fallback.row[2] !== duty || fallback.row[3] !== serverId || fallback.row[4] !== cwd) {
+            lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          }
         }
       }
     } else {
