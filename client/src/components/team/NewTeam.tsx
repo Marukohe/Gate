@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -106,15 +106,16 @@ function Repositories({ locked }: { locked: boolean }) {
     const all = [...found.values()];
     return [...found].map(([value, { name, username }]) => ({ value, label: all.filter((entry) => entry.name === name).length > 1 ? `${name} · ${username}` : name }));
   }, [servers]);
-  return <section aria-label="Repositories" className="space-y-2">
+  return <section aria-label="Repositories" className="space-y-1.5">
     <div className="team-section"><h2>Repositories</h2>
-      <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={locked} onClick={() => setPicking(true)}><Plus />{chosen.length ? 'Add' : 'Choose one of yours'}</Button></div>
+      {!chosen.length && <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={locked} onClick={() => setPicking(true)}><Plus />Choose one of yours</Button>}</div>
     {chosen.length > 0 ? <>
-      <ul className="team-frame">{chosen.map((project) => <li key={project.key} className="flex min-h-12 items-center gap-2 py-1.5 pr-2 pl-3.5">
-        <span className="min-w-0 flex-1" title={project.path}><span className="block truncate text-sm"><strong className="font-semibold">{project.name}</strong> <span className="text-xs text-muted-foreground">{project.serverName}</span></span>
-          <span className="line-clamp-2 text-xs break-words text-muted-foreground">{project.reason || project.path}</span></span>
+      <div className="team-frame"><ul>{chosen.map((project) => <li key={project.key} className="flex min-h-10 items-center gap-2 py-1 pr-1 pl-3">
+        <span className="min-w-0 flex-1" title={project.path}><span className="block truncate text-sm"><strong className="font-medium">{project.name}</strong> <span className="ml-1 text-xs text-muted-foreground">{project.serverName} · {project.path}</span></span>
+          {project.reason && <span className="line-clamp-2 text-xs break-words text-muted-foreground">{project.reason}</span>}</span>
         <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`Remove ${project.name}`} title="Remove" disabled={locked}
           onClick={() => void setProjects(chosen.filter(({ key }) => key !== project.key).map(({ key }) => key))}><X /></Button></li>)}</ul>
+        <button type="button" className="team-frame-add" disabled={locked} onClick={() => setPicking(true)}><Plus aria-hidden="true" className="size-4" />Add repository</button></div>
       {reason && <p className="text-xs break-words text-muted-foreground">{reason}</p>}
       <p className="text-xs text-muted-foreground">Removing a repository also removes its suggested developer. Members you changed stay.</p>
     </> : <div className="team-note">
@@ -133,16 +134,16 @@ function GoalStep() {
   const { goal, job, failure, busy, error, edit, suggest, byHand } = useNewTeamStore();
   const servers = useMonitorStore((state) => state.servers);
   const tool = suggestionTools(servers)[0], noTools = !!servers && !agentServers(servers).length;
-  return <form className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6" onSubmit={(event) => { event.preventDefault(); void suggest(); }}>
-    <div><h1 className="text-xl font-semibold tracking-tight">New team</h1>
-      <p className="mt-1 text-sm text-muted-foreground">{tool ? 'Say what the team is for. An AI tool you have connected suggests a name, repositories and members.'
-        : 'Say what the team is for. Gate suggests members from your connected servers and repositories.'}</p></div>
-    <label className="form-field">What does this team do?
-      <Textarea autoFocus required rows={3} maxLength={4000} value={goal} readOnly={!!job || !!busy} placeholder="Build our shop: the web store and the refund API"
-        onChange={(event) => edit({ goal: event.target.value })} /></label>
+  const title = useId(), about = useId();
+  return <form className="team-form mx-auto max-w-[43rem] space-y-4 px-4 pt-8 pb-10 sm:px-6 sm:pt-10" onSubmit={(event) => { event.preventDefault(); void suggest(); }}>
+    <div><h1 id={title} className="text-xl font-semibold tracking-tight">What does this team do?</h1>
+      <p id={about} className="mt-1.5 text-[0.8125rem] leading-5 text-muted-foreground">{tool ? 'An AI tool you have connected suggests a name, repositories and members. You can change them before anything starts.'
+        : 'Gate suggests members from your connected servers and repositories. You can change them before anything starts.'}</p></div>
+    <Textarea autoFocus required aria-labelledby={title} aria-describedby={about} rows={4} className="!min-h-26" maxLength={4000} value={goal} readOnly={!!job || !!busy} placeholder="Build our shop: the web store and the refund API"
+      onChange={(event) => edit({ goal: event.target.value })} />
     {job || failure ? <Suggestion /> : <div className="space-y-2">
-      <div className="flex flex-wrap gap-2"><Button disabled={!!busy || !goal.trim() || noTools}>Suggest a team</Button>
-        <Button type="button" variant="ghost" className="text-muted-foreground" disabled={!!busy || noTools} onClick={() => void byHand()}>{busy && <LoaderCircle className="motion-safe:animate-spin" />}Set up by hand</Button></div>
+      <div className="flex flex-wrap gap-2"><Button size="sm" disabled={!!busy || !goal.trim() || noTools}>Suggest a team</Button>
+        <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" disabled={!!busy || noTools} onClick={() => void byHand()}>{busy && <LoaderCircle className="motion-safe:animate-spin" />}Set up by hand</Button></div>
       {(noTools || tool) && <p className="text-xs text-muted-foreground">{tool ? `Asks ${tool.toolName} on ${tool.serverName} and uses a little of its quota.` : 'Connect a server with an agent tool first.'}</p>}
       {!noTools && <div className="pt-2"><NoAi title="Gate will match repository names only" /></div>}
     </div>}
@@ -171,23 +172,23 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
     : needsDirectory && members.some((member) => !member.cwd) ? 'Add a directory to continue'
       : unfinished ? `${unfinished.handle || 'A member'}: ${problemOf(unfinished)}` : members.filter(({ role }) => role === 'lead').length !== 1 ? 'Choose one lead to continue' : '';
   const kept = members.filter(({ keep }) => keep).length;
-  return <form className="flex h-full flex-col" onSubmit={(event) => {
+  return <form className="team-form flex h-full flex-col" onSubmit={(event) => {
     event.preventDefault();
     if (locked) return;
     if (missing) { if (unfinished) setSelected(unfinished.key); return; }
     void draft.create().then((team) => { if (team) onCreated(team.id); });
   }}>
-    <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[65rem] space-y-6 px-4 py-7 sm:px-6">
+    <div className="min-h-0 flex-1 overflow-y-auto"><div className="team-form-column space-y-5 pt-6 pb-10">
       <div className="team-section"><h1 ref={heading} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none">Review your team</h1>
         <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={busy === 'creating'} onClick={() => { if (window.confirm('Start over? This draft is discarded.')) reset(); }}>Start over</Button></div>
       {matched && !job && !failure && <NoAi title="Gate matched repository names only" />}
       {goalOpen ? <div className="space-y-2"><label className="form-field">Goal<Textarea ref={goalInput} rows={3} maxLength={4000} value={goal} disabled={locked} placeholder="What does this team do?" onChange={(event) => edit({ goal: event.target.value })} /></label>
         {goal.trim() !== askedGoal.trim() && askedGoal && <p className="text-xs text-muted-foreground">The members were suggested for the earlier goal. Suggest again if they no longer fit.</p>}</div>
-        : <div className="team-frame flex items-center gap-3 py-2 pr-2 pl-3.5"><p className="line-clamp-3 min-w-0 flex-1 text-sm break-words"><span className="text-muted-foreground">Goal </span>{goal}</p>
-          <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" aria-label="Edit goal" disabled={locked} onClick={() => { setGoalOpen(true); requestAnimationFrame(() => goalInput.current?.focus()); }}>Edit</Button></div>}
+        : <div className="form-field"><span>Goal</span><div className="team-frame flex items-center gap-3 py-1 pr-1 pl-3"><p className="line-clamp-3 min-w-0 flex-1 text-sm break-words">{goal}</p>
+          <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" aria-label="Edit goal" disabled={locked} onClick={() => { setGoalOpen(true); requestAnimationFrame(() => goalInput.current?.focus()); }}>Edit</Button></div></div>}
       <label className="form-field">Team name<Input maxLength={80} value={name} disabled={locked} placeholder="Name this team" onChange={(event) => edit({ name: event.target.value, nameEdited: true })} /></label>
       <Repositories locked={locked} />
-      <section aria-label="Members" className="space-y-2">
+      <section aria-label="Members" className="space-y-1.5">
         <div className="team-section"><h2>Members</h2>{!job && <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={locked || !goal.trim()} onClick={() => void suggest()}>Suggest again</Button>}</div>
         {job || failure ? <Suggestion /> : <p className="text-xs text-muted-foreground"><span role="status" className="text-foreground">{notice}</span>{notice && ' '}
           {kept === members.length ? 'You changed every member, so a new suggestion only adds to them.' : `${hasTool ? 'Suggest again asks the tool once more. It' : 'Suggest again'} replaces the members you have not changed.`}</p>}
@@ -197,9 +198,9 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
     </div></div>
     <div className="team-editor-bar"><div>
       {error && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
-      <div className="flex items-center gap-3"><p id="team-missing" className="line-clamp-2 min-w-0 flex-1 text-sm break-words text-muted-foreground">
+      <div className="flex items-center gap-3"><p id="team-missing" className="line-clamp-2 min-w-0 flex-1 text-[0.8125rem] break-words text-muted-foreground">
         {job ? 'Waiting for the suggestion' : missing || `${count(members.length, 'member')}${repositories ? ` · ${count(repositories, 'repository', 'repositories')}` : ''}`}</p>
-        <Button disabled={locked || !!missing} aria-describedby="team-missing">{busy === 'creating' && <LoaderCircle className="motion-safe:animate-spin" />}Create team</Button></div>
+        <Button size="sm" disabled={locked || !!missing} aria-describedby="team-missing">{busy === 'creating' && <LoaderCircle className="motion-safe:animate-spin" />}Create team</Button></div>
     </div></div>
   </form>;
 }

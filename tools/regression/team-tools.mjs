@@ -23,3 +23,6 @@ export async function chooseTask(page, number) {
   else await expect(page.getByRole('region', { name: 'Selected task' })).toHaveCount(0);
   if (await panel.isVisible()) await panel.getByRole('button', { name: 'Close tasks' }).click();
 }
+
+/** Goes to a part of the team's settings, General or Members. */
+export const settingsTab = (form, name) => form.getByRole('tab', { name: new RegExp(`^${name}`) }).click();

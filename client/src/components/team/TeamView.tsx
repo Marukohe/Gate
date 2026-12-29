@@ -9,6 +9,7 @@ import { api, post } from '@/lib/api';
 import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { backlogRows, useBacklogStore } from '@/stores/team-backlog-store';
+import { useSettingsDrafts } from '@/stores/team-settings-store';
 import { useTeamStore } from '@/stores/team-store';
 import { IMAGE_TYPES } from '@shared/images';
 import type { TeamActivity, TeamMember, TeamMessage } from '@shared/types';
@@ -56,9 +57,8 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
   const setDraft = useTeamStore((state) => state.setDraft);
   const simple = useMonitorStore((state) => state.simpleMode);
   const savingSimpleMode = useMonitorStore((state) => state.savingSimpleMode);
-  // Keep unfinished settings mounted while opening the handbook from there.
-  const [settingsPage, setSettings] = useState<boolean | 'suspended'>(false);
-  const settings = settingsPage === true;
+  const [settings, setSettings] = useState(false);
+  const unsaved = useSettingsDrafts(({ drafts }) => !!drafts[id]);
   const [sending, setSending] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState('');
@@ -493,6 +493,20 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
     setSettings(true);
   };
 
+  // Deleting may take a while, and by then another page can be open.
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const closeSettings = (refreshed?: boolean) => { setSettings(false); if (!refreshed) void load(id); };
+  // The way in is drawn again when the settings close.
+  const cameFromSettings = useRef(false);
+  useLayoutEffect(() => {
+    if (cameFromSettings.current && !settings && (!document.activeElement || document.activeElement === document.body)) {
+      const { settings: button, more } = buttons.current;
+      (button?.getClientRects().length ? button : more)?.focus({ preventScroll: true });
+    }
+    cameFromSettings.current = settings;
+  }, [settings]);
+
   const memberTurns = useMemo(() => {
     const map = new Map<string, MemberTurnState>();
     for (const message of detail?.messages ?? []) {
@@ -601,15 +615,17 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
   const faces = [...members].sort((a, b) => Number(working.has(b.id)) - Number(working.has(a.id))).slice(0, 3);
 
   return <>
-    {headerTarget && createPortal(<div className="team-heading"><h1 className="team-title" title={team.name}>{team.name}</h1>
-      {!settings && <TeamHeading paused={team.paused} tasks={detail.tasks.filter(({ phase }) => isOpen(phase)).length} backlog={noted && undecided} faces={faces} working={working.size} order={order}
-        panel={shown} simple={simple} savingSimple={savingSimpleMode} buttonRef={(name, node) => { buttons.current[name] = node; }}
+    {headerTarget && createPortal(<div className="team-heading" data-settings={settings || undefined}>{settings
+      ? <><button type="button" className="team-tool" aria-label="Back to the chat" title="Back to the chat" onClick={() => closeSettings()}><ChevronLeft aria-hidden="true" className="size-4" /></button>
+        <h1 className="team-title"><span className="team-crumb" title={team.name}>{team.name}</span><span aria-hidden="true" className="team-crumb-line">/</span><span className="shrink-0">Team settings</span></h1></>
+      : <><h1 className="team-title" title={team.name}>{team.name}</h1><TeamHeading paused={team.paused} tasks={detail.tasks.filter(({ phase }) => isOpen(phase)).length} backlog={noted && undecided} faces={faces} working={working.size} order={order}
+        panel={shown} simple={simple} savingSimple={savingSimpleMode} unsaved={unsaved} buttonRef={(name, node) => { buttons.current[name] = node; }}
         onPanel={togglePanel} onSettings={openSettings} onSearch={onSearch}
         onSimple={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}
-        onPause={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))} />}</div>, headerTarget)}
-    {settingsPage && <div hidden={!settings} className="h-full"><TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={(refreshed) => { setSettings(false); if (!refreshed) void load(id); }}
-      onHandbook={() => { setSettings('suspended'); panel.open('handbook'); }}
-      onDeleted={() => { void useTeamStore.getState().refresh(); onClosed(); }} /></div>}
+        onPause={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))} /></>}</div>, headerTarget)}
+    {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={closeSettings}
+      onHandbook={() => { setSettings(false); panel.open('handbook'); }}
+      onDeleted={() => { void useTeamStore.getState().refresh(); if (mounted.current) onClosed(); }} />}
     <div ref={wrapper} className={settings ? 'hidden' : 'flex h-full min-h-0'}>
     <main aria-label={`Team ${team.name}`} hidden={settings}
       onDragOver={(event) => { if (composerHidden && supportsImages && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}

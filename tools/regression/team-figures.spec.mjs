@@ -66,6 +66,7 @@ test('every role preset has its own figure in the chat and in the list of roles'
 
   await page.getByRole('button', { name: /^Members/ }).click();
   await page.getByRole('button', { name: 'Team settings', exact: true }).first().click();
+  await page.getByRole('tab', { name: /^Members/ }).click();
   await page.getByRole('form', { name: 'Team settings' }).getByRole('button', { name: /^Role: / }).first().click();
   const dialog = page.getByRole('dialog', { name: /^Role for / });
   await expect(dialog.locator('.team-avatar')).toHaveCount(15);
@@ -101,6 +102,7 @@ test('a member whose role is no longer offered keeps it and its figure until the
   const open = async () => {
     if (!await page.getByRole('button', { name: 'Team settings', exact: true }).first().isVisible()) await page.getByRole('button', { name: /^Members/ }).click();
     await page.getByRole('button', { name: 'Team settings', exact: true }).first().click();
+    await settings.getByRole('tab', { name: /^Members/ }).click();
     await row.click();
   };
   await open();

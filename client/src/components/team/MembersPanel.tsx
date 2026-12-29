@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, AtSign, ChevronDown, Pause, Play, RotateCcw } from 'lucide-react';
+import { ArrowUpRight, AtSign, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
@@ -49,33 +49,36 @@ function MemberEntry({ team, member, open, queued, onOpen, activity, questions, 
   // Nothing is known about the work on a machine that is not connected.
   const state = member.paused ? 'Paused' : offline ? 'Offline' : running ? 'Working' : activity.length ? 'Up next' : turn ? 'Just finished' : 'Idle';
   // The details name the work, so the line above them does not repeat it.
+  const doing = running && !offline;
   const line = running && !offline ? capital(doingText(running, running.itemId ? context.items.get(running.itemId) : undefined, !!turn)) : state;
   return <li data-member={member.id}>
-    <button type="button" className="team-member" data-new-turn={running && running.startedAt !== initialStart ? '' : undefined} aria-expanded={open} aria-label={`${member.handle}, ${roleLabel(member)}, ${state}`} onClick={onOpen}>
-      <MemberAvatar member={member} index={context.order.get(member.id)} active={!!running && !offline} size="size-9" />
+    <button type="button" className="panel-row team-member" data-new-turn={running && running.startedAt !== initialStart ? '' : undefined} aria-expanded={open} aria-label={`${member.handle}, ${roleLabel(member)}, ${state}`} onClick={onOpen}>
+      <MemberAvatar member={member} index={context.order.get(member.id)} active={!!running && !offline} size="size-8" />
       <span className="min-w-0 flex-1"><span className="block truncate"><strong className="text-sm font-semibold">{member.handle}</strong> <span className="text-xs text-muted-foreground">{roleLabel(member)}</span></span>
-        <span className={`block truncate text-xs ${offline ? 'monitor-error' : 'text-muted-foreground'}`}>{line}</span></span>
-      <ChevronDown aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-180' : ''}`} />
+        <span className={`block truncate text-xs ${offline ? 'monitor-error' : doing ? 'monitor-running' : 'text-muted-foreground'}`}>{line}</span></span>
+      <ChevronDown aria-hidden="true" className={`size-4 shrink-0 text-muted-foreground ${open ? 'rotate-180' : ''}`} />
     </button>
-    {open && <div role="group" aria-label={member.handle} className="space-y-3 px-4 pt-1 pb-4 text-sm">
+    {open && <div role="group" aria-label={member.handle} className="team-member-details">
       {turn && <MemberProgress key={`${turn.entry.taskId}:${turn.entry.itemId}:${turn.entry.startedAt}`} team={team} turn={turn.entry} ended={!!turn.ended} endedAt={turn.endedAt} offline={offline} context={context} questions={questions} />}
       {activity.map((entry, index) => entry.state === 'queued' && <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
         <p className="font-medium break-words">Up next{waitingFor(entry, context)}</p>
         {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
       </div>)}
       <div className="team-member-actions">
-        {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => context.onOpenSession(member.serverId, member.sessionId!)}><ArrowUpRight />Open session</Button>}
+        {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => context.onOpenSession(member.serverId, member.sessionId!)}>Open session<ArrowUpRight /></Button>}
         {canMention(member) && <Button type="button" variant="outline" size="sm" onClick={() => onMention(member.handle)}><AtSign />Mention</Button>}
-        <Button type="button" variant="outline" size="sm" onClick={() => onPause(member, !member.paused)}>{member.paused ? <><Play />Resume member</> : <><Pause />Pause member</>}</Button>
-        {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
-          if (window.confirm(`Start a new session for ${member.handle}? It no longer remembers earlier conversations. The old session stays in its tool.`)) onRenew(member);
-        }}><RotateCcw />New session</Button>}
       </div>
-      <div className="space-y-2 border-t pt-3 text-xs text-muted-foreground">
+      <div className="space-y-1.5 text-xs text-muted-foreground">
         <p className="break-words">{member.duty}{member.taskId ? ' For one task.' : ''}</p>
         <p className="break-all">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
         <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')} serverId={member.serverId} sessionId={member.sessionId} snapshot={session}
           lastMessageId={turns.get(member.id)?.lastMessageId} running={!!running} savedModel={member.model} savedEffort={member.effort} />
+      </div>
+      <div className="team-member-actions -ml-2.5 text-muted-foreground">
+        <Button type="button" variant="ghost" size="sm" onClick={() => onPause(member, !member.paused)}>{member.paused ? 'Resume member' : 'Pause member'}</Button>
+        {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
+          if (window.confirm(`Start a new session for ${member.handle}? It no longer remembers earlier conversations. The old session stays in its tool.`)) onRenew(member);
+        }}>New session</Button>}
       </div>
     </div>}
   </li>;
@@ -91,7 +94,7 @@ function List({ members, activity, opened, onOpened, target, onReached, ...props
     entry.querySelector('button')!.focus({ preventScroll: true });
     onReached();
   }, [target, onReached]);
-  return <ul ref={list} className="min-h-0 flex-1 overflow-y-auto py-1.5">{members.map((member) => <MemberEntry key={member.id} {...props} member={member}
+  return <ul ref={list} className="panel-list">{members.map((member) => <MemberEntry key={member.id} {...props} member={member}
     activity={activity.filter(({ memberId }) => memberId === member.id)} open={opened?.id === member.id} queued={opened?.id === member.id ? opened.queued : undefined}
     onOpen={() => onOpened(opened?.id === member.id ? null : { id: member.id })} />)}</ul>;
 }
@@ -99,7 +102,7 @@ function List({ members, activity, opened, onOpened, target, onReached, ...props
 export function MembersPanel({ docked, takeFocus, returnTo, onClose, ...props }: PanelProps & Choice & PanelPlace) {
   const mention = useRef<string | null>(null);
   // In the sheet the message takes the focus, not the button that opened this.
-  return <SidePanel title="Members" docked={docked} takeFocus={takeFocus} returnTo={returnTo} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
+  return <SidePanel title="Members" count={String(props.members.length)} docked={docked} takeFocus={takeFocus} returnTo={returnTo} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
     <List {...props} onMention={docked ? props.onMention : (handle) => { mention.current = handle; onClose(); }} />
   </SidePanel>;
 }

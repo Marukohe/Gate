@@ -42,7 +42,7 @@ export function MemberEditor(props: EditorProps) {
   const focusRow = useRef<string | null>(null);
   useLayoutEffect(() => {
     const element = root.current!;
-    const measure = () => { if (element.clientWidth) setBeside(element.clientWidth >= 720); };
+    const measure = () => { if (element.clientWidth) setBeside(element.clientWidth >= 640); };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -107,17 +107,18 @@ export function MemberEditor(props: EditorProps) {
       <ul aria-label="Team members" className="min-w-0">
         {members.map((member) => {
           const server = servers?.find(({ id }) => id === member.serverId), problem = problemOf(member);
-          const about = (!liveMembers && !member.keep && member.reason) || member.duty || 'No duty yet';
-          const tool = <span className="team-roster-tool">{server ? <><ToolTag name={server.toolName ?? server.tool ?? 'Tool'} /><span className="truncate">{server.name}</span></> : 'No tool'}</span>;
+          // A new team is read through before it exists, so each row also says why the member is there.
+          const about = !liveMembers && ((!member.keep && member.reason) || member.duty);
+          const tool = <span className="team-roster-tool">{problem ? <span className="monitor-error break-words">{problem}</span> : server ? <><ToolTag name={server.toolName ?? server.tool ?? 'Tool'} /><span className="truncate">{server.name}</span></> : 'No tool'}</span>;
           return <li key={member.key}><button type="button" data-member={member.key} className="team-roster-row" aria-current={beside && member === selected ? 'true' : undefined}
             aria-haspopup={beside ? undefined : 'dialog'} onClick={() => { onSelect(member.key); if (!beside) setSheet(true); }}>
             <MemberAvatar member={member} index={colour(member)} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm"><strong className="font-semibold">{member.handle || 'Unnamed'}</strong> <span className="text-muted-foreground">· {roleLabel(member)}</span></span>
-              <span className={`line-clamp-2 text-xs break-words ${problem ? 'monitor-error' : 'text-muted-foreground'}`}>{problem ?? about}</span>
-              {!beside && tool}
+              <span className="block truncate text-sm"><strong className="font-semibold">{member.handle || 'Unnamed'}</strong> <span className="text-xs text-muted-foreground">{roleLabel(member)}</span></span>
+              {about && <span className="line-clamp-2 text-xs break-words text-muted-foreground">{about}</span>}
+              {tool}
             </span>
-            {beside ? tool : <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
+            {!beside && <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
           </button></li>;
         })}
         <li><button type="button" className="team-roster-add" disabled={disabled || members.length >= MAX_MEMBERS} onClick={() => setPicker('add')}><Plus aria-hidden="true" className="size-4" />Add member</button></li>
@@ -148,7 +149,7 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
   return <fieldset aria-label={`Member ${member.handle || members.indexOf(member) + 1}`} className="team-member-fields">
     <label className="form-field">Name<Input aria-label="Name" disabled={disabled} value={member.handle} maxLength={40} onChange={(event) => patch({ handle: event.target.value.replace(/\s+/g, '-') })} /></label>
     <div className="form-field"><span aria-hidden="true">Role</span>
-      <Button type="button" variant="outline" disabled={disabled} aria-haspopup="dialog" aria-label={`Role: ${roleLabel(member)}`} className="w-full min-w-0 justify-between px-3 font-normal shadow-none" onClick={onRole}>
+      <Button type="button" variant="outline" disabled={disabled} aria-haspopup="dialog" aria-label={`Role: ${roleLabel(member)}`} className="w-full min-w-0 justify-between px-3 font-normal" onClick={onRole}>
         <span className="truncate">{roleLabel(member)}</span><ChevronDown className="size-3.5 text-muted-foreground" /></Button></div>
     <div className="form-field col-span-full"><label className="contents">Duty<Textarea aria-label="Duty" rows={2} disabled={disabled} placeholder="What this member is responsible for" value={member.duty} maxLength={500}
       onChange={(event) => patch({ duty: event.target.value, ownDuty: true, offer: undefined })} /></label>
@@ -171,7 +172,7 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
       <Button type="button" variant="outline" size="sm" onClick={() => void loadModels(member.serverId, retrySession, true)}>Retry loading models</Button>
     </div>}
     <div className="col-span-full flex flex-wrap items-center gap-2">
-      <Button type="button" variant="ghost" size="sm" className="-ml-3 text-destructive" aria-label={`Remove ${member.handle || 'member'} from team`}
+      <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-destructive" aria-label={`Remove ${member.handle || 'member'} from team`}
         disabled={disabled || member.role === 'lead' || members.length <= 2} onClick={onRemove}>Remove from team</Button>
       {member.role === 'lead' ? <span className="text-xs text-muted-foreground">Every team needs a lead.</span>
         : members.length <= 2 && <span className="text-xs text-muted-foreground">A team needs at least two members.</span>}

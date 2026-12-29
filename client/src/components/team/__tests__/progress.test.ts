@@ -1,24 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import type { TeamItem, TeamMessage, TeamTask } from '@shared/types';
-import { newsText, remark, taskSteps, workedText } from '../progress';
+import type { TeamItem, TeamTask } from '@shared/types';
+import { newsText, remark, taskProgress, workedText } from '../progress';
 
 const task = (phase: TeamTask['phase'] = 'working') => ({ id: 't', phase }) as TeamTask;
 const items = (...states: TeamItem['status'][]) => states.map((status) => ({ taskId: 't', status }) as TeamItem);
-const asked = [{ taskId: 't' } as TeamMessage];
 const minute = 60_000;
 
 describe('progress of a member', () => {
-  it('sorts the steps of the task and leaves dropped ones out', () => {
-    expect(taskSteps(task(), [...items('waiting', 'review', 'done', 'dropped', 'working'), { taskId: 'other', status: 'done' } as TeamItem], []))
-      .toEqual({ done: 1, total: 4, steps: ['done', 'active', 'active', 'open'] });
-    expect(taskSteps(task('planning'), [], []).steps).toEqual(['open']);
-    expect(taskSteps(task('done'), items('done', 'done'), asked).steps).toEqual(['done']);
-    expect(taskSteps(task('cancelled'), items('done', 'working'), asked).steps).toEqual(['done', 'open']);
+  it('counts the steps of the task and leaves dropped ones out', () => {
+    expect(taskProgress(task(), items('waiting', 'review', 'done', 'dropped', 'working'), false)).toEqual({ state: 'open', done: 1, active: 2, total: 4 });
+    expect(taskProgress(task('planning'), [], false)).toEqual({ state: 'open', done: 0, active: 0, total: 0 });
+    expect(taskProgress(task('done'), items('done', 'done'), true).state).toBe('done');
+    expect(taskProgress(task('cancelled'), items('done', 'working'), true)).toEqual({ state: 'stopped', done: 1, active: 0, total: 2 });
   });
   it('shows a question even when no step is under way', () => {
-    expect(taskSteps(task(), items('done', 'waiting', 'waiting'), asked).steps).toEqual(['done', 'waiting', 'open']);
-    expect(taskSteps(task('reporting'), items('done'), asked).steps).toEqual(['done', 'waiting']);
-    expect(taskSteps(task('planning'), [], asked).steps).toEqual(['waiting']);
+    expect(taskProgress(task(), items('done', 'waiting', 'waiting'), true)).toEqual({ state: 'waiting', done: 1, active: 1, total: 3 });
+    expect(taskProgress(task('reporting'), items('done'), true)).toMatchObject({ state: 'waiting', active: 1 });
   });
   it('says how long a turn runs or took', () => {
     expect(workedText(minute, minute + 100)).toBe('Just started');
