@@ -600,11 +600,37 @@ export function createTeamStore(db: GateSqlite) {
         id, teamId, number, title, request, turnLimit, Date.now());
       return store.task(id)!;
     },
-    updateTask(id: string, values: Partial<TeamTask>) {
-      const completed = listener && values.phase === 'done' && store.task(id)?.phase !== 'done';
+    updateTask(id: string, values: Partial<TeamTask>, options?: { amendingReport: boolean }) {
+      const completed = listener && !options?.amendingReport && values.phase === 'done' && store.task(id)?.phase !== 'done';
       patch('team_tasks', id, values);
       if (values.phase === 'done') backlog.completeForTask(id);
       if (completed) notice({ taskId: id });
+    },
+    // Called inside the reply transaction after the engine has checked that the
+    // source can close. Preserve message IDs (including images) and item links.
+    foldTask(source: TeamTask, target: TeamTask) {
+      const items = store.items(source.id);
+      if (items.length) {
+        const used = new Set(store.items(target.id).map(i => i.key));
+        const keys = new Map<string, string>();
+        for (const item of items) {
+          let key = item.key;
+          for (let n = 1; used.has(key); n++) key = `from-${source.number}-${n}`;
+          used.add(key);
+          keys.set(item.key, key);
+        }
+        for (const item of items) {
+          store.updateItem(item.id, { taskId: target.id, key: keys.get(item.key)!, after: item.after.map(k => keys.get(k) ?? k) });
+        }
+      }
+      // Preserve participation for independent reviewer selection. Final checks
+      // belong to the old plan and must never count as approval of the target.
+      run("UPDATE team_deliveries SET taskId = ? WHERE taskId = ? AND purpose IN ('work','review')", target.id, source.id);
+      run(`UPDATE team_messages SET taskId = ? WHERE taskId = ?
+        AND json_extract(payload, '$.acceptance') IS NOT 1`, target.id, source.id);
+      run('UPDATE team_backlog SET startedTaskId = ? WHERE startedTaskId = ?', target.id, source.id);
+      if (target.phase === 'done') backlog.completeForTask(target.id);
+      store.updateTask(source.id, { phase: 'cancelled', finishedAt: Date.now() });
     },
     items: (taskId: string) => all(item, 'SELECT * FROM team_items WHERE taskId = ? ORDER BY rowid', taskId),
     teamItems: (teamId: string) => all(item, `SELECT i.* FROM team_tasks t JOIN team_items i ON i.taskId = t.id
@@ -706,7 +732,8 @@ export function createTeamStore(db: GateSqlite) {
       return new Map(rows.map(({ id, mimeType, data }) => [id, encodeImageDataUrl(mimeType, data)]));
     },
     message: (id: number) => one(message, 'SELECT * FROM team_messages WHERE id = ?', id),
-    updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string; recipient?: string }) => patch('team_messages', id, values),
+    updateMessage: (id: number, values: Partial<Pick<TeamMessage, 'payload' | 'taskId' | 'text' | 'serverId' | 'sessionId'>> &
+      { recipient?: string }) => patch('team_messages', id, values),
     messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),
