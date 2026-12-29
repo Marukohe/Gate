@@ -291,8 +291,8 @@ keep other project workflows out.
   A panel restored after a reload never takes the focus, and closing one returns the focus to its button or to ⋯.
   `TasksPanel` lists waiting, open and finished tasks (by day, 8 first, then 30 more) and finds them by title, number and member. Its rows
   draw again only for what they show, so new messages leave them alone. Choosing one limits the chat; `TaskStrip` above the messages then
-  shows its progress, steps, Stop task and the way back. Rows of the members and the backlog keep their buttons in the details: a member's
-  work, last remarks, Open session and Mention first, then duty and tool, then the rare Pause member and New session. The buttons of a
+  shows its progress, steps, Stop task and the way back. Rows of the members and the backlog keep their buttons in the details: a member shows
+  its work, latest remark (and quiet notice once stale), queued note, and a neutral-filled Pause/Resume member button, while New session lives in Team settings under each member (including temporary task members, disabled while working). The buttons of a
   backlog entry change in place, so a second click never reaches the next entry. A ring for progress always has text beside it that says the same.
   Messages, question box and composer share the edges of `.team-column`, also beside a visible scrollbar. Only the send button is black.
   `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
@@ -341,9 +341,9 @@ keep other project workflows out.
   is what stays; its fold line stays in view. A line the user opened never moves into "N more". Full mode keeps every message as its own row.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
   A row of `WorkingNow` opens Members at that member, in both modes, and "N working" opens it with everybody closed. Opened from a queued
-  row, the details are about that work and never show what else runs. Only a button that reads "Open session" leaves the chat; messages have it in full mode. Closing returns the focus to the row, or to the Members button once the row is gone. `MemberProgress` shows the step, the task and the
-  last remarks from `GET /teams/:id/members/:member/progress`, read every 5 seconds only while the details are open, the turn runs and the page is in view.
-  No `says` means unknown and hides that part; an empty list means nothing was said. After the turn it stays until the details close.
+  row, the details are about that work and never show what else runs. Only a button that reads "Open session" leaves the chat; messages have it in full mode, and Gate's user-facing session alerts keep it in simple mode too. Closing returns the focus to the row, or to the Members button once the row is gone. `MemberProgress` shows the step, the task, the
+  latest remark from `GET /teams/:id/members/:member/progress`, read every 5 seconds only while the details are open, the turn runs and the page is in view, and a quiet notice once unusually stale.
+  Missing or empty `says` hides the remark. After the turn it stays until the details close.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
   Its picture follows iMessage groups: a neutral disc of a fixed size with up to four members as separate circles, the lead's
   first and largest. Work never reorders them. Each circle shows the member's robot, or the initial when a role has none.

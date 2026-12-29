@@ -239,8 +239,9 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   const showTime = !previous || previous.from !== from || message.createdAt - previous.createdAt > 5 * 60_000;
   const taskTag = showTask && !simple && task && !sameTask && <button type="button" onClick={() => context.onTask(task.id)} title={task.title}
     className="shrink-0 text-xs text-muted-foreground tabular-nums hover:text-foreground">#{task.number}</button>;
-  // In simple mode the details of the member have it.
-  const link = !simple && message.serverId && message.sessionId && <button type="button" className="message-action message-session"
+  // Full mode keeps session links on messages; direct user-facing session alerts keep one in simple mode too.
+  const directSessionAlert = kind === 'system' && message.to === 'user' && message.serverId && message.sessionId;
+  const link = !simple && message.serverId && message.sessionId && <button type="button" className={directSessionAlert ? 'message-session' : 'message-action message-session'}
     onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}>Open session<ArrowUpRight aria-hidden="true" className="size-3.5" /></button>;
 
   // File links resolve on the machine and in the directory of the session that wrote the message.
@@ -255,6 +256,8 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
         <header className="flex min-w-0 items-start gap-2"><h3 className={`min-w-0 flex-1 text-sm font-semibold break-words ${bad ? 'monitor-error' : 'text-muted-foreground'}`}>{title}
           <time className="ml-2 text-xs font-normal text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></h3></header>
         <div className="text-sm leading-[1.375rem] break-words"><FoldLongCode value={!!simple}><Markdown text={message.text} fileEndpoint={fileEndpoint} words={context.names} /></FoldLongCode></div>
+        {directSessionAlert && <div className="mt-2"><Button type="button" variant="outline" size="sm"
+          onClick={() => context.onOpenSession(message.serverId!, message.sessionId!)}>Open session<ArrowUpRight /></Button></div>}
         <Details message={message} context={context} routine={routine} fileEndpoint={fileEndpoint} />
       </div>
     </article>;
