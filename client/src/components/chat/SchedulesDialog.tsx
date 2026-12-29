@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { api } from '@/lib/api';
 import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
+import { findSession } from '@/lib/team-sessions';
 import { previousScheduledRun } from '@shared/schedule-timing';
 import type { ScheduleSettings, ScheduledPrompt } from '@shared/types';
 
@@ -84,8 +85,9 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   const editing = !!editor;
   const owners = new Map(groups.flatMap(group => group.connections.map(connection =>
     [connection.id, `${serverLabel(group)} · ${connectionLabel(connection, group.connections)}`] as const)));
-  const sessions = groups.flatMap(group => group.sessions);
-  const sessionName = (serverId: string, sessionId: string) => sessions.find(session => session.connectionId === serverId && session.id === sessionId)?.name;
+  // Schedules of team sessions keep their names, but the way into such a session is its team.
+  const connections = groups.flatMap(group => group.connections);
+  const sessionOf = (serverId: string, threadId: string) => findSession(connections, { serverId, threadId });
 
   useEffect(() => {
     if (editing) return;
@@ -135,7 +137,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
       }}>
         <p className="break-all text-xs text-muted-foreground">{editor.cwd}</p>
         {editor.sessionId && <p className="break-words text-sm font-medium">
-          {editor.sessionName ?? sessionName(editor.serverId, editor.sessionId) ?? 'Current session'}
+          {editor.sessionName ?? sessionOf(editor.serverId, editor.sessionId)?.name ?? 'Current session'}
         </p>}
         <div className="form-field">
           <label htmlFor={`${fields}-prompt`}>Prompt</label>
@@ -196,7 +198,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
                 <p className="truncate text-sm font-medium" title={schedule.prompt}>{schedule.prompt.split('\n')[0]}</p>
                 <p className="truncate text-xs text-muted-foreground" title={schedule.cwd}>{owners.get(schedule.serverId) ?? 'Tool connection'} · {schedule.cwd}</p>
                 <p className="truncate text-xs text-muted-foreground">{schedule.sessionId
-                  ? sessionName(schedule.serverId, schedule.sessionId) ?? 'Existing session' : 'New session each run'}</p>
+                  ? sessionOf(schedule.serverId, schedule.sessionId)?.name ?? 'Existing session' : 'New session each run'}</p>
                 <p className="text-xs">{cadence}</p>
                 <p className="text-xs text-muted-foreground">{schedule.nextRunAt === null ? 'Paused' : `Next run ${dateTime(schedule.nextRunAt, schedule.timeZone, !!interval)}`}</p>
                 {schedule.nextRunAt !== null && <ScheduleProgress {...schedule} nextRunAt={schedule.nextRunAt} />}
@@ -208,7 +210,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
                 {schedule.lastError && <p className={`break-words text-xs ${schedule.lastStatus === 'skipped' ? 'text-muted-foreground' : 'text-destructive'}`}>{schedule.lastError}</p>}
               </div>
               <div className="flex flex-wrap gap-1">
-                {targetSession && <Button size="xs" variant="outline" disabled={busy}
+                {targetSession && !sessionOf(schedule.serverId, targetSession)?.teamId && <Button size="xs" variant="outline" disabled={busy}
                   onClick={() => onOpenSession(schedule.serverId, targetSession)}>{schedule.sessionId ? 'Open session' : 'Open last session'}</Button>}
                 <Button size="xs" variant="ghost" disabled={busy} onClick={() => {
                   setError(''); setEditor({ ...schedule, enabled, interval: interval ?? undefined });

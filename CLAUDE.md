@@ -107,9 +107,17 @@ keep other project workflows out.
   Needs you, in the sidebar and in the conversation header, also counts each team with open questions once and lists it.
   Take teams from the team store that TeamList refreshes while mounted, even when hidden. Count a working team once.
   Exclude sessions marked `teamId` from standalone lists, pins, search, status counts and transition notices.
+  Scheduled prompts keep the name of such a session but offer no way into it.
   Preserve the full monitor snapshot for direct session access from teams.
   The header reads team details when its list opens and previews only a question that this read confirms as open, never one from cached older pages.
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
+  `groupServers` and `otherSessions` leave team sessions out. Read `connection.sessions` where every session matters, such as directory
+  suggestions and update checks. Pins stay saved and return with the session. `busyTeams` lists the teams for Running in the sidebar and
+  the header. `teamSessions: true` in the monitor says that the Gate marks team sessions. Never guess it from the marks or from `sessions` in
+  `GET /teams`, which keeps finished work for ten minutes. Without it (older Gate) sessions stay listed and count themselves, not their team.
+  A session that left its team is announced again, except for the turn it began there.
+  A member's session opens from its team, selects the team in the sidebar and has a button back to it in the header. A session missing
+  from the monitor takes its team from the history entry.
 - App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.
   A native asynchronous Codex question also needs attention while work continues, until the next user message. Both respect visibility preferences and known connection state;
   transition notices use only known native status, exclude the current thread, and do not open additional conversations.

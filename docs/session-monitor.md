@@ -131,9 +131,11 @@ Renaming an ACP session saves a Gate display name on the owning Gate while actio
 session ID. Use **Use original name** to return to the title reported by the tool. Codex renames its native thread.
 After an attention jump the back arrow returns to the original conversation; the forward arrow opens the next pending one.
 Neither conversation details nor return navigation adds a second toolbar above the messages.
+In a team member's conversation the sidebar selects the team, and the back arrow, with the team's name in wide windows,
+returns to it. This also works after a reload.
 
 The header shows other sessions that need attention (waiting or native session error), and all
-running sessions, including the current one, marked Current in the running list. Click a count for names, servers, and
+running sessions and teams. The current session is included and marked Current in the running list. Click a count for names, servers, and
 native waiting reasons, then choose a conversation. Needs you lists teams with open questions first, with the number of
 questions and the start of the newest unanswered one; choosing a team opens it. The same shared
 monitor snapshot respects directory filters and Gate archives. This does not subscribe to or resume other threads.
@@ -255,6 +257,8 @@ unverified points into the report. The team does not receive a duplicate check r
 
 Open a member's conversation from the team. Standalone lists, pinned shortcuts, search and activity counts skip
 sessions carrying `teamId` in `GET /api/monitor`. They remain in the response and can still be opened by ID.
+`teamSessions: true` beside `simpleMode` is always there, so a client can tell this Gate from an older one that never
+adds `teamId`. It describes only the Gate that answers and is not forwarded from other Gateways.
 The parent Gate matches the connection ID (including any Gateway prefix) and native session ID. A changed binding
 invalidates the monitor cache even when the tool reports no change. Account Gates need no team support.
 

@@ -5,6 +5,8 @@ import { ChevronDown, FileInput, GitFork, ListTodo, LoaderCircle, Pencil } from 
 import { Button } from '@/components/ui/button';
 import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { labels } from '@/lib/session';
+import { findSession } from '@/lib/team-sessions';
+import { useMonitorStore } from '@/stores/monitor-store';
 import type { SessionDetail } from '@shared/types';
 
 interface SessionHeaderProps {
@@ -28,6 +30,11 @@ export const SessionHeader = memo(function SessionHeader({
   target, open, onOpenChange, detail, offline, serverName, sessionKeyValue,
   canRename, savingName, handoff, onFork, onContinue, onOpenTodos, onOpenRename,
 }: SessionHeaderProps) {
+  // A pin of a team session would not show, since the sidebar lists its team instead.
+  const inTeam = useMonitorStore((state) => {
+    const [serverId, threadId] = JSON.parse(sessionKeyValue) as [string, string];
+    return !!findSession(state.servers, { serverId, threadId })?.teamId;
+  });
   if (!target || !detail) return null;
   const capabilities = detail?.capabilities;
   return createPortal(<Popover.Root open={open} onOpenChange={onOpenChange}>
@@ -42,7 +49,7 @@ export const SessionHeader = memo(function SessionHeader({
       className="z-50 w-[min(24rem,calc(100vw-2rem))] space-y-3 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
       <div className="flex items-start gap-2">
         <p className="min-w-0 flex-1 break-words text-sm font-semibold">{detail?.session.name ?? 'Session'}</p>
-        <SessionPinButton sessionKey={sessionKeyValue} disabled={!detail} />
+        {!inTeam && <SessionPinButton sessionKey={sessionKeyValue} disabled={!detail} />}
       </div>
       <dl className="space-y-2 text-xs">
         <div><dt className="text-muted-foreground">Server</dt><dd className="mt-1 break-words">{serverName}</dd></div>

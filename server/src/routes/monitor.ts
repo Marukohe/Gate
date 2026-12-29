@@ -72,6 +72,8 @@ export function registerMonitorRoutes(router: Router, { db, agents, gateways, ma
         servers,
         gateways: remote?.gateways ?? [],
         simpleMode: db.simpleMode(),
+        // Tells clients that `teamId` above is complete, even when no session has one.
+        teamSessions: true,
         pinnedSessions: isLocal ? undefined : db.pinnedSessions(),
       });
       if (!entry || entry.json !== json) {
