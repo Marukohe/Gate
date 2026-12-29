@@ -272,8 +272,16 @@ keep other project workflows out.
   advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
   `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
   finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
-  The web shows the backlog behind a neutral toolbar button with the open count, and no button without `backlog` in the detail.
-  The panel replaces the members beside the chat when they are open and is a sheet otherwise, so the chat never changes width.
+  The web shows the backlog behind a neutral header button with the open count, and no button without `backlog` in the detail.
+  The team page draws its name and tools into the shared header (`TeamHeading.tsx`): Tasks, Members, Backlog, Handbook, then Simple,
+  Pause, settings and search. They follow the width of the header; below 640px all but Tasks and Members move into a ⋯ menu.
+  Tasks, members, backlog and handbook share one place on the right (`use-side-panel.ts`, `SidePanel.tsx`): one at a time, 380px wide beside
+  the chat from 800px of the team page, otherwise a sheet, which fills a phone. The browser keeps the panel beside the chat, never the sheet.
+  A panel restored after a reload never takes the focus, and closing one returns the focus to its button or to ⋯.
+  `TasksPanel` lists waiting, open and finished tasks (by day, 8 first, then 30 more) and finds them by title, number and member. Its rows
+  draw again only for what they show, so new messages leave them alone. Choosing one limits the chat; `TaskStrip` above the messages then
+  shows its progress, steps, Stop task and the way back. A ring for progress always has text beside it that says the same.
+  Messages, question box and composer share the edges of `.team-column`, also beside a visible scrollbar. Only the send button is black.
   `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
   panel closes. One request per entry at a time; a failure restores the row with the reason.
   Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
@@ -450,7 +458,7 @@ keep other project workflows out.
 - `server/src/agents/antigravity/`, `opencode/`, `claude/` and `qoder/`: tool registration, launch and native policy.
 - `server/src/account/`: account Gate deployment, adoption, SSH tunnel and lifecycle; `server/src/local.ts`: local client.
 - `server/src/teams/`: team storage, role presets (`roles.ts`), reply protocol, engine, member proposal and session transport; `server/src/routes/teams.ts`.
-- `client/src/components/team/`: team list, group chat with its windowed message list, message cards, new team page and the shared member editor.
+- `client/src/components/team/`: team list, header tools, side panels, group chat with its windowed message list, message cards, new team page and the shared member editor.
 - `server/src/agents/pi/`: Pi SDK catalog, native RPC transport, and session adapter.
 - `server/src/ssh.ts`: shared SSH connection, quoting, shell commands and Git metadata lookup.
 - `server/src/ssh-config.ts`: local SSH alias discovery and OpenSSH-resolved connection-field import.
