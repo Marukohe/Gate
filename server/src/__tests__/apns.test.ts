@@ -463,4 +463,70 @@ describe('team alerts', () => {
     }
     expect(sent.map(x => x.body.aps.event ?? x.body.threadId)).toEqual(['start', 'ordinary', 'start', 'ordinary', 'ordinary']);
   });
+
+  it('marks teams as waiting in Live Activities for native member-session waits even when idle or paused, without alert push', async () => {
+    f = fixture([{ ...phone, pushToStartToken: 'start' }]);
+    const { store, team, lead, dev, sent, ask, task } = f;
+    const push = f.boot();
+    const tick = () => push['evaluate']();
+    store.saveSession(lead.id, { serverId: 'remote', cwd: '/test', sessionId: 'lead-s', told: {} });
+    store.saveSession(dev.id, { serverId: 'remote', cwd: '/test', sessionId: 'dev-s', told: {} });
+    store.updateTeam(team.id, { paused: true });
+    await tick();
+
+    // Idle paused team with one native session wait -> starts Live Activity as waiting (0 running members), no alert push.
+    expect(store.observeSessionQuestion(dev.id, 'remote', 'dev-s', true)).toBe(team.id);
+    await tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body.aps.alert).toBeUndefined();
+    expect(sent[0].body.aps).toMatchObject({
+      event: 'start',
+      'content-state': {
+        totalCount: 1, runningCount: 0, attentionCount: 1,
+        items: [{ teamId: team.id, name: team.name, members: 0, status: 'waiting' }],
+      },
+    });
+
+    push['devices'].get(phone.deviceId)!.liveActivityToken = 'live';
+    await tick();
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body.aps).toMatchObject({ event: 'update' });
+
+    // Adding a second waiting session + an open group question + running members still counts the team once as waiting.
+    const work = task();
+    const d = store.addDelivery({ teamId: team.id, taskId: work.id, memberId: lead.id, purpose: 'work', event: 'test' });
+    store.updateDelivery(d.id, { status: 'running', serverId: 'remote', sessionId: 'lead-s', startedAt: 100 });
+    expect(store.observeSessionQuestion(lead.id, 'remote', 'lead-s', true, store.delivery(d.id))).toBe(team.id);
+    const question = ask(work.id);
+    await tick();
+    expect(sent.at(-1)!.body.aps).toMatchObject({
+      event: 'update',
+      'content-state': {
+        totalCount: 1, runningCount: 0, attentionCount: 1,
+        items: [{ teamId: team.id, members: 1, status: 'waiting' }],
+      },
+    });
+
+    // Clearing the group question and finishing the turn still keeps waiting while dev's native wait remains.
+    store.updateMessage(question.id, { payload: { open: false } });
+    store.observeSessionQuestion(lead.id, 'remote', 'lead-s', false, store.delivery(d.id));
+    store.updateDelivery(d.id, { status: 'done' });
+    await tick();
+    expect(sent.at(-1)!.body.aps).toMatchObject({
+      event: 'update',
+      'content-state': {
+        totalCount: 1, runningCount: 0, attentionCount: 1,
+        items: [{ teamId: team.id, members: 0, status: 'waiting' }],
+      },
+    });
+
+    // Clearing the final native session wait ends the Live Activity.
+    expect(store.observeSessionQuestion(dev.id, 'remote', 'dev-s', false)).toBe(team.id);
+    await tick();
+    expect(sent.at(-1)!.body.aps).toMatchObject({
+      event: 'end',
+      'content-state': { totalCount: 0, runningCount: 0, attentionCount: 0, items: [] },
+    });
+    expect(sent.filter(item => item.body.aps.alert)).toHaveLength(0);
+  });
 });

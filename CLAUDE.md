@@ -147,12 +147,19 @@ keep other project workflows out.
   Only the lead edits handbook entries in agent replies. Persist member suggestions and return decisions on normal turns.
   APNs observes committed team questions and task completions without replay. Recheck the current decision or
   task before sending. Suppress individual member alerts. Live Activities use one row per working or waiting team,
-  with waiting taking precedence. Keep `GET /teams` running and question counts independent.
+  with waiting taking precedence (including active native member-session waits, even when idle or paused). Keep
+  `GET /teams` running and question counts independent: `needsUser` sums open group questions plus active
+  `waitingSessions`, while `questions` and `latest` stay scoped to group messages. Both `GET /teams` and
+  `GET /teams/:id` include `waitingSessions` only when non-empty (`TeamDelta` sends it whenever changed, including `[]`).
   Apply `Session.teamId` on the parent monitor after qualifying connections. Invalidate cached monitors on binding
   and membership changes. `team_session_origins` keeps team-created sessions inside the team after replacement or
   departure. Adopted sessions return to ordinary lists when unbound. Deleting the team releases both kinds.
   Check current member sessions for native questions even without a turn or while paused. Share monitor snapshots
-  between turns and deduplicate chat notices across restarts and turn changes with `team_session_waits`.
+  between turns, deduplicate chat notices across restarts and turn changes with `team_session_waits`, clear stale
+  waits on answer, interrupt/stop, session change, member tool/directory/removal edits, or missing/archived sessions
+  on connected servers (staying `connecting` until Codex/ACP complete their initial list, preserving waits across
+  disconnects, applying the same archive check across monitor and turn reads, and confirming via visibility + direct
+  read before clearing a wait absent from a `hasFilters`/`hasMore` list), and publish team updates on wait start/end.
   See [Team push notifications](docs/session-monitor.md#team-push-notifications).
   Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
   validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit

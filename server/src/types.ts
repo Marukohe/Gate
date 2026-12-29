@@ -239,8 +239,12 @@ export interface TeamMemberProgress {
   says?: string[];
   changedAt?: number;
 }
+export interface TeamWaitingSession {
+  memberId: string; handle: string; serverId: string; sessionId: string;
+}
 export interface TeamSummary extends Team {
   running: number; needsUser: number; activeTasks: number;
+  waitingSessions?: TeamWaitingSession[];
   // Permanent members only. Order indexes the full TeamDetail roster for avatar colors.
   members?: { id: string; handle: string; role: TeamRole; title?: string; duty?: string; order: number }[];
   // The newest message that is meant for the user.
@@ -255,14 +259,16 @@ export interface TeamBacklogEntry {
 export interface TeamDetail {
   team: Team; members: TeamMember[]; tasks: TeamTask[]; items: TeamItem[]; messages: TeamMessage[]; activity: TeamActivity[];
   questions?: TeamMessage[];
+  waitingSessions?: TeamWaitingSession[];
   backlog?: TeamBacklogEntry[];
   hasMore: boolean;
 }
 // Only clients opting in with X-Gate-Team-Version receive a version. Changed rows
-// replace by ID, including old questions. Activity and backlog are complete replacements.
+// replace by ID, including old questions. Activity, waitingSessions and backlog are complete replacements.
 export interface TeamDelta {
   delta: true; version: string; messages: TeamMessage[];
   team?: Team; members?: TeamMember[]; tasks?: TeamTask[]; items?: TeamItem[]; activity?: TeamActivity[];
+  waitingSessions?: TeamWaitingSession[];
   backlog?: TeamBacklogEntry[];
 }
 export type TeamRead = (TeamDetail & { version?: string }) | TeamDelta;

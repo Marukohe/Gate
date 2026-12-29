@@ -76,7 +76,7 @@ type Entry = { settings: Server; signature: string; controller: AbortController;
   sessions: Session[]; cache: Map<string, Cache>; loading: Map<string, Promise<Cache>>; requests: Map<string, { request: Request; message: AcpMessage }>;
   missingDirectories: Set<string>;
   finishedTurns: Map<string, { sessionId: string; progress: TurnProgress }>;
-  projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; error?: string };
+  projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; listed: boolean; error?: string };
 
 export interface AcpPermissionOption { optionId: string; kind?: string; name?: string }
 
@@ -112,7 +112,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], cache: new Map(), loading: new Map(),
-        requests: new Map(), missingDirectories: new Set(), finishedTurns: new Map(), projects: new Map(), projectsAt: 0, checkedAt: 0, hasMore: false });
+        requests: new Map(), missingDirectories: new Set(), finishedTurns: new Map(), projects: new Map(), projectsAt: 0, checkedAt: 0, hasMore: false, listed: false });
     }
   }
   signedIn(id: string) {
@@ -137,7 +137,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       rpc.on('event', (message: AcpMessage) => this.event(entry, rpc, message));
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
-        entry.rpc = undefined; entry.cache.clear(); entry.loading.clear(); entry.requests.clear(); entry.missingDirectories.clear();
+        entry.rpc = undefined; entry.listed = false; entry.cache.clear(); entry.loading.clear(); entry.requests.clear(); entry.missingDirectories.clear();
         entry.error = `Disconnected from ${this.tool.name}. Check the session before sending again.`;
         entry.sessions = entry.sessions.map((session) => ({ ...session, state: 'unknown' }));
         this.rev++;
@@ -286,9 +286,9 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         for (const old of entry.sessions) if (entry.cache.has(old.id) && !sessions.some((session) => session.id === old.id)) sessions.push(old);
         const nextSessions = sessions.map((session) => ({ ...session, projectPath: entry.projects.get(session.cwd) || session.cwd }));
         const nextHasMore = !!cursor || records.length > MAX_LISTED_SESSIONS;
-        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined;
+        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || !entry.listed;
         entry.sessions = nextSessions;
-        entry.hasMore = nextHasMore; entry.error = undefined;
+        entry.hasMore = nextHasMore; entry.error = undefined; entry.listed = true;
         this.pruneCache(entry);
         if (changed) this.rev++;
       } catch (error) {
@@ -308,7 +308,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       if (Date.now() - entry.checkedAt > 3000) void this.refresh(entry.settings.id);
       return { id: entry.settings.id, name: entry.settings.name, host: entry.settings.host, username: entry.settings.username,
         port: entry.settings.port, createdAt: entry.settings.createdAt,
-        tool: this.tool.id, toolName: this.tool.name, statusNote, state: entry.error ? 'error' : entry.rpc ? 'connected' : 'connecting', error: entry.error,
+        tool: this.tool.id, toolName: this.tool.name, statusNote, state: entry.error ? 'error' : entry.rpc && entry.listed ? 'connected' : 'connecting', error: entry.error,
         ...(entry.rpc && { supportsImages: !!entry.rpc.capabilities.promptCapabilities?.image }),
         hasMore: entry.hasMore, sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
     }) };

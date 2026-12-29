@@ -24,7 +24,7 @@ const VERSION = 'X-Gate-Team-Version';
 // Keep small fingerprints only. The activity includes live progress that can
 // change without a database write, and members include their current sessions.
 interface TeamVersion {
-  id: string; plan: boolean; seq: number; team: string; members: Record<string, string>; activity: string; backlog: string;
+  id: string; plan: boolean; seq: number; team: string; members: Record<string, string>; activity: string; backlog: string; waitingSessions: string;
 }
 const fingerprint = (value: unknown) => fastHash(JSON.stringify(value));
 
@@ -94,6 +94,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const rosters = store.summaryMembers();
     const open = store.openTasks();
     const running = store.deliveries('sending', 'running');
+    const waiting = store.waitingSessions();
     const teams: TeamSummary[] = store.teams().map((entry) => {
       const roster = rosters.get(entry.id) ?? [];
       const members = roster.flatMap(({ id, handle, role, title, duty, removed, taskId }, order) =>
@@ -101,12 +102,14 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
       const latest = store.latestForUser(entry.id);
       const last = store.lastDirectMessage(entry.id);
       if (last && last.from !== 'user' && last.from !== 'gate') last.handle = roster.find(m => m.id === last.from)?.handle;
+      const waitingSessions = waiting.get(entry.id);
       return { ...entry, members,
         ...(latest && { latest: { id: latest.id, kind: latest.kind as 'question' | 'report', text: latest.text.slice(0, 300) } }),
         ...(last && { last }),
+        ...(waitingSessions?.length && { waitingSessions }),
         activeTasks: open.filter(t => t.teamId === entry.id).length,
         running: running.filter(d => d.teamId === entry.id).length,
-        needsUser: store.openQuestions(entry.id).length };
+        needsUser: store.openQuestions(entry.id).length + (waitingSessions?.length ?? 0) };
     });
     res.json({ teams, sessions: store.activeSessions(), images: true, backlog: true, roles: TEAM_ROLE_PRESETS });
   });
@@ -157,6 +160,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const before = Number(req.query.before) || undefined;
     const members = store.members(found.id, true);
     const activity = engine.activity(found.id);
+    const waitingSessions = store.teamWaitingSessions(found.id);
     const backlog = store.backlog.open(found.id);
     const cursor = req.get(VERSION);
     const plan = !!cursor && req.get('X-Gate-Team-View') === 'plan';
@@ -166,6 +170,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
       const previous = versions.get(since);
       const current: TeamVersion = {
         id: found.id, plan, seq: changes.sequence(), team: fingerprint(found), activity: fingerprint(activity), backlog: fingerprint(backlog),
+        waitingSessions: fingerprint(waitingSessions),
         members: Object.fromEntries(members.map(m => [m.id, fingerprint(m)])),
       };
       version = fingerprint([epoch, current]);
@@ -179,6 +184,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
         if (rows?.items.length) delta.items = plan ? rows.items.map(planItem) : rows.items;
         if (current.team !== previous.team) delta.team = found;
         if (current.activity !== previous.activity) delta.activity = activity;
+        if (current.waitingSessions !== previous.waitingSessions) delta.waitingSessions = waitingSessions;
         if (current.backlog !== previous.backlog) delta.backlog = backlog;
         const changedMembers = members.filter(m => current.members[m.id] !== previous.members[m.id]);
         if (changedMembers.length) delta.members = changedMembers;
@@ -192,7 +198,8 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     const tasks = store.tasks(found.id);
     const items = store.teamItems(found.id);
     const detail = { team: found, members, tasks, items: plan ? items.map(planItem) : items,
-      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id), backlog, activity, hasMore,
+      messages: hasMore ? messages.slice(1) : messages, questions: store.openQuestions(found.id),
+      ...(waitingSessions.length && { waitingSessions }), backlog, activity, hasMore,
       ...(version && { version }) } satisfies TeamRead;
     if (!version) { res.json(detail); return; }
     const entry = { version, json: JSON.stringify(detail), etag: `W/"${version}"` };
