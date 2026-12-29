@@ -75,14 +75,15 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
     if (!rawPreset || !rawDuty || !reason) continue;
     const project = projectAt(row.project);
     if (selected.length ? !project?.suggested : row.project != null) continue;
-    const contextText = [goal, ...(project ? [project.name, project.path] : selected.flatMap(p => [p.name, p.path]))].join('\n');
+    // Place repository paths before the user goal so explicit exclusions in the goal win.
+    const contextText = [...(project ? [project.name, project.path] : selected.flatMap(p => [p.name, p.path])), goal].join('\n');
     const rawTitle = field(row.title, 40);
-    const safeTitle = rawTitle && rawTitle.toLowerCase() !== 'mobile developer' ? rawTitle : undefined;
     const candidate = field(row.handle, 40);
     const validCandidate = /^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(candidate) ? candidate : undefined;
     const resolved = resolvePlatformPreset(rawPreset, contextText, {
       duty: rawDuty,
-      title: safeTitle,
+      reason,
+      title: rawTitle || undefined,
       handle: validCandidate,
       hintText: `${rawDuty}\n${reason}`,
     });
@@ -96,7 +97,8 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
     const tool = available.find(t => t.tool === row.tool) ?? available[0];
     if (!tool) continue;
     const handle = memberHandle(resolved.handle || preset.handle, members);
-    members.push({ handle, role: preset.role, title: resolved.title || preset.title, duty: resolved.duty || rawDuty, reason,
+    members.push({ handle, role: preset.role, title: resolved.title || preset.title, duty: resolved.duty || rawDuty,
+      reason: resolved.reason || reason,
       serverId: tool.serverId, cwd: project?.path ?? '', ...(project && { projectKey: project.key }) });
   }
   if (members.length < 2 || members.length > 6 || members.filter(m => m.role === 'lead').length !== 1 ||

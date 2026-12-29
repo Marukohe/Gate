@@ -148,20 +148,112 @@ describe('team suggestions', () => {
       { handle: 'windows', role: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端' },
     ]);
 
-    // Desktop goal without Windows converts windows-developer to macOS developer and states macOS in duty.
+    // Desktop goal without Windows converts windows-developer to macOS developer and synchronizes both duty and reason.
     const desktopFromWin = await proposal({
       name: 'Notes 桌面端',
       projects: [{ id: 'repo_1', reason: 'notes 桌面端代码' }],
       members: [
         member('lead'),
-        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
       ],
     }, notesRepo, '开发 notes 桌面端');
     expect(desktopFromWin.source).toBe('ai');
     expect(desktopFromWin.members).toMatchObject([
       { role: 'lead', title: 'Lead' },
-      { handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 桌面端' },
+      { handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 界面', reason: '负责 macOS 客户端' },
     ]);
+
+    // Windows-specific tech in converted duty/reason is replaced cleanly without leaving WinUI/WPF contradictions.
+    const desktopFromWinUi = await proposal({
+      name: 'Notes Desktop',
+      projects: [{ id: 'repo_1', reason: 'notes code' }],
+      members: [
+        member('lead'),
+        { ...member('windows-developer'), handle: 'windows', duty: 'Build WinUI desktop client', reason: 'Owns WPF desktop client' },
+      ],
+    }, notesRepo, 'Build a notes desktop app');
+    expect(desktopFromWinUi.source).toBe('ai');
+    expect(desktopFromWinUi.members[1]).toMatchObject({
+      handle: 'macos', role: 'developer', title: 'macOS developer',
+    });
+    expect(desktopFromWinUi.members[1].duty).toMatch(/macOS/i);
+    expect(desktopFromWinUi.members[1].duty).not.toMatch(/Windows|WinUI|WPF/i);
+    expect(desktopFromWinUi.members[1].reason).toMatch(/macOS/i);
+    expect(desktopFromWinUi.members[1].reason).not.toMatch(/Windows|WinUI|WPF/i);
+
+    // Explicit negation ("不做 Windows" / "without Windows") blocks windows-developer even when Windows is mentioned.
+    const negatedWinKeepMac = await proposal({
+      name: 'Notes macOS 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('macos-developer'), handle: 'macos', duty: '开发 macOS 界面' },
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
+      ],
+    }, notesRepo, '开发笔记桌面端，只做 macOS，不做 Windows');
+    expect(negatedWinKeepMac.source).toBe('ai');
+    expect(negatedWinKeepMac.members.map((m) => m.title)).toEqual(['Lead', 'macOS developer']);
+
+    const negatedWinOnly = await proposal({
+      name: 'Notes 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
+      ],
+    }, notesRepo, '开发笔记桌面端，只做 macOS，不做 Windows');
+    expect(negatedWinOnly).toMatchObject({ source: 'rules', fallback: 'invalid' });
+    expect(negatedWinOnly.members.some((m) => m.title === 'Windows developer')).toBe(false);
+
+    const negatedWinEnglish = await proposal({
+      name: 'Notes Desktop',
+      projects: [{ id: 'repo_1', reason: 'notes code' }],
+      members: [
+        member('lead'),
+        { ...member('macos-developer'), handle: 'macos', duty: 'Build macOS desktop UI' },
+        { ...member('windows-developer'), handle: 'windows', duty: 'Build Windows UI' },
+      ],
+    }, notesRepo, 'Build a notes desktop app without Windows support');
+    expect(negatedWinEnglish.source).toBe('ai');
+    expect(negatedWinEnglish.members.map((m) => m.title)).toEqual(['Lead', 'macOS developer']);
+
+    // Custom titles on generic developer preset cannot bypass platform constraints or reintroduce Mobile developer.
+    const customWinOnDesktop = await proposal({
+      name: 'Notes 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('developer'), handle: 'windows', title: 'Windows developer', duty: '开发 Windows 界面', reason: '负责 Windows 客户端' },
+      ],
+    }, notesRepo, '开发笔记桌面端');
+    expect(customWinOnDesktop.source).toBe('ai');
+    expect(customWinOnDesktop.members[1]).toMatchObject({
+      handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 界面', reason: '负责 macOS 客户端',
+    });
+
+    const customWinExcluded = await proposal({
+      name: 'Notes 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('developer'), handle: 'dev', title: 'Windows developer', duty: '开发 Windows 界面' },
+      ],
+    }, notesRepo, '开发笔记桌面端，只做 macOS，不做 Windows');
+    expect(customWinExcluded).toMatchObject({ source: 'rules', fallback: 'invalid' });
+
+    const customMobileTitle = await proposal({
+      name: 'Notes 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('developer'), handle: 'mobile', title: 'Mobile developer', duty: '维护跨端代码' },
+      ],
+    }, notesRepo, '开发笔记桌面端');
+    expect(customMobileTitle.source).toBe('ai');
+    expect(customMobileTitle.members[1]).toMatchObject({
+      handle: 'developer', role: 'developer', title: 'Developer',
+    });
+    expect(customMobileTitle.members.some((m) => m.title === 'Mobile developer')).toBe(false);
 
     // Desktop goal without platform appends macOS to generic macos-developer duty and drops redundant windows-developer.
     const desktopDefaultMac = await proposal({

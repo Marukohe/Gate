@@ -2148,11 +2148,11 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
       .filter((message) => message.from === 'user')
       .map((message) => message.text);
     const platformContext = [
+      ...active.map(({ cwd }) => cwd),
+      ...task.workspaces.flatMap(({ root, directory }) => [root, directory]),
       team?.goal ?? '',
       task.request,
       ...userTexts,
-      ...active.map(({ cwd }) => cwd),
-      ...task.workspaces.flatMap(({ root, directory }) => [root, directory]),
     ].filter(Boolean).join('\n');
     const draft = resolveHire(
       action,

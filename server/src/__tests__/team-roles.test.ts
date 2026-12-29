@@ -918,5 +918,66 @@ describe('team roles in prompts, hire, and workflow', () => {
       title: 'iOS developer',
       duty: '开发 iOS 界面',
     });
+
+    // 4. Explicit negation ("只做 macOS，不做 Windows") rejects windows-developer hire (both by preset and custom title).
+    const noWinTeam = store.createTeam('NotesMacOnly', '开发笔记桌面端，只做 macOS，不做 Windows', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
+      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
+    ]);
+    let noWinStep = 0;
+    const noWinEngine = new TeamEngine(store, new FakeTransport((turn) => {
+      if (turn.handle === 'lead') {
+        noWinStep++;
+        if (noWinStep === 1) {
+          return {
+            say: 'Trying excluded Windows hires.',
+            actions: [
+              { type: 'plan', title: 'macOS 版', understanding: '开发笔记桌面端，只做 macOS，不做 Windows' },
+              { type: 'hire', preset: 'windows-developer', duty: '开发 Windows 桌面端' },
+              { type: 'hire', preset: 'developer', title: 'Windows developer', duty: '开发 Windows 客户端' },
+              { type: 'hire', role: 'developer', title: 'Windows 开发', duty: '开发 Windows 客户端' },
+            ],
+          };
+        }
+        return { say: 'Done.', actions: [{ type: 'finish' }] };
+      }
+      return { say: 'Ok.', actions: [] };
+    }), () => {}, { pollInterval: 0, settleTime: 0 });
+    noWinEngine.say(noWinTeam, '开发笔记桌面端，只做 macOS，不做 Windows');
+    await runUntilQuiet(noWinEngine);
+    expect(store.openQuestions(noWinTeam.id)).toHaveLength(0);
+
+    // 5. Custom title on preset:developer or role:developer cannot sneak Windows developer or retired Mobile developer through.
+    const bypassTeam = store.createTeam('NotesBypass', '开发笔记桌面端', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
+      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
+    ]);
+    let bypassStep = 0;
+    const bypassEngine = new TeamEngine(store, new FakeTransport((turn) => {
+      if (turn.handle === 'lead') {
+        bypassStep++;
+        if (bypassStep === 1) {
+          return {
+            say: 'Proposing developers with custom titles.',
+            actions: [
+              { type: 'plan', title: '桌面端', understanding: '开发笔记桌面端' },
+              { type: 'hire', preset: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端' },
+              { type: 'hire', role: 'developer', title: 'Mobile developer', duty: '维护跨端工具' },
+            ],
+          };
+        }
+        return { say: 'Done.', actions: [{ type: 'finish' }] };
+      }
+      return { say: 'Ok.', actions: [] };
+    }), () => {}, { pollInterval: 0, settleTime: 0 });
+    bypassEngine.say(bypassTeam, '开发笔记桌面端');
+    await runUntilQuiet(bypassEngine);
+
+    const bypassQs = store.openQuestions(bypassTeam.id);
+    expect(bypassQs).toHaveLength(2);
+    expect(bypassQs.map((q) => q.payload.hire)).toEqual([
+      expect.objectContaining({ handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 桌面端' }),
+      expect.objectContaining({ handle: 'developer', role: 'developer', title: 'Developer', duty: '维护跨端工具' }),
+    ]);
   });
 });
