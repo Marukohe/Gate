@@ -51,6 +51,16 @@ export function addressTo(text: string, name: string, members: TeamMember[]) {
 const hues = [270, 30, 160, 330, 90, 220, 0, 120, 300, 190];
 // Neighbours in the member list get clearly different colours.
 export const hueOf = (index = 0) => hues[index % hues.length];
+// The ground of a member's robot in the light and the dark theme: the same hues, but every other one around the colour circle
+// is lighter, because members with the same role differ only by it, down to 14px. The iOS app uses the same values.
+const grounds = [
+  ['#8da7f7', '#5469b4'], ['#ed8d7d', '#a95043'], ['#83e2b1', '#47a87a'], ['#d58ecf', '#955290'], ['#e8c76e', '#ae8e32'],
+  ['#67dcfe', '#1ca2c3'], ['#ffb1c8', '#cb738f'], ['#a1b65a', '#667815'], ['#d4bdff', '#9d81ce'], ['#2ac3bb', '#01807b'],
+];
+export function groundOf(index = 0) {
+  const [light, dark] = grounds[index % grounds.length];
+  return { '--team-ground': light, '--team-ground-dark': dark };
+}
 
 export const initialOf = ({ handle }: Pick<TeamMember, 'handle'>) => ([...handle][0] ?? '?').toUpperCase();
 
