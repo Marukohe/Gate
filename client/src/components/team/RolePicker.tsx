@@ -17,10 +17,12 @@ const workKinds = [
 ];
 
 /** The roles a member can have. Without a member, picking one adds somebody. */
-export function RolePicker({ member, index, lead, onPick, onClose, onClosed }: {
+export function RolePicker({ member, index, lead, fixedLead, onPick, onClose, onClosed }: {
   member?: MemberDraft;
   /** Colour of the member, or of the one to be added. */
-  index: number; lead?: MemberDraft; onPick: (choice: RoleChoice) => void; onClose: () => void; onClosed?: (event: Event) => void;
+  index: number; lead?: MemberDraft;
+  /** Nobody else can take over from the lead. */
+  fixedLead?: boolean; onPick: (choice: RoleChoice) => void; onClose: () => void; onClosed?: (event: Event) => void;
 }) {
   const served = useTeamStore((state) => state.roles), presets = served ?? basicRoles;
   const [custom, setCustom] = useState(false);
@@ -42,7 +44,7 @@ export function RolePicker({ member, index, lead, onPick, onClose, onClosed }: {
         <div className="min-h-0 overflow-y-auto overscroll-contain p-2 pb-3 sm:px-3">
           {member && <DialogDescription className="px-2.5 pt-2 text-xs">{member.ownDuty ? 'The duty you wrote stays.' : 'The duty changes with the role.'}</DialogDescription>}
           {groups.map((group) => {
-            const entries = presets.filter((preset) => preset.group === group && (member || !lead || preset.role !== 'lead'));
+            const entries = presets.filter((preset) => preset.group === group && ((member && !fixedLead) || !lead || preset.role !== 'lead'));
             return entries.length > 0 && <section key={group} aria-label={group}>
               <h3 className="px-2.5 pt-3 pb-1 text-xs text-muted-foreground">{group}</h3>
               <div className="grid gap-0.5 sm:grid-cols-2">{entries.map((preset) => <button key={preset.id} type="button" className="team-role"
