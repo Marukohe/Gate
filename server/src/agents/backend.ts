@@ -1,4 +1,4 @@
-import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, SideQuestionResult, SideQuestionTurn, ToolDefinition, UsageBucket } from '../types.js';
+import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Server, ServerEvent, Session, SessionDetail, ShellResult, SideQuestionResult, SideQuestionTurn, ToolDefinition, AccountUsage } from '../types.js';
 
 // Draft Git actions have a selected directory before a native session exists.
 export type ShellTarget = string | { cwd: string };
@@ -29,7 +29,7 @@ export interface AgentBackend {
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   // Switch the native model now when its other settings depend on the active model.
   selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;
-  accountUsage?(serverId: string): Promise<UsageBucket[]>;
+  accountUsage?(serverId: string): Promise<AccountUsage>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string): Promise<unknown>;
   // Ephemeral side question (/btw) that answers using session context without interrupting or mutating history.
   sideQuestion?(serverId: string, sessionId: string, question: string, history?: SideQuestionTurn[], signal?: AbortSignal): Promise<SideQuestionResult>;

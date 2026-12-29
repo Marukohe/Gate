@@ -1,3 +1,4 @@
+import { UsageError } from '../usage-account.js';
 import type { UsageBucket, UsageWindow } from '../../types.js';
 
 interface NativeQuotaWindow {
@@ -16,10 +17,10 @@ const unsupported = 'Antigravity did not return structured quota data.';
 
 export function accountUsage(output: string): UsageBucket[] {
   let result: QuotaResult | null;
-  try { result = JSON.parse(output); } catch { throw new Error(unsupported); }
+  try { result = JSON.parse(output); } catch { throw new UsageError(unsupported); }
   const groups = result?.command?.data?.groups;
   if (result?.status !== 'SUCCESS' || result.num_turns !== 0 || result.command?.name !== 'usage' || !Array.isArray(groups)) {
-    throw new Error(unsupported);
+    throw new UsageError(unsupported);
   }
   return groups.flatMap((group) => {
     if (typeof group?.name !== 'string' || !group.name || !Array.isArray(group.buckets)) return [];

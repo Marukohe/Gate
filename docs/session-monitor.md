@@ -179,10 +179,37 @@ the active model, so choosing an ACP model switches the native session immediate
 a refused switch keeps the current model and shows the tool's reason. Current values are read back from the tool.
 During a running turn both pickers are disabled, since steering cannot change these settings.
 A failed catalog request can be retried without disabling chat.
+## Account usage
+
 The Usage button beside reasoning effort displays the remaining seven-day quota when reported. Antigravity's button
 shows the range across model groups, with each group's seven-day and five-hour windows and reset times in the popover.
 Gate reads Antigravity account quotas through the CLI's structured `/usage` command over the owning SSH connection.
 Gate shows the latest context and cumulative session token counts when the session reports them.
+
+The authenticated `GET /api/servers/:id/usage` response contains `buckets`, optional
+`account: { key: string, label?: string }` and optional `ageMs`. The account Gate caches each successful
+reading as one unit per connection. It returns its age in milliseconds, including for a stale reading
+served while refreshing in the background. Use `?refresh=1` to bypass that cache. Signing in through
+Gate invalidates both the reading and any unfinished refresh. Gateways pass these fields through.
+
+Group connections only by tool and matching nonempty keys. Use the whole successful reading with the
+lowest age, without comparing machine clocks. Missing identity (including older Gates) leaves connections
+separate. A label is for display only. It uses the email when available, then a name or organization.
+
+| Tool | Identity source on the owning account Gate |
+| --- | --- |
+| Codex | `account/read` returns a top-level `userId` and `account.email`. Pair the user ID with `accountId` from `account/rateLimits/read`. Skip identification if the user changes during the read. |
+| Claude Code | Read `get_usage` and `initialize` control responses in one non-persistent CLI process. Require both lowercase `account.email` and `account.organization`. |
+| Qoder CLI | Pair `getUsageInfo().userId` with `accountInfo().organization` when present on the same idle query. Omit identity if the two user IDs disagree. |
+| Antigravity | Structured `/usage` reports limits without an account. |
+| OpenCode and Pi | No account quota support. |
+
+The key is the lowercase SHA-256 hex digest of a UTF-8 JSON array of the tool ID followed by the
+trimmed identity fields in the order above. Preserve case except for Claude email. Never derive identity
+from credentials, machine names, plans or similar limits. Treat both the digest and label as private.
+Keep them out of monitor snapshots, session details, events, logs, errors and notifications.
+
+## Native session state
 
 Codex status comes from its shared backend: running, waiting for input/approval, idle, saved but not loaded, or error.
 Connection failures retain the last list with unknown status. Reconnection reloads state and history, never user input.

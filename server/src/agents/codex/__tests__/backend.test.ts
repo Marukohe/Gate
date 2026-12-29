@@ -87,15 +87,43 @@ it('uses the latest native context and cumulative usage of the requested thread'
 });
 
 it('reads only the reported quota windows through the native account endpoint', async () => {
-  peer.request.mockResolvedValueOnce({ rateLimits: { primary: { usedPercent: 10 } }, rateLimitsByLimitId: {
+  peer.request.mockResolvedValueOnce({}).mockResolvedValueOnce({ rateLimits: { primary: { usedPercent: 10 } }, rateLimitsByLimitId: {
     codex: { primary: { usedPercent: 28, windowDurationMins: 300, resetsAt: 1700000000 }, secondary: null },
     other: { primary: null, secondary: { usedPercent: 0 } },
   } });
-  expect(await service.accountUsage(server.id)).toEqual([
+  expect(await service.accountUsage(server.id)).toEqual({ buckets: [
     { id: 'codex', windows: [{ usedPercent: 28, durationMinutes: 300, resetsAt: 1700000000000 }] },
     { id: 'other', windows: [{ usedPercent: 0 }] },
+  ] });
+  expect(peer.request.mock.calls).toEqual([
+    ['account/read', { refreshToken: false }, 2000], ['account/rateLimits/read', { excludeResetCreditDetails: true }],
   ]);
-  expect(peer.request).toHaveBeenCalledExactlyOnceWith('account/rateLimits/read', { excludeResetCreditDetails: true });
+});
+
+it('keys Codex usage by both the user and the workspace, never their display names', async () => {
+  const read = async (userId: string, accountId: string, email?: string) => {
+    const login = { userId, account: { email, workspaceName: 'Demo' } };
+    peer.request.mockResolvedValueOnce(login).mockResolvedValueOnce({ accountId }).mockResolvedValueOnce(login);
+    return (await service.accountUsage(server.id)).account;
+  };
+  const first = await read('user-1', 'shared', 'member@example.com');
+  expect(first).toEqual({ key: expect.stringMatching(/^[a-f0-9]{64}$/), label: 'member@example.com' });
+  expect(await read('user-1', 'shared')).toEqual({ key: first!.key, label: 'Demo' });
+  expect((await read('user-2', 'shared'))?.key).not.toBe(first!.key);
+  expect((await read('user-1', 'other'))?.key).not.toBe(first!.key);
+});
+
+it('keeps Codex limits anonymous on old daemons, a failed account read or a mid-read login change', async () => {
+  const limits = { accountId: 'shared', rateLimits: { primary: { usedPercent: 10 } } };
+  for (const user of [undefined, 'before']) {
+    peer.request.mockResolvedValueOnce({ userId: user }).mockResolvedValueOnce(limits);
+    if (user) peer.request.mockResolvedValueOnce({ userId: 'after' });
+    expect(await service.accountUsage(server.id)).toEqual({ buckets: [{ id: 'codex', windows: [{ usedPercent: 10 }] }] });
+  }
+  peer.request.mockRejectedValueOnce(new Error('private@example.com')).mockResolvedValueOnce(limits);
+  expect(await service.accountUsage(server.id)).toEqual({ buckets: [{ id: 'codex', windows: [{ usedPercent: 10 }] }] });
+  peer.request.mockResolvedValueOnce({ userId: 'user' }).mockResolvedValueOnce({ ...limits, accountId: null });
+  expect((await service.accountUsage(server.id)).account).toBeUndefined();
 });
 
 it('sends images through native start and steer, including an image-only message', async () => {

@@ -4,7 +4,7 @@ import { connectCodex, type CodexRpc, type RpcMessage } from './connection.js';
 import { describeRequest, decision } from './requests.js';
 import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
-import { accountUsage, sessionUsage, type NativeRateLimits } from './usage.js';
+import { readCodexUsage, sessionUsage } from './usage.js';
 import { MAX_LISTED_SESSIONS, sameSessionList } from '../shared.js';
 import { classifyCommand, classifyToolName } from '../activity.js';
 import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
@@ -583,7 +583,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
   }
   async accountUsage(serverId: string) {
     const rpc = await this.connection(this.entry(serverId));
-    return accountUsage(await rpc.request<NativeRateLimits>('account/rateLimits/read', { excludeResetCreditDetails: true }));
+    return readCodexUsage(rpc);
   }
   async input(serverId: string, threadId: string, text: string, turnId?: string, model?: string, effort?: string, attachments?: unknown, serviceTier?: string) {
     const images = imageInputs(attachments);

@@ -141,12 +141,12 @@ it('explains Qoder credit failures and auto-approves tool requests while keeping
 it('reads account quotas through an idle query and live context from an open conversation', async () => {
   const { sdk, queries } = fakeSdk(answer);
   const backend = backendWith(sdk, (_tool, input) => allowOnce(input), {
-    accountUsage: ({ idleQuery }) => idleQuery(async (query: any) => [{ id: 'q', windows: [{ usedPercent: query.options.cwd ? 10 : 0 }] }]),
+    accountUsage: ({ idleQuery }) => idleQuery(async (query: any) => ({ buckets: [{ id: 'q', windows: [{ usedPercent: query.options.cwd ? 10 : 0 }] }] })),
     contextUsage: async () => ({ contextPercent: 42 }),
   });
   try {
     await backend.refresh('c');
-    expect(await backend.accountUsage('c')).toEqual([{ id: 'q', windows: [{ usedPercent: 10 }] }]);
+    expect(await backend.accountUsage('c')).toEqual({ buckets: [{ id: 'q', windows: [{ usedPercent: 10 }] }] });
     expect(queries[0].close).toHaveBeenCalled();
     // History alone has no live process, so no context is reported until the conversation runs.
     expect((await backend.detail('c', 's1')).usage).toBeUndefined();
