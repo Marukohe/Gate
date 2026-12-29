@@ -148,6 +148,11 @@ keep other project workflows out.
   Show that link in both modes but omit it from sidebar previews, questions and push notifications.
   Keep the conversation's name and native settings unless explicitly changed. Wait for its current work to finish
   before sending the first team turn. Leave schedules and todos in place. See [Team sessions](docs/session-monitor.md#team-sessions).
+  On the web **Start a team** in the session details opens `#team/new/<server>/<session>` (`LeadTeam` in `NewTeam.tsx`). `leadDraft` keeps
+  one draft per conversation, apart from the ordinary one. The store puts the conversation in place as the only lead after every suggestion
+  and repository change; only its name, duty and model can be edited. Preselect its repository, or fill in its folder outside Git.
+  Creating replaces the page in the browser history, so Back leads to the conversation. An unanswered request never reads as "Not created".
+  Hide the entry for sessions of a team and those without input. Without `leadSession` show it disabled and name the open Gate, not the session's server.
   Introduce the team, rules and reply format once;
   later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
   Only the lead edits handbook entries in agent replies. Persist member suggestions and return decisions on normal turns.

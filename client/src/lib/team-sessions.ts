@@ -12,3 +12,6 @@ export function busyTeams(teams: TeamSummary[] | null, servers: MonitorServer[] 
   const listed = servers?.some((server) => server.sessions.some(({ id }) => sessions.has(JSON.stringify([server.id, id]))));
   return listed ? [] : busy;
 }
+
+/** Shown when the open Gate is too old to start a team from a conversation. The browser knows this Gate only by its address. */
+export const updateFirst = () => `Update Gate on “${location.hostname}” first.`;

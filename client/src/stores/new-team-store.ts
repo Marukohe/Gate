@@ -1,12 +1,19 @@
 import { create } from 'zustand';
-import { adoptRows, draftRow, machineOf, mergeKept, toInput, toProposed, type MemberDraft } from '@/components/team/roster';
+import { adoptRows, draftRow, freeHandle, machineOf, mergeKept, toInput, toProposed, type MemberDraft } from '@/components/team/roster';
 import { api, ApiError, post } from '@/lib/api';
-import type { MonitorServer, Team, TeamProject, TeamProposal, TeamProposalJob } from '@shared/types';
+import { findSession, updateFirst } from '@/lib/team-sessions';
+import type { MonitorServer, Team, TeamMemberInput, TeamProject, TeamProposal, TeamProposalJob } from '@shared/types';
 import { useMonitorStore } from './monitor-store';
+import { sessionKey } from './session-view-store';
 import { useTeamStore } from './team-store';
 
 export interface SuggestionTool { serverId: string; tool: string; toolName: string; serverName: string }
+/** The conversation that starts a team and leads it. */
+export interface LeadConversation { serverId: string; sessionId: string; name: string; cwd: string }
 interface Draft {
+  lead?: LeadConversation;
+  /** The team this draft became. Whichever page of the draft is open then goes there. */
+  created?: string;
   step: 'goal' | 'review';
   goal: string;
   /** The goal the current members were made for. */
@@ -27,6 +34,7 @@ interface Draft {
   notice: string; error: string;
 }
 const empty: Draft = {
+  created: undefined,
   step: 'goal', goal: '', askedGoal: '', name: '', nameEdited: false, projects: [], projectsEdited: false, members: [], matched: false, reason: '',
   machine: '', directory: '', job: undefined, failure: undefined, busy: undefined, notice: '', error: '',
 };
@@ -60,6 +68,13 @@ export function suggestionGap(servers: MonitorServer[] | null): string | undefin
   ].filter(Boolean).join(' ');
 }
 
+/** Whether the conversation works in a Git repository. Undefined when nobody knows in time. */
+async function worksInGit({ serverId, sessionId }: LeadConversation) {
+  try {
+    return await api<unknown>(`/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(sessionId)}/git/worktrees`, { signal: AbortSignal.timeout(5000) }) !== null;
+  } catch { return undefined; }
+}
+
 const chosen = (projects: TeamProject[]) => projects.filter(({ suggested }) => suggested).map(({ key }) => key);
 const list = (names: string[]) => names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 const failures = {
@@ -71,7 +86,7 @@ const failures = {
 const message = (error: unknown) => (error as Error).message || 'Request failed';
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export const useNewTeamStore = create<Draft & {
+interface NewTeamState extends Draft {
   edit: (patch: Partial<Pick<Draft, 'goal' | 'name' | 'nameEdited' | 'members' | 'directory'>>) => void;
   suggest: (serverId?: string) => Promise<void>;
   cancel: () => void;
@@ -82,7 +97,13 @@ export const useNewTeamStore = create<Draft & {
   directoryOf: (member: MemberDraft) => string;
   create: () => Promise<Team | undefined>;
   reset: () => void;
-}>((set, get) => {
+  /** The conversation was renamed or works elsewhere now. */
+  follow: (now: Pick<LeadConversation, 'name' | 'cwd'>) => void;
+}
+
+/** With `conversation` the team starts from it: it is the lead, whatever is suggested or chosen. */
+const createDraft = (conversation?: LeadConversation) => create<NewTeamState>((set, get) => {
+  let git: Promise<boolean | undefined> | undefined;
   // Every start, cancel and reset invalidates the answers that are still under way.
   let run = 0, jobId = '';
   const servers = () => useMonitorStore.getState().servers;
@@ -92,8 +113,51 @@ export const useNewTeamStore = create<Draft & {
     const server = serverOf(members.find(({ cwd, serverId }) => !cwd && serverId)?.serverId ?? '') ?? agentServers(servers())[0];
     return server ? machineOf(server) : '';
   };
+  const leadRow = () => {
+    const { lead, members } = get(), row = members.find(({ role }) => role === 'lead');
+    if (!lead || row) return row;
+    const preset = useTeamStore.getState().roles?.find(({ role }) => role === 'lead');
+    return draftRow({ handle: 'Lead', role: 'lead', title: preset?.title ?? '', duty: preset?.duty ?? '', serverId: lead.serverId, cwd: lead.cwd, keep: true });
+  };
+  const others = (members: MemberDraft[]) => get().lead ? members.filter(({ role }) => role !== 'lead') : members;
+  const keptOf = (members: MemberDraft[]) => others(members).filter(({ keep }) => keep);
+  /** The conversation stays the only lead and the first member, as the user left it. */
+  const settle = (members: MemberDraft[]) => {
+    const lead = get().lead && leadRow();
+    if (!lead) return members;
+    const all = [lead];
+    for (const member of others(members)) all.push(all.some(({ handle }) => handle.toLowerCase() === member.handle.toLowerCase()) ? { ...member, handle: freeHandle(member.handle, all) } : member);
+    return all;
+  };
+  const input = (member: MemberDraft): TeamMemberInput => {
+    const { lead } = get();
+    return lead && member.role === 'lead' ? { ...toInput(member), serverId: lead.serverId, cwd: lead.cwd, sessionId: lead.sessionId } : toInput(member);
+  };
+  const proposed = (member: MemberDraft) => ({ ...toProposed(member), ...input(member) });
+  /** The repository the conversation works in, among those Gate knows. */
+  const homeOf = (projects: TeamProject[]) => {
+    const { lead } = get();
+    if (!lead) return undefined;
+    const path = findSession(servers(), { serverId: lead.serverId, threadId: lead.sessionId })?.projectPath || lead.cwd;
+    return projects.find((project) => project.path === path && project.tools.some(({ serverId }) => serverId === lead.serverId));
+  };
+  const onMachine = (members: MemberDraft[], machine: string) => {
+    const there = agentServers(servers()).filter((server) => machineOf(server) === machine).sort((a, b) => rank(a.tool) - rank(b.tool));
+    return members.map((member) => {
+      const now = serverOf(member.serverId);
+      if (member.cwd || member.ownTool || !there.length || (now && machineOf(now) === machine)) return member;
+      return { ...member, serverId: (there.find(({ tool }) => tool === now?.tool) ?? there[0]).id, model: undefined, effort: undefined };
+    });
+  };
+  /** Without a repository the others start where the conversation works. */
+  const beside = (members: MemberDraft[]): Partial<Draft> => {
+    const { lead, directory } = get(), server = lead && serverOf(lead.serverId);
+    if (!lead || !server || directory.trim()) return {};
+    const machine = machineOf(server);
+    return { machine, directory: lead.cwd, members: onMachine(members, machine) };
+  };
   const adjust = (goal: string, projects: string[], previousProjects: string[], members: MemberDraft[]) =>
-    post<TeamProposal>('/teams/proposal', { goal, projects, previousProjects, members: members.map(toProposed) });
+    post<TeamProposal>('/teams/proposal', { goal, projects, previousProjects, members: members.map(proposed) });
 
   /** Members without a directory start in a chosen repository. The tool of a member the user edited stays, so only one on its machine will do. */
   const place = (members: MemberDraft[], projects: TeamProject[]) => {
@@ -112,29 +176,39 @@ export const useNewTeamStore = create<Draft & {
     });
   };
 
-  const show = (proposal: TeamProposal, again: boolean, notice = '', matched = proposal.source !== 'ai') => {
-    const draft = get(), kept = again ? draft.members.filter(({ keep }) => keep) : [];
-    const members = place(adoptRows(proposal.members, again ? draft.members : []), proposal.projects);
+  const show = async (proposal: TeamProposal, again: boolean, notice = '', matched = proposal.source !== 'ai') => {
+    const token = run, draft = get(), kept = again ? keptOf(draft.members) : [];
+    let { projects } = proposal;
+    const found = chosen(projects).length > 0, home = homeOf(projects);
+    if (home && !home.suggested && !(again && draft.projectsEdited) && await (git ??= worksInGit(draft.lead!)) !== false) {
+      if (token !== run) return;
+      projects = projects.map((project) => project === home ? { ...project, suggested: true } : project);
+    }
+    if (token !== run) return;
+    const members = settle(place(adoptRows(proposal.members, again ? draft.members : []), projects));
     if (again) notice = `Members updated.${kept.length ? ` ${list(kept.map(({ handle }) => handle))} stayed as you left ${kept.length > 1 ? 'them' : 'it'}.` : ''}${notice && ` ${notice}`}`;
     set({
-      step: 'review', askedGoal: draft.goal, members, matched, projects: proposal.projects, reason: proposal.reason ?? '', notice, error: '',
+      step: 'review', askedGoal: draft.goal, members, matched, projects, reason: draft.lead && !found ? '' : proposal.reason ?? '', notice, error: '',
       job: undefined, failure: undefined, busy: undefined, ...(!draft.nameEdited && { name: proposal.name }),
       machine: again && draft.machine ? draft.machine : machineFor(members),
+      ...(!chosen(projects).length && beside(members)),
     });
   };
 
   return {
-    ...empty,
+    ...empty, lead: conversation,
     edit: (patch) => set(patch),
     suggest: async (serverId) => {
       const draft = get(), goal = draft.goal.trim(), again = draft.step === 'review';
       if (!goal || draft.job || draft.busy) return;
-      const kept = again ? draft.members.filter(({ keep }) => keep) : [];
+      const own = again ? keptOf(draft.members) : [], lead = draft.lead && leadRow();
+      const kept = lead ? [lead, ...own] : own;
       if (kept.length > 6) {
-        set({ error: `You changed ${kept.length} members, and a suggestion has at most six. Remove some, or keep editing by hand.` });
+        set({ error: `You changed ${own.length} members, and a suggestion has at most ${lead ? 'five besides the lead' : 'six'}. Remove some, or keep editing by hand.` });
         return;
       }
       const token = ++run, current = () => token === run;
+      if (draft.lead) git ??= worksInGit(draft.lead);
       const tools = suggestionTools(servers());
       set({ job: { startedAt: Date.now(), again, tool: tools.find((tool) => tool.serverId === serverId) ?? tools[0] }, failure: undefined, error: '', notice: '' });
       const simple = async () => {
@@ -144,7 +218,7 @@ export const useNewTeamStore = create<Draft & {
       const ask = async (): Promise<TeamProposalJob | undefined> => {
         let job: TeamProposalJob;
         try {
-          job = await post<TeamProposalJob>('/teams/proposals', { goal, ...(serverId && { serverId }), ...(kept.length && { keep: kept.map(toProposed) }) });
+          job = await post<TeamProposalJob>('/teams/proposals', { goal, ...(serverId && { serverId }), ...(kept.length && { keep: kept.map(proposed) }) });
         } catch (error) {
           // This Gate cannot ask a tool, although one of its connections could.
           if (error instanceof ApiError && error.status === 404) return undefined;
@@ -190,7 +264,7 @@ export const useNewTeamStore = create<Draft & {
             notice = 'Your repositories stayed too.';
           } catch (error) { notice = `Your choice of repositories could not be kept: ${message(error)}`; }
         }
-        if (current()) show(proposal, again, notice, !job);
+        if (current()) await show(proposal, again, notice, !job);
       } catch (error) {
         if (current()) set({ job: undefined, failure: { text: message(error), again, tool: get().job?.tool, goal } });
       } finally {
@@ -203,14 +277,14 @@ export const useNewTeamStore = create<Draft & {
       const { failure } = get(), goal = get().goal.trim();
       get().cancel();
       const matched = (proposal: TeamProposal) => show(proposal, false, chosen(proposal.projects).length ? 'Gate filled this in by matching repository names. Change anything you like.' : '');
-      if (failure?.proposal && failure.goal === goal) return matched(failure.proposal);
       const token = ++run;
       set({ busy: 'preparing', error: '' });
+      if (failure?.proposal && failure.goal === goal) return matched(failure.proposal);
       try {
         const proposal = await post<TeamProposal>('/teams/proposal', { goal: goal || 'New team', ...(!(failure?.proposal && goal) && { projects: [] }) });
         if (token !== run) return;
-        if (failure?.proposal && goal) matched(proposal);
-        else show({ ...proposal, name: goal ? proposal.name : '', reason: '' }, false, '', false);
+        if (failure?.proposal && goal) await matched(proposal);
+        else await show({ ...proposal, name: goal ? proposal.name : '', reason: '' }, false, '', false);
       } catch (error) { if (token === run) set({ busy: undefined, error: message(error) }); }
     },
     setProjects: async (keys) => {
@@ -225,25 +299,18 @@ export const useNewTeamStore = create<Draft & {
         const projects = result.projects.map((project) => project.suggested ? { ...project, reason: reasons.get(project.key) } : project);
         const next = result.source ? result.members : mergeKept(draft.members.filter(({ keep }) => keep), result.members);
         const home = projects.find(({ suggested }) => suggested);
-        const members = place(adoptRows(next, draft.members), projects);
+        const members = settle(place(adoptRows(next, draft.members), projects));
         const before = new Set(draft.members.map(({ key }) => key)), after = new Set(members.map(({ key }) => key));
         const added = members.filter(({ key }) => !before.has(key)).map(({ handle }) => handle), gone = draft.members.filter(({ key }) => !after.has(key)).map(({ handle }) => handle);
         const notice = [added.length && `Added ${list(added)}.`, gone.length && `Removed ${list(gone)}.`].filter(Boolean).join(' ');
-        set({ busy: undefined, projects, projectsEdited: true, members, reason: '', notice, machine: home ? draft.machine : machineFor(members) || draft.machine });
+        set({ busy: undefined, projects, projectsEdited: true, members, reason: '', notice, machine: home ? draft.machine : machineFor(members) || draft.machine, ...(!home && beside(members)) });
         return true;
       } catch (error) {
         if (token === run) set({ busy: undefined, error: message(error) });
         return false;
       }
     },
-    setMachine: (machine) => set(({ members }) => {
-      const there = agentServers(servers()).filter((server) => machineOf(server) === machine).sort((a, b) => rank(a.tool) - rank(b.tool));
-      return { machine, members: members.map((member) => {
-        const now = serverOf(member.serverId);
-        if (member.cwd || member.ownTool || !there.length || (now && machineOf(now) === machine)) return member;
-        return { ...member, serverId: (there.find(({ tool }) => tool === now?.tool) ?? there[0]).id, model: undefined, effort: undefined };
-      }) };
-    }),
+    setMachine: (machine) => set(({ members }) => ({ machine, members: onMachine(members, machine) })),
     // A directory belongs to one machine, so it cannot follow a member to another.
     toolChange: (member, serverId) => {
       const before = serverOf(member.serverId), after = serverOf(serverId);
@@ -257,19 +324,53 @@ export const useNewTeamStore = create<Draft & {
       return !projects.some(({ suggested }) => suggested) && server && machineOf(server) === machine ? directory.trim() : '';
     },
     create: async () => {
-      const { name, goal, members, busy, job, directoryOf } = get();
+      const { name, goal, members, busy, job, lead, directoryOf } = get();
       if (busy || job) return undefined;
+      const unchanged = 'Your draft and the conversation are unchanged.';
+      // An older Gate would ignore the conversation and create the team without it.
+      if (lead && !useTeamStore.getState().leadSession) {
+        set({ error: `Not created: ${updateFirst()} ${unchanged}` });
+        return undefined;
+      }
       set({ busy: 'creating', error: '' });
       try {
-        const team = await post<Team>('/teams', { name: name.trim(), goal: goal.trim(), members: members.map((member) => ({ ...toInput(member), cwd: directoryOf(member) })) });
-        await useTeamStore.getState().refresh();
-        get().reset();
+        const team = await post<Team>('/teams', { name: name.trim(), goal: goal.trim(), members: members.map((member) => ({ ...input(member), ...(!(lead && member.role === 'lead') && { cwd: directoryOf(member) }) })) });
+        // The conversation leaves the lists as the team appears. A read that is already under way may still list it.
+        const { refresh } = useMonitorStore.getState();
+        await Promise.all([useTeamStore.getState().refresh(), lead && refresh().then(refresh)]);
+        if (lead) set({ ...empty, members: [], created: team.id });
+        else get().reset();
         return team;
       } catch (error) {
-        set({ busy: undefined, error: message(error) });
+        const reason = message(error).replace(/[.。]$/, '');
+        // Without an answer of the Gate nobody knows. Trying again is safe, because a conversation joins only one team.
+        const answered = error instanceof ApiError && error.status !== 502 && error.status !== 504;
+        set({ busy: undefined, error: !lead ? message(error) : answered ? `Not created: ${reason}. ${unchanged}`
+          : `Gate did not confirm the team: ${reason}. Your draft is unchanged. Look under Teams before you try again.` });
         return undefined;
       }
     },
-    reset: () => { get().cancel(); set(empty); },
+    // The conversation stays the lead, with the name and duty it was given.
+    reset: () => { const members = get().lead ? get().members.filter(({ role }) => role === 'lead') : []; get().cancel(); set({ ...empty, members }); },
+    follow: ({ name, cwd }) => {
+      const { lead, members } = get();
+      if (!lead || (lead.name === name && lead.cwd === cwd)) return;
+      if (lead.cwd !== cwd) git = undefined;
+      set({ lead: { ...lead, name, cwd }, members: members.map((member) => member.role === 'lead' ? { ...member, cwd } : member) });
+    },
   };
 });
+
+export type NewTeamStore = ReturnType<typeof createDraft>;
+/** The draft of a team that starts without a conversation. */
+export const useNewTeamStore = createDraft();
+
+const fromConversations = new Map<string, NewTeamStore>();
+/** Each conversation has a draft of its own. One that already became a team starts afresh once the conversation is free again. */
+export function leadDraft(conversation: LeadConversation, free: boolean) {
+  const key = sessionKey(conversation.serverId, conversation.sessionId), known = fromConversations.get(key);
+  if (known && !(free && known.getState().created)) return known;
+  const store = createDraft(conversation);
+  fromConversations.set(key, store);
+  return store;
+}

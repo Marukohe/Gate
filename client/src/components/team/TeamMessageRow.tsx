@@ -248,6 +248,20 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   const fileEndpoint = message.serverId && message.sessionId
     ? `/api/servers/${encodeURIComponent(message.serverId)}/sessions/${encodeURIComponent(message.sessionId)}/file` : '';
 
+  // The conversation this team started from, which has left the list on the side.
+  if (payload.leadSession && payload.serverId && payload.sessionId) {
+    const { serverId, sessionId, sessionName } = payload;
+    return <article className="flex min-w-0 gap-3 pt-[1.125rem]" data-kind={kind} data-message-id={message.id}>
+      <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" />
+      <div className="min-w-0 flex-1 pt-0.5">
+        <h3 className="text-sm font-semibold break-words">{sender?.handle ?? 'Lead'} continues “{sessionName}”
+          <time className="ml-2 text-xs font-normal text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></h3>
+        <p className="text-sm leading-[1.375rem]">The conversation opens from here.</p>
+        <div className="mt-2"><Button type="button" variant="outline" size="sm" className="team-open-session" onClick={() => context.onOpenSession(serverId, sessionId)}>Open session<ArrowUpRight /></Button></div>
+      </div>
+    </article>;
+  }
+
   if (alert) {
     const { title, bad } = alertHeading(message, (id) => context.members.get(id ?? '')?.handle ?? 'Gate');
     return <article className="flex min-w-0 gap-3 pt-[1.125rem]" data-kind={kind} data-alert={bad ? 'bad' : 'calm'} data-message-id={message.id}>
