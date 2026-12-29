@@ -7,7 +7,7 @@ import { applyBacklogActions } from './backlog.js';
 import { COMPACT_NOTE, TeamCompactor } from './compact.js';
 import { imageCountLabel, planTurnImages } from './images.js';
 import { resolveHire, uniqueHandle } from './roles.js';
-import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
+import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, reportToAmend, type TeamAction, type TeamReply } from './protocol.js';
 import { checkScope, type Delivery, type MemberWork, type TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
 import { endpointOf, locksWorktreeContainer, type TeamTransport, type TurnState } from './transport.js';
@@ -2062,10 +2062,19 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
       : [...(overruled ? ['The final check did not pass.'] : []),
         ...(waiver ? [`The user accepted the result without a successful final check. ${waiver.text}`] : []), ...open];
     const earlier = open.filter((entry) => !unverified.includes(entry));
-    this.post(task, lead.id, 'report', text || 'The task is finished.', { to: 'user', delivery,
-      payload: { items: items.map(({ id }) => id), evidence: checks.flatMap(({ payload }) => payload.evidence ?? []), unverified, earlier, workspaces: task.workspaces } });
+    // The lead can finish before a separately addressed member identifies the
+    // task. Keep the original notification ID, but include the new check results.
+    const previous = reportToAmend(messages);
+    const result = text || previous?.text || 'The task is finished.';
+    const payload = { items: items.map(({ id }) => id), evidence: checks.flatMap(({ payload }) => payload.evidence ?? []),
+      unverified, earlier, workspaces: task.workspaces };
+    if (previous) {
+      this.store.updateMessage(previous.id, { text: result, payload, serverId: delivery.serverId, sessionId: delivery.sessionId });
+    } else {
+      this.post(task, lead.id, 'report', result, { to: 'user', delivery, payload });
+    }
     this.closeBlocked(task.id);
-    this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
+    this.store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() }, { amendingReport: !!previous });
   }
 
   // --- Progress ---------------------------------------------------------------------------------------------------

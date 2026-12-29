@@ -281,6 +281,15 @@ function workRequirements(item: TeamItem, items: TeamItem[], members: TeamMember
   return { parts, snapshot };
 }
 
+// Message IDs keep their original order when a direct request moves between
+// tasks. Only member-started plans point back to the initiating user message.
+// An answer to a clarification isn't a new request, even if it comes later.
+export function reportToAmend(messages: TeamMessage[]) {
+  const report = messages.findLast(m => m.kind === 'report');
+  if (!report || messages.some(m => m.id > report.id && m.from === 'user' && m.kind === 'message')) return;
+  if (messages.some(m => m.id > report.id && m.kind === 'plan' && m.payload.replyTo && m.payload.replyTo < report.id)) return report;
+}
+
 export function buildPrompt(context: PromptContext): { prompt: string; told: Told } {
   const { team, task, member, members, items, messages, taskMessages, doubts, delivery, directory, branch, otherTasks, machine, patch, imageNote, sentImages, notedImages, told } = context;
   const purpose = delivery.purpose === 'report' ? 'lead' : delivery.purpose;
@@ -467,6 +476,9 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
         `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})` +
         (entry.result && (introduce || !told.tasks?.includes(entry.id)) ? `. Result: ${entry.result}` : '')).join('\n')}`);
     }
+    const previous = delivery.purpose === 'report' && reportToAmend(taskMessages);
+    if (previous) parts.push('A member attached a request sent before your previous report. Your report will replace it in place. ' +
+      'Give one complete result covering the original work and the follow-up. Keep any details still relevant from the previous report:\n' + previous.text);
     const backlogSection = delivery.purpose === 'report' || !told.tasks?.includes(task.id) ? formatLeadBacklog(context.backlog) : undefined;
     if (backlogSection) parts.push(backlogSection);
   }

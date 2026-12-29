@@ -4956,6 +4956,68 @@ exec ${quote(nativeGit)} "$@"
       expect(notices).toEqual([original.id]);
     });
 
+    it.each(['before', 'after'] as const)('dates a delayed direct start by the request sent %s the original result', async timing => {
+      const [, dev] = store.members(team.id);
+      const events: string[] = [];
+      const listen = () => store.onTaskNotice(n => { if (!n.questionId) events.push(n.taskId); });
+      listen();
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (turn.prompt.includes('The user wrote to you directly')) return { actions: [{ ...choice, task: 125 }] };
+        if (turn.prompt.includes('Your assignment [direct-')) return done;
+        if (isReport(turn) && transport.turns.filter(isReport).length > 1) return report;
+        return happy(() => transport)(turn);
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Add export');
+      store.updateTask(taskId, { number: 125 });
+      for (let i = 0; i < 30 && !store.deliveries('running').some(d => d.purpose === 'accept'); i++) await subject.tick();
+      expect(store.deliveries('running').some(d => d.purpose === 'accept')).toBe(true);
+      if (timing === 'after') await settle(subject);
+
+      const image = png('larger');
+      const extra = subject.say(team, 'Use larger buttons', { memberIds: [dev.id], images: decoded(image) });
+      store.updateTask(extra.taskId, { number: 131 });
+      await subject.tick();
+      const chat = transport.turns.find(t => t.prompt.includes('The user wrote to you directly'))!;
+      expect(chat.prompt).toContain('#125 Export (' + (timing === 'before' ? 'open' : 'finished') + ')');
+      transport.sessions.get(chat.sessionId)!.busy = true;
+      for (let i = 0; i < 6; i++) await subject.tick();
+      const results = () => store.taskMessages(taskId).filter(m => m.kind === 'report');
+      const [first] = results();
+      expect(first.text).toBe('Export works.');
+      expect(events).toEqual([taskId]);
+
+      transport.sessions.get(chat.sessionId)!.busy = false;
+      await engine(transport).tick();
+      expect(store.task(extra.taskId)?.phase).toBe('cancelled');
+      expect(store.message(extra.message.id)?.taskId).toBe(taskId);
+      store = createTeamStore(db);
+      listen();
+      const changes = store.trackChanges();
+      const cursor = changes.sequence();
+      await settle(engine(transport));
+      expect(store.task(taskId)?.phase).toBe('done');
+      expect(transport.turns.find(t => t.prompt.includes('Your assignment [direct-'))?.images).toEqual([image]);
+      const checks = transport.turns.filter(isAccept);
+      expect(checks).toHaveLength(2);
+      expect(checks[1].prompt).toContain('Use larger buttons');
+      expect(results()).toHaveLength(timing === 'before' ? 1 : 2);
+      expect(results().at(-1)).toMatchObject({ text: 'Export ready.', payload: {
+        items: store.items(taskId).map(i => i.id), evidence: ['ran export'],
+      } });
+      const prompt = transport.turns.filter(isReport).at(-1)!.prompt;
+      if (timing === 'before') {
+        expect(prompt).toContain('replace it in place');
+        expect(prompt).toContain(first.text);
+        expect(results()[0].id).toBe(first.id);
+        expect(changes.since(team.id, cursor).messages.filter(m => m.kind === 'report')).toEqual(results());
+      } else {
+        expect(prompt).not.toContain('replace it in place');
+        expect(results()[0]).toEqual(first);
+      }
+      expect(events).toEqual(timing === 'before' ? [taskId] : [taskId, taskId]);
+    });
+
     it('reopens a finished task for actual new file work and checks the combined request', async () => {
       const [, dev] = store.members(team.id);
       const transport: FakeTransport = new FakeTransport(turn => {

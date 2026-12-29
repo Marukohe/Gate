@@ -600,8 +600,8 @@ export function createTeamStore(db: GateSqlite) {
         id, teamId, number, title, request, turnLimit, Date.now());
       return store.task(id)!;
     },
-    updateTask(id: string, values: Partial<TeamTask>) {
-      const completed = listener && values.phase === 'done' && store.task(id)?.phase !== 'done';
+    updateTask(id: string, values: Partial<TeamTask>, options?: { amendingReport: boolean }) {
+      const completed = listener && !options?.amendingReport && values.phase === 'done' && store.task(id)?.phase !== 'done';
       patch('team_tasks', id, values);
       if (values.phase === 'done') backlog.completeForTask(id);
       if (completed) notice({ taskId: id });
@@ -732,7 +732,8 @@ export function createTeamStore(db: GateSqlite) {
       return new Map(rows.map(({ id, mimeType, data }) => [id, encodeImageDataUrl(mimeType, data)]));
     },
     message: (id: number) => one(message, 'SELECT * FROM team_messages WHERE id = ?', id),
-    updateMessage: (id: number, values: { payload?: TeamMessagePayload; taskId?: string; recipient?: string }) => patch('team_messages', id, values),
+    updateMessage: (id: number, values: Partial<Pick<TeamMessage, 'payload' | 'taskId' | 'text' | 'serverId' | 'sessionId'>> &
+      { recipient?: string }) => patch('team_messages', id, values),
     messages: (teamId: string, limit: number, before = Number.MAX_SAFE_INTEGER) =>
       all(message, 'SELECT * FROM team_messages WHERE teamId = ? AND id < ? ORDER BY id DESC LIMIT ?', teamId, before, limit).reverse(),
     latestForUser: (teamId: string) => one(message, "SELECT * FROM team_messages WHERE teamId = ? AND kind IN ('question', 'report') ORDER BY id DESC LIMIT 1", teamId),

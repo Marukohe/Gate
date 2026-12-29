@@ -177,6 +177,41 @@ describe('team alerts', () => {
     expect(f.sent).toEqual([]);
   });
 
+  it.each(['sent', 'pending'] as const)('keeps just one %s completion when the member names the task late', async state => {
+    f = fixture();
+    const push = f.boot();
+    const { task, store, team, lead, dev, sent, flush } = f;
+    const target = task();
+    const engine = f.engine();
+    const fields = { recipients: [], after: [], evidence: [], unverified: [], reasons: [], options: [] };
+    const finish = (text: string) => {
+      const turn = store.addDelivery({ teamId: team.id, taskId: target.id, memberId: lead.id, purpose: 'report', event: 'Report' });
+      store.updateDelivery(turn.id, { status: 'done' });
+      store.updateTask(target.id, { phase: 'reporting' });
+      engine['apply'](store.task(target.id)!, lead, turn, { say: '', actions: [{ ...fields, type: 'report', text }] });
+    };
+    const { taskId: extra } = engine.say(team, 'Choose the larger one', { memberIds: [dev.id] });
+    const [chat] = store.deliveries('queued');
+    finish('Ready');
+    if (state === 'sent') await flush();
+    store.updateDelivery(chat.id, { status: 'done' });
+    engine['apply'](store.task(extra)!, dev, chat, { say: '', actions: [
+      { ...fields, type: 'start', task: target.number, title: 'Confirm size', detail: 'Check size', files: false },
+    ] });
+    expect(store.task(extra)?.phase).toBe('cancelled');
+    await flush();
+    expect(sent).toHaveLength(state === 'sent' ? 1 : 0);
+    const [work] = store.deliveries('queued');
+    store.updateDelivery(work.id, { status: 'done' });
+    store.updateItem(work.itemId!, { status: 'done' });
+    finish('Larger size confirmed');
+    await flush();
+    await push['evaluate']();
+    await push['evaluate']();
+    expect(store.taskMessages(target.id).filter(m => m.kind === 'report').map(m => m.text)).toEqual(['Larger size confirmed']);
+    expect(sent.map(x => [x.body.kind, x.body.taskId])).toEqual([['team-done', target.id]]);
+  });
+
   it('keeps a pending question visible and never pushes a second result for a completed supplement', async () => {
     f = fixture();
     f.boot();
