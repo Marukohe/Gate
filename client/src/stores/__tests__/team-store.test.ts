@@ -188,6 +188,22 @@ describe('incremental team reads', () => {
     await state().load('t');
     expect(token(3)).toBe('saved');
   });
+
+  it('replaces and clears waitingSessions on incremental deltas without disturbing unchanged reads', async () => {
+    const kit = { memberId: 'm1', handle: 'Kit', serverId: 's1', sessionId: 'sess-1' };
+    respond({ delta: true, version: 'wait-1', waitingSessions: [kit], messages: [] });
+    await state().load('t');
+    expect(detail().waitingSessions).toEqual([kit]);
+
+    const before = detail();
+    respond({ delta: true, version: 'wait-same', messages: [] });
+    await state().load('t');
+    expect(detail()).toBe(before);
+
+    respond({ delta: true, version: 'wait-clear', waitingSessions: [], messages: [] });
+    await state().load('t');
+    expect(detail().waitingSessions).toBeUndefined();
+  });
 });
 
 describe('team list refresh retry state', () => {

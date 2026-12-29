@@ -251,3 +251,165 @@ test('a team question sends one notification while the counts follow it', async 
   await page.waitForResponse((response) => response.url().endsWith('/api/monitor'));
   expect(await page.evaluate(() => window.sent)).toEqual(['Core']);
 });
+
+test('a member waiting in its native session counts once in Needs you, previews who is waiting, and clears on answer', async ({ page, gate }) => {
+  const original = gate.native.request.bind(gate.native);
+  const memberThread = { id: 'kit-session', name: 'Kit work', cwd: '/repo', updatedAt: 1700000001, status: { type: 'idle' }, canAcceptDirectInput: true };
+  const leadThreads = new Map();
+  gate.native.request = (method, params) => {
+    if (method === 'thread/list') {
+      const base = original(method, params);
+      return { ...base, data: [...base.data, memberThread] };
+    }
+    if (method === 'thread/start') {
+      const thread = { id: `lead-${leadThreads.size + 1}`, name: '', cwd: params.cwd, updatedAt: 1700000002, status: { type: 'idle' }, canAcceptDirectInput: true };
+      leadThreads.set(thread.id, { thread, items: [], turns: [] });
+      return { thread };
+    }
+    if (params?.threadId === memberThread.id) {
+      if (method === 'thread/read' || method === 'thread/resume') return { thread: memberThread };
+      if (method === 'thread/items/list') return { data: [], nextCursor: null };
+      if (method === 'thread/turns/list') return { data: [], nextCursor: null };
+      if (method === 'thread/name/set') return {};
+    }
+    const lead = leadThreads.get(params?.threadId);
+    if (!lead) return original(method, params);
+    if (method === 'thread/read' || method === 'thread/resume') return { thread: lead.thread };
+    if (method === 'thread/items/list') return { data: [...lead.items].reverse().map((item) => ({ item })), nextCursor: null };
+    if (method === 'thread/turns/list') return { data: lead.turns.slice(-1), nextCursor: null };
+    if (method === 'thread/name/set') return {};
+    if (method === 'turn/start') {
+      const prompt = params.input.find(({ type }) => type === 'text').text;
+      const turn = { id: `turn-${lead.turns.length + 1}`, status: 'completed' };
+      const actions = lead.turns.length ? [{ type: 'finish' }] : [{ type: 'ask_user', text: 'Use **CSV** for the export?', options: ['Yes', 'No'] }];
+      lead.turns.push(turn);
+      lead.items.push(
+        { id: `user-${turn.id}`, type: 'userMessage', content: [{ type: 'text', text: prompt }] },
+        { id: `agent-${turn.id}`, type: 'agentMessage', text: '```gate-team\n' + JSON.stringify({ say: '', actions }) + '\n```' },
+      );
+      return { turn };
+    }
+    return original(method, params);
+  };
+
+  await page.addInitScript(() => {
+    window.sent = [];
+    window.Notification = class {
+      static permission = 'granted';
+      constructor(title, options) { window.sent.push({ title, body: options?.body ?? '' }); }
+      close() {}
+    };
+    localStorage.setItem('gate-desktop-notifications', 'true');
+  });
+
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers,
+    data: {
+      name: 'Core',
+      goal: 'Ship',
+      members: [
+        { handle: 'Claude', role: 'lead', duty: '', serverId, cwd: '/repo' },
+        { handle: 'Kit', role: 'developer', duty: '', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id: teamId } = await created.json();
+  const detail = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+  const kit = detail.members.find((member) => member.handle === 'Kit');
+  expect((await page.request.put(`${gate.origin}/api/teams/${teamId}/members/${kit.id}/session`, {
+    headers,
+    data: { sessionId: memberThread.id },
+  })).status()).toBe(204);
+
+  const setKitWaiting = (waiting) => {
+    memberThread.status = waiting ? { type: 'active', activeFlags: ['waitingOnApproval'] } : { type: 'idle' };
+    gate.native.peer.emit('event', { method: 'thread/status/changed', params: { threadId: memberThread.id, status: memberThread.status } });
+  };
+
+  const { teams, filter, header, sessions } = parts(page);
+  await expect(teams.getByRole('button', { name: /^Core/ })).toBeVisible();
+  await expect(filter).toHaveText(/0$/);
+  await expect(header).toHaveText(/0$/);
+
+  // 1. Member starts waiting in its own session: counted once, not double-counted as a standalone session.
+  setKitWaiting(true);
+  await expect(teams).toContainText('1 question');
+  await expect(filter).toHaveText(/1$/);
+  await expect(header).toHaveText(/1$/);
+  await filter.click();
+  await expect(teams.getByRole('button', { name: /^Core/ })).toBeVisible();
+  await expect(sessions).toHaveCount(0);
+  await filter.click();
+
+  await header.click();
+  const panel = page.getByRole('dialog', { name: 'Sessions and teams needing you', exact: true });
+  const waitRow = panel.getByRole('button', { name: 'Core 1 question @Kit is waiting for an answer in its session', exact: true });
+  await expect(waitRow).toBeVisible();
+  await expect(panel.getByRole('button', { name: /Kit work/ })).toHaveCount(0);
+
+  // Clicking opens the team where the chat notice has Open session.
+  await waitRow.click();
+  await expect(panel).toBeHidden();
+  await expect(page.getByRole('log', { name: 'Group messages' }).getByRole('button', { name: 'Open session' })).toBeVisible();
+
+  // Notification fired once; switching conversations and reloading must not repeat it.
+  await page.goBack();
+  await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+  await expect(header).toHaveText(/1$/);
+  expect(await page.evaluate(() => window.sent)).toEqual([
+    { title: 'Core', body: 'Team · Needs you · @Kit is waiting for an answer in its session' },
+  ]);
+  await page.reload();
+  await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+  await expect(header).toHaveText(/1$/);
+  expect(await page.evaluate(() => window.sent)).toEqual([]);
+
+  // 2. Coexisting group question: team still counts once, badge shows 2 questions, preview shows group question first.
+  expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Add an export' } })).status()).toBe(201);
+  await expect(teams).toContainText('2 questions');
+  await expect(filter).toHaveText(/1$/);
+  await expect(header).toHaveText(/1$/);
+  await header.click();
+  await expect(panel.getByRole('button', { name: 'Core 2 questions Use CSV for the export?', exact: true })).toBeVisible();
+
+  // Answering the group question drops badge to 1 question and switches preview back to @Kit.
+  const { messages } = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
+  const groupQuestion = messages.find(({ kind, payload }) => kind === 'question' && payload.open);
+  expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages/${groupQuestion.id}/answer`, { headers, data: { text: 'Yes' } })).status()).toBe(204);
+  await expect(panel.getByRole('button', { name: 'Core 1 question @Kit is waiting for an answer in its session', exact: true })).toBeVisible();
+  await expect(header).toHaveText(/1$/);
+
+  // 3. Older Gate without waitingSessions keeps the general fallback.
+  await page.keyboard.press('Escape');
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && (req.path === '/teams' || req.path === `/teams/${teamId}`)) {
+      const json = res.json.bind(res);
+      res.json = (body) => {
+        if (req.path === '/teams') {
+          return json({ ...body, teams: body.teams.map(({ waitingSessions: _w, ...rest }) => rest) });
+        }
+        const { waitingSessions: _w, ...rest } = body;
+        return json(rest);
+      };
+    }
+    next();
+  };
+  await page.reload();
+  await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+  await expect(header).toHaveText(/1$/);
+  await header.click();
+  await expect(panel.getByRole('button', { name: 'Core 1 question Waiting for your answer', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  gate.native.beforeApi = null;
+
+  // 4. Answering @Kit's session wait clears Needs you immediately.
+  setKitWaiting(false);
+  await expect(filter).toHaveText(/0$/);
+  await expect(header).toHaveText(/0$/);
+  await header.click();
+  await expect(panel.getByText('Nothing needs you.', { exact: true })).toBeVisible();
+});
