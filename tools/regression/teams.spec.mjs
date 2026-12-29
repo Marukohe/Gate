@@ -1331,7 +1331,13 @@ test('saving team settings preserves concurrent changes from another browser', a
   await settingsTab(second, 'General');
   await second.getByLabel('Team name', { exact: true }).fill('Renamed elsewhere');
   await second.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second browser goal');
-  await second.getByRole('textbox', { name: 'Handbook', exact: true }).fill('Second browser handbook');
+  await second.getByRole('button', { name: 'Open handbook' }).click();
+  await other.getByRole('button', { name: 'Edit as text' }).click();
+  await other.getByRole('textbox', { name: 'Handbook as text' }).fill('Second browser handbook');
+  await other.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(other.locator('.team-book p').filter({ hasText: 'Second browser handbook' })).toBeVisible();
+  await other.getByRole('button', { name: 'Close handbook' }).click();
+  await teamTool(other, 'Team settings');
   await (await member(second, 'developer')).getByLabel('Duty', { exact: true }).fill('Second browser duty');
   await (await member(second, 'developer')).getByLabel('Working directory').fill('/repo/updated');
   await (await member(second, 'reviewer')).getByLabel('Duty', { exact: true }).fill('Changed elsewhere');

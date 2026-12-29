@@ -283,10 +283,16 @@ assignment and prerequisite results. Reintroducing the team does not create a ne
 
 ## Team handbook
 
-The team settings editor reads and writes one plain string in `team.handbook`. Start each entry with an
-unindented `- `, `* ` or `+ `. Continuation lines, including indented bullets, belong to the same entry.
-Text before the first bullet counts as one entry. The editor keeps its existing 20,000-character input bound.
-An oversized request is refused without cutting the text.
+Open **Handbook** from the chat or team settings. Search the numbered entries, expand a long entry
+to read it, or choose **Edit as text** to edit the entire `team.handbook` string. Start each entry with
+an unindented `- `, `* ` or `+ `. Continuation lines, including indented bullets, belong to the same entry.
+Text before the first bullet appears unnumbered in the panel and counts as one entry in agent prompts.
+The editor counts up to 20,000 UTF-16 code units and keeps overlong drafts intact.
+
+The web editor includes the original text as `handbookBefore` in `PUT /teams/:id`. A mismatch rejects
+the whole update with HTTP 409 and the current `handbook`. The editor can retry once against that text
+for additions or if the unchanged entry is unique in both versions. Otherwise it keeps the draft for
+manual comparison. Clients that omit `handbookBefore` retain the previous save behavior.
 
 A member may include `{"type":"suggest","text":"Use staging for demos."}` alongside a normal reply in
 work (including read-only work), review, final check or chat. Gate stores each proposal with its number,

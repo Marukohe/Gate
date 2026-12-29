@@ -161,9 +161,118 @@ test('one panel at a time, kept beside the chat after a reload without taking th
   await page.keyboard.press('Escape');
   await expect(panels).toHaveCount(0);
   await expect(button(page, 'Members')).toBeFocused();
-  // Until the panel for it is there, the handbook is in the settings.
   await button(page, 'Handbook').click();
-  await expect(page.getByRole('form', { name: 'Team settings' }).getByLabel('Handbook')).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Handbook' })).toBeVisible();
+});
+
+for (const width of [390, 1440]) test(`the handbook opens, searches and edits in place at ${width}px`, async ({ page, gate }) => {
+  const { id, store } = await setup(page, gate, { width, timed: false });
+  await teamTool(page, 'Handbook');
+  const panel = page.getByRole(width === 390 ? 'dialog' : 'complementary', { name: 'Handbook' });
+  const click = name => panel.getByRole('button', { name, exact: true }).click();
+  const save = panel.getByRole('button', { name: 'Save', exact: true });
+  const saved = () => store.team(id).handbook;
+  await expect(panel).toContainText('No entries yet');
+  await click('Add entry');
+  await panel.getByRole('textbox').fill('One');
+  await save.click();
+  await expect(panel.getByRole('button', { name: 'One', exact: true })).toBeVisible();
+  expect(saved()).toBe('- One');
+  await click('Edit as text');
+  const draft = panel.getByRole('textbox');
+  const long = 'Route: ' + 'Walk to the nearest stop. '.repeat(12);
+  const book = 'Before the list\n* One\n  - continuation\n+ ' + long;
+  await draft.fill('x'.repeat(20001));
+  await expect(save).toBeDisabled();
+  await expect(panel.getByRole('alert')).toContainText('Remove 1 more character');
+  await expect(draft).toHaveValue('x'.repeat(20001));
+  await draft.fill(book);
+  await save.click();
+  const row = panel.getByRole('button', { name: /Walk to/ });
+  await expect(row).toBeVisible();
+  expect(saved()).toBe(book);
+  expect((await row.boundingBox()).height).toBeLessThanOrEqual(45);
+  await row.click();
+  expect((await row.boundingBox()).height).toBeGreaterThan(60);
+  const find = panel.getByRole('searchbox');
+  await find.fill('ROUTE');
+  await expect(panel.getByText('Before the list')).toHaveCount(0);
+  await expect(panel.getByRole('listitem')).toHaveCount(1);
+  await find.press('Escape');
+  await expect(find).toHaveValue('');
+  await click('Edit entry 2');
+  await draft.press('Escape');
+  await expect(draft).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Edit entry 2' })).toBeFocused();
+  await click('Edit entry 1');
+  page.once('dialog', dialog => dialog.dismiss());
+  await click('Delete');
+  expect(saved()).toBe(book);
+  page.once('dialog', dialog => dialog.accept());
+  await click('Delete');
+  await expect(panel.getByRole('listitem')).toHaveCount(1);
+  expect(saved()).toBe('Before the list\n+ ' + long);
+  await find.press('Escape');
+  await expect(panel).toHaveCount(0);
+});
+
+test('a blank first line cannot merge an edited or new handbook entry into the preceding one', async ({ page, gate }) => {
+  const { id, store } = await setup(page, gate, { timed: false });
+  const original = '- First\n* Second\n+ Third';
+  store.updateTeam(id, { handbook: original });
+  await page.reload();
+  await teamTool(page, 'Handbook');
+  const panel = page.getByRole('complementary', { name: 'Handbook' });
+  const button = name => panel.getByRole('button', { name, exact: true });
+  const draft = panel.getByRole('textbox');
+  const edited = '- First\n* Updated\n+ Third';
+  for (const [action, body, before, after] of [
+    ['Edit entry 2', 'Updated', original, edited],
+    ['Add entry', 'Fourth', edited, edited + '\n- Fourth'],
+  ]) {
+    await button(action).click();
+    await draft.fill('\n' + body);
+    await expect(button('Save')).toBeDisabled();
+    await expect(panel.getByRole('alert')).toContainText('first line');
+    await expect(draft).toHaveValue('\n' + body);
+    expect(store.team(id).handbook).toBe(before);
+    await draft.fill(body);
+    await button('Save').click();
+    await expect(button(body)).toBeVisible();
+    expect(store.team(id).handbook).toBe(after);
+  }
+});
+
+test('the handbook merges independent edits and lets the user resolve a conflict without losing their draft', async ({ page, gate }) => {
+  const { id, store } = await setup(page, gate, { timed: false });
+  const first = '- First\n+ Second';
+  store.updateTeam(id, { handbook: first });
+  await page.reload();
+  await teamTool(page, 'Handbook');
+  const panel = page.getByRole('complementary', { name: 'Handbook' });
+  const button = name => panel.getByRole('button', { name, exact: true });
+  const draft = panel.getByRole('textbox');
+  await button('Edit entry 2').click();
+  await draft.fill('Different');
+  store.updateTeam(id, { handbook: '- Other\n' + first });
+  await button('Save').click();
+  await expect(button('Different')).toBeVisible();
+  expect(store.team(id).handbook).toBe('- Other\n- First\n+ Different');
+  await button('Edit entry 3').click();
+  await draft.fill('My note');
+  const latest = '- Other\n- First\n+ Updated elsewhere';
+  store.updateTeam(id, { handbook: latest });
+  await button('Save').click();
+  await expect(panel.getByRole('alert')).toContainText('Nothing was saved');
+  await expect(draft).toHaveValue('My note');
+  expect(store.team(id).handbook).toBe(latest);
+  await button('Edit latest text alongside draft').click();
+  await expect(draft).toHaveValue(latest);
+  await expect(panel.getByText('My note', { exact: true })).toBeVisible();
+  await draft.fill(latest + '\n- My note');
+  await button('Save').click();
+  await expect(button('My note')).toBeVisible();
+  expect(store.team(id).handbook).toBe(latest + '\n- My note');
 });
 
 for (const width of [390, 1024]) test(`the tasks are a sheet at ${width}px that closes with the choice`, async ({ page, gate }) => {
@@ -214,7 +323,7 @@ test('phones keep every team action in reach', async ({ page, gate }) => {
   await expect(page.getByRole('dialog', { name: /Search/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await teamTool(page, 'Handbook');
-  await expect(page.getByRole('form', { name: 'Team settings' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Handbook' })).toBeVisible();
 });
 
 for (const width of [390, 1024, 1440]) test(`messages, question and composer line up at ${width}px`, async ({ page, gate }) => {

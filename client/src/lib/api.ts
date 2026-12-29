@@ -2,9 +2,11 @@ export const signInEvent = 'gate-sign-in';
 let signInRevision = 0;
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly body: unknown;
+  constructor(status: number, message: string, body?: unknown) {
     super(message);
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -21,7 +23,7 @@ async function request(path: string, options?: RequestInit, allowNotModified = f
     // Ignore authentication failures from requests issued before the current sign-in.
     if (path !== '/auth' && revision === signInRevision &&
       (response.status === 401 || /^Access token required\.?$/.test(message))) requestSignIn();
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, body);
   }
   return response;
 }

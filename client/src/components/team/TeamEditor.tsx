@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { BookOpen, LoaderCircle } from 'lucide-react';
 import { Tabs } from 'radix-ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
-import { editableMembers, settingsDraft, useSettingsDrafts, type SettingsDraft } from '@/stores/team-settings-store';
+import { editableMembers, settingsDraft, useSettingsDrafts, type SettingsDraft, type SettingsSave } from '@/stores/team-settings-store';
 import { useTeamStore } from '@/stores/team-store';
 import type { Team, TeamDetail, TeamMember, TeamMemberInput } from '@shared/types';
+import { entryCount, splitHandbook } from './handbook';
 import { MemberEditor } from './MemberEditor';
 import type { MemberTurnState } from './MemberModel';
 import { memberProblem, toInput } from './roster';
@@ -15,14 +16,17 @@ import { memberProblem, toInput } from './roster';
 const connectionFields = ['serverId', 'cwd', 'model', 'effort'] as const;
 const memberFields = ['handle', 'role', 'title', 'duty', ...connectionFields] as const;
 
-export function TeamSettings({ team, members: current, memberTurns, onClose, onDeleted }: {
-  team: Team; members: TeamMember[]; memberTurns?: Map<string, MemberTurnState>; onClose: (refreshed?: boolean) => void; onDeleted: () => void;
+export function TeamSettings({ team, members: current, memberTurns, onClose, onHandbook, onDeleted }: {
+  team: Team; members: TeamMember[]; memberTurns?: Map<string, MemberTurnState>; onClose: (refreshed?: boolean) => void; onHandbook: () => void; onDeleted: () => void;
 }) {
   const kept = useSettingsDrafts(({ drafts }) => drafts[team.id]);
-  // What was sent stays on screen while the page waits for the saved version.
-  const [sent, setSent] = useState<SettingsDraft>(), saved = !!sent;
+  // The page can be left and opened again while a request runs, so what became of it is kept with the draft. Until it ends
+  // nothing can be edited, and what was sent stays on screen.
+  const saving = useSettingsDrafts(({ saves }) => saves[team.id]);
+  const { sent, error, refreshError } = saving ?? {}, saved = !!sent;
+  const report = (save?: SettingsSave) => useSettingsDrafts.getState().report(team.id, save);
   const [fresh] = useState(() => settingsDraft(team, current));
-  const { initial, name, goal, handbook, members } = sent ?? kept ?? fresh;
+  const { initial, name, goal, members } = sent ?? kept ?? fresh;
   const edit = (patch: Partial<Omit<SettingsDraft, 'initial'>>) => {
     const { drafts, keep } = useSettingsDrafts.getState();
     keep(team.id, { ...(drafts[team.id] ?? fresh), ...patch });
@@ -32,21 +36,28 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onD
   // The button that led here is gone.
   useEffect(() => form.current?.focus({ preventScroll: true }), []);
   const [selected, setSelected] = useState<string>();
-  const [busy, setBusy] = useState<'saving' | 'refreshing' | 'deleting' | null>(null);
-  const [error, setError] = useState('');
-  const [refreshError, setRefreshError] = useState('');
+  const [deleting, setDeleting] = useState(false), busy = deleting ? 'deleting' : saving?.busy;
+  // Whichever page is open when the save ends goes back to the chat, not the one that started it.
+  const before = useRef(saving), close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+    if (before.current?.busy && before.current.sent && !saving) close.current(true);
+    before.current = saving;
+  });
+  // Messages that were read here are gone the next time.
+  useEffect(() => () => {
+    const { saves, report } = useSettingsDrafts.getState();
+    if (saves[team.id] && !saves[team.id]!.busy) report(team.id);
+  }, [team.id]);
   const path = `/teams/${encodeURIComponent(team.id)}`;
-  const reloadAfterSave = async () => {
+  const reloadAfterSave = async (sent: SettingsDraft) => {
     try {
       await useTeamStore.getState().reload(team.id);
-      onClose(true);
-    } catch (reloadError) {
-      setRefreshError((reloadError as Error).message || 'Request failed.');
-      setBusy(null);
-    }
+      report();
+    } catch (reloadError) { report({ sent, refreshError: (reloadError as Error).message || 'Request failed.' }); }
   };
   const missing = (what: string, input: typeof nameInput | typeof goalInput) => {
-    setTab('general'); setError(what);
+    setTab('general'); report({ error: what });
     requestAnimationFrame(() => input.current?.focus());
   };
   const save = async () => {
@@ -55,15 +66,15 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onD
     const unfinished = members.find((member) => memberProblem(member, members));
     if (unfinished) {
       setTab('members'); setSelected(unfinished.key);
-      setError(`${unfinished.handle || 'A member'}: ${memberProblem(unfinished, members)}`);
+      report({ error: `${unfinished.handle || 'A member'}: ${memberProblem(unfinished, members)}` });
       return;
     }
-    setBusy('saving'); setError(''); setRefreshError('');
+    const draft = { initial, name, goal, members };
+    report({ busy: 'saving' });
     try {
-      const update: Partial<Pick<Team, 'name' | 'goal' | 'handbook'>> & { members?: TeamMemberInput[] } = {};
+      const update: Partial<Pick<Team, 'name' | 'goal'>> & { members?: TeamMemberInput[] } = {};
       if (name !== initial.name) update.name = name;
       if (goal !== initial.goal) update.goal = goal;
-      if (handbook !== initial.handbook) update.handbook = handbook;
 
       const rows = members.map(toInput);
       const drafts = new Map(rows.map((member) => [member.id, member]));
@@ -98,28 +109,28 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onD
         update.members = [...merged.values(), ...added];
       }
       if (!Object.keys(update).length) {
+        report();
         onClose(false);
         return;
       }
       await api(path, { method: 'PUT', body: JSON.stringify(update) });
-      setSent({ initial, name, goal, handbook, members });
+      report({ busy: 'saving', sent: draft });
       useSettingsDrafts.getState().drop(team.id);
       void useTeamStore.getState().refresh();
     } catch (saveError) {
-      setError((saveError as Error).message);
-      setBusy(null);
+      report({ error: (saveError as Error).message });
       return;
     }
-    await reloadAfterSave();
+    await reloadAfterSave(draft);
   };
   const retryRefresh = async () => {
-    if (busy) return;
-    setBusy('refreshing'); setRefreshError('');
-    await reloadAfterSave();
+    if (busy || !sent) return;
+    report({ busy: 'refreshing', sent });
+    await reloadAfterSave(sent);
   };
   const remove = async () => {
-    setBusy('deleting'); setError('');
-    try { await api(path, { method: 'DELETE' }); useSettingsDrafts.getState().drop(team.id); onDeleted(); } catch (deleteError) { setError((deleteError as Error).message); setBusy(null); }
+    setDeleting(true); report();
+    try { await api(path, { method: 'DELETE' }); useSettingsDrafts.getState().drop(team.id); onDeleted(); } catch (deleteError) { report({ error: (deleteError as Error).message }); setDeleting(false); }
   };
   const locked = !!busy || saved;
   const showRefreshRecovery = saved && busy !== 'saving';
@@ -140,8 +151,10 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onD
       <Tabs.Content value="general" className="space-y-5 pt-5 outline-none">
         <label className="form-field">Team name<Input ref={nameInput} required maxLength={80} disabled={locked} value={name} onChange={(event) => edit({ name: event.target.value })} /></label>
         <label className="form-field">Goal<Textarea ref={goalInput} required rows={3} maxLength={4000} disabled={locked} value={goal} onChange={(event) => edit({ goal: event.target.value })} /></label>
-        <label className="form-field">Handbook<Textarea rows={5} maxLength={20_000} disabled={locked} value={handbook} placeholder="Agreements and lessons every member reads"
-          onChange={(event) => edit({ handbook: event.target.value })} /></label>
+        <div className="form-field">Handbook
+          <button type="button" aria-label="Open handbook" disabled={locked} className="team-frame team-link" onClick={onHandbook}>
+            <BookOpen aria-hidden="true" className="size-4 shrink-0" /><span className="min-w-0 flex-1">{entryCount(splitHandbook(team.handbook).rows.length)}</span>
+            <span className="text-muted-foreground">Open beside the chat</span></button></div>
         {!saved && <div className="team-delete"><p>Deletes the group chat and its tasks. Sessions and branches stay.</p>
           <Button type="button" variant="outline" size="sm" className="text-destructive" disabled={!!busy} onClick={() => {
             if (window.confirm(`Delete ${team.name} and its group history? Sessions and branches stay.`)) void remove();
