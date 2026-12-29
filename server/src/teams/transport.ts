@@ -19,7 +19,7 @@ export interface TurnState {
 }
 export interface TeamTransport {
   servers(maxAgeMs?: number): Promise<MonitorServer[]>;
-  isArchived?(serverId: string, sessionId: string): boolean;
+  isArchived?(serverId: string, sessionId: string, remote?: boolean): boolean | Promise<boolean>;
   suggest?(id: string, prompt: string, signal: AbortSignal): Promise<string | undefined>;
   unfilteredDirectories?(serverId: string): Promise<string[] | undefined>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
@@ -112,7 +112,12 @@ export function createTeamTransport(
   };
   containerLockedAddWorktree.add(addWorktree);
   const transport: TeamTransport = {
-    ...(isArchived && { isArchived }),
+    async isArchived(id, sessionId, remote = true) {
+      if (isArchived?.(id, sessionId)) return true;
+      if (!remote || agents.monitor().servers.some(server => server.id === id)) return false;
+      const visibility = await gateways.call<VisibilityOptions>(id, '/visibility').catch(() => undefined);
+      return !!visibility?.value.archivedSessions.some(session => session.id === sessionId);
+    },
     async servers(maxAgeMs) {
       const remote = await gateways.monitor(false, maxAgeMs);
       // Local backends return all sessions directly. Remote monitors can omit hidden and archived sessions.

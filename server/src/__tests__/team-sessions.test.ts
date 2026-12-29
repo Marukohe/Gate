@@ -1,5 +1,10 @@
+import { EventEmitter } from 'node:events';
 import express from 'express';
 import { expect, it, vi } from 'vitest';
+import { AcpBackend } from '../agents/acp/backend.js';
+import type { AcpRpc } from '../agents/acp/rpc.js';
+import { CodexService } from '../agents/codex/backend.js';
+import type { CodexRpc } from '../agents/codex/connection.js';
 import type { AgentService } from '../agents/service.js';
 import { createDb } from '../db.js';
 import type { Gateways } from '../gateways.js';
@@ -689,4 +694,239 @@ it('migrates legacy team_session_waits rows without createdAt cleanly', () => {
     ]);
     expect(upgraded.liveTeams()).toMatchObject([{ id: team.id, members: 0, waiting: 1 }]);
   } finally { raw.close(); }
+});
+
+it('preserves waits while Codex or ACP is connected at RPC level before its first session list arrives', async () => {
+  const db = createDb(':memory:');
+  const codexSrv = db.createServer({ name: 'Codex', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'codex' });
+  const acpSrv = db.createServer({ name: 'ACP', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'agy' });
+  let releaseCodex!: () => void;
+  const codexListGate = new Promise<void>(resolve => { releaseCodex = resolve; });
+  const codexRpc = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    projectPaths: vi.fn(async (dirs: string[]) => dirs),
+    request: vi.fn(async (method: string) => {
+      if (method === 'thread/list') {
+        await codexListGate;
+        return {
+          data: [{
+            id: 'codex-t1', cwd: lead.cwd, name: 'Wait', preview: '', updatedAt: 10,
+            status: { type: 'active', activeFlags: ['waitingOnUserInput'] },
+          }],
+          nextCursor: null,
+        };
+      }
+      return {};
+    }),
+  });
+  const codex = new CodexService(async () => codexRpc as unknown as CodexRpc);
+  codex.sync([codexSrv]);
+
+  let releaseAcp!: () => void;
+  const acpListGate = new Promise<void>(resolve => { releaseAcp = resolve; });
+  const acpRpc = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    capabilities: { promptCapabilities: {} },
+    projectPaths: vi.fn(async (dirs: string[]) => dirs),
+    request: vi.fn(async (method: string) => {
+      if (method === 'session/list') {
+        await acpListGate;
+        return { sessions: [{ sessionId: 'acp-s1', cwd: lead.cwd, title: 'Wait', updatedAt: 10 }], nextCursor: null };
+      }
+      return {};
+    }),
+  });
+  const acp = new AcpBackend({ id: 'agy', name: 'Antigravity', executable: 'agy' }, async () => acpRpc as unknown as AcpRpc);
+  acp.sync([acpSrv]);
+
+  const store = db.teams;
+  const team = store.createTeam('Demo', 'Goal', [
+    { ...lead, serverId: codexSrv.id, handle: 'lead' },
+    { ...lead, serverId: acpSrv.id, handle: 'dev', role: 'developer' },
+  ]);
+  const [codexMember, acpMember] = store.members(team.id);
+  store.saveSession(codexMember.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'codex-t1', told: {} });
+  store.saveSession(acpMember.id, { serverId: acpSrv.id, cwd: lead.cwd, sessionId: 'acp-s1', told: {} });
+  // Simulate pre-existing waits before restart/reconnect (1 alert each).
+  expect(store.observeSessionQuestion(codexMember.id, codexSrv.id, 'codex-t1', true)).toBe(team.id);
+  expect(store.observeSessionQuestion(acpMember.id, acpSrv.id, 'acp-s1', true)).toBe(team.id);
+
+  const agents = {
+    monitor: () => ({ servers: [...codex.monitor().servers, ...acp.monitor().servers] }),
+    detail: vi.fn(),
+  };
+  const gateways = { call: vi.fn(async () => undefined), monitor: async () => ({ servers: [] }) };
+  const transport = createTeamTransport(agents as unknown as AgentService, gateways as unknown as Gateways);
+  const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 0 });
+  const notices = () => store.messages(team.id, 50).filter(m => m.text.includes('Open the session to reply'));
+
+  try {
+    // Trigger initial refresh: RPC connects immediately, while thread/list & session/list remain pending.
+    const codexRefresh = codex.refresh(codexSrv.id);
+    const acpRefresh = acp.refresh(acpSrv.id);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(codex.monitor().servers[0].state).toBe('connecting');
+    expect(acp.monitor().servers[0].state).toBe('connecting');
+
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id)).toHaveLength(2);
+    expect(notices()).toHaveLength(2);
+
+    // Once lists arrive, Codex stays waiting (still 1 alert, no duplicate); ACP session is saved (idle), so its wait clears cleanly.
+    releaseCodex();
+    releaseAcp();
+    await Promise.all([codexRefresh, acpRefresh]);
+    expect(codex.monitor().servers[0].state).toBe('connected');
+    expect(acp.monitor().servers[0].state).toBe('connected');
+
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id)).toEqual([
+      { memberId: codexMember.id, handle: 'lead', serverId: codexSrv.id, sessionId: 'codex-t1' },
+    ]);
+    expect(notices()).toHaveLength(2);
+  } finally {
+    codex.close();
+    acp.close();
+    db.close();
+  }
+});
+
+it('does not flap or repeat alerts with a queued turn when session is locally archived, directory-hidden (hasFilters), or truncated (hasMore)', async () => {
+  const db = createDb(':memory:');
+  const localSrv = db.createServer({ name: 'Local', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'codex' });
+  const store = db.teams;
+  const team = store.createTeam('Demo', 'Goal', [
+    { ...lead, serverId: localSrv.id, handle: 'lead' },
+    { ...lead, serverId: 'acct-codex', handle: 'dev', role: 'developer' },
+  ]);
+  const [localMember, remoteMember] = store.members(team.id);
+  store.saveSession(localMember.id, { serverId: localSrv.id, cwd: lead.cwd, sessionId: 'loc-1', told: {} });
+  store.saveSession(remoteMember.id, { serverId: 'acct-codex', cwd: lead.cwd, sessionId: 'rem-1', told: {} });
+
+  // Archive local session before queued work starts; remote session is hidden by directory rule (not archived).
+  db.archiveSession(localSrv.id, { id: 'loc-1', name: 'Local wait', cwd: lead.cwd });
+  let remoteArchived = false;
+  let remoteAsking = true;
+  let remoteDeleted = false;
+  let remoteHasFilters = true;
+  let remoteHasMore = false;
+
+  const task = store.createTask(team.id, 'Queued', 10);
+  store.addDelivery({ teamId: team.id, taskId: task.id, memberId: localMember.id, purpose: 'lead', event: 'test' });
+  store.addDelivery({ teamId: team.id, taskId: task.id, memberId: remoteMember.id, purpose: 'work', event: 'test' });
+
+  const agents = {
+    monitor: () => ({
+      servers: [{
+        id: localSrv.id, name: 'Local', host: '127.0.0.1', port: 22, username: 'me',
+        state: 'connected', hasMore: false, sessions: [{ id: 'loc-1', state: 'waiting', cwd: lead.cwd }],
+      }],
+    }),
+    detail: vi.fn(async () => ({
+      session: { id: 'loc-1', state: 'waiting', cwd: lead.cwd },
+      requests: [{ id: 'req-loc' }],
+      turnId: 'turn-loc',
+      items: [],
+    })),
+  };
+  const gateways = {
+    monitor: async () => ({
+      servers: [{
+        id: 'acct-codex', name: 'Remote', host: 'remote.invalid', port: 22, username: 'me',
+        state: 'connected', hasFilters: remoteHasFilters, hasMore: remoteHasMore, sessions: [],
+      }],
+    }),
+    call: vi.fn(async (id: string, path: string) => {
+      if (id !== 'acct-codex') return undefined;
+      if (path === '/visibility') {
+        return {
+          value: {
+            excludedDirectories: [lead.cwd],
+            archivedSessions: remoteArchived ? [{ id: 'rem-1', name: 'Remote wait', cwd: lead.cwd, archivedAt: 1 }] : [],
+          },
+        };
+      }
+      if (path.startsWith('/sessions/rem-1')) {
+        if (remoteDeleted) throw new Error('Session not found');
+        return {
+          value: {
+            session: { id: 'rem-1', state: remoteAsking ? 'waiting' : 'idle', cwd: lead.cwd },
+            requests: remoteAsking ? [{ id: 'req-rem' }] : [],
+            turnId: remoteAsking ? 'turn-rem' : null,
+            items: [],
+          },
+        };
+      }
+      return undefined;
+    }),
+  };
+  const transport = createTeamTransport(
+    agents as unknown as AgentService,
+    gateways as unknown as Gateways,
+    (serverId, sessionId) => db.cachedVisibility(serverId).archivedIds.has(sessionId),
+  );
+  const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 20 });
+  const noticesFor = (sessionId: string) =>
+    store.messages(team.id, 100).filter(m => m.text.includes('Open the session to reply') && m.sessionId === sessionId);
+
+  try {
+    const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    // Run 40 ticks at 10ms intervals with non-zero pollInterval (20ms), matching the exact flapping repro.
+    for (let i = 0; i < 40; i++) {
+      await engine.tick();
+      // Local archived session never counts and never alerts; directory-hidden remote session stays stably at 1.
+      expect(store.teamWaitingSessions(team.id)).toEqual([
+        { memberId: remoteMember.id, handle: 'dev', serverId: 'acct-codex', sessionId: 'rem-1' },
+      ]);
+      expect(noticesFor('loc-1')).toHaveLength(0);
+      expect(noticesFor('rem-1')).toHaveLength(1);
+      await sleep(10);
+    }
+
+    // Truncated unfiltered list (hasFilters: false, hasMore: true) also verifies via direct read and keeps wait.
+    remoteHasFilters = false;
+    remoteHasMore = true;
+    for (let i = 0; i < 10; i++) {
+      await engine.tick();
+      expect(store.teamWaitingSessions(team.id)).toHaveLength(1);
+      expect(noticesFor('rem-1')).toHaveLength(1);
+      await sleep(10);
+    }
+
+    // Archiving the remote session clears the wait across both checkSessionQuestions and queued waitForSession, with no flapping.
+    remoteHasFilters = true;
+    remoteHasMore = false;
+    remoteArchived = true;
+    for (let i = 0; i < 15; i++) {
+      await engine.tick();
+      await sleep(10);
+    }
+    expect(store.teamWaitingSessions(team.id)).toEqual([]);
+    expect(noticesFor('rem-1')).toHaveLength(1);
+
+    // Unarchive, let queued retry observe it again, then confirm answering clears it cleanly.
+    remoteArchived = false;
+    await sleep(90);
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id)).toHaveLength(1);
+    remoteAsking = false;
+    store.updateMember(remoteMember.id, { paused: true });
+    await sleep(30);
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id)).toEqual([]);
+
+    // Re-trigger wait and confirm deleting the session on a filtered server clears it once read reports not found.
+    remoteAsking = true;
+    store.updateMember(remoteMember.id, { paused: false });
+    await sleep(90);
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id)).toHaveLength(1);
+    remoteDeleted = true;
+    store.updateMember(remoteMember.id, { paused: true });
+    await sleep(30);
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id)).toEqual([]);
+  } finally {
+    db.close();
+  }
 });

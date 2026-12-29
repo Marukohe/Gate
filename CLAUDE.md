@@ -157,7 +157,9 @@ keep other project workflows out.
   Check current member sessions for native questions even without a turn or while paused. Share monitor snapshots
   between turns, deduplicate chat notices across restarts and turn changes with `team_session_waits`, clear stale
   waits on answer, interrupt/stop, session change, member tool/directory/removal edits, or missing/archived sessions
-  on connected servers (preserving waits across disconnects), and publish team updates on both wait start and end.
+  on connected servers (staying `connecting` until Codex/ACP complete their initial list, preserving waits across
+  disconnects, applying the same archive check across monitor and turn reads, and confirming via visibility + direct
+  read before clearing a wait absent from a `hasFilters`/`hasMore` list), and publish team updates on wait start/end.
   See [Team push notifications](docs/session-monitor.md#team-push-notifications).
   Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
   validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit

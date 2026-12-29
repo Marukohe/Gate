@@ -61,7 +61,7 @@ export function itemFromCodex(item: any): Item | null {
 }
 
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
-  projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
+  projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; listed: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
   settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
   subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
   // A timed-out write may still be running natively. Keep it quiet until a fresh idle observation.
@@ -90,7 +90,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       const old = this.entries.get(settings.id);
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
-      this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false,
+      this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false, listed: false,
         checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map(), compacting: new Map(), compactRevision: 0 });
     }
   }
@@ -108,7 +108,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       rpc.on('event', (event: RpcMessage) => { if (entry.rpc === rpc) this.event(entry, event); });
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
-        entry.rpc = undefined; entry.subscriptions.clear(); entry.settingsByThread.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
+        entry.rpc = undefined; entry.listed = false; entry.subscriptions.clear(); entry.settingsByThread.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
         entry.error = 'Disconnected from Codex; reconnecting automatically.';
         this.publish({ serverId: entry.settings.id, type: 'disconnected' });
       });
@@ -248,9 +248,9 @@ export class CodexService extends EventEmitter implements AgentBackend {
             }
           }
         }
-        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || questionsCleared || settled;
+        const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || questionsCleared || settled || !entry.listed;
         entry.sessions = nextSessions;
-        entry.hasMore = nextHasMore; entry.error = undefined;
+        entry.hasMore = nextHasMore; entry.error = undefined; entry.listed = true;
         if (changed) this.rev++;
       } catch (error) {
         const message = (error as Error).message;
@@ -271,7 +271,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       return { id: entry.settings.id, name: entry.settings.name, host: entry.settings.host, username: entry.settings.username,
         port: entry.settings.port, createdAt: entry.settings.createdAt,
         tool: 'codex', toolName: 'Codex', ...(entry.compacting.size > 0 && { compacting: true }),
-        state: entry.error ? 'error' : entry.rpc ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
+        state: entry.error ? 'error' : entry.rpc && entry.listed ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
         sessions: entry.sessions.map(s => entry.error ? { ...s, state: 'unknown' as const } : this.sessionStatus(entry, s)) };
     }) };
   }

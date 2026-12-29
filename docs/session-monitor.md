@@ -365,9 +365,12 @@ team contributes once to `totalCount` and to exactly one of `attentionCount` or 
 limit. On `GET /teams`, `needsUser` equals open group questions plus active `waitingSessions` (`[{ memberId, handle,
 serverId, sessionId }]`, omitted when empty); `GET /teams/:id` carries the same `waitingSessions` field and includes
 it in `TeamDelta` whenever it changes (including `[]` when cleared). `questions` and `latest` remain limited to group
-messages. Wait start and end both broadcast team updates and refresh Live Activities. Stale waits are cleared when
-answered, interrupted, replaced (`new-session` / `adopt`), removed, mismatched after tool/directory edits, or absent
-from/archived on a connected server, while waits are kept across temporary disconnects and rechecked on reconnect.
+messages. Wait start and end both broadcast team updates and refresh Live Activities. Stale waits are cleared when answered, interrupted, replaced (`new-session` / `adopt`), removed, mismatched after
+tool/directory edits, archived (checked consistently on monitor, queued-turn, and running-turn paths), or absent from
+a complete connected server list (`hasFilters === false` and `!hasMore`). Backends stay `connecting` until their
+initial session list completes, waits are kept across temporary disconnects and rechecked on reconnect, and a wait
+absent from a filtered (`hasFilters`) or truncated (`hasMore`) list is verified via visibility and a direct read before
+clearing so directory-hidden waiting sessions stay counted without duplicate chat alerts.
 New apps open the team by `teamId`. Legacy session fields remain present for older decoders.
 
 ## Team handbook

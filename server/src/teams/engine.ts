@@ -153,6 +153,12 @@ function sliceTurnItems(
   return { items: result, endedByUser: false };
 }
 
+const isMissingSessionError = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/server not found|gate connection not found/i.test(message)) return false;
+  return /\bnot found\b|\b404\b|no such|does not exist|no rollout found/i.test(message);
+};
+
 // The member's machine or tool is away. The turn has not started, so it can wait.
 export class Unavailable extends Error {}
 
@@ -279,6 +285,15 @@ export class TeamEngine {
     }
   }
 
+  private async isSessionArchived(serverId: string, sessionId: string, remote = true) {
+    if (!this.transport.isArchived) return false;
+    try {
+      return Boolean(await this.transport.isArchived(serverId, sessionId, remote));
+    } catch {
+      return false;
+    }
+  }
+
   // A user can chat directly with a member even while the team is paused.
   // Check one shared monitor snapshot without resuming any native sessions.
   private async checkSessionQuestions(now: number) {
@@ -298,7 +313,8 @@ export class TeamEngine {
       const session = server.sessions.find(s => s.id === member.sessionId);
       if (session) {
         if (session.state === 'unknown' || session.compacting) continue;
-        const archived = this.transport.isArchived?.(server.id, session.id) ?? false;
+        // Remote monitors already exclude archived sessions; only local snapshots need an archive check here.
+        const archived = sessionAsking(session) && await this.isSessionArchived(server.id, session.id, false);
         const asking = !archived && sessionAsking(session);
         if (asking === Boolean(member.waiting)) continue;
         const teamId = this.store.observeSessionQuestion(member.memberId, server.id, session.id, asking);
@@ -306,7 +322,20 @@ export class TeamEngine {
         continue;
       }
       if (!member.waiting) continue;
-      // Session disappeared from a connected server (deleted or archived on a remote monitor).
+      // Filtered or truncated lists (or older peers without hasFilters=false) can omit a live hidden session.
+      // Confirm with archive visibility and a direct session read before clearing the wait.
+      if (server.hasFilters !== false || server.hasMore) {
+        const archived = await this.isSessionArchived(server.id, member.sessionId, true);
+        if (!archived) {
+          let stillAsking = false;
+          try {
+            stillAsking = (await this.transport.read(server.id, member.sessionId)).asking;
+          } catch (error) {
+            if (!isMissingSessionError(error)) continue;
+          }
+          if (stillAsking) continue;
+        }
+      }
       const teamId = this.store.observeSessionQuestion(member.memberId, server.id, member.sessionId, false);
       if (teamId) this.publish(teamId);
     }
@@ -784,10 +813,12 @@ export class TeamEngine {
         if (endpoint !== target) throw new Error('The assigned checker is no longer on the machine that needs checking.');
       }
       const existingState = existing ? await this.transport.read(existing.serverId, existing.sessionId) : undefined;
-      const waitForSession = (state: TurnState) => {
+      const waitForSession = async (state: TurnState) => {
         if (!existing) return;
         // This session can already be awaiting input before a queued team turn starts.
-        asking = state.asking;
+        // Share the exact archive rule with checkSessionQuestions so queued retries never flap.
+        const archived = state.asking && await this.isSessionArchived(existing.serverId, existing.sessionId, true);
+        asking = state.asking && !archived;
         if (this.store.delivery(delivery.id)?.status === 'queued') {
           this.sessionQuestion({ ...delivery, serverId: existing.serverId, sessionId: existing.sessionId }, asking);
         }
@@ -795,7 +826,7 @@ export class TeamEngine {
         this.busySessions.get(member.serverId)?.add(existing.sessionId);
         throw new Unavailable('is waiting for its session to become idle');
       };
-      if (existingState) waitForSession(existingState);
+      if (existingState) await waitForSession(existingState);
       if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued') return;
       let told = existing?.told ?? {};
       if (existing && this.transport.compact) {
@@ -815,7 +846,7 @@ export class TeamEngine {
             this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
         if (!delivery.priority && userWaiting()) return true;
         if (compacted.ran) {
-          waitForSession(await this.transport.read(existing.serverId, existing.sessionId));
+          await waitForSession(await this.transport.read(existing.serverId, existing.sessionId));
           if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued' ||
               this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
           if (!delivery.priority && userWaiting()) return true;
@@ -1049,7 +1080,8 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     try { state = await this.transport.read(delivery.serverId!, delivery.sessionId!); } catch { return; }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
     // A follow-up holds the report, but the lead's tool can still need an answer.
-    const asking = state.asking && !(this.transport.isArchived?.(delivery.serverId!, delivery.sessionId!) ?? false);
+    const archived = state.asking && await this.isSessionArchived(delivery.serverId!, delivery.sessionId!, true);
+    const asking = state.asking && !archived;
     if (asking !== watch.asked) {
       const wasAsking = watch.asked;
       watch.asked = asking;
