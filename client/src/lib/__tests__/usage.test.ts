@@ -264,4 +264,42 @@ describe('usage storage privacy', () => {
     expect(hydrated?.fromStorage).toBe(true);
     expect(Math.abs((hydrated?.fetchedAt ?? 0) - (live.fetchedAt - 900))).toBeLessThan(50);
   });
+
+  it('prevents a late superseded read from overwriting newer memory and localStorage cache', async () => {
+    let resolveSlow!: (value: Response) => void;
+    const slowPromise = new Promise<Response>((resolve) => { resolveSlow = resolve; });
+
+    vi.stubGlobal('fetch', vi.fn((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('refresh=1')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: 57 }] }],
+          account: { key: 'k-mei', label: 'mei@example.com' },
+          ageMs: 0,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return slowPromise;
+    }));
+
+    const slowRead = readAccountUsage('studio-codex', false, true);
+    const forcedRead = readAccountUsage('studio-codex', true, true);
+
+    const fresh = await forcedRead;
+    expect(fresh.buckets[0].windows[0].usedPercent).toBe(57);
+
+    // Slow normal read finishes AFTER the forced read with stale 80% remaining (20% used) and old ageMs.
+    resolveSlow(new Response(JSON.stringify({
+      buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: 20 }] }],
+      account: { key: 'k-mei', label: 'mei@example.com' },
+      ageMs: 9000,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await slowRead;
+
+    // Memory cache still holds the newer 43% remaining (57% used).
+    expect(peekAccountUsage('studio-codex')?.buckets[0].windows[0].usedPercent).toBe(57);
+
+    // Reload simulation: localStorage also kept the newer 43% remaining (57% used), not the late 80%.
+    resetUsageMemoryCache();
+    expect(peekAccountUsage('studio-codex')?.buckets[0].windows[0].usedPercent).toBe(57);
+  });
 });

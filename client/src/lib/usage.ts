@@ -21,6 +21,7 @@ interface StoredQuota {
 }
 
 const quotaCache = new Map<string, QuotaEntry>();
+const requestSeq = new Map<string, number>();
 
 function readStoredMap(): Record<string, StoredQuota> {
   try {
@@ -92,6 +93,8 @@ export function peekAccountUsage(serverId: string): UsageReading | undefined {
 export function readAccountUsage(serverId: string, force = false, bypassMemory = false): Promise<UsageReading> {
   const cached = quotaCache.get(serverId);
   if (!force && !bypassMemory && cached && cached.expiresAt > Date.now()) return cached.request;
+  const token = (requestSeq.get(serverId) ?? 0) + 1;
+  requestSeq.set(serverId, token);
   const path = `/servers/${encodeURIComponent(serverId)}/usage${force ? '?refresh=1' : ''}`;
   const entry: QuotaEntry = {
     expiresAt: Infinity,
@@ -109,9 +112,12 @@ export function readAccountUsage(serverId: string, force = false, bypassMemory =
           ageMs,
           fetchedAt: Date.now(),
         };
-        entry.data = reading;
-        entry.expiresAt = Date.now() + MEMORY_TTL;
-        writeStoredQuota(serverId, buckets, account?.key, ageMs);
+        // Ignore superseded responses so a slow earlier read never overwrites newer memory or browser cache.
+        if (requestSeq.get(serverId) === token && quotaCache.get(serverId) === entry) {
+          entry.data = reading;
+          entry.expiresAt = Date.now() + MEMORY_TTL;
+          writeStoredQuota(serverId, buckets, account?.key, ageMs);
+        }
         return reading;
       })
       .catch((error: unknown) => {
@@ -179,4 +185,5 @@ export function bucketPlan(buckets: UsageBucket[]): string | undefined {
 /** @internal Clear in-memory cache (for tests). */
 export function resetUsageMemoryCache() {
   quotaCache.clear();
+  requestSeq.clear();
 }

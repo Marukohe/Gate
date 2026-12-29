@@ -67,71 +67,89 @@ test('usage dialog merges same account by lowest ageMs, separates different/unkn
 
   const calls = [];
   let failLaptopCodex = false;
+  let failStudioCodex = false;
   let failWorkCodex = false;
   let studioCodexUsed = 20;
+  let studioCodexForcedUsed = 57; // 43% left
+  let delayStudioNormal = false;
+  let releaseSlowStudioNormal;
+  let slowStudioNormalPromise;
 
-  await page.route('**/api/monitor', (route) =>
-    route.fulfill({ json: { servers, simpleMode: true, teamSessions: true } }),
-  );
-  await page.route('**/api/servers/*/usage*', (route) => {
-    const url = new URL(route.request().url());
-    const id = decodeURIComponent(url.pathname.split('/')[3]);
-    const refresh = url.searchParams.get('refresh') === '1';
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/monitor') {
+      res.json({ servers, simpleMode: true, teamSessions: true });
+      return;
+    }
+    const match = req.method === 'GET' && req.path.match(/^\/servers\/([^/]+)\/usage$/);
+    if (!match) {
+      next();
+      return;
+    }
+    const id = decodeURIComponent(match[1]);
+    const refresh = req.query.refresh === '1';
     calls.push({ id, refresh });
 
     if (id === 'studio-codex') {
-      return route.fulfill({
-        json: {
-          buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: studioCodexUsed, resetsAt: now + 3 * 86400_000 }] }],
-          account: { key: 'k-codex-mei', label: 'mei@example.com' },
-          ageMs: 9000,
-        },
+      if (failStudioCodex) {
+        res.status(502).json({ error: 'Studio unreachable' });
+        return;
+      }
+      if (!refresh && delayStudioNormal) {
+        await slowStudioNormalPromise;
+      }
+      res.json({
+        buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: refresh ? studioCodexForcedUsed : studioCodexUsed, resetsAt: now + 3 * 86400_000 }] }],
+        account: { key: 'k-codex-mei', label: 'mei@example.com' },
+        ageMs: refresh ? 0 : 9000,
       });
+      return;
     }
     if (id === 'laptop-codex') {
-      if (failLaptopCodex) return route.fulfill({ status: 502, json: { error: 'Laptop unreachable' } });
-      return route.fulfill({
-        json: {
-          buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: 12, resetsAt: now + 3 * 86400_000 }] }],
-          account: { key: 'k-codex-mei', label: 'mei@example.com' },
-          ageMs: 1200,
-        },
+      if (failLaptopCodex) {
+        res.status(502).json({ error: 'Laptop unreachable' });
+        return;
+      }
+      res.json({
+        buckets: [{ id: 'codex', plan: 'Pro Lite', windows: [{ durationMinutes: 10080, usedPercent: 12, resetsAt: now + 3 * 86400_000 }] }],
+        account: { key: 'k-codex-mei', label: 'mei@example.com' },
+        ageMs: 1200,
       });
+      return;
     }
     if (id === 'work-codex') {
-      if (failWorkCodex) return route.fulfill({ status: 502, json: { error: 'Work timeout' } });
-      return route.fulfill({
-        json: {
-          buckets: [{ id: 'codex', plan: 'Team', windows: [{ durationMinutes: 300, usedPercent: 85, resetsAt: now + 2 * 3600_000 }] }],
-          account: { key: 'k-codex-work', label: 'mei@studio.example' },
-          ageMs: 10 * 60_000,
-        },
+      if (failWorkCodex) {
+        res.status(502).json({ error: 'Work timeout' });
+        return;
+      }
+      res.json({
+        buckets: [{ id: 'codex', plan: 'Team', windows: [{ durationMinutes: 300, usedPercent: 85, resetsAt: now + 2 * 3600_000 }] }],
+        account: { key: 'k-codex-work', label: 'mei@studio.example' },
+        ageMs: 10 * 60_000,
       });
+      return;
     }
     if (id === 'studio-agy') {
-      return route.fulfill({
-        json: {
-          buckets: [{
-            id: 'gemini', name: 'Gemini Models',
-            windows: [
-              { durationMinutes: 10080, usedPercent: 29, resetsAt: now + 19 * 3600_000 },
-              { durationMinutes: 300, usedPercent: 15, resetsAt: now + 4 * 3600_000 },
-            ],
-          }],
-          ageMs: 2000,
-        },
+      res.json({
+        buckets: [{
+          id: 'gemini', name: 'Gemini Models',
+          windows: [
+            { durationMinutes: 10080, usedPercent: 29, resetsAt: now + 19 * 3600_000 },
+            { durationMinutes: 300, usedPercent: 15, resetsAt: now + 4 * 3600_000 },
+          ],
+        }],
+        ageMs: 2000,
       });
+      return;
     }
     if (id === 'legacy-claude') {
       // Older Gate response: omits both account and ageMs.
-      return route.fulfill({
-        json: {
-          buckets: [{ id: 'claude', name: 'Claude', windows: [{ durationMinutes: 300, usedPercent: 40 }] }],
-        },
+      res.json({
+        buckets: [{ id: 'claude', name: 'Claude', windows: [{ durationMinutes: 300, usedPercent: 40 }] }],
       });
+      return;
     }
-    return route.fulfill({ json: { buckets: [] } });
-  });
+    res.json({ buckets: [] });
+  };
 
   await gate.open(page);
   await page.getByRole('button', { name: 'Usage overview', exact: true }).click();
@@ -158,20 +176,23 @@ test('usage dialog merges same account by lowest ageMs, separates different/unkn
   const agyLabels = await dialog.getByRole('region', { name: 'Antigravity Studio' }).locator('.usage-row-name').allTextContents();
   expect(agyLabels).toEqual(['Gemini · 5 hours', 'Gemini · 7 days']);
 
-  // Partial failure + Rule 5 fallback: fail laptop-codex (preferred), refresh falls back to studio-codex and shows no error.
-  // Meanwhile fail work-codex completely so it shows stale dimmed rows with "Try again".
+  // Partial failure + Rule 5 fallback + superseded slow read:
+  // Fail preferred laptop-codex, hold studio-codex's normal read (80% left, ageMs 9000), let fallback forced read resolve first (43% left, ageMs 0).
   calls.length = 0;
   failLaptopCodex = true;
   failWorkCodex = true;
-  studioCodexUsed = 18;
+  delayStudioNormal = true;
+  slowStudioNormalPromise = new Promise((resolve) => { releaseSlowStudioNormal = resolve; });
   await dialog.getByRole('button', { name: 'Refresh usage', exact: true }).click();
 
-  await expect(meiSection.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '82');
+  await expect(meiSection.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '43');
   await expect(meiSection.getByRole('status')).toHaveCount(0);
   // Preferred laptop-codex was tried first with refresh=1, then fallback studio-codex with refresh=1.
   expect(calls.filter((c) => c.id === 'laptop-codex' && c.refresh)).toHaveLength(1);
   expect(calls.filter((c) => c.id === 'studio-codex' && c.refresh)).toHaveLength(1);
 
+  // Release the delayed superseded normal read; it must not overwrite the 43% reading in UI or localStorage.
+  releaseSlowStudioNormal();
   await expect(workSection).toHaveAttribute('data-stale', '');
   // Stale timestamp reflects server read time (now - ageMs = 10 minutes earlier), not browser receive time.
   const expectedStale = await page.evaluate(() => {
@@ -186,10 +207,22 @@ test('usage dialog merges same account by lowest ageMs, separates different/unkn
   await expect(workSection).not.toHaveAttribute('data-stale', '');
   await expect(workSection.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 
-  // localStorage must never contain any email or label.
+  // localStorage must never contain any email or label, and must preserve 43% (57% used) for studio-codex.
   const stored = await page.evaluate(() => localStorage.getItem('gate-usage-cache') ?? '');
   expect(stored).toContain('k-codex-mei');
   expect(stored).not.toContain('mei@example.com');
   expect(stored).not.toContain('mei@studio.example');
   expect(stored).not.toContain('"label"');
+  expect(JSON.parse(stored)['studio-codex'].buckets[0].windows[0].usedPercent).toBe(57);
+
+  // Reload the page with BOTH Codex mei connections failing: cached reading must stay 43%, not regress to 88% or 80%.
+  failStudioCodex = true;
+  delayStudioNormal = false;
+  await page.reload();
+  await page.getByRole('button', { name: 'Usage overview', exact: true }).click();
+  const reloadedDialog = page.getByRole('dialog', { name: 'Usage', exact: true });
+  await expect(reloadedDialog).toBeVisible();
+  const reloadedMei = reloadedDialog.locator('section.usage-account').first();
+  await expect(reloadedMei).toHaveAttribute('data-stale', '');
+  await expect(reloadedMei.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '43');
 });
