@@ -250,6 +250,8 @@ keep other project workflows out.
   marks them, saving sends only what changed since they began, and Cancel asks before it drops them. Closing the tab asks too.
   The state of a save lives there too, because the page can be left and opened again meanwhile: the settings stay locked until it ends,
   and whichever page is open then closes or shows the failure. Never clear a draft or close a page from the component that sent the request.
+  Keep handbook edits, their original text, pending saves and conflicts per team in `handbook-store.ts` across navigation.
+  Settings and handbook drafts share a single tab-close warning. Neither is written to browser storage.
   Read role presets from `GET /teams`, never copy them into the client. Without them (older Gate) offer the four workflow roles.
   Member avatars are the tool robots in `client/src/assets/members`, one per role preset, drawn for Gate (`figures.ts`, `MemberAvatar`). The
   outline is the tool of the role, such as a crown or a magnifier. A title that names a preset picks its robot; own names and members without

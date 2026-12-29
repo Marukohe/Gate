@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { toInput, type MemberDraft } from '@/components/team/roster';
 import type { TeamMember } from '@shared/types';
+import { warnForTeamDrafts } from './team-draft-warning';
 
 const editableMembers = (members: TeamMember[]) => members.filter(({ taskId, removed }) => !taskId && !removed)
   .map(({ id, handle, role, title, duty, serverId, cwd, model, effort }) => ({ id, handle, role, title, duty, serverId, cwd, model, effort }));
@@ -20,8 +21,6 @@ export function settingsDraft(team: { name: string; goal: string }, current: Tea
 const changed = ({ initial, name, goal, members }: SettingsDraft) => name !== initial.name || goal !== initial.goal
   || JSON.stringify(members.map(toInput)) !== JSON.stringify(initial.members.map((member) => toInput({ ...member, key: '' })));
 
-const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-
 /** Changes to the settings of a team that are not saved yet. They outlive the page, so leaving it by accident loses nothing. */
 export const useSettingsDrafts = create<{
   drafts: Record<string, SettingsDraft>;
@@ -32,9 +31,7 @@ export const useSettingsDrafts = create<{
   report: (team: string, save?: SettingsSave) => void;
 }>((set, get) => {
   const store = (drafts: Record<string, SettingsDraft>) => {
-    // Drafts live in browser memory, so closing or reloading the tab asks first.
-    if (Object.keys(drafts).length) window.addEventListener('beforeunload', warn);
-    else window.removeEventListener('beforeunload', warn);
+    warnForTeamDrafts('settings', Object.keys(drafts).length > 0);
     set({ drafts });
   };
   const drop = (team: string) => {

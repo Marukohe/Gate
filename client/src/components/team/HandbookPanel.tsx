@@ -1,9 +1,15 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Pencil, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useTeamStore } from '@/stores/team-store';
-import { editHandbook, editorLimit, entryCount, entryProblem, saveHandbook, splitHandbook, type HandbookEdit, type HandbookTarget } from './handbook';
+import { useHandbookStore } from '@/stores/handbook-store';
+import { editHandbook, editorLimit, entryCount, entryProblem, splitHandbook, type HandbookTarget } from './handbook';
 import { SidePanel, type PanelPlace } from './SidePanel';
+
+// A pending save disables the textarea, so autofocus alone cannot reveal a
+// restored editor near the end of a long handbook. Scroll only on mounting.
+function revealEditor(node: HTMLDivElement | null) {
+  node?.scrollIntoView({ block: 'nearest' });
+}
 
 function EntryText({ body }: { body: string }) {
   const [open, setOpen] = useState(false);
@@ -17,14 +23,15 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
   visible: boolean; id: string; handbook: string; lead?: string;
 }) {
   const [query, setQuery] = useState('');
-  const [edit, setEdit] = useState<HandbookEdit>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [conflict, setConflict] = useState<string>();
-  const [reference, setReference] = useState<string>();
+  const state = useHandbookStore(({ editors }) => editors[id]);
+  const { edit, busy, error, conflict, reference } = state ?? {};
+  const { setEditor, leave, save } = useHandbookStore.getState();
+  useEffect(() => () => leave(id), [id, leave]);
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HandbookTarget | undefined>(undefined);
   useLayoutEffect(() => {
+    if (busy && !edit) setQuery('');
+    if (busy && edit) returnFocus.current = edit.target;
     if (edit || busy || returnFocus.current === undefined) return;
     const panel = content.current;
     if (panel && (document.activeElement === document.body || panel.contains(document.activeElement))) {
@@ -39,31 +46,13 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
   const { preamble, rows } = useMemo(() => splitHandbook(source), [source]);
   if (!visible) return null;
   const start = (target: HandbookTarget) => {
-    setError('');
     if (target === 'add') setQuery('');
-    setEdit({ before: handbook, target, draft: target === 'text' ? handbook : target === 'add' ? '' : rows[target].body });
+    const initial = target === 'text' ? handbook : target === 'add' ? '' : rows[target].body;
+    setEditor(id, { edit: { before: handbook, target, initial, draft: initial } });
   };
   const cancel = () => {
     returnFocus.current = edit?.target;
-    setEdit(undefined); setConflict(undefined); setReference(undefined); setError('');
-  };
-  const save = async (remove = false) => {
-    if (!edit || busy || (remove && !window.confirm('Delete this handbook entry?'))) return;
-    setBusy(true); setError('');
-    try {
-      const result = await saveHandbook(id, edit, remove);
-      if (result) {
-        setConflict(result.conflict);
-        void useTeamStore.getState().load(id);
-        return;
-      }
-      cancel();
-      setQuery('');
-      try { await useTeamStore.getState().reload(id); }
-      catch { setError('Saved, but could not refresh the handbook. Reopen it to check the latest text.'); }
-    } catch (failure) {
-      setError((failure as Error).message || 'Could not save the handbook.');
-    } finally { setBusy(false); }
+    setEditor(id);
   };
   const escape = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.nativeEvent.isComposing || (!edit && !query)) return;
@@ -76,28 +65,28 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
   const length = (proposed ?? source).length;
   const over = length - Math.max(editorLimit, source.length);
   const problem = edit && entryProblem(edit);
-  const editor = edit && <div className="min-w-0 flex-1 space-y-2">
+  const editor = edit && <div ref={revealEditor} className="min-w-0 flex-1 space-y-2">
     {reference !== undefined && <details open><summary className="cursor-pointer text-xs">Your previous draft</summary>
       <div className="book-reference">{reference}</div></details>}
     <textarea autoFocus rows={text ? 18 : 5} className="book-input" disabled={busy}
       aria-label={text ? 'Handbook as text' : adding ? 'New entry' : `Entry ${Number(edit.target) + 1}`}
       placeholder={text ? 'Start each entry with “- ” on a new line.' : 'Write an agreement every member follows.'}
-      value={edit.draft} onChange={(event) => { setError(''); setEdit({ ...edit, draft: event.target.value }); }} />
+      value={edit.draft} onChange={(event) => setEditor(id, { ...state, error: undefined, edit: { ...edit, draft: event.target.value } })} />
     {problem && edit.draft && <p className="text-xs text-destructive" role="alert">{problem}</p>}
     {over > 0 && <p className="text-xs text-destructive" role="alert">Remove {over.toLocaleString('en-US')} more {over === 1 ? 'character' : 'characters'} to save.</p>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     {conflict !== undefined && <div className="space-y-1 text-[13px]">
       <p role="alert" className="text-destructive">The handbook changed. Nothing was saved. Your draft is still here.</p>
       <Button variant="outline" size="sm" type="button" onClick={() => {
-        setReference(edit.draft);
-        setEdit({ before: conflict, target: 'text', draft: conflict });
-        setConflict(undefined); setError('');
+        setEditor(id, { reference: edit.draft, edit: { before: conflict, target: 'text', initial: conflict, draft: conflict } });
       }}>Edit latest text alongside draft</Button>
     </div>}
     <div className="flex flex-wrap items-center gap-1">
-      <Button type="button" size="sm" disabled={busy || !!problem || over > 0 || conflict !== undefined || proposed === source} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>
+      <Button type="button" size="sm" disabled={busy || !!problem || over > 0 || conflict !== undefined || proposed === source} onClick={() => void save(id)}>{busy ? 'Saving…' : 'Save'}</Button>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
-      {!text && !adding && <Button type="button" size="sm" variant="ghost" className="ml-auto text-destructive" disabled={busy || conflict !== undefined} onClick={() => void save(true)}>Delete</Button>}
+      {!text && !adding && <Button type="button" size="sm" variant="ghost" className="ml-auto text-destructive" disabled={busy || conflict !== undefined} onClick={() => {
+        if (window.confirm('Delete this handbook entry?')) void save(id, true);
+      }}>Delete</Button>}
     </div>
   </div>;
   const needle = query.trim().toLowerCase();

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
+import { useHandbookStore } from '@/stores/handbook-store';
 import { editableMembers, settingsDraft, useSettingsDrafts, type SettingsDraft, type SettingsSave } from '@/stores/team-settings-store';
 import { useTeamStore } from '@/stores/team-store';
 import type { Team, TeamDetail, TeamMember, TeamMemberInput } from '@shared/types';
@@ -130,7 +131,12 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onH
   };
   const remove = async () => {
     setDeleting(true); report();
-    try { await api(path, { method: 'DELETE' }); useSettingsDrafts.getState().drop(team.id); onDeleted(); } catch (deleteError) { report({ error: (deleteError as Error).message }); setDeleting(false); }
+    try {
+      await api(path, { method: 'DELETE' });
+      useSettingsDrafts.getState().drop(team.id);
+      useHandbookStore.getState().setEditor(team.id);
+      onDeleted();
+    } catch (deleteError) { report({ error: (deleteError as Error).message }); setDeleting(false); }
   };
   const locked = !!busy || saved;
   const showRefreshRecovery = saved && busy !== 'saving';

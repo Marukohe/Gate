@@ -289,6 +289,11 @@ an unindented `- `, `* ` or `+ `. Continuation lines, including indented bullets
 Text before the first bullet appears unnumbered in the panel and counts as one entry in agent prompts.
 The editor counts up to 20,000 UTF-16 code units and keeps overlong drafts intact.
 
+Within one browser tab, each team keeps its own unsaved handbook edit while you switch panels,
+teams or conversations. Reopen **Handbook** to resume the edit or see how a pending save ended.
+Saving, cancelling the edit or deleting the team clears its draft. Handbook and team settings share
+one warning before leaving the page. Confirming a reload or closing the tab discards unsaved changes.
+
 The web editor includes the original text as `handbookBefore` in `PUT /teams/:id`. A mismatch rejects
 the whole update with HTTP 409 and the current `handbook`. The editor can retry once against that text
 for additions or if the unchanged entry is unique in both versions. Otherwise it keeps the draft for
