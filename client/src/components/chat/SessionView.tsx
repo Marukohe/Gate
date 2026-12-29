@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Popover } from 'radix-ui';
 import { ArrowUp, CalendarClock, FileText, LoaderCircle, MessageCircleQuestion, Paperclip, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
@@ -10,6 +11,8 @@ import { IMAGE_TYPES } from '@shared/images';
 import { useEvents } from '@/hooks/use-events';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
 import { ConversationItems } from './ConversationItems';
+import { simpleRowCount, simpleTurns } from './simple-turns';
+import type { UpdateControls } from './SimpleTurnRows';
 import { FolderPicker } from './FolderPicker';
 import { SessionMessageInput } from './MessageInput';
 import { RenameSessionDialog } from './RenameSessionDialog';
@@ -36,10 +39,15 @@ interface PendingAnchorRestore {
   scrollTop: number;
 }
 
+// A disclosure occupies the last tool's place in the history. Use its real
+// ID for restoration, including when the cached history has been evicted.
+const messageSelector = '[data-message-id]:not([hidden] *), [data-update-for]';
+const anchorId = (el: HTMLElement) => el.dataset.messageId ?? el.dataset.updateFor;
+
 function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string): ScrollAnchor | undefined {
   if (!node || !node.clientHeight) return undefined;
   const edge = node.getBoundingClientRect().top;
-  const items = node.querySelectorAll<HTMLElement>('[data-message-id]');
+  const items = node.querySelectorAll<HTMLElement>(messageSelector);
   if (!items.length) return undefined;
   let lo = 0;
   let hi = items.length - 1;
@@ -55,34 +63,37 @@ function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string):
   }
   if (match < 0) return undefined;
   const el = items[match];
-  const itemId = el.dataset.messageId;
+  const itemId = anchorId(el);
   return itemId ? { itemId, offset: el.getBoundingClientRect().top - edge, historyVersion } : undefined;
 }
 
 function findMessageElement(node: HTMLElement, itemId: string): HTMLElement | undefined {
-  for (const el of node.querySelectorAll<HTMLElement>('[data-message-id]')) {
-    if (el.dataset.messageId === itemId) return el;
+  for (const el of node.querySelectorAll<HTMLElement>('[data-message-id], [data-update-for]')) {
+    if (anchorId(el) !== itemId) continue;
+    if (el.closest('.simple-update[hidden]')) return el.closest('.simple-turn')?.querySelector<HTMLButtonElement>('.simple-toggle') ?? undefined;
+    return el;
   }
   return undefined;
 }
 
-function restoreModeAnchor(node: HTMLElement, anchor: ScrollAnchor, items: { id: string }[]) {
+function restoreModeAnchor(node: HTMLElement, anchor: ScrollAnchor, items: { id: string }[], place: UpdateControls['place']) {
   let target = findMessageElement(node, anchor.itemId);
   let offset = anchor.offset;
   if (!target) {
     // A tool, shell result or context summary disappeared. Prefer the following message on a tie.
     const index = items.findIndex(item => item.id === anchor.itemId);
     if (index < 0) return;
-    const rows = new Map(Array.from(node.querySelectorAll<HTMLElement>('[data-message-id]'), el => [el.dataset.messageId, el]));
+    const rows = new Map(Array.from(node.querySelectorAll<HTMLElement>(messageSelector), el => [anchorId(el), el]));
     for (let distance = 1; !target && distance < items.length; distance++) {
       target = rows.get(items[index + distance]?.id) ?? rows.get(items[index - distance]?.id);
     }
     if (!target) return;
     offset = 0;
   }
-  const rect = target.getBoundingClientRect();
   // A shorter bubble may no longer contain the original offset.
-  node.scrollTop += rect.top - node.getBoundingClientRect().top - (offset <= -rect.height ? 0 : offset);
+  const top = node.getBoundingClientRect().top + (offset <= -target.getBoundingClientRect().height ? 0 : offset);
+  if (target.matches('.simple-toggle')) place(target, top);
+  else node.scrollTop += target.getBoundingClientRect().top - top;
 }
 
 function parseSideCommand(raw: string): { isSide: boolean; question: string } {
@@ -101,13 +112,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const { model, effort, serviceTier, busy, shellRuns, sideChatAsking, pending, images, attachedFiles, isShell, isBtwCommand, hasInput } = useSessionViewStore(useShallow(state => {
+  const { model, effort, serviceTier, busy, shellRuns, sideChatAsking, interrupted, pending, images, attachedFiles, isShell, isBtwCommand, hasInput } = useSessionViewStore(useShallow(state => {
     const view = state.views[key] ?? emptyView;
     const text = view.text.trim();
     const isShell = text.startsWith('!');
     const isBtwCommand = parseSideCommand(view.text).isSide;
     return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns,
-      sideChatAsking: view.sideChatAsking,
+      sideChatAsking: view.sideChatAsking, interrupted: view.interrupted,
       pending: view.pending, images: view.images, attachedFiles: view.attachedFiles,
       isShell, isBtwCommand, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
@@ -132,8 +143,20 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [offline, setOffline] = useState(!!saved.detail);
   const [directoryError, setDirectoryError] = useState('');
   const timeline = useMemo(() => reconcileMessages(detail?.items ?? [], pending), [detail?.items, pending]);
-  const visibleItems = useMemo(() => simpleMode && detail ? simpleMessages({ ...detail, items: timeline.items }) : timeline.items,
-    [detail, timeline, simpleMode]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const turns = useMemo(() => {
+    if (!simpleMode || waitForMode) return undefined;
+    const state = detail?.turnId || detail?.requests.length || detail?.session.attentionReason
+      ? 'waiting' : detail?.session.state ?? 'unknown';
+    return simpleTurns(timeline.items, detail?.toolName, state, !!detail?.nextCursor, interrupted);
+  }, [detail, timeline, simpleMode, waitForMode, interrupted]);
+  // An error is sometimes only reported as session state. Remember it when
+  // the next prompt changes that state, just as for a local Stop.
+  const errorItem = detail?.session.state === 'error' ? detail.items.at(-1)?.id : undefined;
+  useEffect(() => {
+    if (errorItem && !interrupted?.has(errorItem)) update(key, { interrupted: new Set(interrupted).add(errorItem) });
+  }, [errorItem, interrupted, key, update]);
+  const visibleCount = turns ? simpleRowCount(turns, opened) : timeline.items.length;
   useLayoutEffect(() => {
     if (!detail || timeline.pending.length === pending.length || useSessionViewStore.getState().views[key]?.pending !== pending) return;
     // Keep the native ID at the original send position even if a reply arrived first.
@@ -152,7 +175,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const loadingOlder = historyLoad !== null;
   const shouldPrefill = !waitForMode && simpleMode && !!detail?.nextCursor &&
     (!prefilledHistory || prefilledHistory.version !== detail.historyVersion) &&
-    (visibleItems?.length ?? 0) < simpleHistoryTarget;
+    visibleCount < simpleHistoryTarget;
   // A short first page cannot scroll to offset a prepend. Align its tail with
   // the bottom from the first frame and keep it there through the history fill.
   const alignTail = shouldPrefill || (simpleMode && prefilledHistory && prefilledHistory.version === detail?.historyVersion);
@@ -208,6 +231,54 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const prepend = useRef<{ anchor?: HTMLElement; offset: number; top: number; height: number } | null>(null);
   const follow = useRef(saved.follow);
   const latestDetail = useRef(detail);
+  const clearSpace = useCallback(() => {
+    historyContent.current?.style.removeProperty('padding-bottom');
+  }, []);
+  const controls = useMemo<UpdateControls>(() => {
+    // Keep the clicked control or the just-finished answer fixed, even when
+    // the shorter transcript can no longer scroll far enough on its own.
+    function place(row: HTMLElement, top: number) {
+      const node = viewport.current;
+      const content = historyContent.current;
+      if (!node?.clientHeight || !content || !row.isConnected) return;
+      clearSpace();
+      const target = node.scrollTop + row.getBoundingClientRect().top - top;
+      const extra = Math.ceil(target + node.clientHeight - node.scrollHeight);
+      if (extra > 0) content.style.paddingBottom = `calc(1rem + ${extra}px)`;
+      node.scrollTop = target;
+      // The completion snapshot can also contain the last chunk of text.
+      // Do not pull its first line off screen by following the new bottom.
+      if (node.scrollHeight - node.clientHeight - node.scrollTop > 1) follow.current = false;
+      lastScrollTop.current = node.scrollTop;
+      if (!follow.current) lastScrollAnchor.current = captureScrollAnchor(node, latestDetail.current?.historyVersion);
+    }
+    return {
+      following: () => follow.current,
+      place,
+      toggle(id, button) {
+        const top = button?.getBoundingClientRect().top;
+        follow.current = false;
+        flushSync(() => setOpened(previous => {
+          const next = new Set(previous);
+          if (button && next.has(id)) next.delete(id); else next.add(id);
+          return next;
+        }));
+        if (button && top !== undefined) place(button, top);
+      },
+    };
+  }, [clearSpace]);
+  useEffect(() => {
+    if (!simpleMode) return;
+    // WebKit can select a find result without first dispatching beforematch.
+    const revealSelection = () => {
+      const match = document.getSelection()?.anchorNode?.parentElement?.closest<HTMLElement>('.simple-update[hidden]');
+      if (!match || !viewport.current?.contains(match)) return;
+      const id = match.closest('.simple-turn')?.querySelector<HTMLElement>('.simple-toggle')?.dataset.updateFor;
+      if (id) controls.toggle(id);
+    };
+    document.addEventListener('selectionchange', revealSelection);
+    return () => document.removeEventListener('selectionchange', revealSelection);
+  }, [simpleMode, controls]);
   const snapshot = useRef<Snapshot<SessionDetail> | undefined>(undefined);
   useEffect(() => { latestDetail.current = detail; }, [detail]);
   const sideChatDisabled = offline || !detail?.session.canInput || !!detail.session.compacting;
@@ -439,6 +510,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (!node || !visible || !node.clientHeight) return;
     const modeChanged = renderedMode.current !== simpleMode;
     renderedMode.current = simpleMode;
+    if (modeChanged) clearSpace();
     if (prefillHeight.current !== null && historyContent.current) {
       // scrollTop rounds to pixels. Keep the height added above the viewport integral
       // so a background history fill cannot nudge the last message by a fraction.
@@ -450,7 +522,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (prepend.current) {
       const { anchor, offset, top, height } = prepend.current;
       // Keep the visible message fixed even if streaming also changed content below it.
-      if (anchor?.isConnected) node.scrollTop += anchor.getBoundingClientRect().top - offset;
+      const id = anchor && anchorId(anchor);
+      const target = id ? findMessageElement(node, id) : undefined;
+      if (target) node.scrollTop += target.getBoundingClientRect().top - offset;
       else node.scrollTop = top + node.scrollHeight - height;
       prepend.current = null; olderPending.current = false;
       if (!follow.current) lastScrollAnchor.current = captureScrollAnchor(node, detail?.historyVersion) ?? lastScrollAnchor.current;
@@ -483,10 +557,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     } else if (follow.current) node.scrollTop = node.scrollHeight;
     else if (modeChanged && lastScrollAnchor.current) {
       // Keep the original anchor until the user scrolls, even if this mode hides it.
-      restoreModeAnchor(node, lastScrollAnchor.current, withShellRuns(timeline.items, shellRuns));
+      const anchor = lastScrollAnchor.current;
+      restoreModeAnchor(node, anchor, withShellRuns(timeline.items, shellRuns), controls.place);
+      lastScrollAnchor.current = anchor;
     } else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode, timeline.items]);
+  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode, timeline.items, clearSpace, controls]);
   useEffect(() => {
     const target = restoringAnchor?.anchor;
     if (!target || !detail || !visible || offline || anchorRestoreInFlight.current) return;
@@ -626,6 +702,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     const message = pendingMessage(promptText, urls, detail.items.at(-1)?.id);
     cancelAnchorRestore();
     follow.current = true;
+    clearSpace();
     update(key, { text: '', images: [], attachedFiles: [], pending: [...pending, message] });
     try {
       await post(`${base}/input`, { text: promptText, images: urls,
@@ -646,6 +723,9 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   async function stop() {
     if (!detail?.turnId) return;
     setBusy(true); setError('');
+    // Some tools return to idle without an interruption notice.
+    const last = detail.items.at(-1);
+    if (last) update(key, { interrupted: new Set(interrupted).add(last.id) });
     try { await post(`${base}/interrupt`, { turnId: detail.turnId }); await refresh(); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
@@ -691,8 +771,13 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         cursor = page.nextCursor ?? null;
         if (cursor && seen.has(cursor)) throw new Error('History did not advance. Try loading earlier messages again.');
         if (!simpleMode) break;
-        for (const item of simpleMessages(page)) visibleIds.add(item.id);
-        if (visibleIds.size >= target) break;
+        if (prefill) {
+          const turns = simpleTurns(mergeItems(items, history.items), history.toolName, history.session.state, !!cursor, interrupted);
+          if (simpleRowCount(turns, opened) >= target) break;
+        } else {
+          for (const item of simpleMessages(page)) visibleIds.add(item.id);
+          if (visibleIds.size >= target) break;
+        }
       }
     } catch (e) {
       if (sameHistory()) setHistoryError((e as Error).message);
@@ -704,7 +789,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         }
         if (node?.clientHeight && !follow.current) {
           const edge = node.getBoundingClientRect().top;
-          const anchor = [...node.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.getBoundingClientRect().bottom > edge);
+          const anchor = [...node.querySelectorAll<HTMLElement>(messageSelector)].find(item => item.getBoundingClientRect().bottom > edge);
           prepend.current = { anchor, offset: anchor?.getBoundingClientRect().top ?? 0, top: node.scrollTop, height: node.scrollHeight };
         }
         setDetail(previous => previous && previous.historyVersion === history.historyVersion
@@ -713,7 +798,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       if (!prepend.current) olderPending.current = false;
       if (alive.current) setHistoryLoad(null);
     }
-  }, [base, offline, refresh, simpleMode]);
+  }, [base, offline, refresh, simpleMode, opened, interrupted]);
   useEffect(() => {
     if (!shouldPrefill || !visible || offline || loadingOlder || historyError || restoringAnchor) return;
     const frame = requestAnimationFrame(() => void older(true));
@@ -762,6 +847,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         setRestoringAnchor(null);
       }
       const scrollingUp = node.scrollTop < lastScrollTop.current;
+      if (scrollingUp && historyContent.current?.style.paddingBottom &&
+        node.scrollHeight - node.scrollTop - node.clientHeight > parseFloat(getComputedStyle(historyContent.current).paddingBottom)) clearSpace();
       const enteredTop = lastScrollTop.current > 48 && node.scrollTop <= 48;
       lastScrollTop.current = node.scrollTop;
       follow.current = !scrollingUp && node.scrollHeight - node.scrollTop - node.clientHeight < 100;
@@ -779,14 +866,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle className={`size-3.5 ${loadingOlder ? 'motion-safe:animate-spin' : ''}`} />
         </span>Earlier messages</Button>
         {historyError && <p role="alert" className="mt-1 break-words text-xs text-destructive">{historyError}</p>}</div>}
-      <ConversationItems items={waitForMode ? undefined : visibleItems} toolName={detail?.toolName} shellRuns={shellRuns} simpleMode={simpleMode}
+      <ConversationItems items={waitForMode ? undefined : timeline.items} toolName={detail?.toolName} shellRuns={shellRuns}
+        turns={turns} opened={opened} controls={controls}
         streaming={!offline && (detail?.session.state === 'running' || !!detail?.turnId)} fileEndpoint={`/api${base}/file`} />
       {showWorking &&
         <div role="status" aria-label="AI is working" className="my-3 flex items-center gap-2 px-4 text-xs text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin motion-safe:[animation-timing-function:steps(8)]" />
           <span>Working…</span>
         </div>}
-      {detail && !visibleItems?.length && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
+      {detail && !visibleCount && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
     </div></div></div>
     <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"><div className="mx-auto max-w-3xl space-y-3">
       {detail?.requests.map((request) => <ApprovalRequest key={request.id} request={request} onAnswer={async (value) => {
