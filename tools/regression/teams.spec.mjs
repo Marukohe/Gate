@@ -141,7 +141,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   await log.getByRole('list', { name: 'Working now' }).getByRole('button', { name: /^reviewer is reviewing/ }).click();
   const reviewing = page.getByRole('group', { name: 'Progress' });
   await expect(reviewing).toContainText('Write the export');
-  await expect(reviewing).toContainText('Has not said anything yet');
+  await expect(reviewing).not.toContainText('Has not said anything yet');
   const teamId = page.url().split('#team/')[1];
   const headers = { Origin: gate.origin };
   expect((await page.request.post(`${gate.origin}/api/teams/${teamId}/messages`, { headers, data: { text: 'Quick check 1' } })).status()).toBe(201);
@@ -528,9 +528,9 @@ test('team drafts survive navigation and a mention addresses one member', async 
   await expect(input).toBeFocused();
   await page.keyboard.type(' there');
   await expect(input).toHaveValue('@developer Hi there');
-  await input.fill('@developer Hi');
-  await (await openMember(page, 'lead')).getByRole('button', { name: 'Mention', exact: true }).click();
-  await expect(input).toHaveValue('@developer @lead Hi');
+  await input.fill('@lead Hi');
+  await page.getByRole('log').getByRole('button', { name: 'Write to developer' }).first().click();
+  await expect(input).toHaveValue('@lead @developer Hi');
   await expect(input).toBeFocused();
   await input.fill('@lead@developer大家好');
   await expect(page.getByRole('button', { name: 'Send to lead, developer', exact: true })).toBeVisible();
@@ -618,8 +618,7 @@ test('team member models use the shared catalog and apply on the next turn', asy
   gate.native.modelError = 'Catalog temporarily unavailable.';
   await openMember(page, 'developer');
   const popover = page.getByRole('group', { name: 'developer', exact: true });
-  await expect(popover.getByText('codex-model', { exact: true })).toBeVisible();
-  await expect(popover.getByText('medium', { exact: true })).toBeVisible();
+  await expect(popover.getByText('codex-model', { exact: true })).toHaveCount(0);
   await closeMembers(page);
 
   const form = await openTeamSettings(page, 'Team models');
@@ -737,12 +736,10 @@ claudeTest('team settings and member popovers refresh current session settings o
   }
 
   await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Current settings', exact: true }).click();
-  const openDeveloper = () => openMember(page, 'developer');
+  await openMember(page, 'developer');
   const popover = page.getByRole('group', { name: 'developer', exact: true });
-  await openDeveloper();
-  await expect(popover.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
-  await expect(popover.getByText('Reasoning effort: not reported by the tool', { exact: true })).toBeVisible();
-  expect(detailReads).toEqual(['developer']);
+  await expect(popover.getByText(/Current model:/)).toHaveCount(0);
+  expect(detailReads).toEqual([]);
   await closeMembers(page);
 
   const developerRead = deferRead();
@@ -759,9 +756,9 @@ claudeTest('team settings and member popovers refresh current session settings o
     await expect((await member(form, 'lead')).getByText('Current model: Studio', { exact: true })).toBeVisible();
     await expect((await member(form, 'lead')).getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
     // Only the member on show is read.
-    expect(detailReads).toEqual(['developer']);
+    expect(detailReads).toEqual([]);
     const developer = await member(form, 'developer');
-    await expect(developer.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
+    await expect(developer.getByRole('status')).toHaveText('Loading session settings…');
     developerRead.resolve();
     await expect(developer.getByText('Current model: session-only-model', { exact: true })).toBeVisible();
     await expect(developer.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
@@ -770,12 +767,12 @@ claudeTest('team settings and member popovers refresh current session settings o
     reviewerRead.resolve();
     await expect(reviewer.getByText('Could not load session settings. Reviewer tool is offline.')).toBeVisible();
 
-    expect(detailReads.filter(id => id === 'developer')).toHaveLength(2);
+    expect(detailReads.filter(id => id === 'developer')).toHaveLength(1);
     expect(detailReads.filter(id => id === 'reviewer')).toHaveLength(1);
     const teamRead = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
     await page.clock.fastForward(31_000);
     await teamRead;
-    expect(detailReads).toHaveLength(3);
+    expect(detailReads).toHaveLength(2);
     await settingsTab(form, 'General');
     await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Keep other changes');
     expect(await saveTeamSettings(page, form, url)).toEqual({ goal: 'Keep other changes' });
@@ -788,12 +785,13 @@ claudeTest('team settings and member popovers refresh current session settings o
   beforeDetail.set('developer', () => pendingRead.promise);
   const detailUrl = gate.origin + '/api/servers/' + secondary + '/sessions/developer';
   try {
-    await openDeveloper();
-    await expect(popover.getByText('Current model: session-only-model', { exact: true })).toBeVisible();
-    await expect(popover.getByRole('status')).toHaveText('Loading session settings…');
-    await expect.poll(() => detailReads.filter(id => id === 'developer').length).toBe(3);
+    const form = await openTeamSettings(page, 'Current settings');
+    const developer = await member(form, 'developer');
+    await expect(developer.getByText('Current model: session-only-model', { exact: true })).toBeVisible();
+    await expect(developer.getByRole('status')).toHaveText('Loading session settings…');
+    await expect.poll(() => detailReads.filter(id => id === 'developer').length).toBe(2);
     const cancelled = page.waitForEvent('requestfailed', request => request.url() === detailUrl);
-    await closeMembers(page);
+    await form.getByRole('button', { name: 'Cancel', exact: true }).click();
     await cancelled;
   } finally {
     beforeDetail.delete('developer');
@@ -801,10 +799,12 @@ claudeTest('team settings and member popovers refresh current session settings o
   }
 
   sessions.set('developer', { ...sessions.get('developer'), model: 'opus', effort: 'high' });
-  await openDeveloper();
-  await expect(popover.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
-  await expect(popover.getByText('Reasoning effort: high', { exact: true })).toBeVisible();
-  expect(detailReads.filter(id => id === 'developer')).toHaveLength(4);
+  const refreshed = await openTeamSettings(page, 'Current settings');
+  const developerAfter = await member(refreshed, 'developer');
+  await expect(developerAfter.getByText('Current model: Opus 5.6', { exact: true })).toBeVisible();
+  await expect(developerAfter.getByText('Reasoning effort: high', { exact: true })).toBeVisible();
+  expect(detailReads.filter(id => id === 'developer')).toHaveLength(3);
+  await refreshed.getByRole('button', { name: 'Cancel', exact: true }).click();
 });
 
 test('closing team settings restores the previous scroll position', async ({ page, gate }) => {
@@ -1123,14 +1123,7 @@ test('team settings and member popovers show pending next-turn model settings un
   await selectMemberSetting(page, devRow, 'Reasoning effort', 'low');
   await saveTeamSettings(page, form, url);
 
-  // Before developer takes its next turn: both popover and Team Settings show Next turn: Analysis · low.
-  await openMember(page, 'developer');
-  const popover = page.getByRole('group', { name: 'developer', exact: true });
-  await expect(popover.getByText('Current model: Studio', { exact: true })).toBeVisible();
-  await expect(popover.getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
-  await expect(popover.getByText('Next turn: Analysis · low', { exact: true })).toBeVisible();
-  await closeMembers(page);
-
+  // Before developer takes its next turn: Team Settings shows Next turn: Analysis · low.
   const checkPending = await openTeamSettings(page, 'Pending models');
   await expect((await member(checkPending, 'developer')).getByText('Current model: Studio', { exact: true })).toBeVisible();
   await expect((await member(checkPending, 'developer')).getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
@@ -1141,13 +1134,7 @@ test('team settings and member popovers show pending next-turn model settings un
   expect((await page.request.post(url + '/messages', { headers, data: { text: 'Apply model', memberIds: [dev.id] } })).status()).toBe(201);
   await expect(page.getByRole('log').getByText('Turn done.', { exact: true })).toHaveCount(1);
 
-  // Now current session matches saved settings -> Next turn disappears in both popover and Team Settings.
-  await openMember(page, 'developer');
-  await expect(popover.getByText('Current model: Analysis', { exact: true })).toBeVisible();
-  await expect(popover.getByText('Reasoning effort: low', { exact: true })).toBeVisible();
-  await expect(popover.getByText(/Next turn:/)).toHaveCount(0);
-  await closeMembers(page);
-
+  // Now current session matches saved settings -> Next turn disappears in Team Settings.
   const afterApply = await openTeamSettings(page, 'Pending models');
   await expect((await member(afterApply, 'developer')).getByText('Current model: Analysis', { exact: true })).toBeVisible();
   await expect((await member(afterApply, 'developer')).getByText('Reasoning effort: low', { exact: true })).toBeVisible();
@@ -1156,9 +1143,9 @@ test('team settings and member popovers show pending next-turn model settings un
   // Change ONLY reasoning effort to high -> Next turn shows only the pending effort.
   await selectMemberSetting(page, (await member(afterApply, 'developer')), 'Reasoning effort', 'high');
   await saveTeamSettings(page, afterApply, url);
-  await openMember(page, 'developer');
-  await expect(popover.getByText('Next turn: high effort', { exact: true })).toBeVisible();
-  await closeMembers(page);
+  const afterEffort = await openTeamSettings(page, 'Pending models');
+  await expect((await member(afterEffort, 'developer')).getByText('Next turn: high effort', { exact: true })).toBeVisible();
+  await afterEffort.getByRole('button', { name: 'Cancel', exact: true }).click();
 });
 
 test('stale team detail responses do not overwrite newer saved settings', async ({ page, gate }) => {
@@ -1220,17 +1207,11 @@ test('stale team detail responses do not overwrite newer saved settings', async 
     await saveTeamSettings(page, form, url);
     await expect.poll(() => postSaveGets).toBeGreaterThanOrEqual(2);
 
-    await openMember(page, 'developer');
-    const popover = page.getByRole('group', { name: 'developer', exact: true });
-    await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
-
     // Release the delayed pre-save GET and confirm it cannot clobber the newer saved snapshot.
     const staleResponse = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
     staleGate.resolve();
     await staleResponse;
     await page.waitForTimeout(150);
-    await expect(popover.getByText('Next turn: Quick · low', { exact: true })).toBeVisible();
-    await closeMembers(page);
 
     await page.getByRole('button', { name: 'Team settings', exact: true }).click();
     const reopened = page.getByRole('form', { name: 'Team settings' });
@@ -2643,7 +2624,7 @@ test('short-viewport paste, drop, and member mention handle hidden team composer
     'base64',
   );
   const longText = (prefix) => Array.from({ length: 14 }, (_, i) =>
-    `${prefix} ${i + 1}: verify paste, drop, and mention when the team composer is hidden.`
+    `${prefix} ${i + 1}: ask @dev to verify paste, drop, and mention when the team composer is hidden.`
   ).join('\n\n');
   const seenMedia = new Set();
   let seq = 0;
@@ -2729,8 +2710,8 @@ test('short-viewport paste, drop, and member mention handle hidden team composer
     }, [...pngBytes]);
     await expect(answerImages.locator('img'), `${width}x${height}: dropped image attaches to active question`).toHaveCount(2);
 
-    // Mentioning a member from the toolbar while composer is hidden collapses the dock, inserts @dev, and focuses composer.
-    await (await openMember(page, 'dev')).getByRole('button', { name: 'Mention', exact: true }).click();
+    // Mentioning a member while composer is hidden collapses the dock, inserts @dev, and focuses composer.
+    await questionBody.locator('[data-mention="dev"]').first().click();
     await expect(dock.getByRole('button', { name: 'Expand questions', exact: true }), `${width}x${height}: Mention collapses dock`).toBeVisible();
     await expect(composer, `${width}x${height}: Mention reveals composer`).toBeVisible();
     await expect(composer).toHaveValue('@dev ');

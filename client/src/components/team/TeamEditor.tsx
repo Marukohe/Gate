@@ -4,7 +4,7 @@ import { Tabs } from 'radix-ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { api } from '@/lib/api';
+import { api, post } from '@/lib/api';
 import { useHandbookStore } from '@/stores/handbook-store';
 import { editableMembers, settingsDraft, useSettingsDrafts, type SettingsDraft, type SettingsSave } from '@/stores/team-settings-store';
 import { useTeamStore } from '@/stores/team-store';
@@ -138,6 +138,10 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onH
       onDeleted();
     } catch (deleteError) { report({ error: (deleteError as Error).message }); setDeleting(false); }
   };
+  const renew = async (member: TeamMember) => {
+    await post(`${path}/members/${encodeURIComponent(member.id)}/new-session`, {});
+    await useTeamStore.getState().reload(team.id);
+  };
   const locked = !!busy || saved;
   const showRefreshRecovery = saved && busy !== 'saving';
   const cancel = () => {
@@ -168,7 +172,7 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onH
       </Tabs.Content>
       <Tabs.Content value="members" className="pt-5 outline-none">
         <MemberEditor members={members} originalMembers={initial.members} liveMembers={current} memberTurns={memberTurns} disabled={locked} onChange={(next) => edit({ members: next })}
-          selected={selected} onSelect={setSelected} problemOf={(member) => memberProblem(member, members)} />
+          selected={selected} onSelect={setSelected} problemOf={(member) => memberProblem(member, members)} onRenew={renew} />
       </Tabs.Content>
     </div></Tabs.Root>
     <div className="team-editor-bar"><div>

@@ -68,18 +68,6 @@ function SessionSettingsSummary({ hasSession, hasOverrides, savedModel, savedEff
   </div>;
 }
 
-export function MemberSessionSummary({ serverId, sessionId, snapshot, lastMessageId, running, savedModel, savedEffort }: SessionSettingsTarget & { savedModel?: string; savedEffort?: string }) {
-  const catalog = useTeamStore((state) => state.modelCatalogs[serverId]);
-  const loadModels = useTeamStore((state) => state.loadModels);
-  useEffect(() => {
-    if (sessionId) void loadModels(serverId, sessionId);
-  }, [catalog, loadModels, serverId, sessionId]);
-  const settings = useCurrentSessionSettings({ serverId, sessionId, snapshot, lastMessageId, running });
-  return <SessionSettingsSummary hasSession={!!sessionId} hasOverrides={!!(savedModel || savedEffort)}
-    savedModel={savedModel} savedEffort={savedEffort}
-    settings={settings} models={catalog?.status === 'ready' ? catalog.models : undefined} />;
-}
-
 export function MemberModelFields({ member, sessionId, savedModel, savedEffort, snapshot, lastMessageId, running, catalog, disabled, onChange }: {
   member: TeamMemberInput; sessionId?: string; savedModel?: string; savedEffort?: string; snapshot?: Session; lastMessageId?: number; running?: boolean; catalog?: TeamModelCatalog; disabled?: boolean; onChange: (patch: Partial<TeamMemberInput>) => void;
 }) {

@@ -27,6 +27,7 @@ interface EditorProps {
   onTool?: (member: MemberDraft, serverId: string) => Partial<MemberDraft>;
   // An existing team also has saved and running settings.
   originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; memberTurns?: Map<string, MemberTurnState>;
+  onRenew?: (member: TeamMember) => Promise<void>;
 }
 
 /** The members of a team: a list with the settings of one member beside it, or in a dialog where there is no room. */
@@ -134,18 +135,42 @@ export function MemberEditor(props: EditorProps) {
   </div>;
 }
 
-function MemberFields({ member, members, live, retrySession, disabled, onChange, onRole, onRemove, onTool, directoryHint, originalMembers, liveMembers, memberTurns }: EditorProps & {
+function MemberFields({ member, members, live, retrySession, disabled, onChange, onRole, onRemove, onTool, directoryHint, originalMembers, liveMembers, memberTurns, onRenew }: EditorProps & {
   member: MemberDraft; live?: TeamMember; retrySession?: string; onRole: () => void; onRemove: () => void;
 }) {
   const servers = useMonitorStore((state) => state.servers);
   const catalog = useTeamStore((state) => state.modelCatalogs[member.serverId]);
   const loadModels = useTeamStore((state) => state.loadModels);
+  const [renewing, setRenewing] = useState(false);
+  const [renewed, setRenewed] = useState(false);
+  const [renewError, setRenewError] = useState('');
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const tools = useMemo(() => (servers ?? []).filter((server) => server.tool && server.tool !== 'ssh')
     .map((server) => ({ value: server.id, label: `${server.toolName ?? server.tool} · ${server.name}`, disabled: server.state !== 'connected' })), [servers]);
   const patch = (values: Partial<MemberDraft>) => onChange(members.map((row) => row === member ? { ...row, ...values, keep: true } : row));
   const sessionId = live?.sessionId;
+  const running = Boolean(live && memberTurns?.get(live.id)?.running);
   const session = servers?.find(({ id }) => id === member.serverId)?.sessions.find(({ id }) => id === sessionId);
   const moved = !live && liveMembers?.some(({ id, sessionId: earlier }) => id === member.id && earlier);
+  const handleRenew = async () => {
+    if (!onRenew || !live?.sessionId || disabled || running || renewing) return;
+    const name = member.handle || live.handle;
+    if (!window.confirm(`Start a new session for ${name}? It no longer remembers earlier conversations. The old session stays in its tool.`)) return;
+    setRenewing(true);
+    setRenewError('');
+    try {
+      await onRenew(live);
+      if (alive.current) setRenewed(true);
+    } catch (error) {
+      if (alive.current) setRenewError((error as Error).message || 'Could not start a new session.');
+    } finally {
+      if (alive.current) setRenewing(false);
+    }
+  };
   return <fieldset aria-label={`Member ${member.handle || members.indexOf(member) + 1}`} className="team-member-fields">
     <label className="form-field">Name<Input aria-label="Name" disabled={disabled} value={member.handle} maxLength={40} onChange={(event) => patch({ handle: event.target.value.replace(/\s+/g, '-') })} /></label>
     <div className="form-field"><span aria-hidden="true">Role</span>
@@ -171,7 +196,18 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
       <p role="status" className="text-xs break-words text-destructive">Could not load models. {catalog.message}</p>
       <Button type="button" variant="outline" size="sm" onClick={() => void loadModels(member.serverId, retrySession, true)}>Retry loading models</Button>
     </div>}
-    <div className="col-span-full flex flex-wrap items-center gap-2">
+    {onRenew && (sessionId || renewed) && <div className="col-span-full space-y-1.5">
+      {renewError && <p role="alert" className="text-xs break-words text-destructive">{renewError}</p>}
+      {sessionId ? <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={disabled || running || renewing} onClick={() => void handleRenew()}>
+          {renewing ? 'Starting new session…' : 'New session'}
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {running ? 'Available when idle.' : 'Starts fresh on the next turn. The old session stays in its tool.'}
+        </span>
+      </div> : <p role="status" className="text-xs text-muted-foreground">New session ready. It starts on the next turn.</p>}
+    </div>}
+    <div className={`col-span-full flex flex-wrap items-center gap-2${onRenew ? ' border-t pt-3' : ''}`}>
       <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-destructive" aria-label={`Remove ${member.handle || 'member'} from team`}
         disabled={disabled || member.role === 'lead' || members.length <= 2} onClick={onRemove}>Remove from team</Button>
       {member.role === 'lead' ? <span className="text-xs text-muted-foreground">Every team needs a lead.</span>

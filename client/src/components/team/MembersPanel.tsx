@@ -1,12 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, AtSign, ChevronDown } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, Pause, Play } from 'lucide-react';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { sessionKey } from '@/stores/session-view-store';
 import type { TeamActivity, TeamMember, TeamMessage } from '@shared/types';
 import { doingText, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
-import { MemberSessionSummary, type MemberTurnState } from './MemberModel';
+import type { MemberTurnState } from './MemberModel';
 import { MemberProgress } from './MemberProgress';
 import { SidePanel, type PanelPlace } from './SidePanel';
 import type { RowContext } from './TeamMessageRow';
@@ -14,12 +12,10 @@ import type { OpenedMember } from './use-side-panel';
 
 interface PanelProps {
   team: string; members: TeamMember[]; activity: TeamActivity[]; questions: TeamMessage[]; context: RowContext; turns: Map<string, MemberTurnState>;
-  canMention: (member: TeamMember) => boolean; onMention: (handle: string) => void; onPause: (member: TeamMember, paused: boolean) => void; onRenew: (member: TeamMember) => void;
+  onPause: (member: TeamMember, paused: boolean) => Promise<void>;
 }
-const waitingFor = ({ itemId = '', taskId = '' }: TeamActivity, { items, tasks }: RowContext) => {
-  const title = (items.get(itemId) ?? tasks.get(taskId))?.title;
-  return title ? ` · ${title}` : '';
-};
+const queuedTitle = ({ itemId = '', taskId = '' }: TeamActivity, { items, tasks }: RowContext) =>
+  (items.get(itemId) ?? tasks.get(taskId))?.title;
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The turn that the open details are about. It stays there after its end, until they are closed. */
@@ -35,12 +31,19 @@ function useTurn(running: TeamActivity | undefined, open: boolean, last = 0) {
   return open ? turn : null;
 }
 
-function MemberEntry({ team, member, open, queued, onOpen, activity, questions, context, turns, canMention, onMention, onPause, onRenew }: Omit<PanelProps, 'members'> & { member: TeamMember; open: boolean; queued?: TeamActivity; onOpen: () => void }) {
+function MemberEntry({ team, member, open, queued, onOpen, activity, questions, context, turns, onPause }: Omit<PanelProps, 'members'> & { member: TeamMember; open: boolean; queued?: TeamActivity; onOpen: () => void }) {
   const server = useMonitorStore((state) => state.servers?.find(({ id }) => id === member.serverId));
-  const session = server?.sessions.find(({ id }) => id === member.sessionId);
   const running = activity.find(({ state }) => state === 'running'), offline = !!server && server.state !== 'connected';
   // Opening the panel should not replay the pulse for work already underway.
   const [initialStart] = useState(running?.startedAt);
+  const [pausing, setPausing] = useState(false);
+  const [pauseError, setPauseError] = useState('');
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  if (!open && pauseError) setPauseError('');
   // Opened from work that waits, the details are not about what runs meanwhile. That may be an earlier turn of the same task,
   // so the work has only started once nothing like it waits any more.
   const same = (entry: TeamActivity) => entry.taskId === queued?.taskId && entry.itemId === queued?.itemId;
@@ -51,6 +54,18 @@ function MemberEntry({ team, member, open, queued, onOpen, activity, questions, 
   // The details name the work, so the line above them does not repeat it.
   const doing = running && !offline;
   const line = running && !offline ? capital(doingText(running, running.itemId ? context.items.get(running.itemId) : undefined, !!turn)) : state;
+  const togglePause = async () => {
+    if (pausing) return;
+    setPausing(true);
+    setPauseError('');
+    try {
+      await onPause(member, !member.paused);
+    } catch (error) {
+      if (alive.current) setPauseError((error as Error).message || 'Request failed.');
+    } finally {
+      if (alive.current) setPausing(false);
+    }
+  };
   return <li data-member={member.id}>
     <button type="button" className="panel-row team-member" data-new-turn={running && running.startedAt !== initialStart ? '' : undefined} aria-expanded={open} aria-label={`${member.handle}, ${roleLabel(member)}, ${state}`} onClick={onOpen}>
       <MemberAvatar member={member} index={context.order.get(member.id)} active={!!running && !offline} size="size-8" />
@@ -60,25 +75,21 @@ function MemberEntry({ team, member, open, queued, onOpen, activity, questions, 
     </button>
     {open && <div role="group" aria-label={member.handle} className="team-member-details">
       {turn && <MemberProgress key={`${turn.entry.taskId}:${turn.entry.itemId}:${turn.entry.startedAt}`} team={team} turn={turn.entry} ended={!!turn.ended} endedAt={turn.endedAt} offline={offline} context={context} questions={questions} />}
-      {activity.map((entry, index) => entry.state === 'queued' && <div key={index} className="rounded-lg bg-muted px-3 py-2 text-xs">
-        <p className="font-medium break-words">Up next{waitingFor(entry, context)}</p>
-        {entry.note && <p className="mt-0.5 break-words text-muted-foreground">{entry.note}</p>}
-      </div>)}
-      <div className="team-member-actions">
-        {member.sessionId && <Button type="button" variant="outline" size="sm" onClick={() => context.onOpenSession(member.serverId, member.sessionId!)}>Open session<ArrowUpRight /></Button>}
-        {canMention(member) && <Button type="button" variant="outline" size="sm" onClick={() => onMention(member.handle)}><AtSign />Mention</Button>}
-      </div>
-      <div className="space-y-1.5 text-xs text-muted-foreground">
-        <p className="break-words">{member.duty}{member.taskId ? ' For one task.' : ''}</p>
-        <p className="break-all">{server ? `${server.toolName ?? server.tool} on ${server.name}` : 'Tool not connected'}<br />{member.cwd}</p>
-        <MemberSessionSummary key={sessionKey(member.serverId, member.sessionId ?? '')} serverId={member.serverId} sessionId={member.sessionId} snapshot={session}
-          lastMessageId={turns.get(member.id)?.lastMessageId} running={!!running} savedModel={member.model} savedEffort={member.effort} />
-      </div>
-      <div className="team-member-actions -ml-2.5 text-muted-foreground">
-        <Button type="button" variant="ghost" size="sm" onClick={() => onPause(member, !member.paused)}>{member.paused ? 'Resume member' : 'Pause member'}</Button>
-        {member.sessionId && !running && <Button type="button" variant="ghost" size="sm" onClick={() => {
-          if (window.confirm(`Start a new session for ${member.handle}? It no longer remembers earlier conversations. The old session stays in its tool.`)) onRenew(member);
-        }}>New session</Button>}
+      {activity.map((entry, index) => {
+        if (entry.state !== 'queued') return null;
+        const title = queuedTitle(entry, context);
+        const heading = line === 'Up next' ? title : title ? `Up next · ${title}` : 'Up next';
+        return <div key={index} className="min-w-0">
+          {heading && <p className="text-sm break-words text-foreground">{heading}</p>}
+          {entry.note && <p className={`${heading ? 'mt-0.5 ' : ''}text-xs break-words text-muted-foreground`}>{entry.note}</p>}
+        </div>;
+      })}
+      <div className="team-member-pause-area">
+        {pauseError && <p role="alert" className="mb-1.5 text-xs break-words text-destructive">{pauseError}</p>}
+        <button type="button" className="team-member-pause" disabled={pausing} onClick={() => void togglePause()}>
+          {member.paused ? <Play aria-hidden="true" className="size-3.5" /> : <Pause aria-hidden="true" className="size-3.5" />}
+          {member.paused ? 'Resume member' : 'Pause member'}
+        </button>
       </div>
     </div>}
   </li>;
@@ -100,9 +111,7 @@ function List({ members, activity, opened, onOpened, target, onReached, ...props
 }
 
 export function MembersPanel({ docked, takeFocus, returnTo, onClose, ...props }: PanelProps & Choice & PanelPlace) {
-  const mention = useRef<string | null>(null);
-  // In the sheet the message takes the focus, not the button that opened this.
-  return <SidePanel title="Members" count={String(props.members.length)} docked={docked} takeFocus={takeFocus} returnTo={returnTo} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
-    <List {...props} onMention={docked ? props.onMention : (handle) => { mention.current = handle; onClose(); }} />
+  return <SidePanel title="Members" count={String(props.members.length)} docked={docked} takeFocus={takeFocus} returnTo={returnTo} onClose={onClose}>
+    <List {...props} />
   </SidePanel>;
 }

@@ -412,3 +412,70 @@ test('changes to the settings stay while the handbook is open beside the chat', 
   await teamTool(page, 'Team settings');
   await expect(teamName(form)).toHaveValue('Port');
 });
+
+for (const width of [1440, 390]) test(`starting a new session lives in Team settings, asks first, and disables while working at ${width}px`, async ({ page, gate }) => {
+  const { id, store, form } = await setup(page, gate, width);
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const byHandle = Object.fromEntries(store.members(id).map((m) => [m.handle, m]));
+  store.saveSession(byHandle.Kai.id, { serverId, cwd: '/repo', sessionId: 'session-kai', told: {} });
+  store.saveSession(byHandle.Rae.id, { serverId, cwd: '/repo', sessionId: 'session-rae', told: {} });
+  let failRenew = false;
+  let renewCalls = 0;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'GET' && req.path === `/teams/${id}`) {
+      const json = res.json.bind(res);
+      res.json = (body) => json({
+        ...body,
+        activity: [{ memberId: byHandle.Rae.id, taskId: 'task-1', state: 'running', serverId, sessionId: 'session-rae', doing: 'thinking', startedAt: Date.now() - 60_000 }],
+      });
+    }
+    if (req.method === 'POST' && req.path === `/teams/${id}/members/${byHandle.Kai.id}/new-session`) {
+      renewCalls++;
+      if (failRenew) return res.status(500).json({ error: 'Tool is busy.' });
+    }
+    next();
+  };
+  await page.reload();
+  await expect(page.getByRole('log', { name: 'Group messages' })).toBeVisible();
+
+  await teamTool(page, 'Team settings');
+  await settingsTab(form, 'Members');
+  const beside = width > 700;
+
+  // Working member: New session is visible but disabled.
+  await form.locator('.team-roster-row').filter({ hasText: 'Rae' }).click();
+  const rae = page.getByRole('group', { name: 'Member Rae', exact: true });
+  await expect(button(rae, 'New session')).toBeDisabled();
+  await expect(rae).toContainText('Available when idle.');
+  if (!beside) await button(page, 'Done').click();
+
+  // Idle member: keep an unsaved edit, cancel confirm first, handle failure, then confirm.
+  await form.locator('.team-roster-row').filter({ hasText: 'Kai' }).click();
+  const kai = page.getByRole('group', { name: 'Member Kai', exact: true });
+  await kai.getByLabel('Duty', { exact: true }).fill('Keep this draft');
+  await expect(button(kai, 'New session')).toBeEnabled();
+
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toContain('Start a new session for Kai?');
+    return dialog.dismiss();
+  });
+  await button(kai, 'New session').click();
+  expect(renewCalls).toBe(0);
+  expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
+
+  failRenew = true;
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(kai, 'New session').click();
+  await expect(kai.getByRole('alert')).toHaveText('Tool is busy.');
+  expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
+
+  failRenew = false;
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(kai, 'New session').click();
+  await expect(kai.getByRole('status')).toHaveText('New session ready. It starts on the next turn.');
+  await expect(button(kai, 'New session')).toHaveCount(0);
+  expect(store.session(byHandle.Kai.id)?.sessionId).toBeFalsy();
+  await expect(kai.getByLabel('Duty', { exact: true })).toHaveValue('Keep this draft');
+  if (!beside) await button(page, 'Done').click();
+  await expect(form.getByText('Unsaved changes')).toBeVisible();
+});

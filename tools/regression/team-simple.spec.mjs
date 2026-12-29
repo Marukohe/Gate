@@ -489,14 +489,16 @@ test('members open beside a wide chat and in a sheet that keeps the focus on a p
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
   await expect(toggle).toBeFocused();
-  // Mentioning somebody closes the sheet and goes on writing.
+  // Expanding a member in the sheet shows only Pause member, and closing returns focus to Members.
   await toggle.click();
   await sheet.getByRole('button', { name: /^Kai, / }).click();
-  await sheet.getByRole('button', { name: 'Mention', exact: true }).click();
-  const composer = page.getByRole('textbox', { name: 'Message the team' });
-  await expect(composer).toBeFocused();
-  await page.keyboard.type('hi');
-  await expect(composer).toHaveValue('@Kai hi');
+  const kai = sheet.getByRole('group', { name: 'Kai', exact: true });
+  await expect(kai.getByRole('button', { name: 'Pause member', exact: true })).toBeVisible();
+  await expect(kai.getByRole('button', { name: 'Mention' })).toHaveCount(0);
+  await expect(kai.getByRole('button', { name: 'Open session' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(toggle).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
