@@ -36,6 +36,8 @@ interface ApnsDevice {
 }
 
 interface ActivitySessionItem {
+  teamId?: string;
+  members?: number;
   serverId: string;
   threadId: string;
   name: string;
@@ -504,23 +506,23 @@ export class ApnsPushService {
         reason?: string;
       }[] = [];
 
-      const teamSessions = new Set(this.db.teams.activeSessions(true));
+      const teamSessions = this.db.teams.sessionOwners();
       for (const server of connected) {
+        const owned = teamSessions.get(server.id);
         const epKey = `${server.gatewayId ?? ''}\0${server.host.trim().toLowerCase()}\0${server.port ?? 22}`;
         const serverName = hostNames.get(epKey) ?? server.name;
         const toolName = server.toolName || server.tool || 'Codex';
 
         for (const session of server.sessions) {
           // Omit maintenance from live activities and from the next completion baseline.
-          if (session.compacting) continue;
+          if (session.compacting || session.teamId || owned?.has(session.id)) continue;
           const needs = session.state === 'waiting' || session.state === 'error' || Boolean(session.attentionReason);
           const isRunning = session.state === 'running';
           const snapKey = `${server.id}\0${session.id}`;
           const nextSnap: SessionSnap = { state: session.state, attention: session.attentionReason ?? '' };
-          const member = teamSessions.has(JSON.stringify([server.id, session.id]));
-          if (!member) currentSnaps.set(snapKey, nextSnap);
+          currentSnaps.set(snapKey, nextSnap);
 
-          if (this.hasSeeded && !member) {
+          if (this.hasSeeded) {
             const prev = this.lastSessionSnaps.get(snapKey);
             if (prev) {
               const prevAttention = prev.state === 'waiting' || prev.state === 'error' || Boolean(prev.attention);
@@ -565,6 +567,22 @@ export class ApnsPushService {
             },
           });
         }
+      }
+
+      for (const team of this.db.teams.liveTeams()) {
+        // Older apps require a session link. Prefer the lead, then another current member.
+        const roster = this.db.teams.members(team.id);
+        const target = roster.find(m => m.role === 'lead' && m.sessionId) ?? roster.find(m => m.sessionId);
+        if (team.waiting) attentionCount++;
+        else runningCount++;
+        activeItems.push({
+          updatedAt: team.updatedAt,
+          item: {
+            teamId: team.id, name: team.name, members: team.members, status: team.waiting ? 'waiting' : 'running',
+            serverName: team.name, tool: 'team',
+            serverId: target?.serverId ?? roster[0]?.serverId ?? 'team', threadId: target?.sessionId ?? team.id,
+          },
+        });
       }
 
       this.lastSessionSnaps.clear();

@@ -111,8 +111,9 @@ test('Needs you counts a team with several questions once and keeps it in the fi
   expect(await filter.boundingBox()).toEqual(place);
   await filter.click();
   await expect(teams.getByRole('button', { name: 'Quiet' })).toBeVisible();
+  // Running lists teams at work only.
   await running.click();
-  await expect(teams.getByRole('button', { name: 'Quiet' })).toBeVisible();
+  await expect(teams).toHaveCount(0);
 });
 
 for (const [name, width] of [['a closed sidebar', 1280], ['a 390px window', 390]]) {

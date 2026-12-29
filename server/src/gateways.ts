@@ -62,6 +62,7 @@ interface Link {
   retry?: NodeJS.Timeout;
   monitor?: Promise<void>;
   monitorEtag?: string;
+  monitoredAt?: number;
   snapshot: MonitorServer[];
   settings: PublicServer[];
   toolInventory?: { platform: string; tools: Map<string, { version?: string; latest?: string }> };
@@ -291,9 +292,11 @@ export class Gateways {
   // Peers read only local data to avoid relay loops. Account Gates serve this Gate's own connections, so they count as local.
   private scope(accountsOnly: boolean) { return [...this.links.values()].filter((link) => !accountsOnly || link.account); }
 
-  async monitor(accountsOnly = false) {
+  async monitor(accountsOnly = false, maxAgeMs = 0) {
     const links = this.scope(accountsOnly);
     await Promise.all(links.map((link) => {
+      // Background team checks can share a recent browser or Live Activity poll.
+      if (maxAgeMs && !link.monitor && link.monitoredAt && Date.now() - link.monitoredAt < maxAgeMs) return;
       link.monitor ??= (async () => {
         let response: globalThis.Response;
         try {
@@ -334,7 +337,7 @@ export class Gateways {
       })().catch((error: Error) => {
         if (link.error !== error.message) { link.error = error.message; this.rev++; }
       })
-        .finally(() => { link.monitor = undefined; });
+        .finally(() => { link.monitor = undefined; link.monitoredAt = Date.now(); });
       return link.monitor;
     }));
     const current = links.filter((link) => this.links.get(link.peer.id) === link);

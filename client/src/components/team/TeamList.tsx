@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Plus, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useBusyTeams } from '@/hooks/use-busy-teams';
 import { useEvents } from '@/hooks/use-events';
 import { playNotificationChime, sendBrowserNotification } from '@/lib/notifications';
 import { useTeamStore } from '@/stores/team-store';
@@ -26,7 +27,14 @@ function status(team: TeamSummary) {
   return { label: '', tone: 'saved' };
 }
 
-export function TeamList({ current, waitingOnly, onOpen }: { current: string | null; waitingOnly: boolean; onOpen: (id: string) => void }) {
+export function TeamList({ current, selected, filter, onOpen }: {
+  /** The open team, which needs no notices. */
+  current: string | null;
+  /** The open team, or the team of the open session. */
+  selected: string | null;
+  filter: 'running' | 'waiting' | null; onOpen: (id: string) => void;
+}) {
+  const busy = useBusyTeams();
   const teams = useTeamStore((state) => state.teams);
   const listStale = useTeamStore((state) => state.listStale);
   const refresh = useTeamStore((state) => state.refresh);
@@ -68,8 +76,8 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
     timer.current = setTimeout(() => void refresh(), 200);
   });
   // Stay mounted while filtered out: this component also keeps the team counts and notices current.
-  const shown = waitingOnly ? teams?.filter((team) => team.needsUser) : teams;
-  if (waitingOnly && !shown?.length) return null;
+  const shown = filter === 'waiting' ? teams?.filter((team) => team.needsUser) : filter === 'running' ? busy : teams;
+  if (filter && !shown?.length) return null;
   return <nav aria-label="Teams" className="sidebar-section">
     <div className="sidebar-section-header">
       <h2>Teams</h2>
@@ -78,7 +86,7 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
     <div className="sidebar-box team-list">
       {shown?.map((team) => {
         const { label, tone } = status(team), said = sentence(team).replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
-        return <button key={team.id} type="button" aria-current={current === team.id ? 'page' : undefined} onClick={() => onOpen(team.id)}
+        return <button key={team.id} type="button" aria-current={selected !== team.id ? undefined : current ? 'page' : 'true'} onClick={() => onOpen(team.id)}
           className="sidebar-row team-row">
           {team.members?.length ? <TeamAvatar members={team.members} tone={tone === 'waiting' || tone === 'running' ? tone : undefined} />
             : <span className="glyph-slot"><span className={`monitor-dot monitor-${tone}`} aria-hidden="true" /></span>}

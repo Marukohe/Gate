@@ -120,8 +120,8 @@ Searching names, paths, or previews reveals matching sessions without changing t
 Click Running or Needs you to filter this same panel by native session state. Matches expand automatically under
 their server and repository, and search further narrows them. The selected filter stays highlighted; click it again
 to restore all sessions. Summary counts stay global to the visible snapshot, respecting directory filters and archives.
-Needs you also covers agent teams: a team with open questions counts once and stays in the filtered list, while other
-teams are hidden. Team backlog items noted via `later` do not count as Needs you; the list button at the top of the team shows how many are open. Running counts sessions only.
+Running lists a working team once. Needs you lists a team with open questions once. Team backlog items noted via
+`later` do not count as Needs you. The list button at the top of the team shows how many are open.
 Status changes update the results automatically. Switching conversations keeps the quick filter; reloading resets it.
 
 A conversation uses a single compact header: sidebar/attention navigation, session title/status dot, and session counts.
@@ -131,9 +131,11 @@ Renaming an ACP session saves a Gate display name on the owning Gate while actio
 session ID. Use **Use original name** to return to the title reported by the tool. Codex renames its native thread.
 After an attention jump the back arrow returns to the original conversation; the forward arrow opens the next pending one.
 Neither conversation details nor return navigation adds a second toolbar above the messages.
+In a team member's conversation the sidebar selects the team, and the back arrow, with the team's name in wide windows,
+returns to it. This also works after a reload.
 
 The header shows other sessions that need attention (waiting or native session error), and all
-running sessions, including the current one, marked Current in the running list. Click a count for names, servers, and
+running sessions and teams. The current session is included and marked Current in the running list. Click a count for names, servers, and
 native waiting reasons, then choose a conversation. Needs you lists teams with open questions first, with the number of
 questions and the start of the newest unanswered one; choosing a team opens it. The same shared
 monitor snapshot respects directory filters and Gate archives. This does not subscribe to or resume other threads.
@@ -251,6 +253,31 @@ check. Open doubts still require resolution before reporting.
 When the review qualifies, Gate marks that approval as the final check in chat and copies its evidence and
 unverified points into the report. The team does not receive a duplicate check request.
 
+## Team sessions
+
+Open a member's conversation from the team. Standalone lists, pinned shortcuts, search and activity counts skip
+sessions carrying `teamId` in `GET /api/monitor`. They remain in the response and can still be opened by ID.
+`teamSessions: true` beside `simpleMode` is always there, so a client can tell this Gate from an older one that never
+adds `teamId`. It describes only the Gate that answers and is not forwarded from other Gateways.
+The parent Gate matches the connection ID (including any Gateway prefix) and native session ID. A changed binding
+invalidates the monitor cache even when the tool reports no change. Account Gates need no team support.
+
+Gate-created conversations stay with the team after a member leaves, moves directories or gets a new session.
+Your own conversation belongs to the team only while assigned. Removing the team releases all its conversations.
+Neither operation deletes or archives a session or removes its pin.
+
+On upgrade, Gate records each existing binding's origin from `team_sessions.told.adopted` before importing older
+delivery references. For a replaced session with only old deliveries, earlier Gate versions kept no adoption flag.
+Gate treats that history as team-created. The separate `team_session_origins` table preserves new bindings through
+renewal, prompt resets and rollback.
+
+When a current member's tool asks for input, Gate posts a reminder in team chat with the session link.
+This includes direct chats outside team turns, paused members and paused teams. Gate checks the shared monitor
+between turns and reads session details during turns. A running turn keeps its original session link if you
+change the member's directory or connection. While a follow-up delays the final report, Gate still checks the
+lead's session for questions. It remembers the wait across restarts and reconnects,
+and can notify again once it sees the session leave that state. Answer the tool inside the session.
+
 ## Team turns
 
 The lead follows the whole group. Other members get discussion for the current task and messages addressed
@@ -320,7 +347,13 @@ before sending and skips settled questions, stopped or merged tasks, and complet
 If an unsent completion is waiting for a revised report, Gate holds it until the task finishes again.
 Delivery is best effort. Gate neither retries failed sends nor replays past alerts after a restart.
 Routine member updates and problems the lead can resolve stay in the chat. Individual member sessions
-do not generate separate push alerts. Live Activity tracking continues as usual.
+do not generate separate push alerts.
+
+Live Activity starts and updates replace individual member rows with one row per active team. It carries `teamId`,
+`name` and `members` (distinct members sending or running). An open team question sets `status` to `waiting` even
+when members are working. Otherwise it is `running`. Each team contributes once to `totalCount` and to exactly one
+of `attentionCount` or `runningCount` before the three-row limit. The independent `GET /teams` counts stay unchanged.
+New apps open the team by `teamId`. Legacy session fields remain present for older decoders.
 
 ## Team handbook
 

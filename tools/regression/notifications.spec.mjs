@@ -54,7 +54,7 @@ test('settings notification toggles and task completion alerts work in foregroun
     return {};
   };
   const compact = page.request.post(gate.sessionUrl + '/compact');
-  const running = page.getByRole('button', { name: 'Running sessions', exact: true });
+  const running = page.getByRole('button', { name: 'Running sessions and teams', exact: true });
   await expect(running).toContainText('1');
   await expect(page.getByText('Wait for context compaction to finish.')).toBeVisible();
   await hide(true);
@@ -72,7 +72,7 @@ test('settings notification toggles and task completion alerts work in foregroun
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Stop current turn', exact: true })).toBeVisible();
   gate.native.peer.emit('event', { method: 'turn/started', params: { threadId: gate.native.thread.id } });
-  await expect(page.getByRole('button', { name: 'Running sessions', exact: true })).toContainText('1');
+  await expect(page.getByRole('button', { name: 'Running sessions and teams', exact: true })).toContainText('1');
 
   // Simulate switching away to another tab, then completing the turn over WS.
   await hide(true);

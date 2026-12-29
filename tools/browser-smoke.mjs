@@ -889,7 +889,7 @@ try {
     assert.ok(Math.abs(conversation.y - header.y - header.height) < 1, 'Conversation should start directly below the header');
     await bounded();
   }
-  const headerRunning = page.getByRole('button', { name: 'Running sessions', exact: true });
+  const headerRunning = page.getByRole('button', { name: 'Running sessions and teams', exact: true });
   assert.match(await headerRunning.innerText(), /Running\s*3/, 'Running count includes the current running conversation');
   await headerRunning.click();
   assert.equal(await page.getByRole('button', { name: /^Validate migrations Codex Current/ }).isDisabled(), true);
@@ -2719,7 +2719,7 @@ try {
   await showSidebar();
   await codexRow.click();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Codex-only draft');
-  await page.getByRole('button', { name: 'Running sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'Running sessions and teams', exact: true }).click();
   await page.getByRole('button', { name: /Shared conversation Antigravity Development/ }).click();
   await page.getByText('Antigravity native context', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Antigravity-only draft');

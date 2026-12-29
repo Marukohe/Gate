@@ -15,12 +15,15 @@ export const AppHeader = memo(function AppHeader({ current, onOpen, onOpenTeam, 
   team?: string;
   /** The page for a new team is open. */
   creatingTeam?: boolean;
-  back?: { label: string; run: () => void }; next?: { count: number; run: () => void };
+  /** `text` names the destination where there is room. */
+  back?: { label: string; text?: string; run: () => void }; next?: { count: number; run: () => void };
 }) {
   return <header className="gate-header" data-team={team ? '' : undefined}>
     {!sidebarOpen && <Button size="icon-sm" variant="ghost" aria-label="Open sidebar" title="Open sidebar"
       aria-controls="session-sidebar" aria-expanded={false} onClick={onShowSidebar}><PanelLeft /></Button>}
-    {back && <Button size="icon-sm" variant="ghost" aria-label={back.label} title={back.label} onClick={back.run}><ArrowLeft /></Button>}
+    {back && <Button size="icon-sm" variant="ghost" aria-label={back.label} title={back.label} onClick={back.run}
+      className={back.text ? '@lg/session-heading:w-auto @lg/session-heading:max-w-40 @lg/session-heading:shrink-0 @lg/session-heading:gap-1 @lg/session-heading:px-2' : undefined}><ArrowLeft />
+      {back.text && <span className="hidden min-w-0 truncate @lg/session-heading:inline">{back.text}</span>}</Button>}
     <div ref={sessionTitleRef} className="@container/title min-w-0 flex-1">{!current && (team ? <span className="gate-title team-title block">{team}</span>
       : creatingTeam ? <span className="team-title block">New team</span> : <span className="block truncate px-2 text-sm font-medium text-muted-foreground">{draftServer ?? 'Gate'}</span>)}</div>
     {next && <Button size="icon-sm" variant="ghost" aria-label={`Next needs you · ${next.count}`} title={`Next needs you · ${next.count}`} onClick={next.run}><ArrowRight /></Button>}
