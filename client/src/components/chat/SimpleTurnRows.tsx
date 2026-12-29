@@ -38,9 +38,11 @@ class TurnRows extends Component<Props, { deferred: boolean }, Reading | null> {
     if (!view?.clientHeight || !row) return null;
     const top = row.getBoundingClientRect().top;
     const bounds = view.getBoundingClientRect();
+    // Folding entirely below the viewport leaves the reader's history in
+    // place. Anchoring the offscreen answer instead would pull it away.
+    if (this.root.current.getBoundingClientRect().top >= bounds.bottom) return null;
     if (!row.childElementCount && controls.following()) return null;
-    return { row, view, top, readingUpdates: !controls.following() && top > bounds.top &&
-      this.root.current.getBoundingClientRect().top < bounds.bottom };
+    return { row, view, top, readingUpdates: !controls.following() && top > bounds.top };
   }
 
   componentDidUpdate(_prev: Props, _state: { deferred: boolean }, snapshot: Reading | null) {
