@@ -766,7 +766,7 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
             {supportsImages && <>
               <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Attachment images" multiple hidden
                 onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-              <Button type="button" size="icon" variant="ghost" className="text-muted-foreground" aria-label="Attach images" title="Attach images (or paste / drop)"
+              <Button type="button" size="icon" variant="ghost" className="team-attach text-muted-foreground" aria-label="Attach images" title="Attach images (or paste / drop)"
                 disabled={sending || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
             </>}
             <MentionInput ref={input} value={text} disabled={sending} members={mentionable} order={context.order}

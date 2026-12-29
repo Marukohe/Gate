@@ -741,6 +741,9 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   .team-compose { --compose-height: 2.75rem; --compose-pad: 11px; }
   .team-compose-row > [data-slot="button"], .team-compose-slot { width: 2.75rem; height: 2.75rem; margin: 0; }
 }
+/* The fill marks the button, so the text starts beside it. The empty slot has the same width, so nothing moves. */
+.team-compose-row > :is(.team-attach, .team-compose-slot) { margin-right: 0; }
+.team-compose-row > .team-attach { background: var(--row-selected); }
 /* Members and backlog: rows with a line between them, and what an open row shows starts below its name. */
 .panel-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 0.5rem 1rem; }
 .panel-list > li + li { border-top: 1px solid var(--hairline); }
