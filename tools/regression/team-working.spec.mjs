@@ -68,9 +68,19 @@ for (const simple of [true, false]) test(`a working member opens in Members and 
   await expect(progress).toContainText('Task: Refunds in one step');
   await expect(progress).toContainText('1 of 4 done');
   await expect(progress).toContainText('Working for 16 min');
-  await expect(progress).toContainText('Active 1 min ago');
-  await expect(progress.getByRole('listitem')).toHaveText(['Two amounts were cut.', 'The button is fixed.', 'Reading first.']);
+  await expect(progress).toContainText('Two amounts were cut.');
+  await expect(progress).not.toContainText('The button is fixed.');
+  await expect(progress).not.toContainText('Reading first.');
+  await expect(progress).not.toContainText('Said last');
+  await expect(progress).not.toContainText('Active 1 min ago');
   await expect(progress).not.toContainText('secret');
+  // The simplified details keep only progress, latest remark and the filled Pause button.
+  await expect(kai.getByRole('button', { name: 'Pause member', exact: true })).toBeVisible();
+  await expect(kai.getByRole('button', { name: 'Open session' })).toHaveCount(0);
+  await expect(kai.getByRole('button', { name: 'Mention' })).toHaveCount(0);
+  await expect(kai.getByRole('button', { name: 'New session' })).toHaveCount(0);
+  await expect(kai).not.toContainText('developer duty');
+  await expect(kai).not.toContainText('/repo');
   // One step of four is done and two are under way.
   const share = (step) => progress.locator(`.task-ring [data-step="${step}"]`).evaluate((arc) => { const [length, whole] = arc.getAttribute('stroke-dasharray').split(' ').map(Number); return length / whole; });
   expect(await share('done')).toBeCloseTo(0.25);
@@ -82,15 +92,14 @@ for (const simple of [true, false]) test(`a working member opens in Members and 
   await expect(progress).toBeVisible();
   await working(page).getByRole('button', { name: /^Otto/ }).click();
   await expect(progress).toHaveCount(0);
-  await expect(beside(page).getByRole('group', { name: 'Otto', exact: true })).toContainText('is finishing #1 first');
+  const otto = beside(page).getByRole('group', { name: 'Otto', exact: true });
+  await expect(otto).toContainText('is finishing #1 first');
+  await expect(otto).not.toContainText('Up next');
   await expect(beside(page).getByRole('group', { name: 'Progress' })).toHaveCount(0);
   const reads = team.state.reads;
   await page.waitForTimeout(5500);
   expect(team.state.reads).toBe(reads);
-  // Only this button leaves the chat.
-  await row.click();
-  await kai.getByRole('button', { name: 'Open session' }).click();
-  await expect(page).not.toHaveURL(url);
+  expect(page.url()).toBe(url);
 });
 
 for (const simple of [true, false]) test(`a waiting row is not about other work of the same member, ${simple ? 'simple' : 'full'} mode`, async ({ page, gate }) => {
@@ -259,7 +268,7 @@ test('what a member said is loading, unknown, empty, old or kept', async ({ page
   await page.setViewportSize({ width: 1440, height: 900 });
   test.setTimeout(90_000);
   const team = await busy(page, gate), row = working(page).getByRole('button', { name: /^Kai is / });
-  const progress = beside(page).getByRole('group', { name: 'Progress' }), said = progress.getByText('Said last');
+  const progress = beside(page).getByRole('group', { name: 'Progress' });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error));
   const start = async (answer) => {
@@ -271,23 +280,33 @@ test('what a member said is loading, unknown, empty, old or kept', async ({ page
   };
   // The real route knows nothing about this turn.
   await start(undefined);
-  await expect(said).toHaveCount(0);
+  await expect(progress.getByText('Said last')).toHaveCount(0);
+  await expect(progress.getByText('Has not said anything yet')).toHaveCount(0);
   await start((_req, res) => res.status(404).json({ error: 'Not found' }));
-  await expect(said).toHaveCount(0);
+  await expect(progress.getByText('Said last')).toHaveCount(0);
   const once = team.state.reads;
   await page.waitForTimeout(5500);
   expect(team.state.reads).toBe(once); // An older Gate is not asked again.
+  // Empty says with a stale timestamp shows only the quiet notice, never "Has not said anything yet".
   await start((_req, res) => res.json({ says: [], changedAt: Date.now() - 48 * minute }));
-  await expect(progress).toContainText('Has not said anything yet');
+  await expect(progress).not.toContainText('Has not said anything yet');
+  await expect(progress).not.toContainText('Said last');
   await expect(progress.getByText('No news for 48 min')).toHaveCSS('font-weight', '600');
+  // Empty says while recent hides the remark section completely.
+  await start((_req, res) => res.json({ says: [], changedAt: Date.now() }));
+  await expect(progress).not.toContainText('Has not said anything yet');
+  await expect(progress).not.toContainText('Active just now');
+  await expect(progress).not.toContainText('No news for');
 
   let answer;
   await start((_req, res) => { answer = res; });
   await expect(progress.getByRole('status', { name: 'Loading what the member said last' })).toBeVisible();
   await expect.poll(() => !!answer).toBe(true);
-  answer.json({ says: ['First remark.'], changedAt: Date.now() });
+  answer.json({ says: ['First remark.', 'Older remark.'], changedAt: Date.now() });
   await expect(progress).toContainText('First remark.');
-  await expect(progress).toContainText('Active just now');
+  await expect(progress).not.toContainText('Older remark.');
+  await expect(progress).not.toContainText('Active just now');
+  await expect(progress).not.toContainText('Said last');
   const reads = team.state.reads;
   team.state.progress = (_req, res) => res.status(500).json({ error: 'Broken' });
   await expect.poll(() => team.state.reads, { timeout: 8000 }).toBeGreaterThan(reads);
@@ -317,4 +336,71 @@ test('what a member said is loading, unknown, empty, old or kept', async ({ page
   await expect(progress).toContainText('Just started');
   await expect(progress).not.toContainText('First remark.');
   expect(errors).toEqual([]);
+});
+
+test('a direct session question alert opens the member session in both simple and full modes', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 1440, height: 844 });
+  const team = await busy(page, gate, { simple: true });
+  const serverId = gate.serverUrl.split('/').at(-1);
+  team.store.addMessage({
+    teamId: team.id, taskId: team.task.id, from: 'gate', to: 'user', kind: 'system',
+    text: '@Kai is waiting for an answer inside its session. Open the session to reply.',
+    payload: {}, serverId, sessionId: 'session-kai',
+  });
+  for (const simple of [true, false]) {
+    expect((await page.request.put(gate.origin + '/api/preferences/simple-mode', { headers: { Origin: gate.origin }, data: { enabled: simple } })).ok()).toBe(true);
+    await team.open();
+    const alert = chat(page).locator('[data-kind="system"]').filter({ hasText: 'waiting for an answer inside its session' });
+    await expect(alert).toBeVisible();
+    const openSession = alert.getByRole('button', { name: 'Open session' });
+    await expect(openSession).toBeVisible();
+    await openSession.click();
+    await expect(page).toHaveURL(new RegExp(`#session/${serverId}/session-kai$`));
+  }
+});
+
+for (const [width, panel] of [[1440, beside], [390, sheet]]) test(`pausing and resuming a member works and shows errors inline at ${width}px`, async ({ page, gate }) => {
+  await page.setViewportSize({ width, height: 844 });
+  const team = await busy(page, gate);
+  await team.open();
+  if (width < 800) await page.getByRole('button', { name: /^Members/ }).click();
+  await expect(panel(page)).toBeVisible();
+
+  const row = panel(page).getByRole('button', { name: /^Rae, / });
+  await row.focus();
+  await page.keyboard.press('Enter');
+  const group = panel(page).getByRole('group', { name: 'Rae', exact: true });
+  const pauseButton = group.getByRole('button', { name: 'Pause member', exact: true });
+  await expect(pauseButton).toBeVisible();
+  await expect(group.getByRole('button')).toHaveCount(1);
+
+  await page.keyboard.press('Tab');
+  await expect(pauseButton).toBeFocused();
+  await page.keyboard.press('Enter');
+  const resumeButton = group.getByRole('button', { name: 'Resume member', exact: true });
+  await expect(resumeButton).toBeVisible();
+  await expect(resumeButton).toBeFocused();
+  await expect(panel(page).getByRole('button', { name: 'Rae, Reviewer, Paused' })).toBeVisible();
+  expect(team.store.member(team.members.rae)?.paused).toBe(true);
+
+  await page.keyboard.press('Enter');
+  await expect(pauseButton).toBeVisible();
+  await expect(pauseButton).toBeFocused();
+  await expect(panel(page).getByRole('button', { name: 'Rae, Reviewer, Idle' })).toBeVisible();
+  expect(team.store.member(team.members.rae)?.paused).toBe(false);
+
+  // A failure appears right above the Pause button and keeps keyboard focus on it.
+  const prevBeforeApi = gate.native.beforeApi;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'PUT' && req.path === `/teams/${team.id}/members/${team.members.rae}`) {
+      return res.status(500).json({ error: 'Could not pause member.' });
+    }
+    return prevBeforeApi ? prevBeforeApi(req, res, next) : next();
+  };
+  await page.keyboard.press('Enter');
+  await expect(group.getByRole('alert')).toHaveText('Could not pause member.');
+  await expect(pauseButton).toBeFocused();
+  await row.click();
+  await row.click();
+  await expect(group.getByRole('alert')).toHaveCount(0);
 });

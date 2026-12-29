@@ -12,10 +12,10 @@ export function workedText(startedAt: number, now: number, endedAt?: number) {
   if (endedAt) return minutes < 1 ? 'Took under a minute' : `Took ${duration(minutes)}`;
   return minutes < 1 ? 'Just started' : `Working for ${duration(minutes)}`;
 }
-/** When there was news, and whether that is unusually long ago. */
-export function newsText(changedAt: number, now: number) {
-  const minutes = minutesSince(changedAt, now), late = minutes >= QUIET_MINUTES;
-  return { late, text: late ? `No news for ${duration(minutes)}` : minutes < 1 ? 'Active just now' : `Active ${duration(minutes)} ago` };
+/** Notice shown when a running turn has been quiet for unusually long. */
+export function quietText(changedAt: number, now: number) {
+  const minutes = minutesSince(changedAt, now);
+  return minutes >= QUIET_MINUTES ? `No news for ${duration(minutes)}` : undefined;
 }
 /** One remark on one line, without the Markdown marks that would only get in the way. */
 export const remark = (text: string) => text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();

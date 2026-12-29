@@ -27,6 +27,7 @@ interface EditorProps {
   onTool?: (member: MemberDraft, serverId: string) => Partial<MemberDraft>;
   // An existing team also has saved and running settings.
   originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; memberTurns?: Map<string, MemberTurnState>;
+  onRenew?: (member: TeamMember) => Promise<void>;
 }
 
 /** The members of a team: a list with the settings of one member beside it, or in a dialog where there is no room. */
@@ -134,7 +135,65 @@ export function MemberEditor(props: EditorProps) {
   </div>;
 }
 
-function MemberFields({ member, members, live, retrySession, disabled, onChange, onRole, onRemove, onTool, directoryHint, originalMembers, liveMembers, memberTurns }: EditorProps & {
+export function MemberRenewAction({ live, draftHandle, disabled, running, onRenew, emptyNote, className }: {
+  live: TeamMember; draftHandle?: string; disabled?: boolean; running?: boolean;
+  onRenew: (member: TeamMember) => Promise<void>; emptyNote?: string; className?: string;
+}) {
+  const [renewing, setRenewing] = useState(false);
+  const [renewed, setRenewed] = useState(false);
+  const [renewError, setRenewError] = useState('');
+  const renewButton = useRef<HTMLButtonElement>(null);
+  const renewStatus = useRef<HTMLParagraphElement>(null);
+  const focusRenewStatus = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  const sessionId = live.sessionId;
+  useLayoutEffect(() => {
+    if (!focusRenewStatus.current || sessionId || !renewed) return;
+    focusRenewStatus.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active.getAttribute('role') === 'dialog') {
+      renewStatus.current?.focus({ preventScroll: true });
+    }
+  }, [renewed, sessionId]);
+  if (!sessionId && !renewed) {
+    return emptyNote ? <p className={`text-xs text-muted-foreground${className ? ` ${className}` : ''}`}>{emptyNote}</p> : null;
+  }
+  const handleRenew = async () => {
+    if (!live.sessionId || disabled || running || renewing) return;
+    const target = draftHandle && draftHandle !== live.handle ? `${live.handle} (draft name: ${draftHandle})` : live.handle;
+    if (!window.confirm(`Start a new session for ${target}? It no longer remembers earlier conversations. The old session stays in its tool.`)) return;
+    focusRenewStatus.current = document.activeElement === renewButton.current;
+    setRenewing(true);
+    setRenewError('');
+    try {
+      await onRenew(live);
+      if (alive.current) setRenewed(true);
+    } catch (error) {
+      focusRenewStatus.current = false;
+      if (alive.current) setRenewError((error as Error).message || 'Could not start a new session.');
+    } finally {
+      if (alive.current) setRenewing(false);
+    }
+  };
+  return <div className={`space-y-1.5${className ? ` ${className}` : ''}`}>
+    {renewError && <p role="alert" className="text-xs break-words text-destructive">{renewError}</p>}
+    {sessionId ? <div className="flex flex-wrap items-center gap-2">
+      <Button ref={renewButton} type="button" variant="outline" size="sm" className={renewing ? 'opacity-60' : undefined}
+        disabled={disabled || running} aria-disabled={renewing || undefined} onClick={() => void handleRenew()}>
+        {renewing ? 'Starting new session…' : 'New session'}
+      </Button>
+      <span className="text-xs text-muted-foreground">
+        {running ? 'Available when idle.' : 'Starts fresh on the next turn. The old session stays in its tool.'}
+      </span>
+    </div> : <p ref={renewStatus} role="status" tabIndex={-1} className="text-xs text-muted-foreground outline-none">New session ready. It starts on the next turn.</p>}
+  </div>;
+}
+
+function MemberFields({ member, members, live, retrySession, disabled, onChange, onRole, onRemove, onTool, directoryHint, originalMembers, liveMembers, memberTurns, onRenew }: EditorProps & {
   member: MemberDraft; live?: TeamMember; retrySession?: string; onRole: () => void; onRemove: () => void;
 }) {
   const servers = useMonitorStore((state) => state.servers);
@@ -144,6 +203,7 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
     .map((server) => ({ value: server.id, label: `${server.toolName ?? server.tool} · ${server.name}`, disabled: server.state !== 'connected' })), [servers]);
   const patch = (values: Partial<MemberDraft>) => onChange(members.map((row) => row === member ? { ...row, ...values, keep: true } : row));
   const sessionId = live?.sessionId;
+  const running = Boolean(live && memberTurns?.get(live.id)?.running);
   const session = servers?.find(({ id }) => id === member.serverId)?.sessions.find(({ id }) => id === sessionId);
   const moved = !live && liveMembers?.some(({ id, sessionId: earlier }) => id === member.id && earlier);
   return <fieldset aria-label={`Member ${member.handle || members.indexOf(member) + 1}`} className="team-member-fields">
@@ -171,7 +231,8 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
       <p role="status" className="text-xs break-words text-destructive">Could not load models. {catalog.message}</p>
       <Button type="button" variant="outline" size="sm" onClick={() => void loadModels(member.serverId, retrySession, true)}>Retry loading models</Button>
     </div>}
-    <div className="col-span-full flex flex-wrap items-center gap-2">
+    {onRenew && live && <MemberRenewAction live={live} draftHandle={member.handle} disabled={disabled} running={running} onRenew={onRenew} className="col-span-full" />}
+    <div className={`col-span-full flex flex-wrap items-center gap-2${onRenew ? ' border-t pt-3' : ''}`}>
       <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-destructive" aria-label={`Remove ${member.handle || 'member'} from team`}
         disabled={disabled || member.role === 'lead' || members.length <= 2} onClick={onRemove}>Remove from team</Button>
       {member.role === 'lead' ? <span className="text-xs text-muted-foreground">Every team needs a lead.</span>

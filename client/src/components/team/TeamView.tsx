@@ -783,9 +783,10 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
   {shown === 'backlog' && noted && <BacklogPanel {...place('backlog')} team={id} rows={noted} context={context} onView={(next) => { selectTask(next); closePanel(); }} />}
   {shown === 'members' && <MembersPanel {...place('members')} returnTo={membersOpener} team={id} members={members} activity={activity} questions={openQuestions} context={context} turns={memberTurns}
     opened={panel.opened} onOpened={panel.setOpened} target={panel.target} onReached={panel.reached}
-    canMention={(member) => mentionable.includes(member)} onMention={mentionMember}
-    onPause={(member, paused) => void act(() => api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) }))}
-    onRenew={(member) => void act(() => post(`${path}/members/${member.id}/new-session`, {}))} />}
+    onPause={async (member, paused) => {
+      await api(`${path}/members/${member.id}`, { method: 'PUT', body: JSON.stringify({ paused }) });
+      await load(id);
+    }} />}
   </div>
   </>;
 }

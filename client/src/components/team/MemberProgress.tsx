@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import type { TeamActivity, TeamMemberProgress, TeamMessage } from '@shared/types';
 import { itemStatusNames, phaseNames } from './labels';
-import { newsText, remark, taskProgress, workedText } from './progress';
+import { quietText, remark, taskProgress, workedText } from './progress';
 import { TaskRing } from './TaskProgress';
 import type { RowContext } from './TeamMessageRow';
 
@@ -56,16 +56,16 @@ export function MemberProgress({ team, turn, ended, endedAt, offline, context, q
   const item = turn.itemId ? context.items.get(turn.itemId) : undefined, task = turn.taskId ? context.tasks.get(turn.taskId) : undefined;
   const progress = task && taskProgress(task, [...context.items.values()].filter(({ taskId }) => taskId === task.id), questions.some(({ taskId }) => taskId === task.id));
   const far = [ended && item && itemStatusNames[item.status], progress && (progress.total ? `${progress.done} of ${progress.total} done` : phaseNames[task.phase])].filter(Boolean).join(' · ');
-  const news = typeof known === 'object' && known.changedAt && !ended && !offline ? newsText(known.changedAt, Math.max(now, known.readAt)) : undefined;
+  const latest = typeof known === 'object' ? known.says[0] : undefined;
+  const late = typeof known === 'object' && known.changedAt && !ended && !offline ? quietText(known.changedAt, Math.max(now, known.readAt)) : undefined;
   return <div role="group" aria-label="Progress" className="text-xs text-muted-foreground">
     {(item ?? task) && <p className="text-sm break-words text-foreground">{(item ?? task)!.title}</p>}
     {item && task && <p className="mt-0.5 truncate" title={task.title}>Task: {task.title}</p>}
     <p className="mt-1.5 flex flex-wrap items-center gap-x-2 tabular-nums">{progress && <TaskRing progress={progress} />}<span className="flex-1 text-foreground">{far}</span>{turn.startedAt && (!ended || endedAt) && <span>{workedText(turn.startedAt, now, endedAt)}</span>}</p>
-    {known !== 'unknown' && <div className="mt-3">
-      <p className="flex flex-wrap justify-between gap-x-3 tabular-nums"><span>{typeof known === 'object' && !known.says.length ? 'Has not said anything yet' : 'Said last'}</span>
-        {news && <span className={news.late ? 'font-semibold text-foreground' : ''}>{news.text}</span>}</p>
-      {known === 'loading' ? <div role="status" aria-label="Loading what the member said last"><span className="team-says-placeholder" /><span className="team-says-placeholder w-3/5" /></div>
-        : known.says.length > 0 && <ul className="mt-1 space-y-1">{known.says.map((text, index) => <li key={index} className={`break-words ${index ? '' : 'text-sm text-foreground'}`}>{text}</li>)}</ul>}
-    </div>}
+    {known === 'loading' ? <div role="status" aria-label="Loading what the member said last" className="mt-3"><span className="team-says-placeholder" /><span className="team-says-placeholder w-3/5" /></div>
+      : (latest || late) && <div className="mt-3.5 space-y-1.5">
+        {latest && <p className="text-sm leading-[1.375rem] break-words text-foreground">{latest}</p>}
+        {late && <p className="text-[0.8125rem] font-semibold tabular-nums text-foreground">{late}</p>}
+      </div>}
   </div>;
 }

@@ -12,10 +12,8 @@ export interface PanelPlace {
 }
 
 /** Beside the chat when there is room, otherwise a sheet above it that keeps the focus inside. All panels share one width and one title row. */
-export function SidePanel({ title, count, docked, takeFocus, returnTo, onClose, onClosed, holdsEscape, children }: PanelPlace & {
+export function SidePanel({ title, count, docked, takeFocus, returnTo, onClose, holdsEscape, children }: PanelPlace & {
   title: string; count?: string;
-  /** Returns whether it placed the focus itself. */
-  onClosed?: () => boolean;
   /** Whether Escape still has something to do inside the panel, so that it stays open. */
   holdsEscape?: (event: KeyboardEvent) => boolean; children: ReactNode;
 }) {
@@ -36,7 +34,7 @@ export function SidePanel({ title, count, docked, takeFocus, returnTo, onClose, 
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         const target = returnTo?.() ?? opener.current;
-        if (!onClosed?.() && !focusMovedOn(event) && target instanceof HTMLElement) target.focus({ preventScroll: true });
+        if (!focusMovedOn(event) && target instanceof HTMLElement) target.focus({ preventScroll: true });
       }}>
       <div className="team-panel-header"><Dialog.Title>{title}</Dialog.Title>{note}<span className="ml-auto"><Dialog.Close asChild>{close}</Dialog.Close></span></div>
       {children}
