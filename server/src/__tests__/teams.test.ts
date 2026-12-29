@@ -3836,7 +3836,7 @@ exec ${quote(nativeGit)} "$@"
       // 2. Adopting a different native session in the same serverId + cwd before renaming reports "new session".
       const adoptedId = 'adopted-session-b';
       transport.sessions.set(adoptedId, {
-        serverId: dev.serverId, cwd: dev.cwd, items: [], busy: false, asking: false, turnId: null,
+        serverId: dev.serverId, cwd: dev.cwd, items: [], busy: false, handle: '',
       });
       await subject.adopt(dev.id, adoptedId);
       store.updateMember(dev.id, { handle: 'atlas' });
