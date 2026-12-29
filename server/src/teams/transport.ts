@@ -13,6 +13,9 @@ export const sessionAsking = (session: Session) => session.state === 'waiting' |
 
 export interface TurnState {
   busy: boolean; asking: boolean; turnId: string | null; items: Item[]; nextCursor?: string | null; name?: string; cwd?: string;
+  canInput?: boolean;
+  // An account Gate or Gateway already applied its own display name to the detail.
+  remote?: boolean;
   supportsImages?: boolean;
   usage?: SessionUsage;
   canCompact?: boolean;
@@ -143,11 +146,13 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
     },
     async read(id, sessionId, cursor) {
       const path = session(sessionId) + (cursor ? `?${new URLSearchParams({ cursor })}` : '');
-      const detail = (await gateways.call<SessionDetail>(id, path))?.value ?? await agents.detail(id, sessionId, cursor);
+      const remote = await gateways.call<SessionDetail>(id, path);
+      const detail = remote?.value ?? await agents.detail(id, sessionId, cursor);
       const { state, name, cwd } = detail.session;
       const asking = detail.requests.length > 0 || sessionAsking(detail.session);
       return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId,
-        items: detail.items, nextCursor: detail.nextCursor, name, cwd, supportsImages: detail.capabilities?.images,
+        items: detail.items, nextCursor: detail.nextCursor, name, cwd, canInput: detail.session.canInput,
+        remote: !!remote, supportsImages: detail.capabilities?.images,
         usage: detail.usage, canCompact: detail.capabilities?.compact };
     },
     async compact(id, sessionId, options) {

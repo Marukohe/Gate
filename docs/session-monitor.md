@@ -255,6 +255,36 @@ unverified points into the report. The team does not receive a duplicate check r
 
 ## Team sessions
 
+To start a team from an existing conversation, check for `leadSession: true` at the top level of
+`GET /api/teams` first. Older Gates ignore `sessionId` and would create a team without its intended lead
+conversation. Send the ordinary `POST /api/teams` request with the native ID on the lead only.
+
+```json
+{
+  "name": "Guide", "goal": "Review the guide",
+  "members": [
+    {"handle":"Sam","role":"lead","serverId":"peer~tool","cwd":"/demo","sessionId":"native"},
+    {"handle":"Alex","role":"reviewer","serverId":"peer~tool","cwd":"/demo"}
+  ]
+}
+```
+
+Gate reads the conversation on that connection, including any Gateway prefix. The working directory must
+match and the conversation must accept input. Another team's current or retained ownership returns HTTP 409.
+Invalid requests return HTTP 400. A read failure leaves the draft unbound. Creation rechecks ownership and
+writes the team, members, adoption and first group message in one transaction. HTTP 201 returns the usual team.
+Omit `model` and `effort` to keep the conversation's settings. No prompt is sent on creation.
+
+The first message in `GET /api/teams/:id` has `kind: "system"`, the lead's member ID in `from` and a payload
+like `{"leadSession":true,"routine":true,"serverId":"peer~tool","sessionId":"native","sessionName":"Guide notes"}`.
+Show its conversation link in both modes, alongside the empty-chat hint when appropriate. Older clients can
+fold the English text as routine. It affects neither `last`, `latest`, `needsUser` nor push notifications.
+
+When the first team message is queued behind existing work, the lead's `activity` entry has `state: "queued"`
+and `note: "finishes its current work first"`. A native question keeps the usual request to open the session.
+The team waits for idle without interrupting the conversation. Existing schedules still skip busy occurrences
+and queued todos wait for idle. Leaving the team keeps both on the same conversation.
+
 Open a member's conversation from the team. Standalone lists, pinned shortcuts, search and activity counts skip
 sessions carrying `teamId` in `GET /api/monitor`. They remain in the response and can still be opened by ID.
 `teamSessions: true` beside `simpleMode` is always there, so a client can tell this Gate from an older one that never

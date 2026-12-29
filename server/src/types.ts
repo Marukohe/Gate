@@ -172,7 +172,11 @@ export interface TeamMember {
   // Former members stay listed so that earlier messages keep their names.
   removed?: boolean;
 }
-export type TeamMemberInput = Pick<TeamMember, 'handle' | 'role' | 'title' | 'duty' | 'serverId' | 'cwd' | 'model' | 'effort'> & { id?: string };
+export type TeamMemberInput = Pick<TeamMember, 'handle' | 'role' | 'title' | 'duty' | 'serverId' | 'cwd' | 'model' | 'effort'> & {
+  id?: string;
+  // POST /teams only, for the lead. Use the connection-qualified serverId with this native ID.
+  sessionId?: string;
+};
 export interface Team { id: string; name: string; goal: string; handbook: string; paused: boolean; createdAt: number }
 export interface TeamUpdate extends Partial<Pick<Team, 'name' | 'goal' | 'handbook' | 'paused'>> {
   members?: TeamMemberInput[];
@@ -211,6 +215,8 @@ export interface TeamMessagePayload {
   check?: number; checks?: number;
   // Routine Gate system records (branch creation, worktree cleanup, handbook notes, member joins).
   routine?: boolean;
+  // First system record when starting a team from a conversation.
+  leadSession?: boolean; serverId?: string; sessionId?: string; sessionName?: string;
   // On a failed final check question, a missing outcome also means uncertain.
   checkOutcome?: 'ended' | 'uncertain';
   deliveryId?: string; itemId?: string; mergeId?: string; budget?: boolean; hire?: { handle: string; role: TeamRole; title?: string; duty: string; serverId: string; cwd: string };
@@ -245,8 +251,13 @@ export interface TeamSummary extends Team {
   members?: { id: string; handle: string; role: TeamRole; title?: string; duty?: string; order: number }[];
   // The newest message that is meant for the user.
   latest?: { id: number; kind: 'question' | 'report'; text: string };
-  // The newest message shown directly in Simple mode.
+  // Newest directly visible message, excluding the link to the lead's conversation.
   last?: { id: number; from: string; handle?: string; kind: TeamMessageKind; text: string; createdAt: number };
+}
+export interface TeamList {
+  teams: TeamSummary[]; sessions: string[]; roles?: readonly TeamRolePreset[]; images?: boolean; backlog?: boolean;
+  // Without this capability older Gates ignore sessionId on creation.
+  leadSession?: boolean;
 }
 export type TeamBacklogStatus = 'open' | 'started' | 'dismissed' | 'done';
 export interface TeamBacklogEntry {
