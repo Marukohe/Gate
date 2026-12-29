@@ -43,6 +43,9 @@ describe('remarkCjkEmphasis', () => {
     expect(render('~~“旧版”~~新版')).toBe('<p><del>“旧版”</del>新版</p>');
     expect(render('请看~~《旧版》~~新版')).toBe('<p>请看<del>《旧版》</del>新版</p>');
     expect(render('***“既粗又斜”***那版')).toBe('<p><em><strong>“既粗又斜”</strong></em>那版</p>');
+    expect(render('运行**`npm run build`**命令')).toBe('<p>运行<strong><code>npm run build</code></strong>命令</p>');
+    expect(render('**`file.ts`**文档')).toBe('<p><strong><code>file.ts</code></strong>文档</p>');
+    expect(render('**先看`a.ts`**再改')).toBe('<p><strong>先看<code>a.ts</code></strong>再改</p>');
   });
 
   it('inserts no invisible characters into rendered text', () => {
@@ -82,6 +85,7 @@ describe('remarkCjkEmphasis', () => {
       '变量_1_值',
       'a**"b"**c',
       'Read**“this”**now',
+      'run**`cmd`**now',
       'foo**bar:**baz',
       'a*"b"*c',
       '~~"old"~~new',
@@ -115,6 +119,10 @@ describe('plainMarkdownPreview', () => {
     );
     expect(plainMarkdownPreview('**请看 `file.ts`** 文档')).toBe('请看 file.ts 文档');
     expect(plainMarkdownPreview('**请看 `**star**`** 文档')).toBe('请看 **star** 文档');
+    expect(plainMarkdownPreview('修复 #135**重点**内容')).toBe('修复 #135重点内容');
+    expect(plainMarkdownPreview('iOS 18**已支持**这个功能')).toBe('iOS 18已支持这个功能');
+    expect(plainMarkdownPreview('client/src/lib/__tests__/usage.test.ts')).toBe('client/src/lib/__tests__/usage.test.ts');
+    expect(plainMarkdownPreview('foo/__init__.py 和 dir/_private_/a.ts')).toBe('foo/__init__.py 和 dir/_private_/a.ts');
     expect(plainMarkdownPreview('**Done:**\n\n`refund.ts` works.')).toBe('Done: refund.ts works.');
     expect(plainMarkdownPreview('`**“代码”**` 保持原样')).toBe('**“代码”** 保持原样');
     expect(plainMarkdownPreview('目录src/*和lib/*下的文件、匹配*-test.ts和*-spec.ts、*.ts 和 **/*.tsx')).toBe(

@@ -62,6 +62,7 @@ const SHARED_OPEN_PUNCT = new Set([
   60, // <
   64, // @
   91, // [
+  96, // `
   123, // {
   0x00B7, // ·
   0x2014, // —
@@ -85,6 +86,7 @@ const SHARED_CLOSE_PUNCT = new Set([
   62, // >
   63, // ?
   93, // ]
+  96, // `
   125, // }
   0x00B7, // ·
   0x2014, // —
@@ -241,28 +243,31 @@ export function remarkCjkEmphasis(this: { data(): object }) {
  * math (`a * b * c`, `2**3**4`), and `snake_case` intact.
  */
 export function plainMarkdownPreview(text: string): string {
-  // Mask inline code spans with a collision-free token so emphasis spanning a code span
-  // (e.g. `**请看 `file.ts`** 文档`) pairs cleanly while literal markers inside code stay intact.
+  // Mask inline code spans and numeric exponentiation (`2**3**4`, `2**10`) with collision-free tokens
+  // so emphasis spanning inline code (e.g. `**请看 `file.ts`** 文档`) pairs cleanly while code internals
+  // and exponent asterisks stay intact.
   let sentinel = '\uE000';
   while (text.includes(sentinel)) sentinel += '\uE000';
-  const codes: string[] = [];
-  let s = text.replace(/`([^`\n]+)`/g, (_match, inner: string) => {
-    const id = codes.length;
-    codes.push(inner);
+  const saved: string[] = [];
+  const stash = (value: string) => {
+    const id = saved.length;
+    saved.push(value);
     return `${sentinel}${id}\uE001`;
-  });
+  };
+  let s = text.replace(/`([^`\n]+)`/g, (_match, inner: string) => stash(inner));
+  s = s.replace(/(?<=\d)\*\*(?=\d)/g, () => stash('**'));
 
   s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1');
-  s = s.replace(/(?<![\d/])\*\*(?![/\s])(.+?)(?<=\S)\*\*(?![\d/])/g, '$1');
-  s = s.replace(/(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)/g, '$1');
+  s = s.replace(/(?<!\/)\*\*(?![/\s])(.+?)(?<=\S)\*\*(?!\/)/g, '$1');
+  s = s.replace(/(?<![\w/\\])__(?=\S)(.+?)(?<=\S)__(?![\w/\\])/g, '$1');
   s = s.replace(/(?<![*\w/])\*(?![*.\s/-])(.+?)(?<=\S)\*(?![*\w/])/g, '$1');
-  s = s.replace(/(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/g, '$1');
+  s = s.replace(/(?<![\w/\\])_(?=\S)(.+?)(?<=\S)_(?![\w/\\])/g, '$1');
   // Clean up dangling markers left by server-side truncation (e.g. "**正在处理中…" or "`file…").
-  s = s.replace(/(?<![\d/])\*\*(?![/\s])/g, '').replace(/`/g, '');
+  s = s.replace(/(?<!\/)\*\*(?![/\s])/g, '').replace(/`/g, '');
 
-  if (codes.length) {
+  if (saved.length) {
     const restore = new RegExp(`${sentinel}(\\d+)\uE001`, 'g');
-    s = s.replace(restore, (_match, index: string) => codes[Number(index)] ?? '');
+    s = s.replace(restore, (_match, index: string) => saved[Number(index)] ?? '');
   }
   return s.replace(/\s+/g, ' ').trim();
 }

@@ -6,7 +6,7 @@ const sampleMarkdown = [
   '',
   '- **注意：**先备份，请看_注意：_先备份和__注意：__先备份',
   '- 请看**《说明》**第二页和**"beta"**版本',
-  '- **完成。**下一步',
+  '- **完成。**下一步，运行**`npm run build`**命令',
   '- 支持*“斜体”*文字、_“下划线”_文字和~~“旧版”~~新版',
   '- 保持 `**“代码”**那版` 和 \\*\\*“转义”\\*\\*那版',
   '- 目录src/*和lib/*下的文件',
@@ -23,6 +23,7 @@ async function assertCjkMarkdown(container) {
   await expect(container.locator('strong', { hasText: '《说明》' })).toBeVisible();
   await expect(container.locator('strong', { hasText: '"beta"' })).toBeVisible();
   await expect(container.locator('strong', { hasText: '完成。' })).toBeVisible();
+  await expect(container.locator('strong code', { hasText: 'npm run build' })).toBeVisible();
   await expect(container.locator('em', { hasText: '“斜体”' })).toBeVisible();
   await expect(container.locator('em', { hasText: '“下划线”' })).toBeVisible();
   await expect(container.locator('del', { hasText: '“旧版”' })).toBeVisible();
@@ -76,7 +77,7 @@ test('team chat and sidebar team preview render CJK punctuation emphasis cleanly
       id: 2,
       from: 'm1',
       handle: 'Claude',
-      text: '**请看 `file.ts`** 文档，已更新为**“稍大”**那版，保留 `**code**`。',
+      text: '修复 #135**重点**内容，**请看 `file.ts`** 文档，路径 client/src/lib/__tests__/usage.test.ts，保留 `**code**`。',
       createdAt: now - 30_000,
     },
   };
@@ -108,7 +109,7 @@ test('team chat and sidebar team preview render CJK punctuation emphasis cleanly
   await gate.open(page);
   const teamRow = page.locator('.team-row', { hasText: 'CJK Demo' });
   await expect(teamRow).toBeVisible();
-  await expect(teamRow.locator('.team-said')).toHaveText('Claude: 请看 file.ts 文档，已更新为“稍大”那版，保留 **code**。');
+  await expect(teamRow.locator('.team-said')).toHaveText('Claude: 修复 #135重点内容，请看 file.ts 文档，路径 client/src/lib/__tests__/usage.test.ts，保留 **code**。');
 
   await teamRow.click();
   const teamProse = page.locator('[data-message-id="2"] .markdown-prose');
