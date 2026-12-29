@@ -244,7 +244,10 @@ keep other project workflows out.
   earlier answers, so repeated clicks run once. A failed suggestion offers retry, another capable tool or setting up by hand.
   While no connected tool can plan a team, the goal and a name-matched review say why: Gate too old (name the linked Gate or the
   server) or neither Claude Code nor Codex connected. `suggestionGap` derives this from the monitor. A failed request keeps its own text.
-  New team and Team settings share `MemberEditor`: settings beside the list from 720px of its own width, otherwise in a dialog.
+  New team and Team settings share `MemberEditor`: settings beside the list from 640px of its own width, otherwise in a dialog.
+  Both pages use one column of the chat's width and `.team-form` for flat fields. Team settings has the parts General and Members and a way
+  back in the header. `team-settings-store.ts` keeps unsaved changes in browser memory across the parts, the chat and other pages; the header
+  marks them, saving sends only what changed since they began, and Cancel asks before it drops them. Closing the tab asks too.
   Read role presets from `GET /teams`, never copy them into the client. Without them (older Gate) offer the four workflow roles.
   Member avatars are the tool robots in `client/src/assets/members`, one per role preset, drawn for Gate (`figures.ts`, `MemberAvatar`). The
   outline is the tool of the role, such as a crown or a magnifier. A title that names a preset picks its robot; own names and members without
@@ -280,7 +283,9 @@ keep other project workflows out.
   A panel restored after a reload never takes the focus, and closing one returns the focus to its button or to ⋯.
   `TasksPanel` lists waiting, open and finished tasks (by day, 8 first, then 30 more) and finds them by title, number and member. Its rows
   draw again only for what they show, so new messages leave them alone. Choosing one limits the chat; `TaskStrip` above the messages then
-  shows its progress, steps, Stop task and the way back. A ring for progress always has text beside it that says the same.
+  shows its progress, steps, Stop task and the way back. Rows of the members and the backlog keep their buttons in the details: a member's
+  work, last remarks, Open session and Mention first, then duty and tool, then the rare Pause member and New session. The buttons of a
+  backlog entry change in place, so a second click never reaches the next entry. A ring for progress always has text beside it that says the same.
   Messages, question box and composer share the edges of `.team-column`, also beside a visible scrollbar. Only the send button is black.
   `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
   panel closes. One request per entry at a time; a failure restores the row with the reason.
