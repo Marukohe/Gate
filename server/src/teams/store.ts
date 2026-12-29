@@ -14,6 +14,8 @@ export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | '
 export interface Told {
   // Turns since the last full introduction, the team as introduced, and the purposes explained so far.
   turns: number; team: string; guides: string[];
+  // Member IDs aligned with the roster inside `team`, kept separate so older Gates still parse `team`.
+  rosterIds?: string[];
   // Assignment snapshots expire on reintroduction, reading positions last for the session.
   assignments?: Record<string, { length: number; hash: string }>;
   discussion?: Record<string, number>;

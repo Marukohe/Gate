@@ -3627,6 +3627,138 @@ exec ${quote(nativeGit)} "$@"
       expect(await turn()).toContain('Added @reviewer');
     });
 
+    it('reports renames separately from replacements, including self-renames, swaps, reused handles, and upgrades', async () => {
+      const [lead, dev, reviewer, tester] = store.members(team.id);
+      const transport = new FakeTransport((turn) => turn.handle === 'lead'
+        ? { say: 'OK', actions: [{ type: 'finish' }] }
+        : { say: 'OK' });
+      const subject = engine(transport);
+      const turnFor = async (memberId: string) => {
+        subject.say(team, 'Ping', { memberIds: [memberId] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+
+      // Introduce lead and dev so both sessions have told.team + told.rosterIds.
+      expect(await turnFor(lead.id)).toContain('Members:');
+      expect(await turnFor(dev.id)).toContain('Members:');
+
+      // Verify downgrade compatibility: persisted told.team keeps the legacy 4-element / 5-column shape.
+      const savedLead = store.session(lead.id)!;
+      const persisted = JSON.parse(savedLead.told.team!);
+      expect(Array.isArray(persisted) && persisted.length === 4).toBe(true);
+      expect(persisted[3].every((row: unknown) => Array.isArray(row) && row.length === 5)).toBe(true);
+      expect(savedLead.told.rosterIds).toEqual([lead.id, dev.id, reviewer.id, tester.id]);
+
+      // 1. Rename only: other members and the renamed member itself learn old -> new is the same session.
+      store.updateMember(dev.id, { handle: 'anti' });
+      const leadAfterRename = await turnFor(lead.id);
+      expect(leadAfterRename).toContain('Member changes:\n- Renamed @dev to @anti (same member, same session)');
+      expect(leadAfterRename).not.toMatch(/No longer available:|Added |@reviewer|@tester/);
+      const selfAfterRename = await turnFor(dev.id);
+      expect(selfAfterRename).toContain('You are now @anti (renamed from @dev, same session).');
+      expect(selfAfterRename).toContain('- Renamed @dev to @anti (same member, same session)');
+      expect(selfAfterRename).not.toMatch(/No longer available:|Added /);
+      // No changes -> nothing repeated.
+      expect(await turnFor(lead.id)).not.toMatch(/Member changes:|Renamed|You are/);
+      expect(await turnFor(dev.id)).not.toMatch(/Member changes:|Renamed|You are/);
+
+      // 2. Rename + duty/title (same session) and rename + tool/cwd change (new session).
+      store.updateMember(dev.id, { handle: 'atlas', title: 'Backend developer', duty: 'Own server' });
+      store.updateMember(reviewer.id, { handle: 'rex', serverId: 'other-tool', cwd: '/other-repo' });
+      const leadAfterCombo = await turnFor(lead.id);
+      expect(leadAfterCombo).toContain('- Renamed @anti to @atlas (same member, same session; Backend developer, developer, Linux:/repo/server): Own server');
+      expect(leadAfterCombo).toContain('- Renamed @reviewer to @rex (same member, new session; reviewer, another machine:/other-repo): Review');
+      expect(leadAfterCombo).not.toMatch(/No longer available:|Added /);
+      const selfAfterCombo = await turnFor(dev.id);
+      expect(selfAfterCombo).toContain('You are now @atlas (renamed from @anti, same session), the Backend developer (developer) of this team. Duty: Own server.');
+      // Restore reviewer back to the original connection so we can include it in swaps.
+      store.updateMember(reviewer.id, { serverId: members[2].serverId, cwd: members[2].cwd });
+      await turnFor(lead.id);
+      await turnFor(dev.id);
+
+      // 3. Two members swap handles.
+      store.updateMember(dev.id, { handle: 'rex' });
+      store.updateMember(reviewer.id, { handle: 'atlas' });
+      const leadAfterSwap = await turnFor(lead.id);
+      expect(leadAfterSwap).toContain('- Renamed @atlas to @rex (same member, same session)');
+      expect(leadAfterSwap).toContain('- Renamed @rex to @atlas (same member, same session)');
+      expect(leadAfterSwap).not.toMatch(/No longer available:|Added /);
+      expect(await turnFor(dev.id)).toContain('You are now @rex (renamed from @atlas, same session).');
+
+      // 4. Renamed to a handle just vacated by a member who left.
+      store.updateMember(tester.id, { removed: true });
+      store.updateMember(dev.id, { handle: 'tester' });
+      const leadAfterReuse = await turnFor(lead.id);
+      expect(leadAfterReuse).toContain('- No longer available: @tester');
+      expect(leadAfterReuse).toContain('- Renamed @rex to @tester (same member, same session)');
+      expect(leadAfterReuse).not.toContain('Added @tester');
+
+      // 5. Real replacements: different handle AND exact same handle/details with a new member ID.
+      const replacement1 = store.addMember(team.id, { ...members[3], handle: 'qa' });
+      store.updateMember(reviewer.id, { removed: true });
+      const leadAfterReplace = await turnFor(lead.id);
+      expect(leadAfterReplace).toContain('- No longer available: @atlas');
+      expect(leadAfterReplace).toContain('- Added @qa (tester, Linux:/repo): Test');
+      expect(leadAfterReplace).not.toContain('Renamed');
+
+      // Same handle, role, duty, serverId, cwd, but a brand-new member ID.
+      store.updateMember(replacement1.id, { removed: true });
+      store.addMember(team.id, { ...members[3], handle: 'qa' });
+      const leadAfterSameHandleReplace = await turnFor(lead.id);
+      expect(leadAfterSameHandleReplace).toContain('- No longer available: @qa');
+      expect(leadAfterSameHandleReplace).toContain('- Added @qa (tester, Linux:/repo): Test');
+      expect(leadAfterSameHandleReplace).not.toContain('Renamed');
+    });
+
+    it('upgrades legacy told.team snapshots without rosterIds cleanly without false replacements or missed changes', async () => {
+      const [lead, dev, reviewer, tester] = store.members(team.id);
+      const transport = new FakeTransport(() => ({ say: 'OK', actions: [{ type: 'finish' }] }));
+      const subject = engine(transport);
+      const turnForLead = async () => {
+        subject.say(team, 'Ping', { memberIds: [lead.id] });
+        await settle(subject);
+        return transport.turns.at(-1)!.prompt;
+      };
+
+      expect(await turnForLead()).toContain('Members:');
+
+      // Strip rosterIds to simulate a session persisted before this upgrade.
+      const stripIds = () => {
+        const saved = store.session(lead.id)!;
+        const { rosterIds: _dropped, ...legacyTold } = saved.told;
+        store.saveSession(lead.id, { ...saved, told: legacyTold });
+      };
+
+      // Case A: No real changes on first upgraded turn -> no Member changes, and rosterIds is backfilled.
+      stripIds();
+      expect(await turnForLead()).not.toMatch(/Member changes:|No longer available:|Added |Updated /);
+      expect(store.session(lead.id)!.told.rosterIds).toEqual([lead.id, dev.id, reviewer.id, tester.id]);
+      // Subsequent rename now works via the backfilled IDs.
+      store.updateMember(dev.id, { handle: 'anti' });
+      expect(await turnForLead()).toContain('- Renamed @dev to @anti (same member, same session)');
+
+      // Case B: Legacy snapshot + real changes on the very first upgraded turn -> reports only real changes.
+      stripIds();
+      store.updateMember(dev.id, { duty: 'Own API' });
+      store.updateMember(tester.id, { removed: true });
+      store.addMember(team.id, { ...members[3], handle: 'verifier' });
+      const firstChanged = await turnForLead();
+      expect(firstChanged).toContain('Member changes:');
+      expect(firstChanged).toContain('- No longer available: @tester');
+      expect(firstChanged).toContain('- Updated @anti (developer, Linux:/repo/server): Own API');
+      expect(firstChanged).toContain('- Added @verifier (tester, Linux:/repo): Test');
+      expect(firstChanged).not.toMatch(/@lead|@reviewer/);
+      // Next turn with no changes stays quiet.
+      expect(await turnForLead()).not.toMatch(/Member changes:|No longer available:|Added |Updated /);
+
+      // Case C: Downgrade check — old parser still recognizes told.team with exact 4-element / 5-column shape.
+      const downgraded = JSON.parse(store.session(lead.id)!.told.team!);
+      expect(Array.isArray(downgraded) && downgraded.length === 4).toBe(true);
+      expect(downgraded[3].every((row: unknown) => Array.isArray(row) && row.length === 5)).toBe(true);
+      expect(downgraded[3].map((row: string[]) => row[0])).toEqual(['lead', 'anti', 'reviewer', 'verifier']);
+    });
+
     it.each(['periodic', 'renewal', 'compact', 'ordinary'])('resends prerequisites for %s context and combines unsent additions', async mode => {
       const [, dev] = store.members(team.id);
       store.updateTeam(team.id, { handbook: '- Ask before release' });
