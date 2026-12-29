@@ -41,13 +41,40 @@ export const TEAM_ROLE_PRESETS: readonly TeamRolePreset[] = [
     description: 'Focuses on server logic, storage, APIs, and reliability.',
   },
   {
-    id: 'mobile-developer',
+    id: 'ios-developer',
     group: 'Engineering',
-    title: 'Mobile developer',
+    title: 'iOS developer',
     role: 'developer',
-    handle: 'mobile',
-    duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
-    description: 'Focuses on iOS or Android UI, client integration, and device verification.',
+    handle: 'ios',
+    duty: 'Build iOS and iPadOS apps with Swift/SwiftUI, client networking, and verification on a Mac with the iOS Simulator or a device',
+    description: 'Focuses on iOS and iPadOS UI in Swift/SwiftUI, client integration, and Mac simulator or device checks.',
+  },
+  {
+    id: 'android-developer',
+    group: 'Engineering',
+    title: 'Android developer',
+    role: 'developer',
+    handle: 'android',
+    duty: 'Build Android apps with Kotlin/Jetpack Compose, client networking, and verification on an Android emulator or a device',
+    description: 'Focuses on Android UI in Kotlin/Compose, client integration, and emulator or device checks.',
+  },
+  {
+    id: 'macos-developer',
+    group: 'Engineering',
+    title: 'macOS developer',
+    role: 'developer',
+    handle: 'macos',
+    duty: 'Build macOS apps with Swift/SwiftUI or AppKit, system integration, and verification on a Mac',
+    description: 'Focuses on native macOS UI, system integration, and verification on a Mac.',
+  },
+  {
+    id: 'windows-developer',
+    group: 'Engineering',
+    title: 'Windows developer',
+    role: 'developer',
+    handle: 'windows',
+    duty: 'Build Windows desktop apps with C#/.NET, WinUI, WPF, or C++, system integration, and verification on a Windows machine',
+    description: 'Focuses on Windows desktop UI, native system integration, and verification on Windows.',
   },
   {
     id: 'ux-designer',
@@ -117,7 +144,7 @@ export const TEAM_ROLE_PRESETS: readonly TeamRolePreset[] = [
 const hireablePresets = TEAM_ROLE_PRESETS.filter((preset) => preset.role !== 'lead').map((preset) => preset.id).join(', ');
 
 export const HIRE_GUIDE =
-  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"..."} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
+  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"..."} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Pick only platforms the user asks to build; never hire a platform the user skips, defers, or excludes. Only hire windows-developer when Windows is explicitly requested; for an unspecified desktop app, hire macos-developer and state macOS in the duty. Use each platform's matching preset instead of renaming developer with a custom title, and keep duties consistent with the chosen platform. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
 
 export function ensureMemberTitleColumn(db: GateSqlite) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('team_members') WHERE name = 'title'").get()) {
@@ -152,6 +179,13 @@ export function findRolePreset(idOrTitle?: string): TeamRolePreset | undefined {
   return TEAM_ROLE_PRESETS.find((preset) => preset.id === slug || preset.title.toLowerCase() === trimmed);
 }
 
+// Map retired preset IDs to their active fallback without inspecting custom titles.
+export function resolveProposalPresetId(id: unknown): TeamRolePreset | undefined {
+  if (typeof id !== 'string') return undefined;
+  const targetId = id === 'mobile-developer' ? 'developer' : id;
+  return TEAM_ROLE_PRESETS.find((preset) => preset.id === targetId);
+}
+
 export interface HireDraft {
   handle: string;
   role: TeamRole;
@@ -182,9 +216,12 @@ export function resolveHire(
   lead: TeamMember,
   reservedHandles: Iterable<string> = [],
 ): HireDraft | undefined {
-  const byPreset = findRolePreset(action.preset);
+  const retiredPreset = (value?: string) => value?.trim().toLowerCase().replace(/[\s_]+/g, '-') === 'mobile-developer'
+    ? TEAM_ROLE_PRESETS.find((entry) => entry.id === 'developer')
+    : undefined;
+  const byPreset = retiredPreset(action.preset) ?? findRolePreset(action.preset);
   const baseRole = (['developer', 'reviewer', 'tester'] as const).find((value) => value === action.role?.toLowerCase());
-  const preset = byPreset ?? (!baseRole ? findRolePreset(action.role) : undefined);
+  const preset = byPreset ?? (!baseRole ? (retiredPreset(action.role) ?? findRolePreset(action.role)) : undefined);
   const role: TeamRole | undefined = preset ? (preset.role === 'lead' ? undefined : preset.role) : baseRole;
   if (!role) return undefined;
   const model = activeMembers.find((entry) => entry.role === role)

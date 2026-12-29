@@ -5,6 +5,7 @@ import { createDb } from '../db.js';
 import { teamRoutes } from '../routes/teams.js';
 import { TeamEngine } from '../teams/engine.js';
 import { ProposalJobs } from '../teams/proposal-jobs.js';
+import { proposeTeam } from '../teams/propose.js';
 import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
 import type { AgentService } from '../agents/service.js';
 import { Gateways } from '../gateways.js';
@@ -26,9 +27,9 @@ const valid = {
 };
 const goal = '改进 host 的移动界面';
 const threeRepos = async () => [server('claude', 'alpha'), server('codex', 'beta'), server('pi', 'gamma')];
-async function proposal(reply: unknown, inventory = servers) {
+async function proposal(reply: unknown, inventory = servers, request = goal) {
   const jobs = new ProposalJobs({ servers: inventory, suggest: async () => JSON.stringify(reply) });
-  const job = jobs.start(goal);
+  const job = jobs.start(request);
   await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
   return job.proposal!;
 }
@@ -43,10 +44,21 @@ describe('team suggestions', () => {
     expect(suggest.mock.calls.map(([id]) => id)).toEqual(['claude', 'codex']);
     expect(job.tool?.serverId).toBe('codex');
     const prompt = suggest.mock.calls[1][1];
-    for (const term of [goal, '/host', 'machine', 'codex', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
+    for (const term of [goal, '/host', 'machine', 'codex', 'ios-developer', 'android-developer', 'macos-developer', 'windows-developer', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
     expect(prompt).toContain('refer to repositories by name');
     expect(prompt).toContain('"project":"repo_1"');
-    expect(JSON.parse(prompt.split('\n').at(-1)!).repositories).toMatchObject([
+    expect(prompt).toContain('never pick a platform the user says to skip, defer, or exclude');
+    expect(prompt).toContain('Only pick windows-developer when Windows is explicitly requested');
+    expect(prompt).toContain('pick macos-developer and state macOS in the duty');
+    expect(prompt).toContain("Use each platform's matching preset instead of renaming developer with a custom title");
+    expect(prompt).toContain('keep duties and reasons consistent with the chosen platform');
+    const payload = JSON.parse(prompt.split('\n').at(-1)!);
+    expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('mobile-developer');
+    expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('desktop-developer');
+    expect(payload.presets.slice(2, 8).map((p: { id: string }) => p.id)).toEqual([
+      'frontend-developer', 'backend-developer', 'ios-developer', 'android-developer', 'macos-developer', 'windows-developer',
+    ]);
+    expect(payload.repositories).toMatchObject([
       { id: 'repo_1', name: 'host' }, { id: 'repo_2', name: 'other' },
     ]);
     expect(prompt).not.toMatch(/private|secret|hidden transcript/);
@@ -106,11 +118,49 @@ describe('team suggestions', () => {
     expect(JSON.stringify(p.members)).not.toMatch(/internal|secret|"model"/);
   });
 
+  it('accepts new platform presets and treats retired mobile-developer preset id as ordinary developer without inspecting custom titles', async () => {
+    const platformReply = await proposal({
+      name: '跨端客户端开发',
+      projects: [{ id: 'repo_1', reason: '客户端代码' }],
+      members: [
+        member('lead'),
+        { ...member('ios-developer'), handle: 'ios', duty: '开发 iOS 客户端' },
+        { ...member('android-developer'), handle: 'android', duty: '开发 Android 客户端' },
+        { ...member('macos-developer'), handle: 'macos', duty: '开发 macOS 桌面端' },
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
+      ],
+    });
+    expect(platformReply.source).toBe('ai');
+    expect(platformReply.members).toMatchObject([
+      { role: 'lead', title: 'Lead' },
+      { handle: 'ios', role: 'developer', title: 'iOS developer', duty: '开发 iOS 客户端' },
+      { handle: 'android', role: 'developer', title: 'Android developer', duty: '开发 Android 客户端' },
+      { handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 桌面端' },
+      { handle: 'windows', role: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端' },
+    ]);
+
+    const retiredIdReply = await proposal({
+      name: '移动优化',
+      projects: [{ id: 'repo_1', reason: '客户端代码' }],
+      members: [
+        member('lead'),
+        { ...member('mobile-developer'), handle: '', duty: '负责移动端实现' },
+        { ...member('mobile-developer'), handle: 'app', title: 'Flutter 开发', duty: '维护跨端组件' },
+      ],
+    });
+    expect(retiredIdReply.source).toBe('ai');
+    expect(retiredIdReply.members).toMatchObject([
+      { role: 'lead', title: 'Lead' },
+      { handle: 'developer', role: 'developer', title: 'Developer', duty: '负责移动端实现' },
+      { handle: 'app', role: 'developer', title: 'Flutter 开发', duty: '维护跨端组件' },
+    ]);
+  });
+
   it('restores repository coverage after keeping a lead with an edited directory', async () => {
     const host = server('codex');
     host.sessions = ['/w/gate', '/w/gate-mobile'].map((cwd, i) => ({ ...host.sessions[0], cwd, updatedAt: 2 - i }));
     const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 'repo_2', reason: 'iOS' }],
-      members: [member('lead'), { ...member('mobile-developer'), project: 'repo_2' }] });
+      members: [member('lead'), { ...member('ios-developer'), project: 'repo_2' }] });
     const jobs = new ProposalJobs({ servers: async () => [host], suggest });
     const request = 'Gate 服务端加 iOS';
     const original = jobs.start(request);
@@ -303,5 +353,15 @@ describe('team suggestions', () => {
       http.close();
       db.close();
     }
+  });
+
+  it('does not select a Desktop directory when matching repositories for a goal mentioning Windows', () => {
+    const host = server('claude');
+    host.sessions = [
+      { ...host.sessions[0], id: 's1', cwd: '/Users/me/Desktop', updatedAt: 2 },
+      { ...host.sessions[0], id: 's2', cwd: '/repos/notes', updatedAt: 1 },
+    ];
+    const result = proposeTeam([host], 'notes 只做 iOS，不做 Windows');
+    expect(result.projects.filter((project) => project.suggested).map((project) => project.path)).toEqual(['/repos/notes']);
   });
 });
