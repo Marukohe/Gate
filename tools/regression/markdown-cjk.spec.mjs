@@ -4,16 +4,22 @@ import { test } from './gate.mjs';
 const sampleMarkdown = [
   '已更新为**“稍大”**那版，请确认：',
   '',
-  '- **注意：**先备份',
+  '- **注意：**先备份，请看_注意：_先备份和__注意：__先备份',
   '- 请看**《说明》**第二页和**"beta"**版本',
   '- **完成。**下一步',
   '- 支持*“斜体”*文字、_“下划线”_文字和~~“旧版”~~新版',
-  '- 保持 `**“代码”**那版`、\\*\\*“转义”\\*\\*那版、匹配*.ts和*.tsx、匹配**/*.ts、foo**bar:**baz',
+  '- 保持 `**“代码”**那版` 和 \\*\\*“转义”\\*\\*那版',
+  '- 目录src/*和lib/*下的文件',
+  '- 匹配*-test.ts和*-spec.ts',
+  '- 匹配*.ts和*.tsx',
+  '- Read**“this”**now',
+  '- foo**bar:**baz',
 ].join('\n');
 
 async function assertCjkMarkdown(container) {
   await expect(container.locator('strong', { hasText: '“稍大”' })).toBeVisible();
-  await expect(container.locator('strong', { hasText: '注意：' })).toBeVisible();
+  await expect(container.locator('strong', { hasText: '注意：' })).toHaveCount(2);
+  await expect(container.locator('em', { hasText: '注意：' })).toBeVisible();
   await expect(container.locator('strong', { hasText: '《说明》' })).toBeVisible();
   await expect(container.locator('strong', { hasText: '"beta"' })).toBeVisible();
   await expect(container.locator('strong', { hasText: '完成。' })).toBeVisible();
@@ -23,8 +29,10 @@ async function assertCjkMarkdown(container) {
 
   await expect(container.locator('code', { hasText: '**“代码”**那版' })).toBeVisible();
   await expect(container).toContainText('**“转义”**那版');
+  await expect(container).toContainText('目录src/*和lib/*下的文件');
+  await expect(container).toContainText('匹配*-test.ts和*-spec.ts');
   await expect(container).toContainText('匹配*.ts和*.tsx');
-  await expect(container).toContainText('匹配**/*.ts');
+  await expect(container).toContainText('Read**“this”**now');
   await expect(container).toContainText('foo**bar:**baz');
 
   // Rendered text must match original text without exposed delimiters or invisible characters.
@@ -68,7 +76,7 @@ test('team chat and sidebar team preview render CJK punctuation emphasis cleanly
       id: 2,
       from: 'm1',
       handle: 'Claude',
-      text: '已更新为**“稍大”**那版，支持*“斜体”*和~~“旧版”~~新版。',
+      text: '**请看 `file.ts`** 文档，已更新为**“稍大”**那版，保留 `**code**`。',
       createdAt: now - 30_000,
     },
   };
@@ -100,7 +108,7 @@ test('team chat and sidebar team preview render CJK punctuation emphasis cleanly
   await gate.open(page);
   const teamRow = page.locator('.team-row', { hasText: 'CJK Demo' });
   await expect(teamRow).toBeVisible();
-  await expect(teamRow.locator('.team-said')).toHaveText('Claude: 已更新为“稍大”那版，支持“斜体”和“旧版”新版。');
+  await expect(teamRow.locator('.team-said')).toHaveText('Claude: 请看 file.ts 文档，已更新为“稍大”那版，保留 **code**。');
 
   await teamRow.click();
   const teamProse = page.locator('[data-message-id="2"] .markdown-prose');

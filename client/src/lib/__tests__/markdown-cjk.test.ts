@@ -26,6 +26,7 @@ function renderDefault(markdown: string): string {
 describe('remarkCjkEmphasis', () => {
   it('renders CJK bold, italic, and strikethrough with Chinese or English punctuation adjacent to CJK characters', () => {
     expect(render('**“稍大”**那版')).toBe('<p><strong>“稍大”</strong>那版</p>');
+    expect(render('请看**“稍大”**那版')).toBe('<p>请看<strong>“稍大”</strong>那版</p>');
     expect(render('**注意：**先备份')).toBe('<p><strong>注意：</strong>先备份</p>');
     expect(render('请看**《说明》**第二页')).toBe('<p>请看<strong>《说明》</strong>第二页</p>');
     expect(render('**完成。**下一步')).toBe('<p><strong>完成。</strong>下一步</p>');
@@ -36,6 +37,8 @@ describe('remarkCjkEmphasis', () => {
     expect(render('*“斜体”*文字')).toBe('<p><em>“斜体”</em>文字</p>');
     expect(render('请看*《说明》*第二页')).toBe('<p>请看<em>《说明》</em>第二页</p>');
     expect(render('请看_“斜体”_文字')).toBe('<p>请看<em>“斜体”</em>文字</p>');
+    expect(render('请看_注意：_先备份')).toBe('<p>请看<em>注意：</em>先备份</p>');
+    expect(render('请看__注意：__先备份')).toBe('<p>请看<strong>注意：</strong>先备份</p>');
     expect(render('请看__《说明》__第二页')).toBe('<p>请看<strong>《说明》</strong>第二页</p>');
     expect(render('~~“旧版”~~新版')).toBe('<p><del>“旧版”</del>新版</p>');
     expect(render('请看~~《旧版》~~新版')).toBe('<p>请看<del>《旧版》</del>新版</p>');
@@ -73,9 +76,12 @@ describe('remarkCjkEmphasis', () => {
       '*.ts and **/*.tsx',
       '匹配*.ts和*.tsx',
       '匹配**/*.ts和**/*.tsx',
+      '目录src/*和lib/*下的文件',
+      '匹配*-test.ts和*-spec.ts',
       'foo_bar_baz',
       '变量_1_值',
       'a**"b"**c',
+      'Read**“this”**now',
       'foo**bar:**baz',
       'a*"b"*c',
       '~~"old"~~new',
@@ -86,6 +92,9 @@ describe('remarkCjkEmphasis', () => {
     }
     expect(render('匹配*.ts和*.tsx')).toBe('<p>匹配*.ts和*.tsx</p>');
     expect(render('匹配**/*.ts')).toBe('<p>匹配**/*.ts</p>');
+    expect(render('目录src/*和lib/*下的文件')).toBe('<p>目录src/*和lib/*下的文件</p>');
+    expect(render('匹配*-test.ts和*-spec.ts')).toBe('<p>匹配*-test.ts和*-spec.ts</p>');
+    expect(render('Read**“this”**now')).toBe('<p>Read**“this”**now</p>');
     expect(render('foo**bar:**baz')).toBe('<p>foo**bar:**baz</p>');
   });
 
@@ -99,14 +108,18 @@ describe('remarkCjkEmphasis', () => {
 });
 
 describe('plainMarkdownPreview', () => {
-  it('strips bold, italic, strikethrough, and code backticks cleanly while preserving globs and math', () => {
+  it('strips bold, italic, strikethrough, and code backticks cleanly while preserving code internals, globs, and math', () => {
     expect(plainMarkdownPreview('**“稍大”**那版')).toBe('“稍大”那版');
     expect(plainMarkdownPreview('已更新为**“稍大”**那版，支持*“斜体”*和~~“旧版”~~新版对比。')).toBe(
       '已更新为“稍大”那版，支持“斜体”和“旧版”新版对比。',
     );
+    expect(plainMarkdownPreview('**请看 `file.ts`** 文档')).toBe('请看 file.ts 文档');
+    expect(plainMarkdownPreview('**请看 `**star**`** 文档')).toBe('请看 **star** 文档');
     expect(plainMarkdownPreview('**Done:**\n\n`refund.ts` works.')).toBe('Done: refund.ts works.');
     expect(plainMarkdownPreview('`**“代码”**` 保持原样')).toBe('**“代码”** 保持原样');
-    expect(plainMarkdownPreview('匹配 *.ts 和 **/*.tsx')).toBe('匹配 *.ts 和 **/*.tsx');
+    expect(plainMarkdownPreview('目录src/*和lib/*下的文件、匹配*-test.ts和*-spec.ts、*.ts 和 **/*.tsx')).toBe(
+      '目录src/*和lib/*下的文件、匹配*-test.ts和*-spec.ts、*.ts 和 **/*.tsx',
+    );
     expect(plainMarkdownPreview('2**3**4 和 a * b * c 和 foo_bar_baz')).toBe('2**3**4 和 a * b * c 和 foo_bar_baz');
     expect(plainMarkdownPreview('**正在处理中…')).toBe('正在处理中…');
   });

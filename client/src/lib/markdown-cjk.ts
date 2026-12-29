@@ -50,22 +50,47 @@ const UNICODE_SPACE = /\s/;
 // Scripts that do not separate words with spaces (Han, Hiragana, Katakana, Hangul).
 const CJK_SCRIPT = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
 
-// ASCII punctuation allowed to start an emphasized span right after a CJK character.
-// Excludes `.` and `/` so file globs like `匹配*.ts和*.tsx` and `匹配**/*.ts和**/*.tsx` stay literal.
-const ASCII_OPEN_PUNCT = new Set([
-  33, // !
+// Non-CJK-exclusive punctuation allowed to open an emphasized span when preceded by a CJK character.
+// Excludes `.`, `/`, `-`, `+` so file globs like `匹配*.ts和*.tsx`, `匹配*-test.ts和*-spec.ts`,
+// and `匹配**/*.ts` stay literal.
+const SHARED_OPEN_PUNCT = new Set([
   34, // "
   35, // #
   36, // $
   39, // '
   40, // (
-  43, // +
-  45, // -
   60, // <
-  63, // ?
   64, // @
   91, // [
   123, // {
+  0x00B7, // ·
+  0x2014, // —
+  0x2018, // ‘
+  0x201C, // “
+  0x2026, // …
+]);
+
+// Non-CJK-exclusive punctuation allowed to close an emphasized span when followed by a CJK character.
+// Excludes `/` and `\` so path globs like `目录src/*和lib/*下的文件` stay literal.
+const SHARED_CLOSE_PUNCT = new Set([
+  33, // !
+  34, // "
+  37, // %
+  39, // '
+  41, // )
+  44, // ,
+  46, // .
+  58, // :
+  59, // ;
+  62, // >
+  63, // ?
+  93, // ]
+  125, // }
+  0x00B7, // ·
+  0x2014, // —
+  0x2019, // ’
+  0x201D, // ”
+  0x2026, // …
 ]);
 
 function classify(code: MicromarkCode): 0 | 1 | 2 {
@@ -78,21 +103,13 @@ function classify(code: MicromarkCode): 0 | 1 | 2 {
 
 function isCjk(code: MicromarkCode): boolean {
   if (code === null || code < 0x1100) return false;
+  if (code >= 0x4E00 && code <= 0x9FFF) return true;
   return CJK_SCRIPT.test(String.fromCharCode(code));
 }
 
-function isCjkPunct(code: MicromarkCode): boolean {
-  if (code === null || code < 0x00B7) return false;
-  if (code === 0x00B7) return true; // ·
-  if (code < 0x2014) return false;
-  if (
-    code === 0x2014 || // —
-    code === 0x2018 || // ‘
-    code === 0x2019 || // ’
-    code === 0x201C || // “
-    code === 0x201D || // ”
-    code === 0x2026 // …
-  ) return true;
+// Punctuation exclusive to CJK/fullwidth typography (never used in pure English prose, unlike “ ” ‘ ’).
+function isExclusiveCjkPunct(code: MicromarkCode): boolean {
+  if (code === null || code < 0x3001) return false;
   // CJK Symbols and Punctuation (excluding U+3000 ideographic space), Vertical/Compatibility/Small Forms, Fullwidth punctuation.
   if (code >= 0x3001 && code <= 0x303F) return true;
   if (code >= 0xFE10 && code <= 0xFE1F) return true;
@@ -108,12 +125,12 @@ function isCjkPunct(code: MicromarkCode): boolean {
 
 function isCjkOpenFlank(previous: MicromarkCode, code: MicromarkCode, afterClass: 0 | 1 | 2): boolean {
   if (afterClass !== PUNCTUATION || code === null) return false;
-  return isCjkPunct(code) || (isCjk(previous) && ASCII_OPEN_PUNCT.has(code));
+  return isExclusiveCjkPunct(code) || (isCjk(previous) && SHARED_OPEN_PUNCT.has(code));
 }
 
 function isCjkCloseFlank(previous: MicromarkCode, code: MicromarkCode, beforeClass: 0 | 1 | 2): boolean {
   if (beforeClass !== PUNCTUATION || previous === null) return false;
-  return isCjkPunct(previous) || isCjk(code);
+  return isExclusiveCjkPunct(previous) || (isCjk(code) && SHARED_CLOSE_PUNCT.has(previous));
 }
 
 function delegateResolveAll(name: string) {
@@ -149,8 +166,10 @@ const cjkAttentionConstruct: MicromarkConstruct = {
       const cjkClose = isCjkCloseFlank(previous, code, before);
       const open = !after || (after === PUNCTUATION && Boolean(before)) || cjkOpen || (code !== null && attentionMarkers.includes(code));
       const close = !before || (before === PUNCTUATION && Boolean(after)) || cjkClose || (previous !== null && attentionMarkers.includes(previous));
-      const openBoundary = Boolean(before) || cjkOpen;
-      const closeBoundary = Boolean(after) || cjkClose;
+      // Allow `_` / `__` between CJK characters (e.g. `请看_注意：_先备份`), while keeping ASCII/mixed `foo_bar_baz` and `变量_1_值` literal.
+      const betweenCjk = isCjk(previous) && isCjk(code);
+      const openBoundary = Boolean(before) || cjkOpen || betweenCjk;
+      const closeBoundary = Boolean(after) || cjkClose || betweenCjk;
       token._open = Boolean(marker === ASTERISK ? open : open && (openBoundary || !close));
       token._close = Boolean(marker === ASTERISK ? close : close && (closeBoundary || !open));
       return ok(code);
@@ -218,20 +237,32 @@ export function remarkCjkEmphasis(this: { data(): object }) {
 /**
  * Strips inline Markdown emphasis/code markers for single-line plain-text previews
  * (sidebar team rows, member remarks, Needs-you question previews), while keeping
- * file globs (`*.ts`, `**\/*.tsx`), math (`a * b * c`, `2**3**4`), and `snake_case` intact.
+ * inline code contents, file globs (`*.ts`, `*-test.ts`, `src/*`, `**\/*.tsx`),
+ * math (`a * b * c`, `2**3**4`), and `snake_case` intact.
  */
 export function plainMarkdownPreview(text: string): string {
-  // Unwrap inline code spans without stripping literal markers inside code.
-  const out = text.split(/(`[^`\n]+`)/g).map((part) => {
-    if (part.length >= 2 && part.startsWith('`') && part.endsWith('`')) return part.slice(1, -1);
-    let s = part;
-    s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1');
-    s = s.replace(/(?<![\d/])\*\*(?![/\s])(.+?)(?<=\S)\*\*(?![\d/])/g, '$1');
-    s = s.replace(/(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)/g, '$1');
-    s = s.replace(/(?<![*\w/])\*(?![*.\s/])(.+?)(?<=\S)\*(?![*\w/])/g, '$1');
-    s = s.replace(/(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/g, '$1');
-    // Clean up dangling markers left by server-side truncation (e.g. "**正在处理中…" or "`file…").
-    return s.replace(/(?<![\d/])\*\*(?![/\s])/g, '').replace(/`/g, '');
-  }).join('');
-  return out.replace(/\s+/g, ' ').trim();
+  // Mask inline code spans with a collision-free token so emphasis spanning a code span
+  // (e.g. `**请看 `file.ts`** 文档`) pairs cleanly while literal markers inside code stay intact.
+  let sentinel = '\uE000';
+  while (text.includes(sentinel)) sentinel += '\uE000';
+  const codes: string[] = [];
+  let s = text.replace(/`([^`\n]+)`/g, (_match, inner: string) => {
+    const id = codes.length;
+    codes.push(inner);
+    return `${sentinel}${id}\uE001`;
+  });
+
+  s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1');
+  s = s.replace(/(?<![\d/])\*\*(?![/\s])(.+?)(?<=\S)\*\*(?![\d/])/g, '$1');
+  s = s.replace(/(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)/g, '$1');
+  s = s.replace(/(?<![*\w/])\*(?![*.\s/-])(.+?)(?<=\S)\*(?![*\w/])/g, '$1');
+  s = s.replace(/(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/g, '$1');
+  // Clean up dangling markers left by server-side truncation (e.g. "**正在处理中…" or "`file…").
+  s = s.replace(/(?<![\d/])\*\*(?![/\s])/g, '').replace(/`/g, '');
+
+  if (codes.length) {
+    const restore = new RegExp(`${sentinel}(\\d+)\uE001`, 'g');
+    s = s.replace(restore, (_match, index: string) => codes[Number(index)] ?? '');
+  }
+  return s.replace(/\s+/g, ' ').trim();
 }
