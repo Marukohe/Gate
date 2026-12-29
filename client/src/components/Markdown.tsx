@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
 import { FoldLongCode } from '@/lib/fold-long-code';
 import { messageUrl } from '@/lib/message-url';
 import { splitStableMarkdownBlocks } from '@/lib/markdown-blocks';
+import { remarkCjkEmphasis } from '@/lib/markdown-cjk';
 import { hasMathSyntax, normalizeMathDelimiters } from '@/lib/markdown-math';
 
 type MathPluginBundle = {
@@ -31,7 +32,7 @@ function Block({ code, language }: { code: string; language?: string }) {
     {open ? block : <pre className="text-xs whitespace-pre-wrap">{code}</pre>}</details>;
 }
 
-const baseRemarkPlugins: NonNullable<Options['remarkPlugins']> = [remarkGfm];
+const baseRemarkPlugins: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkCjkEmphasis];
 let loadedMath: MathPluginBundle | null = null;
 let mathLoader: Promise<MathPluginBundle> | null = null;
 

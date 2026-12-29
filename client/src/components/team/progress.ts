@@ -1,3 +1,4 @@
+import { plainMarkdownPreview } from '@/lib/markdown-cjk';
 import type { TeamItem, TeamTask } from '@shared/types';
 import { isOpen, phaseNames } from './labels';
 
@@ -18,7 +19,7 @@ export function quietText(changedAt: number, now: number) {
   return minutes >= QUIET_MINUTES ? `No news for ${duration(minutes)}` : undefined;
 }
 /** One remark on one line, without the Markdown marks that would only get in the way. */
-export const remark = (text: string) => text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
+export const remark = (text: string) => plainMarkdownPreview(text);
 
 export interface TaskProgress { state: 'waiting' | 'open' | 'done' | 'stopped'; done: number; active: number; total: number }
 /** How far a task is. `items` are its own steps, `asked` says whether it waits for an answer of the user. */
