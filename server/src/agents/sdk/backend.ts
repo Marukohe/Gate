@@ -10,7 +10,7 @@ import { imageInputs } from '../../images.js';
 import { toolEnvironment } from '../../local.js';
 import { listRemoteDirectory, listRemoteFolders, readRemoteFile, sessionFilePath } from '../../session-files.js';
 import { connectSsh, connectionKey, execRemote, projectPathsCommand, quote, runShell } from '../../ssh.js';
-import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, SideQuestionResult, SideQuestionTurn, ToolDefinition, UsageBucket } from '../../types.js';
+import type { Item, ModelOption, MonitorServer, Request, Server, ServerEvent, Session, SessionDetail, SessionUsage, SideQuestionResult, SideQuestionTurn, ToolDefinition, AccountUsage } from '../../types.js';
 import { isTaskNotificationMessage, Transcript } from './transcript.js';
 import type { SessionSettingsStore } from './settings-store.js';
 
@@ -28,7 +28,8 @@ export interface SdkQuery extends AsyncIterable<any> {
   // Claude Code names its catalog supportedModels; Qoder names it getAvailableModels.
   supportedModels?(): Promise<any[]>;
   getAvailableModels?(options?: { fetchStrategy?: 'live' | 'cache' }): Promise<any[]>;
-  getUsageInfo?(): Promise<any>;
+  getUsageInfo?(): Promise<unknown>;
+  accountInfo?(): Promise<unknown>;
   getContextUsage?(): Promise<any>;
   askSideQuestion?(question: string, options?: {
     signal?: AbortSignal;
@@ -55,7 +56,7 @@ export interface SdkFlavor {
     run(args: string[], stdin: string): Promise<string>;
     // A short-lived SDK query that never receives a prompt, for control requests such as quota reads.
     idleQuery<T>(read: (query: SdkQuery) => Promise<T>): Promise<T>;
-  }): Promise<UsageBucket[]>;
+  }): Promise<AccountUsage>;
   // Live context usage of an open conversation, for tools whose history omits token counts.
   contextUsage?(query: SdkQuery): Promise<Partial<SessionUsage> | undefined>;
   promptError?(message: string): string | undefined;
@@ -850,7 +851,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
   }
   async accountUsage(serverId: string) {
     const usage = this.flavor.accountUsage;
-    if (!usage) return [];
+    if (!usage) return { buckets: [] };
     const entry = this.entry(serverId);
     const executable = await this.executable(entry);
     return this.withLocal(entry, (client) => usage({

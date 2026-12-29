@@ -73,16 +73,9 @@ it('checks native idle state and coordinates scheduled submissions with concurre
   service.close();
 });
 
-it('caches and deduplicates accountUsage reads, supports force refresh, and pre-warms connected tools', async () => {
-  let resolveFirst!: (buckets: { id: string; windows: { usedPercent: number }[] }[]) => void;
-  const accountUsage = vi.fn()
-    .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve; }))
-    .mockResolvedValueOnce([{ id: 'codex', windows: [{ usedPercent: 10 }] }])
-    .mockResolvedValueOnce([{ id: 'codex', windows: [{ usedPercent: 5 }] }]);
+function quotas(accountUsage: ReturnType<typeof vi.fn>) {
   const backend = Object.assign(new EventEmitter(), {
-    sync: vi.fn(),
-    close: vi.fn(),
-    signedIn: vi.fn(),
+    sync: vi.fn(), close: vi.fn(), signedIn: vi.fn(),
     monitor: () => ({ servers: [{ id: 's1', state: 'connected', sessions: [], hasMore: false }] }),
     accountUsage,
   });
@@ -90,30 +83,54 @@ it('caches and deduplicates accountUsage reads, supports force refresh, and pre-
     tool: { id: 'codex', name: 'Codex', executable: 'codex', description: '' },
     createBackend: () => backend as unknown as AgentBackend,
   }], 'codex');
+  service.sync([{ id: 's1' } as Server]);
+  return service;
+}
+
+const sample = (usedPercent: number, key?: string) => ({
+  buckets: [{ id: 'codex', windows: [{ usedPercent }] }],
+  ...(key && { account: { key, label: key + '@example.com' } }),
+});
+
+it('caches and deduplicates account and usage together, ages stale snapshots and refreshes anonymously', async () => {
+  vi.useFakeTimers();
+  const read = vi.fn().mockResolvedValueOnce(sample(25, 'one')).mockResolvedValueOnce(sample(10, 'two')).mockResolvedValueOnce(sample(5));
+  const service = quotas(read);
   try {
-    service.sync([{ id: 's1' } as Server]);
-    // Concurrent reads share one in-flight call.
-    const a = service.accountUsage('s1');
-    const b = service.accountUsage('s1');
-    expect(accountUsage).toHaveBeenCalledTimes(1);
-    resolveFirst([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
-    expect(await a).toEqual([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
-    expect(await b).toEqual([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
-
-    // Subsequent normal read and warmAccountUsage hit cache without spawning another read.
-    expect(await service.accountUsage('s1')).toEqual([{ id: 'codex', windows: [{ usedPercent: 25 }] }]);
+    const events = vi.fn();
+    service.on('event', events);
+    const first = { ...sample(25, 'one'), ageMs: 0 };
+    expect(await Promise.all([service.accountUsage('s1'), service.accountUsage('s1')])).toEqual([first, first]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await service.accountUsage('s1')).toEqual({ ...first, ageMs: 5000 });
     await service.warmAccountUsage();
-    expect(accountUsage).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(300000);
+    expect(await service.accountUsage('s1')).toEqual({ ...first, ageMs: 305000 });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await service.accountUsage('s1')).toEqual({ ...sample(10, 'two'), ageMs: 10 });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await service.accountUsage('s1', { force: true })).toEqual({ ...sample(5), ageMs: 0 });
+    expect(await service.accountUsage('s1')).toEqual({ ...sample(5), ageMs: 0 });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(events).not.toHaveBeenCalled();
+    expect(JSON.stringify(service.monitor())).not.toContain('account');
+  } finally { service.close(); vi.useRealTimers(); }
+});
 
-    // Explicit force refresh bypasses cache.
-    expect(await service.accountUsage('s1', { force: true })).toEqual([{ id: 'codex', windows: [{ usedPercent: 10 }] }]);
-    expect(accountUsage).toHaveBeenCalledTimes(2);
-
-    // signedIn invalidates the cached usage so the next read fetches fresh data.
+it('discards a late pre-login refresh without erasing the new account and its limits', async () => {
+  let finish!: (value: ReturnType<typeof sample>) => void;
+  const late = new Promise(resolve => { finish = resolve; });
+  const read = vi.fn().mockResolvedValueOnce(sample(10, 'original')).mockReturnValueOnce(late).mockResolvedValueOnce(sample(90, 'new'));
+  const service = quotas(read);
+  try {
+    await service.accountUsage('s1');
+    const pending = service.accountUsage('s1', { force: true });
     service.signedIn('s1');
-    expect(await service.accountUsage('s1')).toEqual([{ id: 'codex', windows: [{ usedPercent: 5 }] }]);
-    expect(accountUsage).toHaveBeenCalledTimes(3);
-  } finally {
-    service.close();
-  }
+    expect(await service.accountUsage('s1')).toMatchObject(sample(90, 'new'));
+    finish(sample(12, 'original'));
+    await expect(pending).rejects.toThrow('superseded');
+    expect(await service.accountUsage('s1')).toMatchObject(sample(90, 'new'));
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally { service.close(); }
 });

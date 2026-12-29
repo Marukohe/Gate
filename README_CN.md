@@ -155,6 +155,7 @@ gate
 - **模型、推理强度、速度与重命名**：发送新轮次前自由切换模型、推理强度及 Codex 推理速度；支持标题栏重命名（Codex、Claude Code、Qoder CLI 和 Pi 原生重命名，ACP 工具在 Gate 内保存显示名并支持 **Use original name** 恢复）。
 - **内联 `!shell` 命令**：输入 `!pwd`、`!git status` 或任意 `!命令` 直接通过 SSH 在当前工作目录执行，不触发模型轮次（60 秒超时、128k 字符上限、仅保存在标签页内存）。
 - **Usage 与账号额度**：推理强度右侧的 **Usage** 按钮直接显示 7 天剩余额度（Antigravity 显示各模型组剩余比例范围），展开查看时间窗口、重置时间、上下文占用与累计 token。
+  登录后的[用量接口](docs/session-monitor.md#account-usage)还会返回 Codex、Claude Code 和 Qoder 明确提供的账号信息。无法识别账号时按连接分别显示。
 
 ![Usage 与账号配额弹窗](assets/usage-popover.png)
 

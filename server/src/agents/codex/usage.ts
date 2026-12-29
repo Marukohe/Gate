@@ -1,4 +1,6 @@
-import type { SessionUsage, UsageBucket, UsageWindow } from '../../types.js';
+import type { AccountUsage, SessionUsage, UsageBucket, UsageWindow } from '../../types.js';
+import { accountField, usageAccount } from '../usage-account.js';
+import type { CodexRpc } from './connection.js';
 
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
@@ -22,8 +24,29 @@ interface NativeBucket {
   primary?: NativeWindow | null; secondary?: NativeWindow | null;
 }
 export interface NativeRateLimits {
+  accountId?: string | null;
   rateLimits?: NativeBucket | null;
   rateLimitsByLimitId?: Record<string, NativeBucket | undefined> | null;
+}
+
+interface NativeAccount {
+  userId?: string | null;
+  account?: { email?: string; workspaceName?: string } | null;
+}
+
+export async function readCodexUsage(rpc: Pick<CodexRpc, 'request'>): Promise<AccountUsage> {
+  // userId lives on the response, not inside account. The shared daemon can switch
+  // logins during a quota read, even between users in the same workspace.
+  const identify = () => rpc.request<NativeAccount>('account/read', { refreshToken: false }, 2000).catch(() => undefined);
+  const user = accountField((await identify())?.userId);
+  const limits = await rpc.request<NativeRateLimits>('account/rateLimits/read', { excludeResetCreditDetails: true });
+  const buckets = accountUsage(limits);
+  const workspace = accountField(limits.accountId);
+  if (!user || !workspace) return { buckets };
+  const current = await identify();
+  if (user !== accountField(current?.userId)) return { buckets };
+  const label = accountField(current?.account?.email) ?? accountField(current?.account?.workspaceName);
+  return { buckets, account: usageAccount('codex', [user, workspace], label) };
 }
 
 const PLAN_LABELS: Record<string, string> = {
