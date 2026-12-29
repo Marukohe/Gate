@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import compression from 'compression';
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import type { Database } from '../db.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs } from '../images.js';
@@ -12,7 +12,9 @@ import { ProposalJobs } from '../teams/proposal-jobs.js';
 import { visibleSessions } from '../visibility.js';
 import { parseRoleTitle, TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import type { TeamTransport } from '../teams/transport.js';
-import type { FullTeamItem, ProposedMember, TeamDelta, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary } from '../types.js';
+import type {
+  FullTeamItem, ProposedMember, TeamDelta, TeamHandbookConflict, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary, TeamUpdate,
+} from '../types.js';
 import { fastHash, filePath, sendCachedJson, text } from './helpers.js';
 
 const roles: TeamRole[] = ['lead', 'developer', 'reviewer', 'tester'];
@@ -203,15 +205,22 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     if (!item || store.task(item.taskId)?.teamId !== found.id) throw new HttpError(404, 'Assignment not found.');
     res.json(item);
   });
-  router.put('/teams/:id', (req, res) => {
-    const found = team(req.params.id);
-    const { name, goal, handbook, paused, members } = req.body ?? {};
-    const list = members === undefined ? undefined : memberList(members);
-    // Keep the editor's existing bound, but never silently cut a user's text.
-    if (typeof handbook === 'string' && handbook.length > Math.max(20_000, found.handbook.length)) {
-      throw new HttpError(400, 'Handbook exceeds the editor limit of 20,000 characters.');
-    }
-    store.transaction(() => {
+  const updateTeam = (requireOriginal: boolean): RequestHandler => (req, res) => {
+    const id = String(req.params.id);
+    const { name, goal, handbook, handbookBefore, paused, members }: TeamUpdate = req.body ?? {};
+    const conflict = store.transaction((): TeamHandbookConflict | undefined => {
+      const found = team(id);
+      if ((requireOriginal || handbookBefore !== undefined) && typeof handbookBefore !== 'string') {
+        throw new HttpError(400, 'Expected the original handbook text.');
+      }
+      if (handbookBefore !== undefined && handbookBefore !== found.handbook) {
+        return { error: 'The handbook changed. No changes were saved.', handbook: found.handbook };
+      }
+      const list = members === undefined ? undefined : memberList(members);
+      // Keep the editor's existing bound, but never silently cut a user's text.
+      if (typeof handbook === 'string' && handbook.length > Math.max(20_000, found.handbook.length)) {
+        throw new HttpError(400, 'Handbook exceeds the editor limit of 20,000 characters.');
+      }
       store.updateTeam(found.id, {
         ...(name !== undefined && { name: text(name, 'team name', 80) }), ...(goal !== undefined && { goal: text(goal, 'team goal', 4000) }),
         ...(typeof handbook === 'string' && { handbook }), ...(typeof paused === 'boolean' && { paused }),
@@ -229,10 +238,15 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
         else store.addMember(found.id, value);
       }
     });
-    changed(found.id);
+    if (conflict) { res.status(409).json(conflict); return; }
+    changed(id);
     if (paused === false) void engine.tick().catch(() => {});
-    res.json(store.team(found.id));
-  });
+    res.json(store.team(id));
+  };
+  router.put('/teams/:id', updateTeam(false));
+  // A distinct forwarding path makes older peers reject the write instead
+  // of silently ignoring handbookBefore and overwriting the current text.
+  router.put('/teams/:id/checked', updateTeam(true));
   router.delete('/teams/:id', async (req, res) => {
     const found = team(req.params.id);
     if (engine.activity(found.id).some(({ state }) => state === 'running')) throw new Error('Stop the open tasks before deleting this team.');

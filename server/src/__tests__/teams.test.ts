@@ -6496,10 +6496,99 @@ describe('team images routes, storage, and DB upgrade', () => {
   const readTeam = (version: string, team = teamA, base = origin) =>
     fetch(`${base}/teams/${team.id}`, { headers: { 'X-Gate-Team-Version': version, 'Accept-Encoding': 'gzip' } });
 
-  it('keeps the settings text intact above the lead limit and records manual changes quietly', async () => {
-    const edit = (handbook: string) => fetch(origin + '/teams/' + teamA.id, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ handbook }),
+  const putTeam = (body: object, url = origin + '/teams/' + teamA.id) => fetch(url, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+
+  it('rejects the entire settings update when the lead changed the handbook, even just whitespace', async () => {
+    const handbook = '- Keep this line.\r\n  需要确认。\n';
+    store.updateTeam(teamA.id, { handbook: handbook.trim(), paused: true });
+    // Commit a lead edit just before the save transaction starts. A comparison
+    // made outside that transaction would already have accepted the stale text.
+    const transaction = store.transaction;
+    vi.spyOn(store, 'transaction').mockImplementationOnce(work => {
+      store.updateTeam(teamA.id, { handbook });
+      return transaction(work);
     });
+    const before = store.members(teamA.id, true);
+    const tick = vi.spyOn(eng, 'tick');
+    const response = await putTeam({
+      handbookBefore: handbook.trim(), handbook: '', name: 'New', goal: 'New goal', paused: false,
+      members: members.slice(0, 2),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: expect.any(String), handbook });
+    expect(store.team(teamA.id)).toEqual({ ...teamA, handbook, paused: true });
+    expect(store.members(teamA.id, true)).toEqual(before);
+    expect(store.messages(teamA.id, 10)).toEqual([]);
+    expect(changed).not.toHaveBeenCalled();
+    expect(tick).not.toHaveBeenCalled();
+
+    expect((await putTeam({ handbookBefore: handbook, handbook: '', name: 'New' })).status).toBe(200);
+    expect(store.team(teamA.id)).toMatchObject({ handbook: '', name: 'New' });
+    expect(changed).toHaveBeenCalledExactlyOnceWith(teamA.id);
+    const stale = await putTeam({ handbookBefore: handbook, name: 'Stale' });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ handbook: '' });
+    expect(store.team(teamA.id)?.name).toBe('New');
+  });
+
+  it('allows just one of two editors saving the same empty handbook', async () => {
+    const responses = await Promise.all(['First', 'Second'].map(name => putTeam({ name, handbookBefore: '', handbook: name })));
+    expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
+    const saved = await responses.find(response => response.ok)!.json();
+    expect(await responses.find(response => response.status === 409)!.json()).toMatchObject({ handbook: saved.handbook });
+    expect(store.team(teamA.id)).toMatchObject({ name: saved.handbook, handbook: saved.handbook });
+    expect(store.messages(teamA.id, 10)).toHaveLength(1);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect((await putTeam({ handbookBefore: null, handbook: 'Invalid' })).status).toBe(400);
+    expect((await putTeam({ handbook: 'Unchecked' }, origin + '/teams/' + teamA.id + '/checked')).status).toBe(400);
+    expect(store.team(teamA.id)?.handbook).toBe(saved.handbook);
+  });
+
+  it.each([false, true])('relays the handbook check and conflict without falling back to an unchecked write (legacy peer: %s)', async legacy => {
+    const local = createDb(':memory:');
+    const peer = express().use(express.json());
+    if (legacy) {
+      peer.put('/api/teams/:id', (req, res) => {
+        store.updateTeam(req.params.id, { handbook: req.body.handbook });
+        res.json(store.team(req.params.id));
+      });
+    } else {
+      peer.use('/api', teamRoutes({ teams: store } as Database, eng, transport, changed));
+    }
+    const owner = peer.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => owner.once('listening', resolve));
+    const url = 'http://127.0.0.1:' + (owner.address() as { port: number }).port;
+    local.saveGateway({ id: 'peer', name: 'Peer', url, token: 'test', instanceId: 'p' });
+    const gateways = new Gateways(local, () => {});
+    const front = express().use(express.json()).use('/api', gateways.router()).listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>(resolve => front.once('listening', resolve));
+      const path = 'http://127.0.0.1:' + (front.address() as { port: number }).port + '/api/teams/peer~' + teamA.id;
+      const handbook = '- 保留原文\n';
+      const save = await putTeam({ handbookBefore: '', handbook }, path);
+      if (legacy) {
+        expect(save.status).toBe(404);
+        expect(store.team(teamA.id)).toEqual(teamA);
+        return;
+      }
+      expect(save.status).toBe(200);
+      const stale = await putTeam({ handbookBefore: '', handbook: 'Overwrite', name: 'Stale' }, path);
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toEqual({ error: expect.any(String), handbook });
+      expect(store.team(teamA.id)).toEqual({ ...teamA, handbook });
+      expect(changed).toHaveBeenCalledExactlyOnceWith(teamA.id);
+    } finally {
+      gateways.close();
+      front.close();
+      owner.close();
+      local.close();
+    }
+  });
+
+  it('keeps the settings text intact above the lead limit and records manual changes quietly', async () => {
+    const edit = (handbook: string) => putTeam({ handbook });
     const text = 'x'.repeat(4800);
     const before = '- Authorized only for testing\n- ' + text;
     expect((await edit(before)).status).toBe(200);
