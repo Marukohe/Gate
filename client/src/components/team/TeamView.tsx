@@ -656,11 +656,11 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
           atBottom.current = false;
           void useTeamStore.getState().loadOlder(id).catch((error: Error) => setError(error.message)).finally(() => setLoadingOlder(false));
         }}>Show earlier messages</Button></div>}
-        {!messages.length && (task ? <p className="py-8 text-center text-xs text-muted-foreground">Messages about #{task.number} show here.</p> : <div className="py-16 text-center"><p className="text-lg font-medium tracking-tight">{team.name}</p>
-          <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
-          <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>)}
         {messages.length > 0 && <TeamMessageList filter={taskId} rows={rows} simple={simple} context={context} showTask={!taskId && detail.tasks.length > 1}
           atBottom={atBottom} onLeaveEnd={leaveEnd} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
+        {!messages.some(({ payload }) => !payload.leadSession) && (task ? <p className="py-8 text-center text-xs text-muted-foreground">Messages about #{task.number} show here.</p> : <div className={`${messages.length ? 'pt-10' : 'pt-16'} pb-16 text-center`}><p className="text-lg font-medium tracking-tight">{team.name}</p>
+          <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
+          <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>)}
         <WorkingNow live={live} waiting={waiting} context={context} simple={simple} onShow={showMember} />
         {team.paused && <p role="status" className="mt-3 text-center text-xs text-muted-foreground">The team is paused. Turns that already started will finish.</p>}
       </div>

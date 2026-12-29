@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import compression from 'compression';
 import { Router, type RequestHandler } from 'express';
+import { SessionDirectoryRequired } from '../agents/backend.js';
 import type { Database } from '../db.js';
 import { HttpError } from '../http-error.js';
 import { decodeImageInputs } from '../images.js';
@@ -13,7 +14,7 @@ import { visibleSessions } from '../visibility.js';
 import { parseRoleTitle, TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import type { TeamTransport } from '../teams/transport.js';
 import type {
-  FullTeamItem, ProposedMember, TeamDelta, TeamHandbookConflict, TeamItem, TeamMemberInput, TeamRead, TeamRole, TeamSummary, TeamUpdate,
+  FullTeamItem, ProposedMember, TeamDelta, TeamHandbookConflict, TeamItem, TeamList, TeamMemberInput, TeamRead, TeamRole, TeamSummary, TeamUpdate,
 } from '../types.js';
 import { fastHash, filePath, sendCachedJson, text } from './helpers.js';
 
@@ -32,7 +33,7 @@ function planItem({ detail: _detail, summary: _summary, evidence: _evidence, unv
   return row;
 }
 
-function memberInput(value: unknown): TeamMemberInput {
+function memberInput(value: unknown, allowLeadSession = false): TeamMemberInput {
   const source = (value ?? {}) as Record<string, unknown>;
   const handle = text(source.handle, 'member name', 40).replace(/^@/, '');
   if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(handle) || ['user', 'gate'].includes(handle.toLowerCase())) {
@@ -40,12 +41,19 @@ function memberInput(value: unknown): TeamMemberInput {
   }
   const role = roles.find((entry) => entry === source.role);
   if (!role) throw new Error('Choose a role for every member.');
+  const sessionId = allowLeadSession ? source.sessionId : undefined;
+  if (sessionId !== undefined) {
+    if (role !== 'lead') throw new HttpError(400, 'Only the lead can bring a conversation into a new team.');
+    if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 300 || sessionId.includes('\0')) {
+      throw new HttpError(400, 'Choose an existing conversation for the lead.');
+    }
+  }
   const cwd = filePath(source.cwd);
   if (!cwd.startsWith('/')) throw new Error('Use an absolute working directory');
   const hasTitle = 'title' in source && source.title !== undefined;
   return {
     id: source.id === undefined ? undefined : text(source.id, 'member ID', 100),
-    handle, role, ...(hasTitle && { title: parseRoleTitle(source.title) }),
+    handle, role, ...(sessionId && { sessionId }), ...(hasTitle && { title: parseRoleTitle(source.title) }),
     cwd, duty: typeof source.duty === 'string' ? source.duty.trim().slice(0, 500) : '',
     serverId: text(source.serverId, 'tool connection', 300),
     model: source.model ? text(source.model, 'model', 200) : undefined, effort: source.effort ? text(source.effort, 'reasoning effort', 50) : undefined,
@@ -56,7 +64,7 @@ function draftMembers(value: unknown, max: number): ProposedMember[] {
   const members = value.map(row => {
     // A draft may still need a directory or a connection. Creating a team remains strict.
     const member = memberInput({ ...row, cwd: row?.cwd === '' ? '/' : row?.cwd,
-      serverId: row?.serverId === '' ? 'pending' : row?.serverId });
+      serverId: row?.serverId === '' ? 'pending' : row?.serverId }, true);
     return { ...member, cwd: row.cwd, serverId: row.serverId === '' ? '' : member.serverId, keep: row.keep === true,
       ...(typeof row.reason === 'string' && { reason: row.reason.slice(0, 500) }),
       ...(typeof row.projectKey === 'string' && { projectKey: row.projectKey }) };
@@ -68,9 +76,9 @@ function draftMembers(value: unknown, max: number): ProposedMember[] {
   return members;
 }
 
-function memberList(value: unknown) {
+function memberList(value: unknown, creating = false) {
   if (!Array.isArray(value) || value.length < 2 || value.length > MAX_MEMBERS) throw new Error('A team needs between 2 and 20 members.');
-  const members = value.map(memberInput);
+  const members = value.map(row => memberInput(row, creating));
   if (new Set(members.map(({ handle }) => handle.toLowerCase())).size !== members.length) throw new Error('Every member needs a different name.');
   if (members.filter(({ role }) => role === 'lead').length !== 1) throw new Error('A team needs exactly one lead.');
   return members;
@@ -108,7 +116,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
         running: running.filter(d => d.teamId === entry.id).length,
         needsUser: store.openQuestions(entry.id).length };
     });
-    res.json({ teams, sessions: store.activeSessions(), images: true, backlog: true, roles: TEAM_ROLE_PRESETS });
+    res.json({ teams, sessions: store.activeSessions(), images: true, backlog: true, leadSession: true, roles: TEAM_ROLE_PRESETS } satisfies TeamList);
   });
   router.get('/teams/roles', (_req, res) => {
     res.json({ roles: TEAM_ROLE_PRESETS });
@@ -147,8 +155,49 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
     }
     res.json(result);
   });
-  router.post('/teams', (req, res) => {
-    const created = store.createTeam(text(req.body?.name, 'team name', 80), text(req.body?.goal, 'team goal', 4000), memberList(req.body?.members));
+  async function createTeam(name: string, goal: string, members: TeamMemberInput[]) {
+    const { serverId, cwd, sessionId } = members.find(m => m.role === 'lead')!;
+    if (!sessionId) return store.createTeam(name, goal, members);
+    const conflict = () => new HttpError(409, 'This conversation already belongs to a team.');
+    const checkAvailable = () => {
+      if (store.sessionTaken(serverId, sessionId) || store.sessionOwners().get(serverId)?.has(sessionId)) throw conflict();
+    };
+    checkAvailable();
+    const state = await transport.read(serverId, sessionId).catch(error => {
+      // On this endpoint 409 means the conversation was already claimed.
+      if (error instanceof SessionDirectoryRequired) throw new HttpError(400, error.message);
+      throw error;
+    });
+    // A Gateway can own teams of its own. Only its monitor carries those marks.
+    if (serverId.includes('~')) {
+      const server = (await transport.servers()).find(s => s.id === serverId);
+      const session = server?.sessions.find(s => s.id === sessionId);
+      if (!session || server?.state !== 'connected') throw new HttpError(400, 'Could not verify the conversation on the linked Gate.');
+      if (session.teamId) throw conflict();
+    }
+    if (state.cwd !== cwd) throw new HttpError(400, 'Choose the same working directory as the conversation.');
+    if (state.canInput === false) throw new HttpError(400, 'This conversation cannot receive messages.');
+    // No native calls inside the transaction. Another request may have bound the
+    // session while its details were being read.
+    return store.transaction(() => {
+      checkAvailable();
+      // The parent may still have an old alias from before account migration.
+      const displayName = state.remote ? undefined : db.sessionDisplayName(serverId, sessionId);
+      const sessionName = displayName ?? (state.name || 'Untitled session');
+      const team = store.createTeam(name, goal, members);
+      const member = store.members(team.id).find(m => m.role === 'lead')!;
+      store.saveSession(member.id, { serverId, cwd, sessionId, told: { adopted: true, leadSession: true } });
+      store.addMessage({ teamId: team.id, from: member.id, kind: 'system',
+        text: `@${member.handle} continues “${sessionName}” as the team lead.`,
+        payload: { leadSession: true, routine: true, serverId, sessionId, sessionName } });
+      return team;
+    });
+  }
+  router.post('/teams', async (req, res) => {
+    const name = text(req.body?.name, 'team name', 80);
+    const goal = text(req.body?.goal, 'team goal', 4000);
+    const members = memberList(req.body?.members, true);
+    const created = await createTeam(name, goal, members);
     changed(created.id);
     res.status(201).json(created);
   });

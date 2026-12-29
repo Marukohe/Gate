@@ -25,6 +25,7 @@ import { needsAttention } from '@/lib/attention';
 import { pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
 import { emptyView, sessionKey, useSessionViewStore, type ScrollAnchor } from '@/stores/session-view-store';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { useTeamStore } from '@/stores/team-store';
 import type { SessionDetail, Item, ModelOption, ShellResult } from '@shared/types';
 
 const TodoDialog = lazy(() => import('./TodoDialog').then((m) => ({ default: m.TodoDialog })));
@@ -101,7 +102,7 @@ function parseSideCommand(raw: string): { isSide: boolean; question: string } {
   if (!/^\/btw(?:\s|$)/i.test(trimmed)) return { isSide: false, question: '' };
   return { isSide: true, question: trimmed.slice(4).trim() };
 }
-export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onOpenSideChat, onFork, onContinue }: {
+export function SessionView({ serverId, threadId, serverName, initialError, headerTarget, visible, onSchedule, onOpenSideChat, onFork, onContinue, onStartTeam }: {
   serverId: string; threadId: string; serverName: string; initialError: string;
   headerTarget: HTMLElement | null; visible: boolean;
   onSchedule: (target: ScheduleTarget) => void;
@@ -109,6 +110,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   // Both resolve after navigating away; a rejection keeps this conversation open with the error.
   onFork: () => Promise<void>;
   onContinue: (cwd: string) => Promise<void>;
+  onStartTeam?: () => void;
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
@@ -195,6 +197,8 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     catch (error) { setHandoff({ error: (error as Error).message }); }
     finally { handoffBusy.current = false; }
   }, []);
+  // The Gate may have been updated or replaced since the last look.
+  useEffect(() => { if (showDetails && !useTeamStore.getState().leadSession) void useTeamStore.getState().refresh(); }, [showDetails]);
   const [showTodos, setShowTodos] = useState(false);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelError, setModelError] = useState('');
@@ -827,6 +831,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       canRename={canRename} savingName={savingName} handoff={handoff}
       onFork={handleFork}
       onContinue={handleContinue}
+      onStartTeam={onStartTeam}
       onOpenTodos={handleOpenTodos}
       onOpenRename={handleOpenRename}
     />

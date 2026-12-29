@@ -68,8 +68,10 @@ function SessionSettingsSummary({ hasSession, hasOverrides, savedModel, savedEff
   </div>;
 }
 
-export function MemberModelFields({ member, sessionId, savedModel, savedEffort, snapshot, lastMessageId, running, catalog, disabled, onChange }: {
-  member: TeamMemberInput; sessionId?: string; savedModel?: string; savedEffort?: string; snapshot?: Session; lastMessageId?: number; running?: boolean; catalog?: TeamModelCatalog; disabled?: boolean; onChange: (patch: Partial<TeamMemberInput>) => void;
+export function MemberModelFields({ member, sessionId, savedModel, savedEffort, snapshot, lastMessageId, running, catalog, disabled, automatic: given, onChange }: {
+  member: TeamMemberInput; sessionId?: string; savedModel?: string; savedEffort?: string; snapshot?: Session; lastMessageId?: number; running?: boolean; catalog?: TeamModelCatalog; disabled?: boolean;
+  /** What no choice means. The settings of the session are then not listed. */
+  automatic?: string; onChange: (patch: Partial<TeamMemberInput>) => void;
 }) {
   const hasSession = !!sessionId;
   const settings = useCurrentSessionSettings({ serverId: member.serverId, sessionId, snapshot, lastMessageId, running });
@@ -84,7 +86,7 @@ export function MemberModelFields({ member, sessionId, savedModel, savedEffort, 
   if (member.effort && !efforts.some(({ id }) => id === member.effort)) {
     effortOptions.push({ value: member.effort, label: member.effort, title: '' });
   }
-  const automatic = hasSession ? 'Keep current' : 'Use tool settings';
+  const automatic = given ?? (hasSession ? 'Keep current' : 'Use tool settings');
   return <>
     {modelOptions.length > 0 && <label className="form-field min-w-0">Model
       <SelectMenu aria-label="Model" disabled={disabled} value={member.model ?? ''} options={[{ value: '', label: automatic }, ...modelOptions]}
@@ -98,9 +100,9 @@ export function MemberModelFields({ member, sessionId, savedModel, savedEffort, 
       <SelectMenu aria-label="Reasoning effort" disabled={disabled} value={member.effort ?? ''} options={[{ value: '', label: automatic }, ...effortOptions]}
         onValueChange={(effort) => onChange({ effort: effort || undefined })} />
     </label>}
-    <div className="min-w-0 sm:col-span-2">
+    {!given && <div className="min-w-0 sm:col-span-2">
       <SessionSettingsSummary hasSession={hasSession} hasOverrides={!!(member.model || member.effort)}
         savedModel={savedModel} savedEffort={savedEffort} settings={settings} models={models} />
-    </div>
+    </div>}
   </>;
 }

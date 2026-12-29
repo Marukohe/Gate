@@ -782,7 +782,9 @@ export class TeamEngine {
         }
         if (!state.busy) return;
         this.busySessions.get(member.serverId)?.add(existing.sessionId);
-        throw new Unavailable('is waiting for its session to become idle');
+        throw new Unavailable(existing.told.leadSession
+          ? 'finishes its current work first'
+          : 'is waiting for its session to become idle');
       };
       if (existingState) waitForSession(existingState);
       if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued') return;

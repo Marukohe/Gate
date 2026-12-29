@@ -36,6 +36,8 @@ export interface Told {
   notedImages?: string[];
   // The user's own session that joined the team. It keeps its name.
   adopted?: boolean;
+  // Only until the first team send is acknowledged.
+  leadSession?: boolean;
 }
 export interface DirectStart { id: number; number: number; handle: string; key: string; title: string }
 export interface StoredTeamImage { id: string; teamId: string; messageId: number; type: string; data: Buffer; size: number }
@@ -804,7 +806,7 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
             payload: json<TeamMessagePayload>(row.payload, {}),
             createdAt: Number(row.createdAt),
           };
-          if (isDirectTeamMessage(candidate)) {
+          if (!candidate.payload.leadSession && isDirectTeamMessage(candidate)) {
             return { id: candidate.id, from: candidate.from, kind: candidate.kind, text: candidate.text, createdAt: candidate.createdAt };
           }
         }
@@ -904,9 +906,9 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
       owners.invalidate();
       return changed;
     },
-    sessionTaken: (serverId: string, sessionId: string, memberId: string) =>
+    sessionTaken: (serverId: string, sessionId: string, exceptMemberId?: string) =>
       !!one((row) => row, `SELECT 1 FROM team_sessions s JOIN team_members m ON m.id = s.memberId
-        WHERE s.serverId = ? AND s.sessionId = ? AND s.memberId <> ? AND m.removed = 0`, serverId, sessionId, memberId),
+        WHERE s.serverId = ? AND s.sessionId = ? AND s.memberId IS NOT ? AND m.removed = 0`, serverId, sessionId, exceptMemberId ?? null),
     forgetSession(memberId: string) {
       const current = store.member(memberId);
       if (current) backfillLegacyRoster(current.teamId, memberId);

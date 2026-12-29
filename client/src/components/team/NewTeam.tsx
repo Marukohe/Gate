@@ -1,5 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStore } from 'zustand';
 import { LoaderCircle, Plus, X } from 'lucide-react';
+import { ToolTag } from '@/components/monitor/ToolTag';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
@@ -7,12 +9,38 @@ import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { useMonitorStore } from '@/stores/monitor-store';
-import { agentServers, suggestionGap, suggestionTools, useNewTeamStore } from '@/stores/new-team-store';
+import { api } from '@/lib/api';
+import { findSession, updateFirst } from '@/lib/team-sessions';
+import { agentServers, leadDraft, suggestionGap, suggestionTools, useNewTeamStore, type LeadConversation, type NewTeamStore } from '@/stores/new-team-store';
+import { sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { useTeamStore } from '@/stores/team-store';
+import type { SessionDetail } from '@shared/types';
+import { MemberAvatar } from './MemberAvatar';
 import { MemberEditor } from './MemberEditor';
 import { machineOf, memberProblem, type MemberDraft } from './roster';
 
 const count = (number: number, one: string, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
+
+type DraftState = ReturnType<NewTeamStore['getState']>;
+const DraftStore = createContext<NewTeamStore>(useNewTeamStore);
+function useDraft(): DraftState;
+function useDraft<T>(select: (state: DraftState) => T): T;
+function useDraft<T>(select?: (state: DraftState) => T) { return useStore(useContext(DraftStore), select ?? ((state) => state as T)); }
+
+/** The conversation works, or waits for an answer. Nothing of that stops when it joins a team. */
+const useWorking = (lead?: LeadConversation) => useMonitorStore(({ servers }) => {
+  const state = lead && findSession(servers, { serverId: lead.serverId, threadId: lead.sessionId })?.state;
+  return state === 'running' || state === 'waiting' ? state : undefined;
+});
+
+function LeadCard({ lead }: { lead: LeadConversation }) {
+  const server = useMonitorStore(({ servers }) => servers?.find(({ id }) => id === lead.serverId)), working = useWorking(lead);
+  return <div role="group" aria-label="Lead" className="team-lead-card"><MemberAvatar member={{ handle: 'Lead', role: 'lead' }} index={0} />
+    <span className="min-w-0 flex-1"><span className="block truncate text-sm"><strong className="font-semibold">{lead.name}</strong> <span className="text-xs text-muted-foreground">Lead</span></span>
+      <span className="team-roster-tool">{server && <ToolTag name={server.toolName ?? server.tool ?? 'Tool'} />}<span className="truncate">{server && `${server.name} · `}{lead.cwd}</span></span>
+      {working && <span role="status" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className={`monitor-dot monitor-${working}`} />Still working. It is not interrupted.</span>}</span>
+  </div>;
+}
 
 function Seconds({ from }: { from: number }) {
   const [now, setNow] = useState(() => Date.now());
@@ -25,7 +53,7 @@ function Seconds({ from }: { from: number }) {
 
 /** The suggestion under way, or why there is none. */
 function Suggestion() {
-  const { job, failure, busy, suggest, cancel, byHand } = useNewTeamStore();
+  const { job, failure, busy, suggest, cancel, byHand } = useDraft();
   const servers = useMonitorStore((state) => state.servers);
   if (job) {
     const who = job.tool?.toolName;
@@ -60,7 +88,7 @@ function NoAi({ title }: { title: string }) {
 }
 
 function RepositoryPicker({ onClose }: { onClose: () => void }) {
-  const { projects, busy, error, setProjects } = useNewTeamStore();
+  const { projects, busy, error, setProjects } = useDraft();
   const [picked, setPicked] = useState(() => new Set(projects.filter(({ suggested }) => suggested).map(({ key }) => key)));
   const [filter, setFilter] = useState('');
   const words = filter.trim().toLowerCase();
@@ -93,7 +121,7 @@ function RepositoryPicker({ onClose }: { onClose: () => void }) {
 }
 
 function Repositories({ locked }: { locked: boolean }) {
-  const { projects, reason, machine, directory, setProjects, setMachine, edit } = useNewTeamStore();
+  const { projects, reason, machine, directory, setProjects, setMachine, edit } = useDraft();
   const servers = useMonitorStore((state) => state.servers);
   const [picking, setPicking] = useState(false);
   const chosen = projects.filter(({ suggested }) => suggested);
@@ -131,20 +159,21 @@ function Repositories({ locked }: { locked: boolean }) {
 }
 
 function GoalStep() {
-  const { goal, job, failure, busy, error, edit, suggest, byHand } = useNewTeamStore();
+  const { lead, goal, job, failure, busy, error, edit, suggest, byHand } = useDraft();
   const servers = useMonitorStore((state) => state.servers);
   const tool = suggestionTools(servers)[0], noTools = !!servers && !agentServers(servers).length;
   const title = useId(), about = useId();
   return <form className="team-form mx-auto max-w-[43rem] space-y-4 px-4 pt-8 pb-10 sm:px-6 sm:pt-10" onSubmit={(event) => { event.preventDefault(); void suggest(); }}>
     <div><h1 id={title} className="text-xl font-semibold tracking-tight">What does this team do?</h1>
-      <p id={about} className="mt-1.5 text-[0.8125rem] leading-5 text-muted-foreground">{tool ? 'An AI tool you have connected suggests a name, repositories and members. You can change them before anything starts.'
+      <p id={about} className="mt-1.5 text-[0.8125rem] leading-5 text-muted-foreground">{lead ? 'This conversation leads and keeps what it knows.' : tool ? 'An AI tool you have connected suggests a name, repositories and members. You can change them before anything starts.'
         : 'Gate suggests members from your connected servers and repositories. You can change them before anything starts.'}</p></div>
+    {lead && <LeadCard lead={lead} />}
     <Textarea autoFocus required aria-labelledby={title} aria-describedby={about} rows={4} className="!min-h-26" maxLength={4000} value={goal} readOnly={!!job || !!busy} placeholder="Build our shop: the web store and the refund API"
       onChange={(event) => edit({ goal: event.target.value })} />
     {job || failure ? <Suggestion /> : <div className="space-y-2">
       <div className="flex flex-wrap gap-2"><Button size="sm" disabled={!!busy || !goal.trim() || noTools}>Suggest a team</Button>
         <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" disabled={!!busy || noTools} onClick={() => void byHand()}>{busy && <LoaderCircle className="motion-safe:animate-spin" />}Set up by hand</Button></div>
-      {(noTools || tool) && <p className="text-xs text-muted-foreground">{tool ? `Asks ${tool.toolName} on ${tool.serverName} and uses a little of its quota.` : 'Connect a server with an agent tool first.'}</p>}
+      {(noTools || tool) && <p className="text-xs text-muted-foreground">{tool && lead ? 'Reads the goal and folder, not the conversation. Uses a little quota.' : tool ? `Asks ${tool.toolName} on ${tool.serverName} and uses a little of its quota.` : 'Connect a server with an agent tool first.'}</p>}
       {!noTools && <div className="pt-2"><NoAi title="Gate will match repository names only" /></div>}
     </div>}
     {error && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
@@ -152,8 +181,9 @@ function GoalStep() {
 }
 
 function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
-  const draft = useNewTeamStore();
-  const { goal, askedGoal, name, projects, members, matched, job, failure, busy, notice, error, edit, suggest, directoryOf, toolChange, reset } = draft;
+  const draft = useDraft();
+  const { lead, goal, askedGoal, name, projects, members, matched, job, failure, busy, notice, error, edit, suggest, directoryOf, toolChange, reset } = draft;
+  const working = useWorking(lead);
   const hasTool = useMonitorStore((state) => suggestionTools(state.servers).length > 0);
   const [goalOpen, setGoalOpen] = useState(!goal.trim()), [selected, setSelected] = useState<string>();
   const heading = useRef<HTMLHeadingElement>(null), goalInput = useRef<HTMLTextAreaElement>(null);
@@ -171,16 +201,17 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
   const missing = !goal.trim() ? 'Add a goal to continue' : !name.trim() ? 'Name the team to continue'
     : needsDirectory && members.some((member) => !member.cwd) ? 'Add a directory to continue'
       : unfinished ? `${unfinished.handle || 'A member'}: ${problemOf(unfinished)}` : members.filter(({ role }) => role === 'lead').length !== 1 ? 'Choose one lead to continue' : '';
-  const kept = members.filter(({ keep }) => keep).length;
+  // The conversation is the lead either way, so it does not count as a change.
+  const others = lead ? members.filter(({ role }) => role !== 'lead') : members;
   return <form className="team-form flex h-full flex-col" onSubmit={(event) => {
     event.preventDefault();
     if (locked) return;
     if (missing) { if (unfinished) setSelected(unfinished.key); return; }
-    void draft.create().then((team) => { if (team) onCreated(team.id); });
+    void draft.create().then((team) => { if (team && !lead) onCreated(team.id); });
   }}>
     <div className="min-h-0 flex-1 overflow-y-auto"><div className="team-form-column space-y-5 pt-6 pb-10">
       <div className="team-section"><h1 ref={heading} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none">Review your team</h1>
-        <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={busy === 'creating'} onClick={() => { if (window.confirm('Start over? This draft is discarded.')) reset(); }}>Start over</Button></div>
+        <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={busy === 'creating'} onClick={() => { if (window.confirm(lead ? 'Start over? The goal and the other members are discarded.' : 'Start over? This draft is discarded.')) reset(); }}>Start over</Button></div>
       {matched && !job && !failure && <NoAi title="Gate matched repository names only" />}
       {goalOpen ? <div className="space-y-2"><label className="form-field">Goal<Textarea ref={goalInput} rows={3} maxLength={4000} value={goal} disabled={locked} placeholder="What does this team do?" onChange={(event) => edit({ goal: event.target.value })} /></label>
         {goal.trim() !== askedGoal.trim() && askedGoal && <p className="text-xs text-muted-foreground">The members were suggested for the earlier goal. Suggest again if they no longer fit.</p>}</div>
@@ -191,13 +222,14 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
       <section aria-label="Members" className="space-y-1.5">
         <div className="team-section"><h2>Members</h2>{!job && <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={locked || !goal.trim()} onClick={() => void suggest()}>Suggest again</Button>}</div>
         {job || failure ? <Suggestion /> : <p className="text-xs text-muted-foreground"><span role="status" className="text-foreground">{notice}</span>{notice && ' '}
-          {kept === members.length ? 'You changed every member, so a new suggestion only adds to them.' : `${hasTool ? 'Suggest again asks the tool once more. It' : 'Suggest again'} replaces the members you have not changed.`}</p>}
+          {others.every(({ keep }) => keep) ? 'You changed every member, so a new suggestion only adds to them.' : `${hasTool ? 'Suggest again asks the tool once more. It' : 'Suggest again'} replaces the members you have not changed.`}</p>}
         <MemberEditor members={members} onChange={(next) => edit({ members: next })} disabled={locked} selected={selected} onSelect={setSelected}
-          problemOf={problemOf} directoryHint={repositories ? undefined : 'Uses the team’s directory'} onTool={toolChange} />
+          problemOf={problemOf} directoryHint={repositories ? undefined : 'Uses the team’s directory'} onTool={toolChange} conversation={lead} />
       </section>
     </div></div>
     <div className="team-editor-bar"><div>
       {error && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
+      {lead && <p className="text-[0.8125rem] leading-5 text-muted-foreground">{working && <><strong className="font-medium text-foreground">The team starts once it finishes its current work.</strong> </>}This conversation moves into the team and returns to your list if it leaves.</p>}
       <div className="flex items-center gap-3"><p id="team-missing" className="line-clamp-2 min-w-0 flex-1 text-[0.8125rem] break-words text-muted-foreground">
         {job ? 'Waiting for the suggestion' : missing || `${count(members.length, 'member')}${repositories ? ` · ${count(repositories, 'repository', 'repositories')}` : ''}`}</p>
         <Button size="sm" disabled={locked || !!missing} aria-describedby="team-missing">{busy === 'creating' && <LoaderCircle className="motion-safe:animate-spin" />}Create team</Button></div>
@@ -205,8 +237,46 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
   </form>;
 }
 
-export function NewTeam({ onCreated }: { onCreated: (id: string) => void }) {
-  const step = useNewTeamStore((state) => state.step);
-  useEffect(() => { if (!useTeamStore.getState().roles) void useTeamStore.getState().refresh(); }, []);
+const useRoles = () => useEffect(() => { if (!useTeamStore.getState().roles) void useTeamStore.getState().refresh(); }, []);
+function Steps({ onCreated }: { onCreated: (id: string) => void }) {
+  const step = useDraft((state) => state.step);
   return <main aria-label="New team" className="h-full overflow-y-auto">{step === 'goal' ? <GoalStep /> : <ReviewStep onCreated={onCreated} />}</main>;
+}
+
+export function NewTeam({ onCreated }: { onCreated: (id: string) => void }) {
+  useRoles();
+  return <Steps onCreated={onCreated} />;
+}
+
+function LeadSteps({ conversation, free, onCreated }: { conversation: LeadConversation; free: boolean; onCreated: (id: string, replace: boolean) => void }) {
+  const [store] = useState(() => leadDraft(conversation, free));
+  const created = useStore(store, (state) => state.created);
+  const { name, cwd } = conversation;
+  useEffect(() => store.getState().follow({ name, cwd }), [store, name, cwd]);
+  // Going back from the team leads to the conversation, not to this page.
+  useLayoutEffect(() => { if (created) onCreated(created, true); }, [created, onCreated]);
+  return created ? null : <DraftStore.Provider value={store}><Steps onCreated={() => {}} /></DraftStore.Provider>;
+}
+
+/** A new team that a conversation leads. */
+export function LeadTeam({ serverId, threadId, onCreated }: { serverId: string; threadId: string; onCreated: (id: string, replace: boolean) => void }) {
+  const servers = useMonitorStore((state) => state.servers), able = useTeamStore((state) => state.leadSession);
+  const listed = findSession(servers, { serverId, threadId });
+  const opened = useSessionViewStore((state) => state.views[sessionKey(serverId, threadId)]?.detail?.session);
+  // After a reload a hidden conversation is only known to its tool.
+  const [read, setRead] = useState<{ session?: SessionDetail['session']; error?: string }>({});
+  const unknown = !!servers && !listed && !opened;
+  useRoles();
+  useEffect(() => {
+    if (!unknown) return;
+    const controller = new AbortController();
+    api<SessionDetail>(`/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`, { signal: controller.signal })
+      .then(({ session }) => setRead({ session }), (error: Error) => { if (!controller.signal.aborted) setRead({ error: error.message }); });
+    return () => controller.abort();
+  }, [unknown, serverId, threadId]);
+  const session = opened ?? listed ?? read.session, name = listed?.name ?? session?.name, cwd = session?.cwd || listed?.cwd;
+  const conversation = useMemo(() => name !== undefined && cwd ? { serverId, sessionId: threadId, name: name || 'Untitled session', cwd } : undefined, [serverId, threadId, name, cwd]);
+  if (!servers || able === undefined || !conversation || !able) return <main aria-label="New team" className="p-6 text-sm break-words text-muted-foreground">
+    <p role="status">{able === false ? updateFirst() : read.error ? `Could not open the conversation. ${read.error}` : 'Loading the conversation…'}</p></main>;
+  return <LeadSteps conversation={conversation} free={!!listed && !listed.teamId} onCreated={onCreated} />;
 }

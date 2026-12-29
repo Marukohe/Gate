@@ -1,12 +1,13 @@
 import { memo } from 'react';
 import { createPortal } from 'react-dom';
 import { Popover } from 'radix-ui';
-import { ChevronDown, FileInput, GitFork, ListTodo, LoaderCircle, Pencil } from 'lucide-react';
+import { ChevronDown, FileInput, GitFork, ListTodo, LoaderCircle, Pencil, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { labels } from '@/lib/session';
-import { findSession } from '@/lib/team-sessions';
+import { findSession, updateFirst } from '@/lib/team-sessions';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { useTeamStore } from '@/stores/team-store';
 import type { SessionDetail } from '@shared/types';
 
 interface SessionHeaderProps {
@@ -22,19 +23,22 @@ interface SessionHeaderProps {
   handoff: { busy?: 'fork' | 'continue'; error?: string };
   onFork: () => void;
   onContinue: () => void;
+  /** Missing while the conversation belongs to a team. */
+  onStartTeam?: () => void;
   onOpenTodos: () => void;
   onOpenRename: () => void;
 }
 
 export const SessionHeader = memo(function SessionHeader({
   target, open, onOpenChange, detail, offline, serverName, sessionKeyValue,
-  canRename, savingName, handoff, onFork, onContinue, onOpenTodos, onOpenRename,
+  canRename, savingName, handoff, onFork, onContinue, onStartTeam, onOpenTodos, onOpenRename,
 }: SessionHeaderProps) {
   // A pin of a team session would not show, since the sidebar lists its team instead.
   const inTeam = useMonitorStore((state) => {
     const [serverId, threadId] = JSON.parse(sessionKeyValue) as [string, string];
     return !!findSession(state.servers, { serverId, threadId })?.teamId;
   });
+  const canLead = useTeamStore((state) => state.leadSession);
   if (!target || !detail) return null;
   const capabilities = detail?.capabilities;
   return createPortal(<Popover.Root open={open} onOpenChange={onOpenChange}>
@@ -75,6 +79,17 @@ export const SessionHeader = memo(function SessionHeader({
           {handoff.busy === 'continue' ? <LoaderCircle className="size-4 text-muted-foreground motion-safe:animate-spin" /> : <FileInput className="size-4 text-muted-foreground" />}
           <span>Continue in new task</span>
         </Button>
+        {onStartTeam && !inTeam && !offline && detail.session.canInput && canLead !== undefined && <>
+          <Button variant="ghost" size="sm"
+            className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+            disabled={!canLead || !!handoff.busy} aria-describedby={canLead ? undefined : 'start-team-blocked'}
+            title="This conversation leads a new team and keeps what it knows"
+            onClick={onStartTeam}>
+            <Users className="size-4 text-muted-foreground" />
+            <span>Start a team</span>
+          </Button>
+          {!canLead && <p id="start-team-blocked" className="-mt-1 pr-2 pb-1 pl-[2.125rem] text-xs leading-[1.125rem] break-words text-muted-foreground">{updateFirst()}</p>}
+        </>}
         {handoff.error && <p role="alert" className="break-words px-2 py-1 text-xs text-destructive">{handoff.error}</p>}
         {capabilities?.todos && <Button variant="ghost" size="sm"
           className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
@@ -105,6 +120,8 @@ export const SessionHeader = memo(function SessionHeader({
   prev.onOpenChange === next.onOpenChange &&
   prev.onFork === next.onFork &&
   prev.onContinue === next.onContinue &&
+  prev.onStartTeam === next.onStartTeam &&
+  prev.detail?.session.canInput === next.detail?.session.canInput &&
   prev.onOpenTodos === next.onOpenTodos &&
   prev.onOpenRename === next.onOpenRename &&
   Boolean(prev.detail) === Boolean(next.detail) &&

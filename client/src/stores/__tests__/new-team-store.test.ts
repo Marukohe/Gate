@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { draftRow, machineOf } from '@/components/team/roster';
 import type { MonitorServer } from '@shared/types';
 import { useMonitorStore } from '../monitor-store';
-import { suggestionGap, useNewTeamStore } from '../new-team-store';
+import { leadDraft, suggestionGap, useNewTeamStore } from '../new-team-store';
 
 // The real store reads the browser's theme on import.
 vi.mock('../monitor-store', async () => ({ useMonitorStore: (await import('zustand')).create(() => ({ servers: null })) }));
@@ -62,5 +62,27 @@ describe('why no AI plans a team', () => {
     const both = suggestionGap([old('a', 'Dev', 'claude'), old('b', 'Lab', 'codex', 'home')]);
     expect(both).toMatch(/^Gate on Dev is too old to ask Claude Code\..* Codex is connected through home/);
     expect(suggestionGap(['A', 'B', 'C', 'D'].map((name) => old(name, name, 'claude')))).toContain('Gate on A, B and 2 more is too old');
+  });
+});
+
+describe('a team that starts from a conversation', () => {
+  const from = { serverId: 'a1', sessionId: 's', name: 'Checkout', cwd: '/repo' };
+  it('has a draft for each conversation, and a new one once its team let it go', () => {
+    const draft = leadDraft(from, true);
+    draft.getState().edit({ goal: 'Ship' });
+    expect(leadDraft(from, true)).toBe(draft);
+    expect(leadDraft({ ...from, sessionId: 't' }, true).getState().goal).toBe('');
+    expect(store().goal).toBe('');
+    draft.setState({ created: 'team' });
+    expect(leadDraft(from, false)).toBe(draft);
+    expect(leadDraft(from, true)).not.toBe(draft);
+  });
+  it('keeps the lead when starting over, and follows the conversation', () => {
+    const draft = leadDraft({ ...from, sessionId: 'u' }, true), { getState } = draft;
+    getState().edit({ goal: 'Ship', members: [{ ...row('Sam', 'a1', '/repo'), role: 'lead' }, row('Bo', 'a1')] });
+    getState().reset();
+    expect(getState()).toMatchObject({ goal: '', lead: { sessionId: 'u' }, members: [{ handle: 'Sam' }] });
+    getState().follow({ name: 'Cart', cwd: '/moved' });
+    expect(getState()).toMatchObject({ lead: { name: 'Cart', cwd: '/moved' }, members: [{ cwd: '/moved' }] });
   });
 });

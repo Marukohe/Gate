@@ -804,6 +804,11 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 .team-link:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 .team-frame-add:disabled { opacity: 0.5; }
 .team-note { display: grid; min-width: 0; gap: 0.625rem; padding: 0.75rem 0.875rem; border: 1px solid var(--border); border-radius: 0.5rem; background: color-mix(in srgb, var(--muted) 50%, transparent); }
+.team-lead-card { display: flex; align-items: center; gap: 0.75rem; padding: 0.625rem 0.875rem; border: 1px solid var(--border); border-radius: 0.5rem; }
+/* What a member takes from its conversation. It reads like a field but cannot change. */
+.team-fixed { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.375rem 1rem; padding: 0.625rem 0.875rem; border: 1px solid var(--border); border-radius: 0.5rem; background: color-mix(in srgb, var(--muted) 50%, transparent); font-size: 0.8125rem; font-weight: 400; line-height: 1.25rem; }
+.team-fixed dt { color: var(--muted-foreground); }
+.team-fixed dd { overflow-wrap: anywhere; }
 .team-section { display: flex; min-height: 1.25rem; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .team-section > [data-slot="button"] { margin-block: -0.375rem; }
 .team-section > h2 { font-size: 0.8125rem; font-weight: 500; }
@@ -842,6 +847,7 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
   .team-roster-add, .team-frame-add, .team-role { min-height: 3rem; }
   .team-dialog > button:has(> .sr-only)::after { content: ''; position: absolute; inset: -0.875rem; }
   .team-tabs > button { height: 2.75rem; }
+  .team-open-session { min-height: 2.75rem; }
 }
 /* The team's name and tools share the header of the page and follow its width. */
 div:has(> .team-heading) > .gate-title { display: none; }

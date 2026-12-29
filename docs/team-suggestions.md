@@ -36,6 +36,10 @@ Gate before the prompt and leaves native history alone. Other tool types can sti
   If nothing fits, show the proposal's `reason` and let the user supply a working directory for each empty `cwd`.
 - To retry while retaining edited rows, send those members as `keep`. Handles must be distinct. Keep at most
   six members and leave room for one lead. Gate preserves retained settings, including manually supplied directories.
+  When starting from a conversation, put the lead in `keep`. Gate retains exactly that lead, including any
+  `sessionId`, and discards the suggested lead. Neither the conversation ID nor its contents go to the suggestion
+  tool. Keep `keep: true` on this row through repository changes. Only [team creation](session-monitor.md#team-sessions)
+  binds the conversation.
   Gate checks each selected repository against the final connections and directories and fills missing assignments.
   At six members, any remaining unassigned repositories are unchecked. Display the proposal's `reason` even when
   some repositories are still selected.

@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { useMonitorStore } from '@/stores/monitor-store';
+import type { LeadConversation } from '@/stores/new-team-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { useTeamStore } from '@/stores/team-store';
 import type { TeamMember, TeamMemberInput } from '@shared/types';
@@ -28,11 +29,13 @@ interface EditorProps {
   // An existing team also has saved and running settings.
   originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; memberTurns?: Map<string, MemberTurnState>;
   onRenew?: (member: TeamMember) => Promise<void>;
+  /** A new team can start from a conversation. That is its lead, so the role, tool and directory are fixed. */
+  conversation?: LeadConversation;
 }
 
 /** The members of a team: a list with the settings of one member beside it, or in a dialog where there is no room. */
 export function MemberEditor(props: EditorProps) {
-  const { members, onChange, disabled, onSelect, problemOf, liveMembers } = props;
+  const { members, onChange, disabled, onSelect, problemOf, liveMembers, conversation } = props;
   const servers = useMonitorStore((state) => state.servers);
   const catalogs = useTeamStore((state) => state.modelCatalogs);
   const loadModels = useTeamStore((state) => state.loadModels);
@@ -56,8 +59,9 @@ export function MemberEditor(props: EditorProps) {
       const sessionId = liveMembers?.find(({ id, serverId, cwd }) => id === member.id && serverId === member.serverId && cwd === member.cwd)?.sessionId;
       if (member.serverId && !found.get(member.serverId)) found.set(member.serverId, sessionId);
     }
+    if (conversation) found.set(conversation.serverId, conversation.sessionId);
     return found;
-  }, [members, liveMembers]);
+  }, [members, liveMembers, conversation]);
   useEffect(() => {
     // A member may acquire a session while the connection lookup is still pending.
     for (const [serverId, sessionId] of connections) void loadModels(serverId, sessionId);
@@ -109,7 +113,7 @@ export function MemberEditor(props: EditorProps) {
         {members.map((member) => {
           const server = servers?.find(({ id }) => id === member.serverId), problem = problemOf(member);
           // A new team is read through before it exists, so each row also says why the member is there.
-          const about = !liveMembers && ((!member.keep && member.reason) || member.duty);
+          const about = conversation && member.role === 'lead' ? `This conversation: ${conversation.name}` : !liveMembers && ((!member.keep && member.reason) || member.duty);
           const tool = <span className="team-roster-tool">{problem ? <span className="monitor-error break-words">{problem}</span> : server ? <><ToolTag name={server.toolName ?? server.tool ?? 'Tool'} /><span className="truncate">{server.name}</span></> : 'No tool'}</span>;
           return <li key={member.key}><button type="button" data-member={member.key} className="team-roster-row" aria-current={beside && member === selected ? 'true' : undefined}
             aria-haspopup={beside ? undefined : 'dialog'} onClick={() => { onSelect(member.key); if (!beside) setSheet(true); }}>
@@ -131,7 +135,7 @@ export function MemberEditor(props: EditorProps) {
       <div className="min-h-0 overflow-y-auto overscroll-contain p-4">{fields}</div>
       <div className="border-t px-4 py-2.5"><Button type="button" className="w-full" onClick={() => setSheet(false)}>Done</Button></div>
     </DialogContent></Dialog>}
-    {picker && <RolePicker member={picker === 'role' ? selected : undefined} index={picker === 'role' && selected ? colour(selected) : nextColour} lead={lead} onPick={pick} onClose={() => setPicker(null)} onClosed={toRow} />}
+    {picker && <RolePicker member={picker === 'role' ? selected : undefined} index={picker === 'role' && selected ? colour(selected) : nextColour} lead={lead} fixedLead={!!conversation} onPick={pick} onClose={() => setPicker(null)} onClosed={toRow} />}
   </div>;
 }
 
@@ -193,7 +197,7 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
   </div>;
 }
 
-function MemberFields({ member, members, live, retrySession, disabled, onChange, onRole, onRemove, onTool, directoryHint, originalMembers, liveMembers, memberTurns, onRenew }: EditorProps & {
+function MemberFields({ member, members, live, retrySession, disabled, onChange, onRole, onRemove, onTool, directoryHint, originalMembers, liveMembers, memberTurns, onRenew, conversation }: EditorProps & {
   member: MemberDraft; live?: TeamMember; retrySession?: string; onRole: () => void; onRemove: () => void;
 }) {
   const servers = useMonitorStore((state) => state.servers);
@@ -204,27 +208,32 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
   const patch = (values: Partial<MemberDraft>) => onChange(members.map((row) => row === member ? { ...row, ...values, keep: true } : row));
   const sessionId = live?.sessionId;
   const running = Boolean(live && memberTurns?.get(live.id)?.running);
-  const session = servers?.find(({ id }) => id === member.serverId)?.sessions.find(({ id }) => id === sessionId);
+  const from = member.role === 'lead' ? conversation : undefined, server = servers?.find(({ id }) => id === member.serverId);
+  const session = (from ? undefined : server)?.sessions.find(({ id }) => id === sessionId);
   const moved = !live && liveMembers?.some(({ id, sessionId: earlier }) => id === member.id && earlier);
   return <fieldset aria-label={`Member ${member.handle || members.indexOf(member) + 1}`} className="team-member-fields">
     <label className="form-field">Name<Input aria-label="Name" disabled={disabled} value={member.handle} maxLength={40} onChange={(event) => patch({ handle: event.target.value.replace(/\s+/g, '-') })} /></label>
-    <div className="form-field"><span aria-hidden="true">Role</span>
+    {from ? <div className="form-field"><span>Role</span><span className="flex h-9 items-center text-sm font-normal">{roleLabel(member)}</span></div>
+      : <div className="form-field"><span aria-hidden="true">Role</span>
       <Button type="button" variant="outline" disabled={disabled} aria-haspopup="dialog" aria-label={`Role: ${roleLabel(member)}`} className="w-full min-w-0 justify-between px-3 font-normal" onClick={onRole}>
-        <span className="truncate">{roleLabel(member)}</span><ChevronDown className="size-3.5 text-muted-foreground" /></Button></div>
+        <span className="truncate">{roleLabel(member)}</span><ChevronDown className="size-3.5 text-muted-foreground" /></Button></div>}
     <div className="form-field col-span-full"><label className="contents">Duty<Textarea aria-label="Duty" rows={2} disabled={disabled} placeholder="What this member is responsible for" value={member.duty} maxLength={500}
       onChange={(event) => patch({ duty: event.target.value, ownDuty: true, offer: undefined })} /></label>
       {member.offer && <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Your own duty stayed.
         <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={() => patch({ duty: member.offer, ownDuty: false, offer: undefined })}>Use the {roleLabel(member)} preset</Button></p>}
     </div>
+    {from ? <div role="group" aria-label="From the conversation" className="form-field col-span-full"><span aria-hidden="true">From the conversation</span>
+      <dl className="team-fixed"><dt>Conversation</dt><dd>{from.name}</dd><dt>Tool</dt><dd>{server ? `${server.toolName ?? server.tool} · ${server.name}` : 'Not connected'}</dd><dt>Directory</dt><dd>{from.cwd}</dd></dl>
+      <p className="text-xs font-normal text-muted-foreground">These follow the conversation.</p></div> : <>
     <label className="form-field">Tool and server<SelectMenu aria-label="Tool and server" disabled={disabled} value={member.serverId} placeholder="Choose a tool" options={tools} onValueChange={(serverId) => {
       const original = originalMembers?.find(({ id }) => id === member.id && id !== undefined);
       const restored = original?.serverId === serverId ? original : undefined;
       patch({ serverId, ownTool: true, model: restored?.model, effort: restored?.effort, ...onTool?.(member, serverId) });
     }} /></label>
     <label className="form-field">Working directory<Input aria-label="Working directory" disabled={disabled} value={member.cwd} placeholder={directoryHint ?? '/path/to/repository'} spellCheck={false} autoCapitalize="off" autoCorrect="off"
-      onChange={(event) => patch({ cwd: event.target.value })} /></label>
+      onChange={(event) => patch({ cwd: event.target.value })} /></label></>}
     {moved && <p className="col-span-full text-xs text-muted-foreground">This member starts a new conversation. The old one stays in its tool.</p>}
-    <MemberModelFields key={sessionKey(member.serverId, sessionId ?? '')} member={member} catalog={catalog} sessionId={sessionId} savedModel={live?.model} savedEffort={live?.effort}
+    <MemberModelFields key={sessionKey(member.serverId, sessionId ?? '')} member={member} catalog={catalog} sessionId={sessionId ?? from?.sessionId} automatic={from && 'Same as the conversation'} savedModel={live?.model} savedEffort={live?.effort}
       snapshot={session} lastMessageId={live && memberTurns?.get(live.id)?.lastMessageId} running={live && memberTurns?.get(live.id)?.running} disabled={disabled} onChange={patch} />
     {catalog?.status === 'loading' && <p role="status" className="col-span-full text-xs text-muted-foreground">Loading models…</p>}
     {catalog?.status === 'error' && <div className="col-span-full space-y-1">
@@ -232,11 +241,11 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
       <Button type="button" variant="outline" size="sm" onClick={() => void loadModels(member.serverId, retrySession, true)}>Retry loading models</Button>
     </div>}
     {onRenew && live && <MemberRenewAction live={live} draftHandle={member.handle} disabled={disabled} running={running} onRenew={onRenew} className="col-span-full" />}
-    <div className={`col-span-full flex flex-wrap items-center gap-2${onRenew ? ' border-t pt-3' : ''}`}>
+    {!from && <div className={`col-span-full flex flex-wrap items-center gap-2${onRenew ? ' border-t pt-3' : ''}`}>
       <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-destructive" aria-label={`Remove ${member.handle || 'member'} from team`}
         disabled={disabled || member.role === 'lead' || members.length <= 2} onClick={onRemove}>Remove from team</Button>
       {member.role === 'lead' ? <span className="text-xs text-muted-foreground">Every team needs a lead.</span>
         : members.length <= 2 && <span className="text-xs text-muted-foreground">A team needs at least two members.</span>}
-    </div>
+    </div>}
   </fieldset>;
 }

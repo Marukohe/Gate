@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api, ApiError } from '@/lib/api';
 import type { ImageAttachment } from '@/lib/image-attachments';
-import type { ModelOption, Session, SessionDetail, TeamDelta, TeamDetail, TeamMessage, TeamRead, TeamRolePreset, TeamSummary } from '@shared/types';
+import type { ModelOption, Session, SessionDetail, TeamDelta, TeamDetail, TeamList, TeamMessage, TeamRead, TeamRolePreset, TeamSummary } from '@shared/types';
 import { sessionKey } from './session-view-store';
 
 export interface TeamDraft { text: string; taskId?: string; images: ImageAttachment[] }
@@ -123,6 +123,8 @@ export const useTeamStore = create<{
   // Session keys the teams work in.
   sessions: Set<string>;
   supportsImages: boolean;
+  /** A conversation can lead a new team. Undefined until the Gate has answered. */
+  leadSession?: boolean;
   /** Presets of this Gate. Older servers have none. */
   roles?: TeamRolePreset[];
   details: Record<string, TeamDetail>;
@@ -187,13 +189,13 @@ export const useTeamStore = create<{
   }),
   refresh: () => schedule('', async () => {
     try {
-      const { teams, sessions, images, roles } = await api<{ teams: TeamSummary[]; sessions: string[]; images?: boolean; roles?: TeamRolePreset[] }>('/teams');
+      const { teams, sessions, images, roles, leadSession = false } = await api<TeamList & { roles?: TeamRolePreset[] }>('/teams');
       const current = get();
       const sameTeams = same(current.teams, teams);
       const sameSessions = current.sessions.size === sessions.length && sessions.every(id => current.sessions.has(id));
       const sameRoles = same(current.roles, roles);
-      if (!sameTeams || !sameSessions || !sameRoles || current.supportsImages !== (images === true) || current.listFailed || current.listStale) {
-        set({ listFailed: false, listStale: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true, roles: sameRoles ? current.roles : roles });
+      if (!sameTeams || !sameSessions || !sameRoles || current.supportsImages !== (images === true) || current.leadSession !== leadSession || current.listFailed || current.listStale) {
+        set({ listFailed: false, listStale: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true, leadSession, roles: sameRoles ? current.roles : roles });
       }
     } catch (error) {
       const unsupported = error instanceof ApiError && error.status === 404;
@@ -203,6 +205,7 @@ export const useTeamStore = create<{
       // Retry transient failures even after an empty list was confirmed; stop polling once 404 confirms teams are unsupported.
       const listStale = !unsupported;
       if (listFailed !== current.listFailed || listStale !== current.listStale) set({ listFailed, listStale });
+      if (unsupported && current.leadSession !== false) set({ leadSession: false });
     }
   }),
   load: id => schedule(id, () => readDetail(id, false)),

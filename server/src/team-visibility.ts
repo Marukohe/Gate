@@ -30,6 +30,7 @@ export function placeTeamMessage(message: Pick<TeamMessage, 'from' | 'to' | 'kin
     case 'message':
       return message.from === 'gate' ? 'alert' : message.to ? 'fold' : 'show';
     case 'system':
+      if (payload.leadSession) return 'show';
       return isRoutineSystemMessage(message) ? 'routine' : 'alert';
     case 'handoff':
     case 'done':
