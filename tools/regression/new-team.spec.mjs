@@ -104,8 +104,8 @@ test('a suggested team can be reviewed, given other roles and created', async ({
   await member(page, 'Rae');
   await button(page, 'Role: Reviewer').click();
   await page.getByRole('button', { name: /^Lead\s*Kim becomes a developer$/ }).click();
-  await expect(rowOf(page, 'Kim')).toContainText('· Developer');
-  await expect(rowOf(page, 'Rae')).toContainText('· Lead');
+  await expect(rowOf(page, 'Kim')).toContainText('Developer');
+  await expect(rowOf(page, 'Rae')).toContainText('Lead');
 
   const team = await create(page);
   expect(team).toMatchObject({ name: 'Shop launch', goal: GOAL });
@@ -119,6 +119,7 @@ test('a suggested team can be reviewed, given other roles and created', async ({
   await button(page, 'Close members').click();
   await button(page, 'Team settings').click();
   const form = page.getByRole('form', { name: 'Team settings' });
+  await form.getByRole('tab', { name: /^Members/ }).click();
   await member(page, 'Mina');
   await pickRole(page, 'Marketing', 'Tester');
   const put = page.waitForRequest((request) => request.method() === 'PUT');
@@ -126,8 +127,9 @@ test('a suggested team can be reviewed, given other roles and created', async ({
   expect((await put).postDataJSON().members.find(({ handle }) => handle === 'Mina')).toMatchObject({ role: 'tester', title: 'Tester' });
   await expect(form).toHaveCount(0);
   await button(page, 'Team settings').click();
-  await expect(rowOf(page, 'Mina')).toContainText('· Tester');
-  await expect(rowOf(page, 'Omar')).toContainText('· Payments expert');
+  await form.getByRole('tab', { name: /^Members/ }).click();
+  await expect(rowOf(page, 'Mina')).toContainText('Tester');
+  await expect(rowOf(page, 'Omar')).toContainText('Payments expert');
   // A new draft starts empty.
   await button(page, 'New team').click();
   await expect(page.getByLabel('What does this team do?')).toHaveValue('');
@@ -314,7 +316,7 @@ test('members the user changed stay when repositories change or a new suggestion
   await dialog.getByRole('checkbox', { name: /notes/ }).check();
   await button(dialog, 'Done').click();
   await expect(dialog).toHaveCount(0);
-  await expect(rowOf(page, 'notes')).toContainText('· Developer');
+  await expect(rowOf(page, 'notes')).toContainText('Developer');
   expect(calls.filter(({ path }) => path === '/teams/proposals')).toHaveLength(1);
 
   // The tool answers with shop-web and shop-api, but the user chose notes.
@@ -345,7 +347,7 @@ test('a repository without room for an owner and the member limit are explained'
   expect(await names(page)).toHaveLength(6);
 
   // Seventeen more repositories would need a team of more than twenty.
-  await button(page, 'Add').click();
+  await button(page, 'Add repository').click();
   const dialog = page.getByRole('dialog', { name: 'Repositories' });
   for (const name of many.slice(0, 17)) await dialog.getByRole('checkbox', { name: new RegExp(`${name} `) }).check();
   await button(dialog, 'Done').click();
@@ -376,7 +378,7 @@ test('a Gate without suggestions and presets still matches repositories and crea
   const dialog = page.getByRole('dialog', { name: 'Role for tester' });
   await expect(button(dialog, 'Write your own role')).toHaveCount(0);
   await dialog.getByRole('button', { name: /^Reviewer/ }).click();
-  await button(page, 'Add').click();
+  await button(page, 'Add repository').click();
   await page.getByRole('dialog', { name: 'Repositories' }).getByRole('checkbox', { name: /notes/ }).check();
   await button(page.getByRole('dialog', { name: 'Repositories' }), 'Done').click();
   await expect(rowOf(page, 'notes')).toBeVisible();
@@ -495,7 +497,7 @@ test('new team works on a phone, by keyboard and with long names', async ({ page
   await expect(rowOf(page, 'Mina-with-a-very-long-name-for-one-row-x')).toBeFocused();
   await fits();
 
-  await button(page, 'Add').click();
+  await button(page, 'Add repository').click();
   const dialog = page.getByRole('dialog', { name: 'Repositories' });
   await dialog.getByRole('checkbox', { name: new RegExp(long) }).check();
   await fits();

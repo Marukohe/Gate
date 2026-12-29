@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
-import { chooseTask, teamTool } from './team-tools.mjs';
+import { chooseTask, teamTool, settingsTab } from './team-tools.mjs';
 
 // The members sit beside the chat or in a sheet above it. Opening one reads its current session settings.
 async function openMember(page, handle) {
@@ -560,6 +560,8 @@ async function saveTeamSettings(page, form, url) {
 
 // One member's settings are shown at a time.
 const member = async (form, name) => {
+  // The page for a new team has the same list without parts.
+  if (await form.getByRole('tab').count()) await settingsTab(form, 'Members');
   const row = form.locator('.team-roster-row').filter({ has: form.page().locator('strong').getByText(name, { exact: true }) });
   if (await row.getAttribute('aria-current') !== 'true') await row.click();
   return form.getByRole('group', { name: `Member ${name}`, exact: true });
@@ -621,6 +623,7 @@ test('team member models use the shared catalog and apply on the next turn', asy
   await closeMembers(page);
 
   const form = await openTeamSettings(page, 'Team models');
+  await settingsTab(form, 'Members');
   await expect(form.getByText(/Catalog temporarily unavailable/)).toHaveCount(1);
   await expect(form.getByRole('button', { name: 'Save team' })).toBeEnabled();
   gate.native.modelError = undefined;
@@ -675,6 +678,7 @@ claudeTest('team settings share a session-scoped model catalog', async ({ page, 
   const modelUrl = gate.origin + '/api/servers/' + serverId + '/models';
   const initial = page.waitForResponse(response => response.url() === modelUrl);
   const form = await openTeamSettings(page, 'Session models');
+  await settingsTab(form, 'Members');
   expect(await (await initial).json()).toEqual({ models: [] });
   const model = { name: 'Model', exact: true };
   const effort = { name: 'Reasoning effort', exact: true };
@@ -772,6 +776,7 @@ claudeTest('team settings and member popovers refresh current session settings o
     await page.clock.fastForward(31_000);
     await teamRead;
     expect(detailReads).toHaveLength(3);
+    await settingsTab(form, 'General');
     await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Keep other changes');
     expect(await saveTeamSettings(page, form, url)).toEqual({ goal: 'Keep other changes' });
   } finally {
@@ -847,6 +852,7 @@ test('closing team settings restores the previous scroll position', async ({ pag
   await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
 
   form = await openHere();
+  await settingsTab(form, 'General');
   await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 0');
   await saveTeamSettings(page, form, url);
   await expect.poll(async () => (await metrics()).gap).toBeLessThan(60);
@@ -862,6 +868,7 @@ test('closing team settings restores the previous scroll position', async ({ pag
   // At bottom -> open settings -> new message arrives -> Save stays at bottom.
   form = await openHere();
   expect((await page.request.post(url + '/messages', { headers, data: { text: 'Message 20 before save' } })).status()).toBe(201);
+  await settingsTab(form, 'General');
   await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 1');
   await saveTeamSettings(page, form, url);
   await expect(log.getByText('Message 20 before save')).toBeVisible();
@@ -881,6 +888,7 @@ test('closing team settings restores the previous scroll position', async ({ pag
 
   // Scrolled up -> open settings -> Save restores exact position.
   form = await openHere();
+  await settingsTab(form, 'General');
   await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal 2');
   await saveTeamSettings(page, form, url);
   await expect.poll(async () => Math.abs((await metrics()).top - readingTop)).toBeLessThanOrEqual(4);
@@ -962,6 +970,7 @@ test('closing team settings keeps expanded details open and preserves reading po
 
   // Save also preserves expanded details and exact reading position inside it.
   form = await openHere();
+  await settingsTab(form, 'General');
   await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Updated goal while reading details');
   await saveTeamSettings(page, form, url);
   await expect(details).toHaveAttribute('open', '');
@@ -1012,6 +1021,7 @@ test('saving team settings waits for fresh data and handles refresh failures wit
   try {
     // 1) Save waits for the follow-up GET with button feedback, and reports refresh failure without re-submitting PUT.
     const form = await openTeamSettings(page, 'Refresh guard');
+    await settingsTab(form, 'General');
     await form.getByRole('textbox', { name: 'Goal', exact: true }).fill('Saved goal');
     await selectMemberSetting(page, (await member(form, 'developer')), 'Model', 'Quick');
 
@@ -1044,10 +1054,12 @@ test('saving team settings waits for fresh data and handles refresh failures wit
 
     // Immediately reopening settings shows the refreshed saved values.
     const reopened = await openTeamSettings(page, 'Refresh guard');
+    await settingsTab(reopened, 'General');
     await expect(reopened.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Saved goal');
     await expect((await member(reopened, 'developer')).getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Quick');
 
     // 2) Happy path with slow refresh: form stays open until GET resolves, then closes with fresh state.
+    await settingsTab(reopened, 'General');
     await reopened.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second saved goal');
     holdRefresh = deferRead();
     const slowStarted = new Promise((resolve) => { refreshStarted = resolve; });
@@ -1065,6 +1077,7 @@ test('saving team settings waits for fresh data and handles refresh failures wit
     expect(putCount).toBe(2);
 
     const after = await openTeamSettings(page, 'Refresh guard');
+    await settingsTab(after, 'General');
     await expect(after.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Second saved goal');
   } finally {
     gate.native.beforeApi = undefined;
@@ -1310,16 +1323,19 @@ test('saving team settings preserves concurrent changes from another browser', a
   const url = gate.origin + '/api/teams/' + id;
   const first = await openTeamSettings(page, 'Concurrent settings');
   const second = await openTeamSettings(other, 'Concurrent settings');
+  await settingsTab(first, 'General');
   await first.getByRole('textbox', { name: 'Goal', exact: true }).fill('First browser goal');
   await (await member(first, 'developer')).getByLabel('Duty', { exact: true }).fill('First browser duty');
   await (await member(first, 'tester')).getByRole('button', { name: 'Remove tester from team' }).click();
 
+  await settingsTab(second, 'General');
   await second.getByLabel('Team name', { exact: true }).fill('Renamed elsewhere');
   await second.getByRole('textbox', { name: 'Goal', exact: true }).fill('Second browser goal');
   await second.getByRole('textbox', { name: 'Handbook', exact: true }).fill('Second browser handbook');
   await (await member(second, 'developer')).getByLabel('Duty', { exact: true }).fill('Second browser duty');
   await (await member(second, 'developer')).getByLabel('Working directory').fill('/repo/updated');
   await (await member(second, 'reviewer')).getByLabel('Duty', { exact: true }).fill('Changed elsewhere');
+  await settingsTab(second, 'Members');
   await second.getByRole('button', { name: 'Add member' }).click();
   await other.getByRole('dialog', { name: 'Add a member' }).getByRole('button', { name: /^Developer/ }).click();
   await (await member(second, 'developer-2')).getByLabel('Name', { exact: true }).fill('newcomer');
@@ -1334,6 +1350,7 @@ test('saving team settings preserves concurrent changes from another browser', a
   expect(saved.members.find(({ handle }) => handle === 'tester')?.removed).toBe(true);
 
   const rename = await openTeamSettings(page, 'Renamed elsewhere');
+  await settingsTab(rename, 'General');
   await rename.getByLabel('Team name', { exact: true }).fill('Final name');
   expect(await saveTeamSettings(page, rename, url)).toEqual({ name: 'Final name' });
 });
@@ -1408,6 +1425,7 @@ claudeTest('team settings keep a tool and its model configuration together', asy
   await changeTool(reverted, 'Claude Code · Development');
   await changeTool(reverted, 'Codex · Development');
   await setConfiguration(otherConfig);
+  await settingsTab(reverted, 'General');
   await reverted.getByRole('textbox', { name: 'Goal', exact: true }).fill('New goal');
   expect(await saveTeamSettings(page, reverted, url)).toEqual({ goal: 'New goal' });
   expect(await developer()).toMatchObject(otherConfig);

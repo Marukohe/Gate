@@ -71,7 +71,10 @@ for (const simple of [true, false]) test(`a working member opens in Members and 
   await expect(progress).toContainText('Active 1 min ago');
   await expect(progress.getByRole('listitem')).toHaveText(['Two amounts were cut.', 'The button is fixed.', 'Reading first.']);
   await expect(progress).not.toContainText('secret');
-  expect(await progress.locator('[data-step]').evaluateAll((all) => all.map(({ dataset }) => dataset.step))).toEqual(['done', 'active', 'active', 'open']);
+  // One step of four is done and two are under way.
+  const share = (step) => progress.locator(`.task-ring [data-step="${step}"]`).evaluate((arc) => { const [length, whole] = arc.getAttribute('stroke-dasharray').split(' ').map(Number); return length / whole; });
+  expect(await share('done')).toBeCloseTo(0.25);
+  expect(await share('active')).toBeCloseTo(0.5);
   expect(await place()).toEqual(before);
   expect(page.url()).toBe(url);
   // Once more keeps it open. Somebody who waits has no progress.

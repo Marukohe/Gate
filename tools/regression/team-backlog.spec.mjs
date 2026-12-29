@@ -24,6 +24,10 @@ async function setup(page, gate, titles, { messages = 0, name = 'Shop' } = {}) {
   return { id, store, task, add, entries, url, headers, changed: () => page.request.put(url, { headers, data: { paused: true } }) };
 }
 const button = (page) => page.getByRole('button', { name: /^Backlog/ });
+/** The buttons of an entry are in its details. */
+async function unfold(page, ...titles) {
+  for (const title of titles) await page.locator('.team-panel').getByRole('button', { name: title }).click();
+}
 const group = (page, title) => page.getByRole('group', { name: title, exact: true });
 const press = (page, title, action) => group(page, title).getByRole('button', { name: action, exact: true });
 const requests = (page, action) => {
@@ -48,8 +52,10 @@ test('starting a backlog entry creates one task and leads to it', async ({ page,
   await expect(panel).toBeFocused();
   await expect(panel).toContainText('Kai');
   await expect(panel).toContainText('#1');
-  const title = panel.getByRole('button', { name: entries[0].title, exact: true });
+  const title = panel.getByRole('button', { name: entries[0].title });
   await expect(title).toHaveAttribute('aria-expanded', 'false');
+  // Closed rows stay quiet.
+  await expect(panel.getByRole('button', { name: 'Start', exact: true })).toHaveCount(0);
   await title.click();
   await expect(panel).toContainText('Details of Old invoices show no tax');
   await expect(panel).toContainText('Noticed during #1 Faster refunds');
@@ -82,6 +88,7 @@ test('dismissing can be undone by keyboard until the list is closed', async ({ p
   const posts = requests(page, 'dismiss');
   await teamTool(page, 'Backlog');
   const panel = page.getByRole('dialog', { name: 'Backlog' });
+  await unfold(page, 'First thing', 'Second thing');
   await press(page, 'First thing', 'Dismiss').focus();
   await page.keyboard.press('Enter');
   await expect(press(page, 'First thing', 'Undo')).toBeFocused();
@@ -124,6 +131,7 @@ test('failed backlog actions restore the entry and say why', async ({ page, gate
   const { store, id, entries, url, headers } = await setup(page, gate, ['First thing', 'Second thing']);
   await button(page).click();
   const panel = page.getByRole('complementary', { name: 'Backlog' });
+  await unfold(page, 'First thing', 'Second thing');
   for (const [action, failure] of [['Start', 'Could not start this.'], ['Dismiss', 'Could not dismiss this.']]) {
     answer(gate, action.toLowerCase(), (res) => res.status(500).json({ error: 'The disk is full.' }));
     await press(page, 'First thing', action).click();
@@ -166,6 +174,7 @@ test('the list of Gate decides when the answer to Undo is lost', async ({ page, 
   const { store, id, add, changed } = await setup(page, gate, ['First thing', 'Second thing']);
   await button(page).click();
   const panel = page.getByRole('complementary', { name: 'Backlog' });
+  await unfold(page, 'First thing');
   await press(page, 'First thing', 'Dismiss').click();
   await expect(button(page)).toHaveAccessibleName('Backlog, 1 open');
   await expect(press(page, 'First thing', 'Undo')).not.toHaveAttribute('aria-disabled', 'true');
@@ -198,13 +207,14 @@ for (const action of ['dismiss', 'start']) {
       res.end = (...args) => { void held.then(() => end(...args)); return res; };
       next();
     });
+    await unfold(page, 'First thing');
     await press(page, 'First thing', action === 'start' ? 'Start' : 'Dismiss').click();
     await expect.poll(() => store.backlog.open(id)).toHaveLength(1);
     await changed();
     // The new entry shows that the list without the first one has arrived.
     store.backlog.add({ teamId: id, title: 'Third thing', text: '', memberId: entries[0].by });
     await changed();
-    await expect(group(page, 'Third thing')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Third thing' })).toBeVisible();
     await panel.getByRole('button', { name: 'Close backlog', exact: true }).click();
     await expect(button(page)).toHaveAccessibleName('Backlog, 2 open');
     if (action === 'dismiss') store.backlog.reopen(id, entries[0].id);
@@ -246,7 +256,7 @@ for (const [label, viewport] of [['wide', { width: 1440, height: 900 }], ['witho
     // Nothing sticks out, and the list scrolls by itself.
     const list = panel.getByRole('list');
     expect(await list.evaluate((element) => [element.scrollWidth <= element.clientWidth, element.scrollHeight > element.clientHeight])).toEqual([true, true]);
-    await panel.getByRole('button', { name: long, exact: true }).click();
+    await panel.getByRole('button', { name: long }).click();
     expect(await list.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await panel.getByRole('button', { name: 'Close backlog', exact: true }).click();
     await expect(panel).toHaveCount(0);
