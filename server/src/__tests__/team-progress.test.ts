@@ -97,6 +97,28 @@ describe('extractRecentSays and stripGateTeamBlocks', () => {
     expect(says[1]).toBe(`${'🚀'.repeat(199)}…`);
     expect(says[2]).toBe('第二句保留');
   });
+
+  it('strips complete and streaming gate-team blocks split across multiple assistant items', () => {
+    const completeSplit: Item[] = [
+      { id: '1', kind: 'assistant', text: '先检查了日志。' },
+      { id: '2', kind: 'assistant', text: '准备收尾。\n\n```gate-team\n{"say":"做完了",' },
+      { id: '3', kind: 'assistant', text: '"actions":[{"type":"done","summary":"ok"}]}\n```' },
+    ];
+    expect(extractRecentSays(completeSplit)).toEqual(['准备收尾。', '先检查了日志。']);
+
+    const streamingSplit: Item[] = [
+      { id: '1', kind: 'assistant', text: '正在整理说明。\n```gate-team\n{"say":"半截",' },
+      { id: '2', kind: 'assistant', text: '"actions":[{"type":"done","summary":"流式未闭合' },
+    ];
+    expect(extractRecentSays(streamingSplit)).toEqual(['正在整理说明。']);
+
+    const fourBacktickSplit: Item[] = [
+      { id: '1', kind: 'assistant', text: '外层四反引号。\n````gate-team\n{"say":"```ts\\ncode\\n```",' },
+      { id: '2', kind: 'assistant', text: '```\n"actions":[]}' },
+      { id: '3', kind: 'assistant', text: '````' },
+    ];
+    expect(extractRecentSays(fourBacktickSplit)).toEqual(['外层四反引号。']);
+  });
 });
 
 describe('GET /api/teams/:id/members/:member/progress', () => {
@@ -289,6 +311,134 @@ describe('GET /api/teams/:id/members/:member/progress', () => {
     });
     expect(delRes.status).toBe(204);
     expect((await getProgress(team.id, lead.id)).status).toBe(404);
+  });
+
+  it('keeps unread when turn 2 prompt has not echoed yet and excludes post-reply unrelated user turns when busy or idle', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-29T06:00:00.000Z'));
+    const { db, fake, engine, team, lead, getProgress } = await setupHttp();
+
+    // Turn 1 completes with its prompt + reply.
+    engine.say(team, '第一轮任务');
+    await engine.tick();
+    const delivery1 = db.teams.deliveries('running').find((d) => d.memberId === lead.id)!;
+    const sess = fake.sessions.get(delivery1.sessionId!)!;
+    sess.items.push({
+      id: 'a1',
+      kind: 'assistant',
+      text: '第一轮发言。\n```gate-team\n{"say":"第一轮好了","actions":[]}\n```',
+    });
+    sess.busy = false;
+    await engine.tick();
+    expect(db.teams.deliveries('running')).toHaveLength(0);
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第一轮发言。']);
+
+    // Turn 2 starts, but on the first busy poll the latest page only has Turn 1's trailing assistant
+    // item (Turn 1 prompt scrolled off, Turn 2 prompt has not echoed yet).
+    vi.setSystemTime(new Date('2026-12-29T06:01:00.000Z'));
+    engine.say(team, '第二轮任务');
+    await engine.tick(); // sends delivery 2
+    const delivery2 = db.teams.deliveries('running').find((d) => d.memberId === lead.id)!;
+    expect(delivery2.id).not.toBe(delivery1.id);
+    const turn2Prompt = sess.items.at(-1)!;
+    sess.items = [{ id: 'a1', kind: 'assistant', text: '第一轮末尾残留发言。' }];
+    sess.busy = true;
+
+    vi.setSystemTime(new Date('2026-12-29T06:01:05.000Z'));
+    await engine.tick();
+    // Must stay unread — never attribute Turn 1's trailing assistant item to Turn 2.
+    expect((await getProgress(team.id, lead.id)).body).toEqual({});
+
+    // Once Turn 2 prompt echoes, Turn 2 is attributed cleanly (silent so far).
+    vi.setSystemTime(new Date('2026-12-29T06:01:10.000Z'));
+    sess.items = [{ id: 'a1', kind: 'assistant', text: '第一轮末尾残留发言。' }, turn2Prompt];
+    await engine.tick();
+    expect((await getProgress(team.id, lead.id)).body).toEqual({
+      says: [],
+      changedAt: Date.parse('2026-12-29T06:01:10.000Z'),
+    });
+
+    // Turn 2 emits a reply with a complete gate-team block (split across two assistant items!),
+    // followed by an unrelated normal user question and assistant answer in the same session.
+    vi.setSystemTime(new Date('2026-12-29T06:01:20.000Z'));
+    sess.items.push(
+      { id: 'a2-1', kind: 'assistant', text: '第二轮进展说明。\n```gate-team\n{"say":"第二轮好了",' },
+      { id: 'a2-2', kind: 'assistant', text: '"actions":[]}\n```' },
+      { id: 'u-unrelated', kind: 'user', text: '顺便问个无关问题' },
+      { id: 'a-unrelated', kind: 'assistant', text: '这是无关回答，绝对不能出现在进展里' },
+    );
+    await engine.tick(); // still busy
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第二轮进展说明。']);
+
+    // Even when the session goes idle and Turn 2 finishes, the unrelated reply must stay excluded.
+    vi.setSystemTime(new Date('2026-12-29T06:01:25.000Z'));
+    sess.busy = false;
+    await engine.tick();
+    expect(db.teams.deliveries('running')).toHaveLength(0);
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第二轮进展说明。']);
+  });
+
+  it('merges paginated assistant items across long turns without losing or duplicating the latest 3 remarks', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-29T06:10:00.000Z'));
+    const { db, fake, engine, team, lead, getProgress } = await setupHttp();
+
+    engine.say(team, '长轮次翻页测试');
+    await engine.tick();
+    const delivery = db.teams.deliveries('running').find((d) => d.memberId === lead.id)!;
+    const sess = fake.sessions.get(delivery.sessionId!)!;
+
+    // Poll 1: prompt + 3 remarks visible.
+    vi.setSystemTime(new Date('2026-12-29T06:10:05.000Z'));
+    sess.items.push(
+      { id: 'a1', kind: 'assistant', text: '第一句' },
+      { id: 'a2', kind: 'assistant', text: '第二句' },
+      { id: 'a3', kind: 'assistant', text: '第三句' },
+    );
+    await engine.tick();
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第三句', '第二句', '第一句']);
+
+    // Poll 2: prompt, a1, a2 scrolled off the latest page; only a3 + tool remain.
+    vi.setSystemTime(new Date('2026-12-29T06:10:10.000Z'));
+    sess.items = [
+      { id: 'a3', kind: 'assistant', text: '第三句' },
+      { id: 't1', kind: 'tool', title: 'Bash', text: 'npm test', status: 'running' },
+    ];
+    await engine.tick();
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第三句', '第二句', '第一句']);
+
+    // Poll 3: a3 streams more text in place without duplicating.
+    vi.setSystemTime(new Date('2026-12-29T06:10:15.000Z'));
+    sess.items = [
+      { id: 'a3', kind: 'assistant', text: '第三句补充' },
+      { id: 't1', kind: 'tool', title: 'Bash', text: 'npm test', status: 'completed' },
+    ];
+    await engine.tick();
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第三句补充', '第二句', '第一句']);
+
+    // Poll 4: a3 also scrolled off; new a4 appears on the latest page.
+    vi.setSystemTime(new Date('2026-12-29T06:10:20.000Z'));
+    sess.items = [
+      { id: 't2', kind: 'tool', title: 'Read', text: 'routes.ts', status: 'completed' },
+      { id: 'a4', kind: 'assistant', text: '第四句' },
+    ];
+    await engine.tick();
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第四句', '第三句补充', '第二句']);
+
+    // Poll 5 & 6: a split gate-team block spans across scrolled pages (a5 opens, a6 closes).
+    vi.setSystemTime(new Date('2026-12-29T06:10:25.000Z'));
+    sess.items = [
+      { id: 'a5', kind: 'assistant', text: '```gate-team\n{"say":"收尾",' },
+    ];
+    await engine.tick();
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第四句', '第三句补充', '第二句']);
+
+    vi.setSystemTime(new Date('2026-12-29T06:10:30.000Z'));
+    sess.items = [
+      { id: 'a6', kind: 'assistant', text: '"actions":[{"type":"done","summary":"done"}]}\n```' },
+    ];
+    await engine.tick();
+    expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第四句', '第三句补充', '第二句']);
   });
 
   it('serves cached progress for a member running on a remote Gateway without extra peer reads', async () => {

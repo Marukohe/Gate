@@ -41,11 +41,41 @@ const teamPrompt = ({ kind, text }: Item) => kind === 'user' && text.startsWith(
 const said = (items: Item[]) => items.filter(({ kind, text }) => kind === 'assistant' && text.trim()).map(({ text }) => text).join('\n\n');
 const MAX_PROGRESS_SAYS = 3;
 const MAX_PROGRESS_SAY_CHARS = 200;
+const MAX_OBSERVED_ASSISTANTS = 40;
+
+interface ObservedAssistant {
+  id: string;
+  kind: 'assistant';
+  text: string;
+}
+
+function scanGateTeamLines(text: string, openFence: number | null): { text: string; openFence: number | null } {
+  const kept: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (openFence !== null) {
+      const close = line.match(/^[ \t]*(`{3,})[ \t]*$/);
+      if (close && close[1].length >= openFence) openFence = null;
+      continue;
+    }
+    const open = line.match(/^[ \t]*(`{3,})gate-team\b/);
+    if (open) {
+      openFence = open[1].length;
+      continue;
+    }
+    const inline = line.match(/(`{3,})gate-team\b/);
+    if (inline && inline.index !== undefined) {
+      const before = line.slice(0, inline.index).trimEnd();
+      if (before) kept.push(before);
+      openFence = inline[1].length;
+      continue;
+    }
+    kept.push(line);
+  }
+  return { text: kept.join('\n'), openFence };
+}
 
 export function stripGateTeamBlocks(text: string): string {
-  return text
-    .replace(/^[ \t]*(`{3,})gate-team[^\n]*\r?\n(?:(?:[\s\S]*?\r?\n)?[ \t]*\1`*[ \t]*(?=\r?\n|$)|[\s\S]*$)/gm, '')
-    .replace(/`{3,}gate-team\b[\s\S]*$/g, '');
+  return scanGateTeamLines(text, null).text;
 }
 
 function truncateCodePoints(text: string, max: number): string {
@@ -54,21 +84,73 @@ function truncateCodePoints(text: string, max: number): string {
   return `${chars.slice(0, max - 1).join('').trimEnd()}…`;
 }
 
-export function extractRecentSays(items: Item[]): string[] {
+export function extractRecentSays(items: Pick<Item, 'kind' | 'text'>[]): string[] {
+  let openFence: number | null = null;
   const says: string[] = [];
-  for (let i = items.length - 1; i >= 0 && says.length < MAX_PROGRESS_SAYS; i--) {
-    const item = items[i];
+  for (const item of items) {
     if (item.kind !== 'assistant') continue;
-    const cleaned = stripGateTeamBlocks(item.text).replace(/\s+/g, ' ').trim();
+    const scanned = scanGateTeamLines(item.text, openFence);
+    openFence = scanned.openFence;
+    const cleaned = scanned.text.replace(/\s+/g, ' ').trim();
     if (!cleaned) continue;
     says.push(truncateCodePoints(cleaned, MAX_PROGRESS_SAY_CHARS));
   }
-  return says;
+  return says.slice(-MAX_PROGRESS_SAYS).reverse();
 }
 
-function trimBeforeNextTeamPrompt(items: Item[]): Item[] {
-  const next = items.findIndex(teamPrompt);
-  return next < 0 ? items : items.slice(0, next);
+function mergeAssistantItems(prev: ObservedAssistant[], current: ObservedAssistant[]): ObservedAssistant[] {
+  if (!current.length) return prev;
+  if (!prev.length) return current.slice(-MAX_OBSERVED_ASSISTANTS);
+  const firstOverlap = current.findIndex((item) => item.id && prev.some((entry) => entry.id === item.id));
+  let merged: ObservedAssistant[];
+  if (firstOverlap >= 0) {
+    const anchorId = current[firstOverlap].id;
+    const prevIndex = prev.findLastIndex((entry) => entry.id === anchorId);
+    const currentIds = new Set(current.map((item) => item.id).filter(Boolean));
+    const prefix = prev.slice(0, prevIndex).filter((entry) => !entry.id || !currentIds.has(entry.id));
+    merged = [...prefix, ...current];
+  } else {
+    merged = [...prev, ...current];
+  }
+  return merged.slice(-MAX_OBSERVED_ASSISTANTS);
+}
+
+function hasCompleteReplyBlock(items: Pick<ObservedAssistant, 'text'>[]): boolean {
+  const joined = items.filter(({ text }) => text.trim()).map(({ text }) => text).join('\n\n').replace(/\r\n/g, '\n');
+  return replyBlock(joined) !== undefined;
+}
+
+function sliceTurnItems(
+  items: Item[],
+  busy: boolean,
+  priorAssistants: ObservedAssistant[],
+): { items: Item[]; endedByUser: boolean } {
+  const nextTeam = items.findIndex(teamPrompt);
+  const window = nextTeam < 0 ? items : items.slice(0, nextTeam);
+  const result: Item[] = [];
+  const seenAssistants: ObservedAssistant[] = [];
+  for (let i = 0; i < window.length; i++) {
+    const item = window[i];
+    if (byUser(item)) {
+      const assistantsSoFar = priorAssistants.length ? mergeAssistantItems(priorAssistants, seenAssistants) : seenAssistants;
+      if (hasCompleteReplyBlock(assistantsSoFar)) {
+        return { items: result, endedByUser: true };
+      }
+      if (!busy) {
+        const afterText = said(window.slice(i + 1));
+        if (!afterText.includes('```gate-team')) {
+          return { items: result, endedByUser: true };
+        }
+      }
+      result.push(item);
+      continue;
+    }
+    if (item.kind === 'assistant') {
+      seenAssistants.push({ id: item.id, kind: 'assistant', text: item.text });
+    }
+    result.push(item);
+  }
+  return { items: result, endedByUser: false };
 }
 
 // The member's machine or tool is away. The turn has not started, so it can wait.
@@ -78,12 +160,13 @@ interface Inspection { head: string | null; dirty: boolean; base?: string }
 interface Checkout { root: string; head: string; branch: string; status: string; logSize: number }
 interface Watch {
   next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; lastStamp?: string; quiet?: boolean; asked?: boolean;
-  sawPrompt?: boolean;
+  sawPrompt?: boolean; endedByUser?: boolean;
   doing?: TeamActivityDoing; pendingDoing?: TeamActivityDoing; pendingDoingSince?: number;
 }
 interface MemberProgressRecord {
   teamId: string;
   deliveryId: string;
+  items?: ObservedAssistant[];
   says?: string[];
   changedAt?: number;
 }
@@ -923,18 +1006,24 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     // A visible prompt for a different delivery makes that tail unsafe to attribute.
     const tail = state.items.some(teamPrompt) ? [] : state.items;
     if (tagged !== undefined) watch.sawPrompt = true;
+    const cached = this.progressCache.get(delivery.memberId);
+    const priorAssistants = cached?.deliveryId === delivery.id ? (cached.items ?? []) : [];
     if (state.busy) {
-      const hasTurnItems = tagged !== undefined || (!state.items.some(teamPrompt) && (watch.sawPrompt || !state.items.some(byUser)));
-      const turnItems = tagged ? trimBeforeNextTeamPrompt(tagged) : tail;
-      this.observe(delivery, watch, state, turnItems, now, hasTurnItems, tagged !== undefined);
+      const hasTurnItems = tagged !== undefined
+        || (!!watch.sawPrompt && !watch.endedByUser && !hasCompleteReplyBlock(priorAssistants) && !state.items.some(teamPrompt));
+      const rawItems = tagged ?? tail;
+      const sliced = hasTurnItems ? sliceTurnItems(rawItems, true, tagged !== undefined ? [] : priorAssistants) : undefined;
+      if (sliced?.endedByUser) watch.endedByUser = true;
+      this.observe(delivery, watch, state, sliced ? sliced.items : rawItems, now, hasTurnItems, tagged !== undefined);
       watch.idleSince = undefined;
       return;
     }
     let items = tagged;
     try { items ??= await this.olderDeliveryItems(delivery, state); } catch { return; }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
-    const turnItems = items ? trimBeforeNextTeamPrompt(items) : [];
-    this.observe(delivery, watch, state, turnItems, now, items !== undefined, items !== undefined);
+    const sliced = items ? sliceTurnItems(items, false, []) : undefined;
+    if (sliced?.endedByUser) watch.endedByUser = true;
+    this.observe(delivery, watch, state, sliced ? sliced.items : [], now, items !== undefined, items !== undefined);
     watch.idleSince ??= now;
     const settling = now - watch.idleSince < (this.options.settleTime ?? SETTLE_TIME);
     if (!items) {
@@ -1025,21 +1114,23 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         this.gateNotice(delivery, `@${this.handle(delivery.memberId)} has shown no progress for ${Math.round(QUIET_NOTICE / 60_000)} minutes. Open the session to check.`);
       }
     }
-    const previous = this.progressCache.get(delivery.memberId);
-    const sameDelivery = previous?.deliveryId === delivery.id;
-    let says = sameDelivery ? previous.says : undefined;
     if (hasTurnItems) {
-      const extracted = extractRecentSays(items);
-      if (extracted.length > 0 || hasExactStart || !says?.length) {
-        says = extracted;
-      }
+      const previous = this.progressCache.get(delivery.memberId);
+      const sameDelivery = previous?.deliveryId === delivery.id;
+      const pageAssistants: ObservedAssistant[] = items
+        .filter(({ kind }) => kind === 'assistant')
+        .map(({ id, text }) => ({ id, kind: 'assistant', text }));
+      const observed = hasExactStart
+        ? pageAssistants.slice(-MAX_OBSERVED_ASSISTANTS)
+        : mergeAssistantItems(sameDelivery ? (previous.items ?? []) : [], pageAssistants);
+      this.progressCache.set(delivery.memberId, {
+        teamId: delivery.teamId,
+        deliveryId: delivery.id,
+        items: observed,
+        says: extractRecentSays(observed),
+        changedAt: watch.changedAt,
+      });
     }
-    this.progressCache.set(delivery.memberId, {
-      teamId: delivery.teamId,
-      deliveryId: delivery.id,
-      ...(says !== undefined && { says }),
-      changedAt: watch.changedAt,
-    });
     if (state.asking && !watch.asked) {
       watch.asked = true;
       this.gateNotice(delivery, `@${this.handle(delivery.memberId)} is waiting for an answer inside its session. Open the session to reply.`);
