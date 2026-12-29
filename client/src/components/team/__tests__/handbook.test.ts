@@ -58,6 +58,20 @@ describe('handbook saves', () => {
   afterEach(() => vi.unstubAllGlobals());
   const conflict = (handbook: string) => Response.json({ error: 'Changed', handbook }, { status: 409 });
 
+  it('blocks blank first lines before sending individual entries, but allows whole text and deletion', async () => {
+    const send = vi.fn().mockImplementation(() => Response.json({}));
+    vi.stubGlobal('fetch', send);
+    for (const target of [1, 'add'] as const) {
+      for (const draft of ['\nNew', '\r\nNew', '  \n\nNew', '']) {
+        await expect(saveHandbook('t', { before, target, draft })).rejects.toThrow('first line');
+      }
+    }
+    expect(send).not.toHaveBeenCalled();
+    await saveHandbook('t', { before, target: 'text', draft: '\n- New' });
+    await saveHandbook('t', { ...edit, draft: '\nNew' }, true);
+    expect(send.mock.calls.map(([, init]) => JSON.parse(init.body).handbook)).toEqual(['\n- New', before.replace('+ Two\r\n', '')]);
+  });
+
   it('guards the merged retry and stops on a second conflict', async () => {
     const latest = before.replace('One', 'New');
     const send = vi.fn().mockResolvedValueOnce(conflict(latest)).mockResolvedValueOnce(conflict(before));

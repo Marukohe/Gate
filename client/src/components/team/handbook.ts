@@ -30,6 +30,12 @@ export const entryCount = (n: number) => n === 1 ? '1 entry' : `${n} entries`;
 export type HandbookTarget = number | 'add' | 'text';
 export interface HandbookEdit { before: string; target: HandbookTarget; draft: string }
 
+// Without text after the bullet on the same line, the server treats the
+// entire entry as a continuation of the previous one.
+export function entryProblem({ target, draft }: HandbookEdit) {
+  if (target !== 'text' && !draft.split(/[\r\n]/, 1)[0].trim()) return 'Enter text on the first line of this entry.';
+}
+
 /** Return null if the entry changed, disappeared or cannot be identified uniquely.
  * Never infer identity from the current row number after a conflict. */
 export function editHandbook({ before, target, draft }: HandbookEdit, current = before, remove = false): string | null {
@@ -53,6 +59,8 @@ export function editHandbook({ before, target, draft }: HandbookEdit, current = 
 /** The server compares and writes atomically. Reapply at most once, only
  * after an explicit rejection. Never replay a request with unknown outcome. */
 export async function saveHandbook(id: string, edit: HandbookEdit, remove = false) {
+  const problem = entryProblem(edit);
+  if (!remove && problem) throw new Error(problem);
   let handbookBefore = edit.before;
   for (let attempt = 0; ; attempt++) {
     const handbook = editHandbook(edit, handbookBefore, remove);

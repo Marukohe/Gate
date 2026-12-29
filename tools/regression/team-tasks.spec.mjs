@@ -216,6 +216,33 @@ for (const width of [390, 1440]) test(`the handbook opens, searches and edits in
   await expect(panel).toHaveCount(0);
 });
 
+test('a blank first line cannot merge an edited or new handbook entry into the preceding one', async ({ page, gate }) => {
+  const { id, store } = await setup(page, gate, { timed: false });
+  const original = '- First\n* Second\n+ Third';
+  store.updateTeam(id, { handbook: original });
+  await page.reload();
+  await teamTool(page, 'Handbook');
+  const panel = page.getByRole('complementary', { name: 'Handbook' });
+  const button = name => panel.getByRole('button', { name, exact: true });
+  const draft = panel.getByRole('textbox');
+  const edited = '- First\n* Updated\n+ Third';
+  for (const [action, body, before, after] of [
+    ['Edit entry 2', 'Updated', original, edited],
+    ['Add entry', 'Fourth', edited, edited + '\n- Fourth'],
+  ]) {
+    await button(action).click();
+    await draft.fill('\n' + body);
+    await expect(button('Save')).toBeDisabled();
+    await expect(panel.getByRole('alert')).toContainText('first line');
+    await expect(draft).toHaveValue('\n' + body);
+    expect(store.team(id).handbook).toBe(before);
+    await draft.fill(body);
+    await button('Save').click();
+    await expect(button(body)).toBeVisible();
+    expect(store.team(id).handbook).toBe(after);
+  }
+});
+
 test('the handbook merges independent edits and lets the user resolve a conflict without losing their draft', async ({ page, gate }) => {
   const { id, store } = await setup(page, gate, { timed: false });
   const first = '- First\n+ Second';

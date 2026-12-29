@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from '
 import { Pencil, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useTeamStore } from '@/stores/team-store';
-import { editHandbook, editorLimit, entryCount, saveHandbook, splitHandbook, type HandbookEdit, type HandbookTarget } from './handbook';
+import { editHandbook, editorLimit, entryCount, entryProblem, saveHandbook, splitHandbook, type HandbookEdit, type HandbookTarget } from './handbook';
 import { SidePanel, type PanelPlace } from './SidePanel';
 
 function EntryText({ body }: { body: string }) {
@@ -75,7 +75,7 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
   const proposed = edit ? editHandbook(edit) : source;
   const length = (proposed ?? source).length;
   const over = length - Math.max(editorLimit, source.length);
-  const empty = edit && !text && !edit.draft.trim();
+  const problem = edit && entryProblem(edit);
   const editor = edit && <div className="min-w-0 flex-1 space-y-2">
     {reference !== undefined && <details open><summary className="cursor-pointer text-xs">Your previous draft</summary>
       <div className="book-reference">{reference}</div></details>}
@@ -83,6 +83,7 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
       aria-label={text ? 'Handbook as text' : adding ? 'New entry' : `Entry ${Number(edit.target) + 1}`}
       placeholder={text ? 'Start each entry with “- ” on a new line.' : 'Write an agreement every member follows.'}
       value={edit.draft} onChange={(event) => { setError(''); setEdit({ ...edit, draft: event.target.value }); }} />
+    {problem && edit.draft && <p className="text-xs text-destructive" role="alert">{problem}</p>}
     {over > 0 && <p className="text-xs text-destructive" role="alert">Remove {over.toLocaleString('en-US')} more {over === 1 ? 'character' : 'characters'} to save.</p>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     {conflict !== undefined && <div className="space-y-1 text-[13px]">
@@ -94,7 +95,7 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
       }}>Edit latest text alongside draft</Button>
     </div>}
     <div className="flex flex-wrap items-center gap-1">
-      <Button type="button" size="sm" disabled={busy || !!empty || over > 0 || conflict !== undefined || proposed === source} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>
+      <Button type="button" size="sm" disabled={busy || !!problem || over > 0 || conflict !== undefined || proposed === source} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
       {!text && !adding && <Button type="button" size="sm" variant="ghost" className="ml-auto text-destructive" disabled={busy || conflict !== undefined} onClick={() => void save(true)}>Delete</Button>}
     </div>
