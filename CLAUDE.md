@@ -485,9 +485,14 @@ keep other project workflows out.
   to `turn/start`. `turn/steer` cannot change either setting. Current values come from native thread metadata.
 - Model-specific Codex inference speeds share one composer menu with reasoning effort. Read the available tiers from the native model catalog and send an override only on a new turn.
 - Usage sits beside the model settings and shows the remaining seven-day quota when the owning account reports it.
-  Share recent quota reads by connection. The popover shows the native thread's context and cumulative token counts.
+  The popover shows the native thread's context and cumulative token counts. The authenticated usage endpoint
+  caches buckets and optional account together per connection, adds ageMs at read time and invalidates pending
+  reads on sign-in. Group only by tool and matching account.key. Never expose identity in monitor, events,
+  notifications, logs or errors. The flat Usage dialog (`UsageDialog`) lists one hairline-separated section per
+  merged tool account (picking the single reading with lowest `ageMs`, hiding per-server filters and cards, refreshing
+  each account with one forced read plus fallback, and never storing `account.label` in `localStorage`). See [account quota sources](docs/session-monitor.md#account-usage) for key inputs.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
-  and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` through
+  and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` and `initialize` through
   the native CLI on its account Gate, without submitting a prompt or persisting a session. Qoder CLI reports plan
   credits through an idle SDK query and context occupancy only while a conversation is open; show an exhausted
   zero-credit plan as used up. SDK session totals come from native assistant messages when they carry usage.

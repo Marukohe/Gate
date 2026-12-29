@@ -420,6 +420,7 @@ export class Gateways {
   private forward(family: 'servers' | 'ssh/accounts' | 'teams'): RequestHandler {
     return async (req, res, next) => {
       const id = String(req.params.id);
+      if (family === 'servers' && /^\/usage\/?$/i.test(req.path)) res.set('Cache-Control', 'no-store');
       // Teams live on their owning Gate, never on account Gates. Only route
       // explicitly qualified checked updates to a direct peer.
       if (family === 'teams') {

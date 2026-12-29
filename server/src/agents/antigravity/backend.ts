@@ -2,6 +2,7 @@ import { AcpBackend } from '../acp/backend.js';
 import type { AcpConnector, AcpRpc } from '../acp/connection.js';
 import type { Item } from '../../types.js';
 import { agy, connectAgy } from './connection.js';
+import { UsageError } from '../usage-account.js';
 import { accountUsage } from './usage.js';
 
 const USER_REQUEST_RE = /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>/;
@@ -94,8 +95,8 @@ export class AgyService extends AcpBackend {
     try {
       raw = await rpc.runTool(['--print', '/usage', '--output-format', 'json', '--print-timeout', '12s'], 15_000);
     } catch {
-      throw new Error('Could not read account limits from the remote Antigravity CLI.');
+      throw new UsageError('Could not read account limits from the remote Antigravity CLI.');
     }
-    return accountUsage(raw);
+    return { buckets: accountUsage(raw) };
   }
 }

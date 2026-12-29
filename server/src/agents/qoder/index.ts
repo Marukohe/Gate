@@ -1,5 +1,5 @@
 import type { AgentAdapter } from '../backend.js';
-import { qoderContext, qoderUsage } from './usage.js';
+import { qoderContext, readQoderUsage } from './usage.js';
 import type { SessionSettingsStore } from '../sdk/settings-store.js';
 import { allowOnce, SdkBackend, type SdkFlavor, type SdkModule } from '../sdk/backend.js';
 
@@ -26,7 +26,7 @@ const flavor = (load: () => Promise<SdkModule>): SdkFlavor => ({
   }),
   permission: (_toolName, input) => allowOnce(input),
   promptError,
-  accountUsage: async ({ idleQuery }) => qoderUsage(await idleQuery(async (query) => query.getUsageInfo?.() ?? null)),
+  accountUsage: ({ idleQuery }) => idleQuery(readQoderUsage),
   contextUsage: async (query) => qoderContext(await query.getContextUsage?.()),
 });
 

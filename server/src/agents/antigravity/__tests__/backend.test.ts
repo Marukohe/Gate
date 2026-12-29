@@ -59,12 +59,12 @@ it('reads grouped account quotas without loading a session or prompting ACP', as
       ] },
     ] },
   } }));
-  expect(await service.accountUsage(server.id)).toEqual([
+  expect(await service.accountUsage(server.id)).toEqual({ buckets: [
     { id: 'Gemini Models', name: 'Gemini Models', windows: [
       { durationMinutes: 300, usedPercent: 50 }, { durationMinutes: 10080, usedPercent: 25, resetsAt: Date.parse(reset) },
     ] },
     { id: 'Claude and GPT models', name: 'Claude and GPT models', windows: [{ durationMinutes: 10080, usedPercent: 100 }] },
-  ]);
+  ] });
   expect(peer.request).not.toHaveBeenCalled();
   peer.runTool.mockResolvedValueOnce('{"status":"SUCCESS","num_turns":1,"usage":{"total_tokens":100}}');
   await expect(service.accountUsage(server.id)).rejects.toThrow('did not return structured quota data');

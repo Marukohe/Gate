@@ -26,6 +26,9 @@ test('shared pins respect directory filters and archives without changing the na
   await expect(pin).toBeVisible();
   await expect(other.getByText('Existing history', { exact: true })).toBeVisible();
   const reads = new Set(['thread/list', 'thread/read', 'thread/resume', 'thread/items/list',
-    'thread/turns/list', 'model/list', 'account/rateLimits/read']);
+    'thread/turns/list', 'model/list', 'account/read', 'account/rateLimits/read']);
   expect(gate.native.calls.filter(call => !reads.has(call.method))).toEqual([]);
+  for (const { method, params } of gate.native.calls) {
+    if (method === 'account/read') expect(params?.refreshToken).toBe(false);
+  }
 });

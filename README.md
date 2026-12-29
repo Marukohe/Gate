@@ -155,6 +155,7 @@ Connect multiple Gate instances across isolated networks, offices, cloud VPCs, o
 - **Model, reasoning, speed & renaming:** pick models, supported reasoning efforts, and Codex inference speeds before a turn. Rename sessions from the title menu (native rename on Codex, Claude Code, Qoder CLI, and Pi; Gate display name with **Use original name** restore on ACP tools).
 - **Inline `!shell` commands:** send `!pwd`, `!git status`, or any `!command` to run directly over SSH in the session working directory without starting a model turn (60s limit, up to 128k output chars, kept in browser tab memory).
 - **Usage & account quotas:** the **Usage** pill beside the reasoning menu shows remaining 7-day quota (or range across model groups for Antigravity), reset times, context occupancy, and cumulative session tokens.
+  The signed-in [usage API](docs/session-monitor.md#account-usage) also identifies Codex, Claude Code and Qoder accounts when the tool reports them. A missing account leaves usage separate for each connection.
 
 ![Usage and account quotas popover](assets/usage-popover.png)
 

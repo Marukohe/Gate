@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import type { Router } from 'express';
 import { publicServer } from '../db.js';
+import { UsageError } from '../agents/usage-account.js';
 import { isRecord } from '../agents/shared.js';
 import { createRemoteFolder } from '../session-files.js';
 import { connectSsh } from '../ssh.js';
@@ -54,8 +55,15 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
   });
   router.get('/servers/:id/models', async (req, res) =>
     res.json({ models: await agents.models(req.params.id, typeof req.query.session === 'string' ? req.query.session : undefined) }));
-  router.get('/servers/:id/usage', async (req, res) =>
-    res.json({ buckets: await agents.accountUsage(req.params.id, { force: req.query.refresh === '1' }) }));
+  router.get('/servers/:id/usage', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      res.json(await agents.accountUsage(req.params.id, { force: req.query.refresh === '1' }));
+    } catch (error) {
+      if (error instanceof UsageError) throw error;
+      throw new Error('Could not read usage. Check the tool connection and sign-in, then retry.');
+    }
+  });
   router.get('/servers/:id/folders', async (req, res) => {
     const path = req.query.path === undefined ? '.' : filePath(req.query.path);
     if (path !== '.' && !path.startsWith('/')) throw new Error('Use an absolute working directory');
