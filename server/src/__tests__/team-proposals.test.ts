@@ -348,6 +348,14 @@ describe('team suggestions', () => {
       expect(job.proposal.source).toBe('ai');
       expect(job.proposal.members).toContainEqual(keep);
       expect(suggest).toHaveBeenCalledOnce();
+
+      const lead = { ...keep, role: 'lead', sessionId: 'private-thread', effort: 'high' };
+      const start = await (await post({ keep: [lead] }, 's')).json();
+      const result = (await (await fetch(url + 's/' + start.id)).json()).proposal as TeamProposal;
+      expect(result.source).toBe('ai');
+      expect(result.members.filter(m => m.role === 'lead')).toEqual([lead]);
+      expect(result.members.length).toBeGreaterThan(1);
+      expect(JSON.stringify(suggest.mock.calls)).not.toMatch(/private-thread|hidden transcript/);
       expect(db.teams.teams()).toEqual([]);
     } finally {
       http.close();
