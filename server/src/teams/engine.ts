@@ -156,7 +156,7 @@ function sliceTurnItems(
 const isMissingSessionError = (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   if (/server not found|gate connection not found/i.test(message)) return false;
-  return /\bnot found\b|\b404\b|no such|does not exist|no rollout found/i.test(message);
+  return /\bnot found\b|\b404\b|no such|does not exist|no rollout found|thread not loaded|\bis archived\b|no longer available/i.test(message);
 };
 
 // The member's machine or tool is away. The turn has not started, so it can wait.

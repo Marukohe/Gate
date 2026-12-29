@@ -930,3 +930,112 @@ it('does not flap or repeat alerts with a queued turn when session is locally ar
     db.close();
   }
 });
+
+it('clears waits on real Codex native delete/archive errors under hasFilters while preserving disconnects and timeouts', async () => {
+  const db = createDb(':memory:');
+  const codexSrv = db.createServer({ name: 'Codex', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'codex' });
+  let listedIds = ['thread-del', 'thread-arch', 'thread-net'];
+  let netError = 'Disconnected from Codex; reconnecting automatically.';
+  const codexRpc = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    projectPaths: vi.fn(async (dirs: string[]) => dirs),
+    request: vi.fn(async (method: string, params?: { threadId?: string }) => {
+      const id = params?.threadId;
+      if (method === 'thread/list') {
+        return {
+          data: listedIds.map(threadId => ({
+            id: threadId, cwd: lead.cwd, name: threadId, preview: '', updatedAt: 10,
+            status: { type: 'active', activeFlags: ['waitingOnUserInput'] },
+          })),
+          nextCursor: null,
+        };
+      }
+      if (method === 'thread/resume') {
+        if (id === 'thread-arch' && !listedIds.includes(id)) {
+          throw new Error('session thread-arch is archived. Run `codex unarchive thread-arch` to unarchive it first.');
+        }
+        if (id === 'thread-net' && !listedIds.includes(id)) {
+          throw new Error(netError);
+        }
+        return {};
+      }
+      if (method === 'thread/read') {
+        if (id === 'thread-del' && !listedIds.includes(id)) {
+          throw new Error('thread not loaded: thread-del');
+        }
+        return {
+          thread: {
+            id, cwd: lead.cwd, name: id, preview: '', updatedAt: 10,
+            status: { type: 'active', activeFlags: ['waitingOnUserInput'] },
+          },
+        };
+      }
+      if (method === 'thread/items/list') return { data: [], nextCursor: null };
+      if (method === 'thread/turns/list') {
+        if (id === 'thread-del' && !listedIds.includes(id)) {
+          throw new Error('thread not loaded: thread-del');
+        }
+        return { data: [] };
+      }
+      return {};
+    }),
+  });
+  const codex = new CodexService(async () => codexRpc as unknown as CodexRpc);
+  codex.sync([codexSrv]);
+  await codex.refresh(codexSrv.id);
+
+  const store = db.teams;
+  const team = store.createTeam('Demo', 'Goal', [
+    { ...lead, serverId: codexSrv.id, handle: 'lead' },
+    { ...lead, serverId: codexSrv.id, handle: 'dev1', role: 'developer' },
+    { ...lead, serverId: codexSrv.id, handle: 'dev2', role: 'developer' },
+  ]);
+  const [mDel, mArch, mNet] = store.members(team.id);
+  store.saveSession(mDel.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'thread-del', told: {} });
+  store.saveSession(mArch.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'thread-arch', told: {} });
+  store.saveSession(mNet.id, { serverId: codexSrv.id, cwd: lead.cwd, sessionId: 'thread-net', told: {} });
+
+  // Pre-subscribe thread-del via real CodexService.detail so subsequent reads skip thread/resume and hit thread/read.
+  await codex.detail(codexSrv.id, 'thread-del');
+
+  // Simulate an account Gate monitor with hasFilters: true wrapping real CodexService.
+  const gateways = {
+    monitor: async () => ({
+      servers: codex.monitor().servers.map(s => ({ ...s, hasFilters: true })),
+    }),
+    call: vi.fn(async (id: string, path: string) => {
+      if (id !== codexSrv.id) return undefined;
+      if (path === '/visibility') return { value: { excludedDirectories: [], archivedSessions: [] } };
+      const match = /^\/sessions\/([^?]+)/.exec(path);
+      if (match) return { value: await codex.detail(id, decodeURIComponent(match[1])) };
+      return undefined;
+    }),
+  };
+  const agents = { monitor: () => ({ servers: [] }), detail: vi.fn() };
+  const transport = createTeamTransport(agents as unknown as AgentService, gateways as unknown as Gateways);
+  const published: string[] = [];
+  const engine = new TeamEngine(store, transport, (id) => published.push(id), { pollInterval: 0 });
+
+  try {
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-del', 'thread-arch', 'thread-net']);
+
+    // Delete thread-del and archive thread-arch in Codex; remove thread-net from filtered list while transient errors occur.
+    listedIds = [];
+    await codex.refresh(codexSrv.id);
+    const beforeClear = published.length;
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-net']);
+    expect(published.length).toBe(beforeClear + 2);
+
+    // Timeout error on thread-net also preserves its wait.
+    netError = 'Request timed out';
+    const beforeTimeout = published.length;
+    await engine.tick();
+    expect(store.teamWaitingSessions(team.id).map(w => w.sessionId)).toEqual(['thread-net']);
+    expect(published.length).toBe(beforeTimeout);
+  } finally {
+    codex.close();
+    db.close();
+  }
+});
