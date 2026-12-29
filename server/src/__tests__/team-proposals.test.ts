@@ -43,10 +43,16 @@ describe('team suggestions', () => {
     expect(suggest.mock.calls.map(([id]) => id)).toEqual(['claude', 'codex']);
     expect(job.tool?.serverId).toBe('codex');
     const prompt = suggest.mock.calls[1][1];
-    for (const term of [goal, '/host', 'machine', 'codex', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
+    for (const term of [goal, '/host', 'machine', 'codex', 'ios-developer', 'android-developer', 'desktop-developer', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
     expect(prompt).toContain('refer to repositories by name');
     expect(prompt).toContain('"project":"repo_1"');
-    expect(JSON.parse(prompt.split('\n').at(-1)!).repositories).toMatchObject([
+    expect(prompt).toContain('do not suggest android-developer for an iOS-only project');
+    const payload = JSON.parse(prompt.split('\n').at(-1)!);
+    expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('mobile-developer');
+    expect(payload.presets.slice(2, 7).map((p: { id: string }) => p.id)).toEqual([
+      'frontend-developer', 'backend-developer', 'ios-developer', 'android-developer', 'desktop-developer',
+    ]);
+    expect(payload.repositories).toMatchObject([
       { id: 'repo_1', name: 'host' }, { id: 'repo_2', name: 'other' },
     ]);
     expect(prompt).not.toMatch(/private|secret|hidden transcript/);
@@ -106,11 +112,49 @@ describe('team suggestions', () => {
     expect(JSON.stringify(p.members)).not.toMatch(/internal|secret|"model"/);
   });
 
+  it('accepts new platform presets and handles a retired mobile-developer preset from AI without dropping the proposal', async () => {
+    const platformReply = await proposal({
+      name: '跨端客户端开发',
+      projects: [{ id: 'repo_1', reason: '客户端代码' }],
+      members: [
+        member('lead'),
+        { ...member('ios-developer'), handle: 'ios', duty: '开发 iOS 客户端' },
+        { ...member('android-developer'), handle: 'android', duty: '开发 Android 客户端' },
+        { ...member('desktop-developer'), handle: 'desktop', duty: '开发 macOS 和 Windows 桌面端' },
+      ],
+    });
+    expect(platformReply.source).toBe('ai');
+    expect(platformReply.members).toMatchObject([
+      { role: 'lead', title: 'Lead' },
+      { handle: 'ios', role: 'developer', title: 'iOS developer', duty: '开发 iOS 客户端' },
+      { handle: 'android', role: 'developer', title: 'Android developer', duty: '开发 Android 客户端' },
+      { handle: 'desktop', role: 'developer', title: 'Desktop developer', duty: '开发 macOS 和 Windows 桌面端' },
+    ]);
+
+    // If an AI still emits the retired mobile-developer preset, keep the member valid as Mobile developer
+    // (or keep its custom title) rather than throwing away the whole AI suggestion.
+    const legacyReply = await proposal({
+      name: '跨平台移动优化',
+      projects: [{ id: 'repo_1', reason: '移动仓库' }],
+      members: [
+        member('lead'),
+        { ...member('mobile-developer'), handle: '', duty: '负责 iOS 与 Android 两端实现' },
+        { ...member('mobile-developer'), handle: 'app', title: 'Flutter 开发', duty: '维护跨端组件' },
+      ],
+    });
+    expect(legacyReply.source).toBe('ai');
+    expect(legacyReply.members).toMatchObject([
+      { role: 'lead', title: 'Lead' },
+      { handle: 'mobile', role: 'developer', title: 'Mobile developer', duty: '负责 iOS 与 Android 两端实现' },
+      { handle: 'app', role: 'developer', title: 'Flutter 开发', duty: '维护跨端组件' },
+    ]);
+  });
+
   it('restores repository coverage after keeping a lead with an edited directory', async () => {
     const host = server('codex');
     host.sessions = ['/w/gate', '/w/gate-mobile'].map((cwd, i) => ({ ...host.sessions[0], cwd, updatedAt: 2 - i }));
     const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 'repo_2', reason: 'iOS' }],
-      members: [member('lead'), { ...member('mobile-developer'), project: 'repo_2' }] });
+      members: [member('lead'), { ...member('ios-developer'), project: 'repo_2' }] });
     const jobs = new ProposalJobs({ servers: async () => [host], suggest });
     const request = 'Gate 服务端加 iOS';
     const original = jobs.start(request);

@@ -8,7 +8,8 @@ const preference = ['claude', 'codex', 'antigravity', 'qoder', 'opencode', 'pi']
 export const rank = (tool: string) => { const index = preference.indexOf(tool); return index < 0 ? preference.length : index; };
 // Words users write for the parts of a product, next to the words repositories are named with.
 const synonyms: Record<string, RegExp> = {
-  apple: /ios|iphone|ipad|macos|swift|苹果/i, ios: /ios|iphone|ipad|苹果/i, android: /android|安卓/i, web: /web|网页|前端/i,
+  apple: /ios|iphone|ipad|macos|swift|苹果/i, ios: /ios|iphone|ipad|苹果/i, android: /android|安卓/i,
+  desktop: /desktop|macos|windows|桌面/i, web: /web|网页|前端/i,
   client: /client|frontend|客户端|前端/i, server: /server|backend|服务端|服务器|后端/i, docs: /docs|文档/i,
 };
 

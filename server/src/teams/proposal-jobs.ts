@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { MonitorServer, ProposedMember, TeamProject, TeamProposal, TeamProposalJob } from '../types.js';
 import type { TeamTransport } from './transport.js';
 import { chinese, covers, developer, goalName, memberHandle, noProject, proposeTeam, rank } from './propose.js';
-import { TEAM_ROLE_PRESETS } from './roles.js';
+import { LEGACY_ROLE_PRESETS, TEAM_ROLE_PRESETS } from './roles.js';
 
 const repoCode = (index: number) => `repo_${index + 1}`;
 
@@ -13,7 +13,7 @@ Return ONLY this JSON shape:
 Write the name, duties and reasons in the language of the goal. Do not copy a repository name as the team name.
 In all reasons, refer to repositories by name. Use the listed repository codes (e.g. repo_1) only in projects[].id and members[].project.
 Select only clearly relevant repositories. Do not guess from order, generic words or unrelated names. If a named product is missing or a goal needs no repository, return projects: [] and null project for every member.
-Use 2 to 6 people including kept members, exactly one lead. Use the smallest suitable team. No filler roles. Give each selected project an owner. Choose preset IDs below, optionally specializing with a custom title. Use different handles (letters, numbers, - or _, not gate or user). Keep existing members by handle. Use a tool ID available on that project, preferably a different tool for review than development. No extra fields.
+Use 2 to 6 people including kept members, exactly one lead. Use the smallest suitable team. No filler roles. Give each selected project an owner. Choose preset IDs below, optionally specializing with a custom title. Match platform roles to the project's target platforms: do not suggest android-developer for an iOS-only project (or ios-developer for an Android-only project); for a cross-platform mobile project, suggest both ios-developer and android-developer or one developer with both platforms stated in the duty; use desktop-developer for macOS or Windows desktop apps. Use different handles (letters, numbers, - or _, not gate or user). Keep existing members by handle. Use a tool ID available on that project, preferably a different tool for review than development. No extra fields.
 ${JSON.stringify({
     goal, keptMembers: keep.map(({ handle, role, title, duty }) => ({ handle, role, title, duty })),
     presets: TEAM_ROLE_PRESETS.map(({ id, title, role, duty }) => ({ id, title, role, duty })),
@@ -65,7 +65,9 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
   const members: ProposedMember[] = [];
   for (const row of data.members) {
     if (!object(row)) continue;
-    const preset = TEAM_ROLE_PRESETS.find(p => p.id === row.preset);
+    const preset = typeof row.preset === 'string'
+      ? TEAM_ROLE_PRESETS.find(p => p.id === row.preset) ?? LEGACY_ROLE_PRESETS.find(p => p.id === row.preset)
+      : undefined;
     const duty = field(row.duty, 500), reason = proposalReason(row.reason, candidates);
     if (!preset || !duty || !reason) continue;
     const project = projectAt(row.project);

@@ -41,13 +41,31 @@ export const TEAM_ROLE_PRESETS: readonly TeamRolePreset[] = [
     description: 'Focuses on server logic, storage, APIs, and reliability.',
   },
   {
-    id: 'mobile-developer',
+    id: 'ios-developer',
     group: 'Engineering',
-    title: 'Mobile developer',
+    title: 'iOS developer',
     role: 'developer',
-    handle: 'mobile',
-    duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
-    description: 'Focuses on iOS or Android UI, client integration, and device verification.',
+    handle: 'ios',
+    duty: 'Build iOS and iPadOS apps with Swift/SwiftUI, client networking, and verification on a Mac with the iOS Simulator or a device',
+    description: 'Focuses on iOS and iPadOS UI in Swift/SwiftUI, client integration, and Mac simulator or device checks.',
+  },
+  {
+    id: 'android-developer',
+    group: 'Engineering',
+    title: 'Android developer',
+    role: 'developer',
+    handle: 'android',
+    duty: 'Build Android apps with Kotlin/Jetpack Compose, client networking, and verification on an Android emulator or a device',
+    description: 'Focuses on Android UI in Kotlin/Compose, client integration, and emulator or device checks.',
+  },
+  {
+    id: 'desktop-developer',
+    group: 'Engineering',
+    title: 'Desktop developer',
+    role: 'developer',
+    handle: 'desktop',
+    duty: 'Build macOS and Windows desktop apps with Swift, C#/.NET, Electron, or Tauri, system integration, and verification on macOS or Windows machines',
+    description: 'Focuses on macOS and Windows desktop UI, system integration, and native platform checks.',
   },
   {
     id: 'ux-designer',
@@ -114,6 +132,20 @@ export const TEAM_ROLE_PRESETS: readonly TeamRolePreset[] = [
   },
 ];
 
+// Retired presets stay recognizable for existing members, legacy clients,
+// older lead prompts, and AI fallback parsing, without appearing in selectable lists.
+export const LEGACY_ROLE_PRESETS: readonly TeamRolePreset[] = [
+  {
+    id: 'mobile-developer',
+    group: 'Engineering',
+    title: 'Mobile developer',
+    role: 'developer',
+    handle: 'mobile',
+    duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
+    description: 'Focuses on iOS or Android UI, client integration, and device verification.',
+  },
+];
+
 const hireablePresets = TEAM_ROLE_PRESETS.filter((preset) => preset.role !== 'lead').map((preset) => preset.id).join(', ');
 
 export const HIRE_GUIDE =
@@ -149,7 +181,8 @@ export function findRolePreset(idOrTitle?: string): TeamRolePreset | undefined {
   const trimmed = idOrTitle.trim().toLowerCase();
   if (!trimmed) return undefined;
   const slug = trimmed.replace(/[\s_]+/g, '-');
-  return TEAM_ROLE_PRESETS.find((preset) => preset.id === slug || preset.title.toLowerCase() === trimmed);
+  const matches = (preset: TeamRolePreset) => preset.id === slug || preset.title.toLowerCase() === trimmed;
+  return TEAM_ROLE_PRESETS.find(matches) ?? LEGACY_ROLE_PRESETS.find(matches);
 }
 
 export interface HireDraft {

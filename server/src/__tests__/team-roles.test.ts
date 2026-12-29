@@ -11,7 +11,7 @@ import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
 import { buildPrompt, parseReply } from '../teams/protocol.js';
-import { findRolePreset, ROLE_TITLE_MAX, TEAM_ROLE_PRESETS } from '../teams/roles.js';
+import { findRolePreset, HIRE_GUIDE, LEGACY_ROLE_PRESETS, resolveHire, ROLE_TITLE_MAX, TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
 import type { TeamTransport } from '../teams/transport.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, TeamDetail, TeamMember, TeamMemberInput, TeamRole, TeamRolePreset, TeamSummary } from '../types.js';
@@ -110,10 +110,13 @@ async function runUntilQuiet(engine: TeamEngine, steps = 40) {
 }
 
 describe('team role presets', () => {
-  it('defines the 12 presets mapped onto the unchanged 4 workflow roles', () => {
+  it('defines the 14 presets in order mapped onto the unchanged 4 workflow roles and retires mobile-developer from selectable lists', () => {
     const allowedRoles = new Set<TeamRole>(['lead', 'developer', 'reviewer', 'tester']);
-    expect(TEAM_ROLE_PRESETS).toHaveLength(12);
-    expect(new Set(TEAM_ROLE_PRESETS.map((p) => p.id)).size).toBe(12);
+    expect(TEAM_ROLE_PRESETS).toHaveLength(14);
+    expect(new Set(TEAM_ROLE_PRESETS.map((p) => p.id)).size).toBe(14);
+    expect(TEAM_ROLE_PRESETS.some((p) => p.id === 'mobile-developer')).toBe(false);
+    expect(HIRE_GUIDE).not.toContain('mobile-developer');
+    expect(HIRE_GUIDE).toContain('ios-developer, android-developer, desktop-developer');
 
     const byTitle = new Map(TEAM_ROLE_PRESETS.map((p) => [p.title, p]));
     expect([...byTitle.keys()]).toEqual([
@@ -121,7 +124,9 @@ describe('team role presets', () => {
       'Developer',
       'Frontend developer',
       'Backend developer',
-      'Mobile developer',
+      'iOS developer',
+      'Android developer',
+      'Desktop developer',
       'UX designer',
       'Marketing',
       'Technical writer',
@@ -143,9 +148,29 @@ describe('team role presets', () => {
     expect(byTitle.get('Lead')!.role).toBe('lead');
     expect(byTitle.get('Reviewer')!.role).toBe('reviewer');
     expect(byTitle.get('Tester')!.role).toBe('tester');
-    for (const title of ['Developer', 'Frontend developer', 'Backend developer', 'Mobile developer', 'UX designer', 'Marketing', 'Technical writer', 'Researcher', 'Release engineer']) {
+    for (const title of [
+      'Developer', 'Frontend developer', 'Backend developer', 'iOS developer', 'Android developer', 'Desktop developer',
+      'UX designer', 'Marketing', 'Technical writer', 'Researcher', 'Release engineer',
+    ]) {
       expect(byTitle.get(title)!.role).toBe('developer');
     }
+
+    const ios = byTitle.get('iOS developer')!;
+    expect(ios).toMatchObject({ id: 'ios-developer', group: 'Engineering', handle: 'ios', role: 'developer' });
+    expect(ios.duty).toMatch(/iOS/i);
+    expect(ios.duty).toMatch(/Swift/i);
+    expect(ios.duty).toMatch(/Mac|Simulator/i);
+
+    const android = byTitle.get('Android developer')!;
+    expect(android).toMatchObject({ id: 'android-developer', group: 'Engineering', handle: 'android', role: 'developer' });
+    expect(android.duty).toMatch(/Android/i);
+    expect(android.duty).toMatch(/Kotlin/i);
+    expect(android.duty).toMatch(/emulator|device/i);
+
+    const desktop = byTitle.get('Desktop developer')!;
+    expect(desktop).toMatchObject({ id: 'desktop-developer', group: 'Engineering', handle: 'desktop', role: 'developer' });
+    expect(desktop.duty).toMatch(/macOS/i);
+    expect(desktop.duty).toMatch(/Windows/i);
 
     const marketing = byTitle.get('Marketing')!;
     expect(marketing.duty).toMatch(/website/i);
@@ -159,10 +184,47 @@ describe('team role presets', () => {
     const researcher = byTitle.get('Researcher')!;
     expect(researcher.duty).toMatch(/without editing project files by default/i);
 
+    expect(findRolePreset('ios-developer')?.title).toBe('iOS developer');
+    expect(findRolePreset('android-developer')?.title).toBe('Android developer');
+    expect(findRolePreset('desktop-developer')?.title).toBe('Desktop developer');
     expect(findRolePreset('ux-designer')?.title).toBe('UX designer');
     expect(findRolePreset('UX Designer')?.id).toBe('ux-designer');
     expect(findRolePreset('ux_designer')?.id).toBe('ux-designer');
+    // Retired mobile-developer stays resolvable with unchanged title and duty for legacy callers.
+    const legacyMobile = findRolePreset('mobile-developer');
+    expect(legacyMobile).toEqual(LEGACY_ROLE_PRESETS[0]);
+    expect(legacyMobile).toMatchObject({
+      id: 'mobile-developer',
+      title: 'Mobile developer',
+      role: 'developer',
+      handle: 'mobile',
+      duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
+    });
+    expect(findRolePreset('Mobile developer')).toEqual(legacyMobile);
     expect(findRolePreset('unknown')).toBeUndefined();
+  });
+
+  it('resolves hires for new platform presets and still accepts legacy mobile-developer without altering its title or duty', () => {
+    const lead: TeamMember = { id: 'm1', teamId: 't1', handle: 'lead', role: 'lead', title: 'Lead', duty: 'Lead', serverId: 'claude', cwd: '/repo', paused: false };
+    const dev: TeamMember = { id: 'm2', teamId: 't1', handle: 'dev', role: 'developer', duty: 'Code', serverId: 'codex', cwd: '/repo', paused: false };
+    const members = [lead, dev];
+
+    expect(resolveHire({ preset: 'ios-developer' }, members, members, lead)).toMatchObject({
+      handle: 'ios', role: 'developer', title: 'iOS developer', permanent: true,
+    });
+    expect(resolveHire({ preset: 'android-developer' }, members, members, lead)).toMatchObject({
+      handle: 'android', role: 'developer', title: 'Android developer', permanent: true,
+    });
+    expect(resolveHire({ preset: 'desktop-developer' }, members, members, lead)).toMatchObject({
+      handle: 'desktop', role: 'developer', title: 'Desktop developer', permanent: true,
+    });
+    expect(resolveHire({ preset: 'mobile-developer' }, members, members, lead)).toMatchObject({
+      handle: 'mobile',
+      role: 'developer',
+      title: 'Mobile developer',
+      duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
+      permanent: true,
+    });
   });
 });
 
@@ -300,6 +362,44 @@ describe('team roles HTTP API and persistence', () => {
     expect(clearPut.status).toBe(200);
     const detail = await (await fetch(`${origin}/teams/${created.id}`)).json() as TeamDetail;
     expect(detail.members.every((m) => !('title' in m))).toBe(true);
+  });
+
+  it('keeps existing Mobile developer members and legacy client submissions valid without altering stored data', async () => {
+    const legacyDuty = 'Build native mobile interfaces, client networking, and simulator or device checks';
+    const createdRes = await jsonReq('POST', '/teams', {
+      name: 'LegacyMobile',
+      goal: 'Maintain mobile app',
+      members: [
+        { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/repo' },
+        { handle: 'mobile', role: 'developer', title: 'Mobile developer', duty: legacyDuty, serverId: 'codex', cwd: '/repo' },
+      ],
+    });
+    expect(createdRes.status).toBe(201);
+    const created = await createdRes.json() as { id: string };
+
+    const detail = await (await fetch(`${origin}/teams/${created.id}`)).json() as TeamDetail;
+    const mobile = detail.members.find((m) => m.handle === 'mobile')!;
+    expect(mobile).toMatchObject({ role: 'developer', title: 'Mobile developer', duty: legacyDuty });
+
+    // Legacy client saving the team keeps Mobile developer title and duty intact.
+    const putRes = await jsonReq('PUT', `/teams/${created.id}`, {
+      members: [
+        { id: detail.members[0].id, handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/repo' },
+        { id: mobile.id, handle: 'mobile', role: 'developer', title: 'Mobile developer', duty: legacyDuty, serverId: 'codex', cwd: '/repo' },
+      ],
+    });
+    expect(putRes.status).toBe(200);
+    const afterPut = await (await fetch(`${origin}/teams/${created.id}`)).json() as TeamDetail;
+    expect(afterPut.members.find((m) => m.id === mobile.id)).toMatchObject({
+      role: 'developer', title: 'Mobile developer', duty: legacyDuty,
+    });
+
+    // Presets returned by the API omit mobile-developer and list the 3 new platform roles in order.
+    const rolesBody = await (await fetch(`${origin}/teams/roles`)).json() as { roles: TeamRolePreset[] };
+    expect(rolesBody.roles.some((r) => r.id === 'mobile-developer')).toBe(false);
+    expect(rolesBody.roles.slice(2, 7).map((r) => r.id)).toEqual([
+      'frontend-developer', 'backend-developer', 'ios-developer', 'android-developer', 'desktop-developer',
+    ]);
   });
 
   it('upgrades an old database without a team_members.title column and leaves existing titles unset', () => {
