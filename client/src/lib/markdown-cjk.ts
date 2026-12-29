@@ -11,6 +11,7 @@ interface MicromarkToken {
   type: string;
   _open?: boolean;
   _close?: boolean;
+  _cjkDotDashOpen?: boolean;
 }
 
 interface MicromarkEffects {
@@ -41,6 +42,9 @@ interface MicromarkExtension {
 }
 
 const ASTERISK = 42;
+const HYPHEN = 45;
+const DOT = 46;
+const SLASH = 47;
 const UNDERSCORE = 95;
 const TILDE = 126;
 
@@ -110,6 +114,10 @@ function classify(code: MicromarkCode): 0 | 1 | 2 {
   return 0;
 }
 
+function isAsciiDigit(code: MicromarkCode): boolean {
+  return code !== null && code >= 48 && code <= 57;
+}
+
 function isCjk(code: MicromarkCode): boolean {
   if (code === null || code < 0x1100) return false;
   if (code >= 0x4E00 && code <= 0x9FFF) return true;
@@ -151,7 +159,26 @@ function delegateResolveAll(name: string) {
 
 const cjkAttentionConstruct: MicromarkConstruct = {
   name: 'cjkAttention',
-  resolveAll: delegateResolveAll('attention'),
+  resolveAll(events, context) {
+    // Prevent consecutive glob-like `CJK + ** + (.|-)` sequences (e.g. `匹配**.ts和**.tsx`,
+    // `匹配**-test.ts和**-spec.ts`) from pairing with each other while allowing `编辑**.env**文件`
+    // and `使用**--fast**选项` to pair with their closing `**`.
+    const typed = events as [string, MicromarkToken, MicromarkTokenizeContext][];
+    const seqTokens: MicromarkToken[] = [];
+    for (let i = 0; i < typed.length; i++) {
+      if (typed[i][0] === 'enter' && typed[i][1].type === 'attentionSequence') {
+        seqTokens.push(typed[i][1]);
+      }
+    }
+    for (let i = 0; i + 1 < seqTokens.length; i++) {
+      if (seqTokens[i]._cjkDotDashOpen && seqTokens[i + 1]._cjkDotDashOpen) {
+        seqTokens[i]._open = false;
+        seqTokens[i + 1]._close = false;
+      }
+    }
+    const builtin = context.parser.constructs.insideSpan.null?.find((construct) => construct.name === 'attention');
+    return builtin?.resolveAll ? builtin.resolveAll(events, context) : events;
+  },
   tokenize(effects, ok) {
     const attentionMarkers = this.parser.constructs.attentionMarkers.null ?? [];
     const previous = this.previous;
@@ -172,6 +199,16 @@ const cjkAttentionConstruct: MicromarkConstruct = {
         return inside;
       }
       const token = effects.exit('attentionSequence');
+      // Keep numeric exponentiation (`2**3**4`) and slash-dot file globs (`**/*.ts`, `/*.tsx`) literal
+      // so rendered Markdown and plain-text previews both preserve them verbatim.
+      if (
+        (marker === ASTERISK && size === 2 && isAsciiDigit(previous) && isAsciiDigit(code)) ||
+        (marker === ASTERISK && size === 1 && previous === SLASH && code === DOT)
+      ) {
+        token._open = false;
+        token._close = false;
+        return ok(code);
+      }
       const after = classify(code);
       // Only relax strong sequences (`**`, `__`, length >= 2); keep single `*` / `_` strictly CommonMark
       // so arithmetic like `单价*(1+税率)*数量` and `长*（宽+高）*2` keep their multiplication signs.
@@ -186,6 +223,9 @@ const cjkAttentionConstruct: MicromarkConstruct = {
       const closeBoundary = Boolean(after) || cjkClose || betweenCjk;
       token._open = Boolean(marker === ASTERISK ? open : open && (openBoundary || !close));
       token._close = Boolean(marker === ASTERISK ? close : close && (closeBoundary || !open));
+      if (marker === ASTERISK && size >= 2 && cjkOpen && (code === DOT || code === HYPHEN)) {
+        token._cjkDotDashOpen = true;
+      }
       return ok(code);
     };
 
@@ -250,10 +290,10 @@ export function remarkCjkEmphasis(this: { data(): object }) {
 }
 
 /**
- * Strips inline Markdown strong/strikethrough/code markers for single-line plain-text previews
- * (sidebar team rows, member remarks, Needs-you question previews), while keeping single `*`/`_`,
- * inline code contents, file globs (`*.ts`, `src/**`, `**\/*.tsx`), arithmetic (`单价*(1+税率)*数量`,
- * `2**3**4`), and path underscores (`__tests__`) intact.
+ * Strips inline Markdown strong/italic/strikethrough/code markers for single-line plain-text previews
+ * (sidebar team rows, member remarks, Needs-you question previews), matching rendered Markdown:
+ * keeps arithmetic (`单价*(1+税率)*数量`, `长*（宽+高）*2`, `2**3**4`), inline code contents,
+ * file globs (`*.ts`, `**.ts`, `**-test.ts`, `src/**`, `**\/*.tsx`), and path underscores (`__tests__`) intact.
  */
 export function plainMarkdownPreview(text: string): string {
   // Mask inline code spans and numeric exponentiation (`2**3**4`, `2**10`) with collision-free tokens
@@ -271,8 +311,19 @@ export function plainMarkdownPreview(text: string): string {
   s = s.replace(/(?<=\d)\*\*(?=\d)/g, () => stash('**'));
 
   s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1');
-  s = s.replace(/(?<!\/)\*\*(?![/\s])(.+?)(?<![/\s])\*\*(?!\/)/g, '$1');
+  s = s.replace(/(?<!\/)\*\*(?![/\s])(.+?)(?<![/\s])\*\*(?!\/)/g, (match, inner: string, offset: number, whole: string) => {
+    // Keep consecutive glob-like patterns (`匹配**.ts和**.tsx`, `匹配**-test.ts和**-spec.ts`) literal.
+    const nextChar = whole[offset + match.length];
+    if ((inner.startsWith('.') && nextChar === '.') || (inner.startsWith('-') && nextChar === '-')) {
+      return match;
+    }
+    return inner;
+  });
   s = s.replace(/(?<![\w/\\])__(?=\S)(.+?)(?<=\S)__(?![\w/\\])/g, '$1');
+  // Strip standard space-bounded italic (`Read *this* and _that_.`, `请看 *重点* 和 _注意_。`)
+  // without touching CJK-adjacent arithmetic (`单价*(1+税率)*数量`, `长*（宽+高）*2`) or globs.
+  s = s.replace(/(^|\s)\*(?![\s*\p{P}\p{S}])([^*\n]+?)(?<![\s*])\*(?=$|\s|[\p{P}\p{S}])/gu, '$1$2');
+  s = s.replace(/(^|\s)_(?![\s_\p{P}\p{S}])([^_\n]+?)(?<![\s_])_(?=$|\s|[\p{P}\p{S}])/gu, '$1$2');
   // Clean up dangling markers left by server-side truncation ending with ellipsis (e.g. "**正在处理中…" or "`file…").
   s = s.replace(/(?<!\/)\*\*(?![/\s])([^*\n]+…)$/, '$1').replace(/`/g, '');
 

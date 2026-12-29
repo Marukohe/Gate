@@ -8,10 +8,16 @@ const sampleMarkdown = [
   '- 请看**《说明》**第二页和**"beta"**版本',
   '- **完成。**下一步，运行**`npm run build`**命令',
   '- 支持**C++**语言、使用**--fast**选项、编辑**.env**文件、~~“旧版”~~新版',
+  '- Read *this* and _that_.',
+  '- 请看 *重点* 和 _注意_。',
   '- 单价*(1+税率)*数量',
   '- 长*（宽+高）*2',
+  '- 2**3**4',
+  '- **/*.ts 和 **/*.tsx',
   '- 保持 `**“代码”**那版` 和 \\*\\*“转义”\\*\\*那版',
   '- 匹配src/**和test/**目录',
+  '- 匹配**.ts和**.tsx',
+  '- 匹配**-test.ts和**-spec.ts',
   '- 目录src/*和lib/*下的文件',
   '- 匹配*-test.ts和*-spec.ts',
   '- 匹配*.ts和*.tsx',
@@ -31,14 +37,22 @@ async function assertCjkMarkdown(container) {
   await expect(container.locator('strong', { hasText: '.env' })).toBeVisible();
   await expect(container.locator('del', { hasText: '“旧版”' })).toBeVisible();
 
-  // Single-marker arithmetic and globs keep all literal asterisks.
+  // Standard italic still renders cleanly, while arithmetic keeps all literal asterisks.
+  await expect(container.locator('em', { hasText: 'this' })).toBeVisible();
+  await expect(container.locator('em', { hasText: 'that' })).toBeVisible();
+  await expect(container.locator('em', { hasText: '重点' })).toBeVisible();
+  await expect(container.locator('em', { hasText: '注意' })).toBeVisible();
   await expect(container).toContainText('单价*(1+税率)*数量');
   await expect(container).toContainText('长*（宽+高）*2');
-  await expect(container.locator('em')).toHaveCount(0);
 
+  // Exponentiation and file globs preserve their exact visible text.
+  await expect(container).toContainText('2**3**4');
+  await expect(container).toContainText('**/*.ts 和 **/*.tsx');
   await expect(container.locator('code', { hasText: '**“代码”**那版' })).toBeVisible();
   await expect(container).toContainText('**“转义”**那版');
   await expect(container).toContainText('匹配src/**和test/**目录');
+  await expect(container).toContainText('匹配**.ts和**.tsx');
+  await expect(container).toContainText('匹配**-test.ts和**-spec.ts');
   await expect(container).toContainText('目录src/*和lib/*下的文件');
   await expect(container).toContainText('匹配*-test.ts和*-spec.ts');
   await expect(container).toContainText('匹配*.ts和*.tsx');
@@ -51,7 +65,7 @@ async function assertCjkMarkdown(container) {
   expect(firstParagraph).not.toMatch(/\u200A|\u200B|\u200C|\u200D|\uFEFF/);
 }
 
-test('standalone session renders CJK strong and strikethrough while keeping single-star arithmetic and globs literal', async ({ page, gate }) => {
+test('standalone session renders CJK strong and standard italic while keeping arithmetic, exponentiation, and globs literal', async ({ page, gate }) => {
   const original = gate.native.request.bind(gate.native);
   gate.native.request = (method, params) => {
     if (method === 'thread/items/list') {
@@ -72,7 +86,7 @@ test('standalone session renders CJK strong and strikethrough while keeping sing
   await assertCjkMarkdown(bubble);
 });
 
-test('team chat and sidebar team preview render CJK strong cleanly and preserve arithmetic and path underscores', async ({ page, gate }) => {
+test('team chat and sidebar team preview stay consistent across CJK strong, standard italic, arithmetic, globs, and paths', async ({ page, gate }) => {
   const now = Date.now();
   const teamSummary = {
     id: 'team-cjk',
@@ -86,7 +100,7 @@ test('team chat and sidebar team preview render CJK strong cleanly and preserve 
       id: 2,
       from: 'm1',
       handle: 'Claude',
-      text: '修复 #135**C++**语言、单价*(1+税率)*数量、**请看 `file.ts`** 文档、client/src/lib/__tests__/usage.test.ts、匹配src/**和test/**目录。',
+      text: 'Read *this* and _that_. 请看 *重点* 和 _注意_。修复 #135**C++**语言、单价*(1+税率)*数量、2**3**4、**/*.ts 和 **/*.tsx、匹配**.ts和**.tsx、client/src/lib/__tests__/usage.test.ts。',
       createdAt: now - 30_000,
     },
   };
@@ -119,7 +133,7 @@ test('team chat and sidebar team preview render CJK strong cleanly and preserve 
   const teamRow = page.locator('.team-row', { hasText: 'CJK Demo' });
   await expect(teamRow).toBeVisible();
   await expect(teamRow.locator('.team-said')).toHaveText(
-    'Claude: 修复 #135C++语言、单价*(1+税率)*数量、请看 file.ts 文档、client/src/lib/__tests__/usage.test.ts、匹配src/**和test/**目录。',
+    'Claude: Read this and that. 请看 重点 和 注意。修复 #135C++语言、单价*(1+税率)*数量、2**3**4、**/*.ts 和 **/*.tsx、匹配**.ts和**.tsx、client/src/lib/__tests__/usage.test.ts。',
   );
 
   await teamRow.click();
