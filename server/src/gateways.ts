@@ -414,18 +414,25 @@ export class Gateways {
     return publicGateway(peer);
   }
 
-  private forward(family: 'servers' | 'ssh/accounts'): RequestHandler {
+  private forward(family: 'servers' | 'ssh/accounts' | 'teams'): RequestHandler {
     return async (req, res, next) => {
+      const id = String(req.params.id);
+      // Teams live on their owning Gate, never on account Gates. Only route
+      // explicitly qualified checked updates to a direct peer.
+      if (family === 'teams') {
+        if (!id.includes('~') || req.body?.handbookBefore === undefined) { next(); return; }
+        res.set('Cache-Control', 'no-store');
+      }
       let owner;
       try {
-        owner = await this.ownerAfterRefresh(String(req.params.id));
+        owner = family === 'teams' ? this.owner(id) : await this.ownerAfterRefresh(id);
         // Tool installation and inventory for an SSH account run on its account Gate.
-        if (!owner && family === 'servers' && /^\/ai-tools(?:[/?]|$)/.test(req.url)) owner = this.accountOwner(String(req.params.id));
+        if (!owner && family === 'servers' && /^\/ai-tools(?:[/?]|$)/.test(req.url)) owner = this.accountOwner(id);
       } catch (error) { res.status(404).json({ error: (error as Error).message }); return; }
       if (!owner) { next(); return; }
       const { link, localId } = owner;
       const prefix = `/api/${family}/${localId}`;
-      const target = new URL(link.peer.url + prefix + req.url);
+      const target = new URL(link.peer.url + prefix + (family === 'teams' ? '/checked' : req.url));
       if (target.pathname !== prefix && !target.pathname.startsWith(prefix + '/')) {
         res.status(400).json({ error: 'Invalid remote request.' }); return;
       }
@@ -555,6 +562,7 @@ export class Gateways {
     });
     router.use('/servers/:id', this.forward('servers'));
     router.use('/ssh/accounts/:id', this.forward('ssh/accounts'));
+    router.put('/teams/:id', this.forward('teams'));
     return router;
   }
 }

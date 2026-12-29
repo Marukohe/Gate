@@ -6,7 +6,7 @@ import { useBacklogStore, type BacklogRow } from '@/stores/team-backlog-store';
 import { shortDate } from './labels';
 import type { RowContext } from './TeamMessageRow';
 import { MemberAvatar } from './MemberAvatar';
-import { SidePanel } from './SidePanel';
+import { SidePanel, type PanelPlace } from './SidePanel';
 
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -28,49 +28,56 @@ function Entry({ team, row, context, onView }: { team: string; row: BacklogRow; 
   const act = (work: typeof start) => { if (busy) return; follow.current = work; void work(team, entry); };
   const member = context.members.get(entry.by);
   const task = entry.taskNumber ? [...context.tasks.values()].find(({ number }) => number === entry.taskNumber) : undefined;
-  return <li className="team-backlog-entry" data-settled={settled || undefined}>
-    <button type="button" className="team-backlog-title" aria-expanded={open} aria-controls={open ? body : undefined} onClick={() => setOpen(!open)}>
-      <span id={title} className={`min-w-0 flex-1 text-sm font-medium break-words ${open ? '' : 'line-clamp-2'}`}>{entry.title}</span>
-      <ChevronDown aria-hidden="true" className={`mt-[0.1875rem] size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-180' : ''}`} />
-    </button>
-    <p className="flex min-w-0 items-center gap-1 px-4 text-xs text-muted-foreground">
+  const acting = decidable || settled || busy;
+  return <li data-settled={settled || undefined}>
+    <button type="button" className="panel-row" aria-expanded={open} aria-controls={open ? body : undefined} onClick={() => setOpen(!open)}>
       <MemberAvatar member={member} index={context.order.get(entry.by)} size="size-5" />
-      <span className="ml-0.5 truncate">{member?.handle ?? 'Former member'}</span>
-      {entry.taskNumber && <span className="shrink-0 tabular-nums" title={task?.title}>· #{entry.taskNumber}</span>}
-      <time className="shrink-0" dateTime={new Date(entry.createdAt).toISOString()} title={full.format(entry.createdAt)}>· {shortDate(entry.createdAt)}</time>
-    </p>
-    {open && <div id={body} className="px-4 pt-2 text-sm break-words">
+      <span className="min-w-0 flex-1">
+        <span id={title} className={`block text-sm break-words ${open ? '' : 'line-clamp-2'}`}>{entry.title}</span>
+        <span className="mt-0.5 flex min-w-0 gap-1 text-xs text-muted-foreground tabular-nums">
+          {!open && settled && <span className="shrink-0 text-foreground">{state === 'started' ? 'Started' : 'Dismissed'} ·</span>}
+          <span className="truncate">{member?.handle ?? 'Former member'}</span>
+          {entry.taskNumber && <span className="shrink-0" title={task?.title}>· #{entry.taskNumber}</span>}
+          <time className="shrink-0" dateTime={new Date(entry.createdAt).toISOString()} title={full.format(entry.createdAt)}>· {shortDate(entry.createdAt)}</time>
+        </span>
+      </span>
+      <ChevronDown aria-hidden="true" className={`mt-0.5 size-4 shrink-0 text-muted-foreground ${open ? 'rotate-180' : ''}`} />
+    </button>
+    {error && <p role="alert" className="team-backlog-body pb-2 text-xs break-words text-destructive">{error}</p>}
+    {open && <div id={body} className="team-backlog-body pb-3 text-[0.8125rem] leading-[1.3125rem] break-words">
       {entry.text ? <Markdown text={entry.text} fileEndpoint="" words={context.names} /> : <p className="text-muted-foreground">No more details.</p>}
       {task && <p className="mt-2 text-xs text-muted-foreground">Noticed during #{task.number} {task.title}</p>}
-    </div>}
-    {error && <p role="alert" className="px-4 pt-2 text-xs break-words text-destructive">{error}</p>}
-    {(decidable || settled || busy) && <div role="group" aria-labelledby={title} className="team-backlog-actions">
-      {state === 'dismissed' ? <Fragment key="dismissed">
-        <span className="flex-1 text-xs text-muted-foreground">Dismissed</span>
-        <Button ref={main} type="button" variant="ghost" size="sm" className="-mr-3" aria-disabled={busy} onClick={() => act(undo)}>Undo</Button></Fragment>
-      : state === 'started' ? <Fragment key="started">
-        <span className="flex-1 text-xs text-muted-foreground">Started{row.taskNumber ? ` as #${row.taskNumber}` : ''}</span>
-        {row.taskId && <Button ref={main} type="button" variant="ghost" size="sm" className="-mr-3" onClick={() => onView(row.taskId!)}>View task</Button>}</Fragment>
-      : <Fragment key="open">
-        <Button ref={main} type="button" variant="outline" size="sm" aria-disabled={busy} onClick={() => act(start)}>
-          {state === 'starting' ? <><LoaderCircle className="motion-safe:animate-spin" />Starting…</> : 'Start'}</Button>
-        {state !== 'starting' && <Button ref={away} type="button" variant="ghost" size="sm" className="text-muted-foreground" aria-disabled={busy} onClick={() => act(dismiss)}>Dismiss</Button>}</Fragment>}
+      {/* The buttons change in place, so that a second click at the same spot reaches nothing else. */}
+      {acting && <div role="group" aria-labelledby={title} className="team-backlog-actions">
+        {state === 'dismissed' ? <Fragment key="dismissed">
+          <span className="flex-1 text-muted-foreground">Dismissed</span>
+          <Button ref={main} type="button" variant="ghost" size="sm" aria-disabled={busy} onClick={() => act(undo)}>Undo</Button></Fragment>
+        : state === 'started' ? <Fragment key="started">
+          <span className="flex-1 text-muted-foreground">Started{row.taskNumber ? ` as #${row.taskNumber}` : ''}</span>
+          {row.taskId && <Button ref={main} type="button" variant="ghost" size="sm" onClick={() => onView(row.taskId!)}>View task</Button>}</Fragment>
+        : <Fragment key="open">
+          <Button ref={main} type="button" size="sm" aria-disabled={busy} onClick={() => act(start)}>
+            {state === 'starting' ? <><LoaderCircle className="motion-safe:animate-spin" />Starting…</> : 'Start'}</Button>
+          {state !== 'starting' && <Button ref={away} type="button" variant="ghost" size="sm" className="text-muted-foreground" aria-disabled={busy} onClick={() => act(dismiss)}>Dismiss</Button>}</Fragment>}
+      </div>}
     </div>}
   </li>;
 }
 
 /** Problems that members noticed outside their task. Nothing here waits for an answer. */
-export function BacklogPanel({ team, rows, docked, context, returnTo, onClose, onView }: {
-  team: string; rows: BacklogRow[]; docked: boolean; context: RowContext; returnTo: () => HTMLElement | null; onClose: () => void; onView: (task: string) => void;
+export function BacklogPanel({ team, rows, context, onView, ...place }: PanelPlace & {
+  team: string; rows: BacklogRow[]; context: RowContext; onView: (task: string) => void;
 }) {
   const notice = useBacklogStore((state) => state.notice);
   useEffect(() => {
     useBacklogStore.getState().watch(team);
     return () => useBacklogStore.getState().tidy(team);
   }, [team]);
-  return <SidePanel title="Backlog" docked={docked} wide takeFocus returnTo={returnTo} onClose={onClose}>
-    {rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{rows.map((row) => <Entry key={row.entry.id} team={team} row={row} context={context} onView={onView} />)}</ul>
-      : <p className="p-4 text-sm text-muted-foreground">Problems that members notice outside their current task are collected here, and only you decide which ones to start.</p>}
+  const open = rows.filter(({ state, decidable }) => decidable && (state === 'open' || state === 'starting')).length;
+  return <SidePanel title="Backlog" count={open ? `${open} open` : undefined} {...place}>
+    <p className="px-4 pb-2 text-xs leading-[1.125rem] text-muted-foreground">Problems that members notice outside their current task are collected here, and only you decide which ones to start.</p>
+    {rows.length ? <ul className="panel-list">{rows.map((row) => <Entry key={row.entry.id} team={team} row={row} context={context} onView={onView} />)}</ul>
+      : <p className="px-4 pt-6 text-center text-xs text-muted-foreground">Nothing is waiting here.</p>}
     <p role="status" className="sr-only">{notice}</p>
   </SidePanel>;
 }

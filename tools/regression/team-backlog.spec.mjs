@@ -1,5 +1,6 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
+import { chooseTask, teamTool } from './team-tools.mjs';
 
 // A paused team with entries that members left with `later`, read and changed through the real routes.
 async function setup(page, gate, titles, { messages = 0, name = 'Shop' } = {}) {
@@ -23,6 +24,10 @@ async function setup(page, gate, titles, { messages = 0, name = 'Shop' } = {}) {
   return { id, store, task, add, entries, url, headers, changed: () => page.request.put(url, { headers, data: { paused: true } }) };
 }
 const button = (page) => page.getByRole('button', { name: /^Backlog/ });
+/** The buttons of an entry are in its details. */
+async function unfold(page, ...titles) {
+  for (const title of titles) await page.locator('.team-panel').getByRole('button', { name: title }).click();
+}
 const group = (page, title) => page.getByRole('group', { name: title, exact: true });
 const press = (page, title, action) => group(page, title).getByRole('button', { name: action, exact: true });
 const requests = (page, action) => {
@@ -47,8 +52,10 @@ test('starting a backlog entry creates one task and leads to it', async ({ page,
   await expect(panel).toBeFocused();
   await expect(panel).toContainText('Kai');
   await expect(panel).toContainText('#1');
-  const title = panel.getByRole('button', { name: entries[0].title, exact: true });
+  const title = panel.getByRole('button', { name: entries[0].title });
   await expect(title).toHaveAttribute('aria-expanded', 'false');
+  // Closed rows stay quiet.
+  await expect(panel.getByRole('button', { name: 'Start', exact: true })).toHaveCount(0);
   await title.click();
   await expect(panel).toContainText('Details of Old invoices show no tax');
   await expect(panel).toContainText('Noticed during #1 Faster refunds');
@@ -68,7 +75,7 @@ test('starting a backlog entry creates one task and leads to it', async ({ page,
 
   await press(page, entries[0].title, 'View task').click();
   await expect(panel).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Filter by task' })).toContainText('#2 ');
+  await expect(page.getByRole('region', { name: 'Selected task' })).toContainText('#2 ');
   await expect(page.getByRole('log', { name: 'Group messages' })).toContainText(entries[0].title);
   await expect(button(page)).toBeFocused();
   await button(page).click();
@@ -79,8 +86,9 @@ test('dismissing can be undone by keyboard until the list is closed', async ({ p
   await page.setViewportSize({ width: 390, height: 844 });
   const { store, id, entries, url, headers } = await setup(page, gate, ['First thing', 'Second thing']);
   const posts = requests(page, 'dismiss');
-  await button(page).click();
+  await teamTool(page, 'Backlog');
   const panel = page.getByRole('dialog', { name: 'Backlog' });
+  await unfold(page, 'First thing', 'Second thing');
   await press(page, 'First thing', 'Dismiss').focus();
   await page.keyboard.press('Enter');
   await expect(press(page, 'First thing', 'Undo')).toBeFocused();
@@ -108,10 +116,13 @@ test('dismissing can be undone by keyboard until the list is closed', async ({ p
   await expect(group(page, 'Second thing')).toContainText('Dismissed');
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
-  await expect(button(page)).toBeFocused();
-  await expect(button(page)).toHaveAccessibleName('Backlog');
-  await expect(button(page)).toHaveText('');
-  await button(page).click();
+  // The way in was an entry of the menu, which is gone by now.
+  const more = page.getByRole('button', { name: 'More team actions', exact: true });
+  await expect(more).toBeFocused();
+  await more.click();
+  await expect(page.getByRole('menuitem', { name: /^Backlog/ })).toHaveText('Backlog');
+  await page.keyboard.press('Escape');
+  await teamTool(page, 'Backlog');
   await expect(panel).toContainText('only you decide which ones to start');
 });
 
@@ -120,6 +131,7 @@ test('failed backlog actions restore the entry and say why', async ({ page, gate
   const { store, id, entries, url, headers } = await setup(page, gate, ['First thing', 'Second thing']);
   await button(page).click();
   const panel = page.getByRole('complementary', { name: 'Backlog' });
+  await unfold(page, 'First thing', 'Second thing');
   for (const [action, failure] of [['Start', 'Could not start this.'], ['Dismiss', 'Could not dismiss this.']]) {
     answer(gate, action.toLowerCase(), (res) => res.status(500).json({ error: 'The disk is full.' }));
     await press(page, 'First thing', action).click();
@@ -162,6 +174,7 @@ test('the list of Gate decides when the answer to Undo is lost', async ({ page, 
   const { store, id, add, changed } = await setup(page, gate, ['First thing', 'Second thing']);
   await button(page).click();
   const panel = page.getByRole('complementary', { name: 'Backlog' });
+  await unfold(page, 'First thing');
   await press(page, 'First thing', 'Dismiss').click();
   await expect(button(page)).toHaveAccessibleName('Backlog, 1 open');
   await expect(press(page, 'First thing', 'Undo')).not.toHaveAttribute('aria-disabled', 'true');
@@ -194,13 +207,14 @@ for (const action of ['dismiss', 'start']) {
       res.end = (...args) => { void held.then(() => end(...args)); return res; };
       next();
     });
+    await unfold(page, 'First thing');
     await press(page, 'First thing', action === 'start' ? 'Start' : 'Dismiss').click();
     await expect.poll(() => store.backlog.open(id)).toHaveLength(1);
     await changed();
     // The new entry shows that the list without the first one has arrived.
     store.backlog.add({ teamId: id, title: 'Third thing', text: '', memberId: entries[0].by });
     await changed();
-    await expect(group(page, 'Third thing')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Third thing' })).toBeVisible();
     await panel.getByRole('button', { name: 'Close backlog', exact: true }).click();
     await expect(button(page)).toHaveAccessibleName('Backlog, 2 open');
     if (action === 'dismiss') store.backlog.reopen(id, entries[0].id);
@@ -221,10 +235,7 @@ for (const [label, viewport] of [['wide', { width: 1440, height: 900 }], ['witho
     await page.setViewportSize(viewport);
     const long = 'A very long title about ' + 'reconciliation_of_unmatched_refund_transactions_'.repeat(3);
     const { add, changed } = await setup(page, gate, [long, ...Array.from({ length: 40 }, (_, index) => `Entry ${index}`)], { messages: 80 });
-    if (label === 'without a members panel') await page.getByRole('button', { name: 'Close members', exact: true }).click({ timeout: 2000 }).catch(() => {});
-    // The longest label for the filter, on a paused team.
-    await page.getByRole('button', { name: 'Filter by task' }).click();
-    await page.getByRole('menuitem', { name: /Faster refunds/ }).click();
+    await chooseTask(page, 1);
     const input = page.getByRole('textbox', { name: 'Message the team' }), scroller = page.locator('.team-scroller');
     await input.fill('Half a thought');
     await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight / 2; });
@@ -234,21 +245,24 @@ for (const [label, viewport] of [['wide', { width: 1440, height: 900 }], ['witho
       const row = [...element.querySelectorAll('[data-message-id]')].find((entry) => entry.getBoundingClientRect().bottom > top + 1);
       return [row.dataset.messageId, Math.round(row.getBoundingClientRect().top), element.clientWidth];
     });
-    const before = await place();
-    await button(page).click();
-    const panel = page.locator('.team-members').filter({ has: page.getByRole('heading', { name: 'Backlog' }) });
+    const [row, top, width] = await place();
+    // Beside the chat the panel takes its room from there, but what is read stays. As a sheet it changes nothing below.
+    const docked = viewport.width > 1150;
+    const same = async () => { const now = await place(); expect(now[0]).toBe(row); expect(Math.abs(now[1] - top)).toBeLessThanOrEqual(1); if (!docked) expect(now[2]).toBe(width); };
+    await teamTool(page, 'Backlog');
+    const panel = page.locator('.team-panel').filter({ has: page.getByRole('heading', { name: 'Backlog' }) });
     await expect(panel.getByRole('listitem')).toHaveCount(41);
-    expect(await place()).toEqual(before);
+    await same();
     // Nothing sticks out, and the list scrolls by itself.
     const list = panel.getByRole('list');
     expect(await list.evaluate((element) => [element.scrollWidth <= element.clientWidth, element.scrollHeight > element.clientHeight])).toEqual([true, true]);
-    await panel.getByRole('button', { name: long, exact: true }).click();
+    await panel.getByRole('button', { name: long }).click();
     expect(await list.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await panel.getByRole('button', { name: 'Close backlog', exact: true }).click();
     await expect(panel).toHaveCount(0);
-    expect(await place()).toEqual(before);
+    await same();
     await expect(input).toHaveValue('Half a thought');
-    expect(await page.locator('.team-toolbar').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    expect(await page.locator('.gate-workspace .gate-header').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 
     // The button is part of the first complete picture, and nothing moves once it is there.
     await page.addInitScript(() => {
@@ -262,13 +276,24 @@ for (const [label, viewport] of [['wide', { width: 1440, height: 900 }], ['witho
       requestAnimationFrame(read);
     });
     await page.reload();
-    await expect(button(page)).toHaveAccessibleName('Backlog, 41 open');
+    const count = async (open) => {
+      if (viewport.width > 700) { await expect(button(page)).toHaveAccessibleName(`Backlog, ${open} open`); return; }
+      // An open menu keeps its rows, so it shows a new number when it opens again.
+      await expect(async () => {
+        await page.getByRole('button', { name: 'More team actions' }).click();
+        const text = await page.getByRole('menuitem', { name: /^Backlog/ }).textContent();
+        await page.keyboard.press('Escape');
+        expect(text).toBe(`Backlog${open}`);
+      }).toPass();
+    };
+    await expect(page.getByRole('group', { name: 'Team tools' })).toBeVisible();
     await page.waitForTimeout(700);
     expect(await page.evaluate(() => new Set(window.places).size)).toBe(1);
+    await count(41);
     // New entries arrive while the page is open.
     add('One more');
     await changed();
-    await expect(button(page)).toHaveAccessibleName('Backlog, 42 open');
+    await count(42);
   });
 }
 

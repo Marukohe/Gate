@@ -172,6 +172,12 @@ export interface TeamMember {
 }
 export type TeamMemberInput = Pick<TeamMember, 'handle' | 'role' | 'title' | 'duty' | 'serverId' | 'cwd' | 'model' | 'effort'> & { id?: string };
 export interface Team { id: string; name: string; goal: string; handbook: string; paused: boolean; createdAt: number }
+export interface TeamUpdate extends Partial<Pick<Team, 'name' | 'goal' | 'handbook' | 'paused'>> {
+  members?: TeamMemberInput[];
+  // Exact text when editing began, including whitespace. Omit for an unconditional update.
+  handbookBefore?: string;
+}
+export interface TeamHandbookConflict { error: string; handbook: string }
 export type TeamTaskPhase = 'planning' | 'working' | 'accepting' | 'reporting' | 'done' | 'cancelled';
 export interface TeamWorkspace { serverId: string; endpoint: string; root: string; directory: string; branch: string | null; base: string | null }
 export interface TeamTask {

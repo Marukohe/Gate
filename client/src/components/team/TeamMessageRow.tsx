@@ -162,7 +162,7 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, atta
         {supportsImages && <>
           <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} aria-label="Answer attachment images" multiple hidden
             onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-          <Button type="button" size="icon-sm" variant="outline" className={compact ? 'h-8 w-8 shrink-0 @[560px]:h-9 @[560px]:w-9' : 'h-9 w-9 shrink-0'} aria-label="Attach images to answer" title="Attach images (or paste / drop)"
+          <Button type="button" size="icon-sm" variant={compact ? 'ghost' : 'outline'} className={compact ? 'h-8 w-8 shrink-0 @[560px]:h-9 @[560px]:w-9' : 'h-9 w-9 shrink-0'} aria-label="Attach images to answer" title="Attach images (or paste / drop)"
             disabled={busy || attaching} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
         </>}
         <Input ref={inputRef} aria-label="Your answer" placeholder="Or write an answer" className={compact ? 'h-8 @[560px]:h-9' : undefined} value={text} disabled={busy}
@@ -174,7 +174,7 @@ export function QuestionCard({ message, supportsImages, onAnswer, inputRef, atta
             event.preventDefault();
             void attach(files);
           }} />
-        <Button size="sm" className={compact ? 'h-8 @[560px]:h-9' : 'h-9'} disabled={busy || attaching || (!text.trim() && !images.length)}>Answer</Button>
+        <Button size="sm" variant="outline" className={compact ? 'h-8 @[560px]:h-9' : 'h-9'} disabled={busy || attaching || (!text.trim() && !images.length)}>Answer</Button>
       </div>
     </form>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -263,7 +263,7 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   if (simple && kind === 'question' && payload.open && context.docked) return <article className="pt-[0.875rem]" data-kind={kind} data-message-id={message.id}>
     <button type="button" className={`team-line w-full ${highlighted ? 'bg-muted/70' : ''}`} onClick={() => context.onSelectQuestion?.(message.id)}>
       <span className="team-line-faces">{sender ? <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" /> : <GateMark variant="avatar" />}</span>
-      <span className="min-w-0 flex-1 truncate"><strong className="font-medium text-foreground">{sender?.handle ?? 'Gate'}</strong> <span className="font-medium monitor-waiting">asked you a question, answer below</span> {message.text.replace(/\s+/g, ' ')}</span>
+      <span className="min-w-0 flex-1 truncate"><strong className="font-medium text-foreground">{sender?.handle ?? 'Gate'}</strong> <span className="monitor-waiting">asked you a question</span> · answer below</span>
       <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" /></button></article>;
 
   if (kind === 'handoff') return <article className="flex min-w-0 items-center gap-2 py-1.5 pl-10 text-sm text-muted-foreground" data-kind={kind} data-message-id={message.id}>

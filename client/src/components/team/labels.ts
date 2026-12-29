@@ -36,3 +36,10 @@ export function shortDate(at: number) {
   yesterday.setDate(yesterday.getDate() - 1);
   return date === yesterday.toDateString() ? 'Yesterday' : day.format(at);
 }
+/** "Today", "Yesterday" or "Dec 24", for a list with one heading for each day. */
+export function dayLabel(at: number, now = Date.now()) {
+  const date = new Date(at).toDateString(), before = new Date(now);
+  if (date === before.toDateString()) return 'Today';
+  before.setDate(before.getDate() - 1);
+  return date === before.toDateString() ? 'Yesterday' : day.format(at);
+}

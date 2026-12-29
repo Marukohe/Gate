@@ -471,7 +471,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     {!mobile && sidebarOpen && resizeHandle('sessions')}
     <div className="gate-workspace">
       <AppHeader current={selected} onOpen={attentionOpen} onOpenTeam={openTeam} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
-        tools={tools} draftServer={teamName ?? (draftGroup && serverLabel(draftGroup))}
+        tools={tools} draftServer={teamName ?? (draftGroup && serverLabel(draftGroup))} team={teamId && teamId !== 'new' ? teamName : undefined} creatingTeam={teamId === 'new'}
         sessionTitleRef={setSessionTitleTarget}
         back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
         next={canReturn && pending[0] ? { count: pending.length, run: () => open(pending[0].serverId, pending[0].threadId) } : undefined} />
@@ -483,7 +483,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           onFork={() => forkConversation(selected.serverId, selected.threadId)}
           onContinue={(directory) => continueConversation(selected.serverId, selected.threadId, directory)} />
           : teamId ? teamId === 'new' ? <Suspense fallback={null}><NewTeam onCreated={openTeam} /></Suspense>
-            : <TeamPage key={teamId} id={teamId} visible={!mobile || !sidebarOpen} onOpenSession={openFromSidebar} onClosed={() => {
+            : <TeamPage key={teamId} id={teamId} visible={!mobile || !sidebarOpen} headerTarget={sessionTitleTarget} onSearch={tools.onSearch} onOpenSession={openFromSidebar} onClosed={() => {
               history.replaceState(null, '', location.pathname + location.search); setView(null); setMobileOpen(true);
             }} />
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}

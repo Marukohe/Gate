@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import type { TeamActivity, TeamMemberProgress, TeamMessage } from '@shared/types';
 import { itemStatusNames, phaseNames } from './labels';
-import { newsText, remark, taskSteps, workedText } from './progress';
+import { newsText, remark, taskProgress, workedText } from './progress';
+import { TaskRing } from './TaskProgress';
 import type { RowContext } from './TeamMessageRow';
 
 const REFRESH = 5_000;
@@ -53,14 +54,13 @@ export function MemberProgress({ team, turn, ended, endedAt, offline, context, q
   }, []);
   const known = useProgress(`/teams/${encodeURIComponent(team)}/members/${encodeURIComponent(turn.memberId)}/progress`, !ended);
   const item = turn.itemId ? context.items.get(turn.itemId) : undefined, task = turn.taskId ? context.tasks.get(turn.taskId) : undefined;
-  const { done, total, steps } = task ? taskSteps(task, context.items.values(), questions) : { done: 0, total: 0, steps: [] };
-  const far = [ended && item && itemStatusNames[item.status], task && (total ? `${done} of ${total} done` : phaseNames[task.phase])].filter(Boolean).join(' · ');
+  const progress = task && taskProgress(task, [...context.items.values()].filter(({ taskId }) => taskId === task.id), questions.some(({ taskId }) => taskId === task.id));
+  const far = [ended && item && itemStatusNames[item.status], progress && (progress.total ? `${progress.done} of ${progress.total} done` : phaseNames[task.phase])].filter(Boolean).join(' · ');
   const news = typeof known === 'object' && known.changedAt && !ended && !offline ? newsText(known.changedAt, Math.max(now, known.readAt)) : undefined;
   return <div role="group" aria-label="Progress" className="text-xs text-muted-foreground">
     {(item ?? task) && <p className="text-sm break-words text-foreground">{(item ?? task)!.title}</p>}
     {item && task && <p className="mt-0.5 truncate" title={task.title}>Task: {task.title}</p>}
-    {task && <span aria-hidden="true" className="team-steps" data-tight={steps.length > 40 || undefined}>{steps.map((step, index) => <i key={index} data-step={step} />)}</span>}
-    <p className="mt-1 flex flex-wrap justify-between gap-x-3 tabular-nums"><span>{far}</span>{turn.startedAt && (!ended || endedAt) && <span>{workedText(turn.startedAt, now, endedAt)}</span>}</p>
+    <p className="mt-1.5 flex flex-wrap items-center gap-x-2 tabular-nums">{progress && <TaskRing progress={progress} />}<span className="flex-1 text-foreground">{far}</span>{turn.startedAt && (!ended || endedAt) && <span>{workedText(turn.startedAt, now, endedAt)}</span>}</p>
     {known !== 'unknown' && <div className="mt-3">
       <p className="flex flex-wrap justify-between gap-x-3 tabular-nums"><span>{typeof known === 'object' && !known.says.length ? 'Has not said anything yet' : 'Said last'}</span>
         {news && <span className={news.late ? 'font-semibold text-foreground' : ''}>{news.text}</span>}</p>
