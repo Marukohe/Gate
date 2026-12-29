@@ -48,7 +48,7 @@ describe('classifyCommand', () => {
     expect(classifyCommand('cd /repo && git diff --stat')).toBe('reading');
     expect(classifyCommand('git -C /repo --no-pager diff HEAD~1')).toBe('reading');
     expect(classifyCommand('git status && git log --oneline -5')).toBe('reading');
-    expect(classifyCommand("/bin/zsh -lc 'tail -5 /tmp/app-simulator-build.log'")).toBe('reading');
+    expect(classifyCommand("/bin/zsh -lc 'tail -5 /tmp/demo-simulator-build.log'")).toBe('reading');
     expect(classifyCommand('/bin/zsh -lc \'pwd; git status --short --branch; git log -3\'')).toBe('reading');
     expect(classifyCommand('ls -la /home/dev/projects/app')).toBe('reading');
     expect(classifyCommand('jq .version package.json')).toBe('reading');
@@ -71,7 +71,7 @@ describe('classifyCommand', () => {
     expect(classifyCommand('npm run build')).toBe('running');
     expect(classifyCommand('npm ci --no-audit')).toBe('running');
     expect(classifyCommand('npm run lint')).toBe('running');
-    expect(classifyCommand('/bin/zsh -lc "xcodebuild -project App.xcodeproj -scheme App -destination \'platform=macOS\'')).toBe('running');
+    expect(classifyCommand('/bin/zsh -lc "xcodebuild -project SampleApp.xcodeproj -scheme SampleApp -destination \'platform=macOS\'')).toBe('running');
     expect(classifyCommand('git commit -m "feat: add doing"')).toBe('running');
     expect(classifyCommand('curl -sS https://example.com')).toBe('running');
     expect(classifyCommand('python3 scripts/check.py')).toBe('running');

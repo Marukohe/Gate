@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import type { ImageAttachment } from '@/lib/image-attachments';
 import type { ModelOption, Session, SessionDetail, TeamDelta, TeamDetail, TeamMessage, TeamRead, TeamRolePreset, TeamSummary } from '@shared/types';
 import { sessionKey } from './session-view-store';
@@ -119,6 +119,7 @@ function applyDelta(old: TeamDetail, patch: TeamDelta): TeamDetail {
 export const useTeamStore = create<{
   teams: TeamSummary[] | null;
   listFailed: boolean;
+  listStale: boolean;
   // Session keys the teams work in.
   sessions: Set<string>;
   supportsImages: boolean;
@@ -140,7 +141,7 @@ export const useTeamStore = create<{
   reload: (id: string) => Promise<void>;
   loadOlder: (id: string) => Promise<boolean>;
 }>((set, get) => ({
-  teams: null, listFailed: false, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
+  teams: null, listFailed: false, listStale: false, sessions: new Set(), supportsImages: false, details: {}, errors: {}, drafts: {}, answerDrafts: {},
   sessionSettings: {}, modelCatalogs: {},
   loadSessionSettings: async (serverId, sessionId, signal) => {
     const path = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(sessionId)}`;
@@ -191,12 +192,17 @@ export const useTeamStore = create<{
       const sameTeams = same(current.teams, teams);
       const sameSessions = current.sessions.size === sessions.length && sessions.every(id => current.sessions.has(id));
       const sameRoles = same(current.roles, roles);
-      if (!sameTeams || !sameSessions || !sameRoles || current.supportsImages !== (images === true)) {
-        set({ listFailed: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true, roles: sameRoles ? current.roles : roles });
+      if (!sameTeams || !sameSessions || !sameRoles || current.supportsImages !== (images === true) || current.listFailed || current.listStale) {
+        set({ listFailed: false, listStale: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true, roles: sameRoles ? current.roles : roles });
       }
-    } catch {
+    } catch (error) {
+      const unsupported = error instanceof ApiError && error.status === 404;
+      const current = get();
       // Release the initial sidebar wait, but keep null until the first real notification baseline.
-      if (!get().teams && !get().listFailed) set({ listFailed: true });
+      const listFailed = !current.teams ? true : current.listFailed;
+      // Retry transient failures even after an empty list was confirmed; never poll older Gates returning 404.
+      const listStale = !unsupported ? true : current.listStale;
+      if (listFailed !== current.listFailed || listStale !== current.listStale) set({ listFailed, listStale });
     }
   }),
   load: id => schedule(id, () => readDetail(id, false)),

@@ -3091,3 +3091,56 @@ test('user messages reply immediately while three workers run and show live wait
   for (const done of releaseWorkers) done();
   await expect(log.getByText('Finished long lead turn.', { exact: true })).toBeVisible();
 });
+
+test('team list skips idle polling when empty and recovers after transient 503 on initial load or first-team creation', async ({ page, gate }) => {
+  test.setTimeout(90_000);
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const headers = { Origin: gate.origin };
+
+  // 1. Confirmed empty list does not poll periodically, and a 503 on the WS-triggered refresh recovers automatically.
+  let calls = 0;
+  let failNext = 0;
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/teams') {
+      calls++;
+      if (failNext > 0) {
+        failNext--;
+        res.status(503).json({ error: 'Temporary outage' });
+        return;
+      }
+    }
+    next();
+  };
+
+  await gate.open(page);
+  await expect(page.getByRole('button', { name: 'Set up your first team', exact: true })).toBeVisible();
+  await page.waitForTimeout(800);
+  const settled = calls;
+  await page.waitForTimeout(16_000);
+  expect(calls).toBe(settled);
+
+  // Create the first team while its WS-triggered GET /api/teams fails with 503.
+  failNext = 1;
+  const created = await page.request.post(`${gate.origin}/api/teams`, {
+    headers,
+    data: {
+      name: 'Recovered Team',
+      goal: 'Ship safely',
+      members: [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: 'Build', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  await expect.poll(() => failNext, { timeout: 5_000 }).toBe(0);
+  await expect(page.getByRole('button', { name: 'Set up your first team', exact: true })).toBeVisible();
+  // Without another WS event, the stale-list retry recovers automatically.
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Recovered Team/ })).toBeVisible({ timeout: 22_000 });
+
+  // 2. Two initial 503s on reload also recover automatically without an extra WS event.
+  failNext = 2;
+  await page.reload();
+  await expect.poll(() => failNext, { timeout: 5_000 }).toBe(0);
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Recovered Team/ })).toBeVisible({ timeout: 22_000 });
+});

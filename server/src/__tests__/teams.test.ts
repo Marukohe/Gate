@@ -6554,8 +6554,12 @@ describe('team images routes, storage, and DB upgrade', () => {
         store.updateTeam(req.params.id, { handbook: req.body.handbook });
         res.json(store.team(req.params.id));
       });
+      peer.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
     } else {
       peer.use('/api', teamRoutes({ teams: store } as Database, eng, transport, changed));
+      peer.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        res.status(error.status ?? 400).json({ error: error.message });
+      });
     }
     const owner = peer.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => owner.once('listening', resolve));
@@ -6565,14 +6569,19 @@ describe('team images routes, storage, and DB upgrade', () => {
     const front = express().use(express.json()).use('/api', gateways.router()).listen(0, '127.0.0.1');
     try {
       await new Promise<void>(resolve => front.once('listening', resolve));
-      const path = 'http://127.0.0.1:' + (front.address() as { port: number }).port + '/api/teams/peer~' + teamA.id;
+      const base = 'http://127.0.0.1:' + (front.address() as { port: number }).port + '/api/teams/peer~';
+      const path = base + teamA.id;
       const handbook = '- 保留原文\n';
       const save = await putTeam({ handbookBefore: '', handbook }, path);
       if (legacy) {
         expect(save.status).toBe(404);
+        expect(await save.json()).toEqual({ error: expect.stringMatching(/older Gate.*Upgrade Peer/i) });
         expect(store.team(teamA.id)).toEqual(teamA);
         return;
       }
+      const missing = await putTeam({ handbookBefore: '', handbook }, base + 'missing-team');
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: 'Team not found.' });
       expect(save.status).toBe(200);
       const stale = await putTeam({ handbookBefore: '', handbook: 'Overwrite', name: 'Stale' }, path);
       expect(stale.status).toBe(409);
