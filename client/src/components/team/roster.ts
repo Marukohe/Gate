@@ -1,4 +1,5 @@
 import type { MonitorServer, ProposedMember, TeamMemberInput, TeamRolePreset } from '@shared/types';
+import { retiredRoles } from './figures';
 import { roleNames } from './labels';
 
 /** A row of the member editor. `keep` marks what the user changed or added, which new suggestions leave alone. */
@@ -49,7 +50,7 @@ export function memberProblem(member: TeamMemberInput, members: TeamMemberInput[
 
 /** Gives a member another role. A team has one lead, so the previous one becomes a developer. */
 export function changeRole(members: MemberDraft[], key: string, choice: RoleChoice, presets: TeamRolePreset[]) {
-  const known = new Set(presets.map(({ duty }) => duty));
+  const known = new Set([...presets, ...retiredRoles].map(({ duty }) => duty));
   const take = (member: MemberDraft, next: RoleChoice): MemberDraft => {
     const own = !next.custom && member.ownDuty && !!member.duty.trim() && !known.has(member.duty);
     return { ...member, keep: true, role: next.role, title: next.title ?? '', ...(own
