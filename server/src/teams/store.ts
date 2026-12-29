@@ -458,6 +458,7 @@ export function createTeamStore(db: GateSqlite) {
       })();
     },
     backlog,
+    hasTeams: () => Boolean(db.prepare('SELECT 1 FROM teams LIMIT 1').get()),
     teams: () => all(team, 'SELECT * FROM teams ORDER BY createdAt'),
     team: (id: string) => one(team, 'SELECT * FROM teams WHERE id = ?', id),
     createTeam(name: string, goal: string, members: TeamMemberInput[]) {

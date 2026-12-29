@@ -30,11 +30,14 @@ export function TeamList({ current, waitingOnly, onOpen }: { current: string | n
   const teams = useTeamStore((state) => state.teams);
   const refresh = useTeamStore((state) => state.refresh);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const hasTeams = Boolean(teams?.length);
   useEffect(() => {
-    void refresh();
+    if (!hasTeams) return;
     const poll = setInterval(() => { if (!document.hidden) void refresh(); }, 15_000);
-    return () => { clearInterval(poll); clearTimeout(timer.current); };
-  }, [refresh]);
+    return () => { clearInterval(poll); };
+  }, [hasTeams, refresh]);
+  useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     if (!teams) return;
     const wait = setTimeout(() => void warmFigures(teams.flatMap(({ members }) => members ?? []), useTeamStore.getState().roles), 300);

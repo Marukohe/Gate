@@ -7360,17 +7360,17 @@ describe('team replies', () => {
 describe('team proposal', () => {
   const session = (path: string, updatedAt: number) => ({ id: path, name: '', cwd: path, preview: '', updatedAt, state: 'idle', canInput: true }) as Session;
   it('suggests the repositories the goal names and a reviewer on another tool', () => {
-    const servers = [server('c1', 'codex', { sessions: [session('/w/gate', 1), session('/w/gate-mobile', 2), session('/w/other', 9)] }), server('c2', 'claude'),
+    const servers = [server('c1', 'codex', { sessions: [session('/w/shop', 1), session('/w/shop-ios', 2), session('/w/other', 9)] }), server('c2', 'claude'),
       server('acc', 'ssh')];
-    const proposal = proposeTeam(servers, 'Gate 的服务端和 iOS 客户端');
+    const proposal = proposeTeam(servers, 'Shop 的服务端和 iOS 客户端');
     expect(proposal.members.map(({ handle, role, serverId, cwd }) => [handle, role, serverId, cwd])).toEqual([
-      ['lead', 'lead', 'c2', '/w/gate-mobile'], ['gate-mobile', 'developer', 'c2', '/w/gate-mobile'], ['gate-2', 'developer', 'c2', '/w/gate'],
-      ['reviewer', 'reviewer', 'c1', '/w/gate-mobile'], ['tester', 'tester', 'c2', '/w/gate-mobile'],
+      ['lead', 'lead', 'c2', '/w/shop-ios'], ['shop-ios', 'developer', 'c2', '/w/shop-ios'], ['shop', 'developer', 'c2', '/w/shop'],
+      ['reviewer', 'reviewer', 'c1', '/w/shop-ios'], ['tester', 'tester', 'c2', '/w/shop-ios'],
     ]);
     const unmatched = proposeTeam(servers, 'Optimize the JavaScript Virtual Machine - v8');
     expect(unmatched.projects.some(p => p.suggested)).toBe(false);
     expect(unmatched.reason).toContain('No matching');
     expect(unmatched.members.map(m => m.cwd)).toEqual(['', '']);
-    expect(proposeTeam(servers, 'x', [JSON.stringify(['["","h",22,"u"]', '/w/gate'])]).name).toBe('x');
+    expect(proposeTeam(servers, 'x', [JSON.stringify(['["","h",22,"u"]', '/w/shop'])]).name).toBe('x');
   });
 });

@@ -153,7 +153,7 @@ describe('GET /api/teams/:id/members/:member/progress', () => {
 
     const team = db.teams.createTeam('Gate', 'Build Gate', [
       { handle: 'Claude', role: 'lead', duty: 'Lead', serverId: 'srv-1', cwd: '/repo' },
-      { handle: 'ServerA', role: 'developer', duty: 'Backend', serverId: 'srv-1', cwd: '/repo' },
+      { handle: 'WorkerA', role: 'developer', duty: 'Backend', serverId: 'srv-1', cwd: '/repo' },
     ]);
     const members = db.teams.members(team.id);
     const lead = members.find((m) => m.role === 'lead')!;

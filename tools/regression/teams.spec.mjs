@@ -66,7 +66,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   const threads = script(gate.native, (member, prompt) => {
     if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Export is ready.' }] };
     if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nSecond export\n"""')) {
-      return { say: 'Starting second export.', actions: [{ type: 'plan', title: 'Second export', understanding: 'Second export' }, { type: 'assign', key: 'export2', to: 'ServerC', title: 'Write second export' }] };
+      return { say: 'Starting second export.', actions: [{ type: 'plan', title: 'Second export', understanding: 'Second export' }, { type: 'assign', key: 'export2', to: 'WorkerC', title: 'Write second export' }] };
     }
     if (member === 'lead' && (prompt.includes('Quick check') || prompt.includes('follow-up'))) return { say: 'Noted.', actions: [{ type: 'finish' }] };
     if (member === 'lead' && !asked) {
@@ -74,7 +74,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
       return { say: 'Which format?', actions: [{ type: 'ask_user', text: 'CSV or JSON?', options: ['CSV', 'JSON'] }] };
     }
     if (member === 'lead') return { say: 'Starting with CSV.', actions: [{ type: 'plan', title: 'Export', understanding: 'CSV only' }, { type: 'assign', key: 'export', to: 'repo', title: 'Write the export' }] };
-    if (member === 'repo' || member === 'ServerC') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
+    if (member === 'repo' || member === 'WorkerC') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
     if ((member === 'reviewer' || member === 'Reviewer') && prompt.includes('Write second export') && !secondReview) {
       secondReview = true;
       return { hold: 'second', say: 'Approved.', actions: [{ type: 'approve', evidence: ['checked'] }] };
@@ -196,11 +196,11 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(headerMetrics.height).toBeLessThanOrEqual(24);
   expect(headerMetrics.span).toBeLessThanOrEqual(24);
 
-  // Double-digit task number with realistic handles and a wide PM timestamp ("Reviewer to ServerC Approved #10 11:33 PM") also fits on one line at 390px.
+  // Double-digit task number with realistic handles and a wide PM timestamp ("Reviewer to WorkerC Approved #10 11:33 PM") also fits on one line at 390px.
   const detailBefore = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
   const renamed = detailBefore.members.map((entry) => ({
     id: entry.id,
-    handle: entry.handle === 'reviewer' ? 'Reviewer' : entry.handle === 'repo' ? 'ServerC' : entry.handle,
+    handle: entry.handle === 'reviewer' ? 'Reviewer' : entry.handle === 'repo' ? 'WorkerC' : entry.handle,
     role: entry.role, duty: entry.duty, serverId: entry.serverId, cwd: entry.cwd,
   }));
   expect((await page.request.put(`${gate.origin}/api/teams/${teamId}`, { headers, data: { members: renamed } })).status()).toBe(200);
@@ -229,7 +229,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   const wideApproveHeader = log.locator('[data-kind="approve"]').filter({ has: page.getByRole('button', { name: '#10', exact: true }) }).first().locator('header');
   await expect(wideApproveHeader.getByRole('button', { name: '#10', exact: true })).toBeVisible();
   await expect(wideApproveHeader).toContainText('Reviewer');
-  await expect(wideApproveHeader).toContainText('ServerC');
+  await expect(wideApproveHeader).toContainText('WorkerC');
   const wideMetrics = await wideApproveHeader.evaluate((header) => {
     const measure = () => {
       const height = header.getBoundingClientRect().height;

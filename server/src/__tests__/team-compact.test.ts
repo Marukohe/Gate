@@ -199,7 +199,7 @@ describe('TeamEngine pre-turn compaction', () => {
   it('compacts an idle member session over 150k tokens before a new assignment, shows compacting activity, and re-introduces handbook and task', async () => {
     const store = createStore();
     const team = store.createTeam('Gate', 'Build Gate', roster);
-    store.updateTeam(team.id, { handbook: '- Never restart 5177.\n- Keep changes minimal.' });
+    store.updateTeam(team.id, { handbook: '- Never restart the preview server.\n- Keep changes minimal.' });
     const [, dev] = store.members(team.id);
 
     let phase: 'task1' | 'task2' = 'task1';
@@ -286,7 +286,7 @@ describe('TeamEngine pre-turn compaction', () => {
     expect(devTurns).toHaveLength(2);
     expect(devTurns[1].fresh).toBe(false);
     expect(devTurns[1].prompt).toContain('You are @dev, the developer of this team.');
-    expect(devTurns[1].prompt).toContain('Team handbook (replaces any previous version):\n[entry 1] Never restart 5177.\n[entry 2] Keep changes minimal.');
+    expect(devTurns[1].prompt).toContain('Team handbook (replaces any previous version):\n[entry 1] Never restart the preview server.\n[entry 2] Keep changes minimal.');
     expect(devTurns[1].prompt).toContain('The user asked, in their own words:\n"""\nSecond task\n"""');
     expect(devTurns[1].prompt).toContain('Your assignment [b] Follow-up');
     expect(seenActivity.some((list) => list.some((a) => a.doing === 'compacting'))).toBe(true);

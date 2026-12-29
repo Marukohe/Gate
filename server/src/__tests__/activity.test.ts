@@ -50,7 +50,7 @@ describe('classifyCommand', () => {
     expect(classifyCommand('git status && git log --oneline -5')).toBe('reading');
     expect(classifyCommand("/bin/zsh -lc 'tail -5 /tmp/app-simulator-build.log'")).toBe('reading');
     expect(classifyCommand('/bin/zsh -lc \'pwd; git status --short --branch; git log -3\'')).toBe('reading');
-    expect(classifyCommand('ls -la /home/dev/work/gate')).toBe('reading');
+    expect(classifyCommand('ls -la /home/dev/projects/app')).toBe('reading');
     expect(classifyCommand('jq .version package.json')).toBe('reading');
     expect(classifyCommand('gh pr diff 123')).toBe('reading');
   });
@@ -170,12 +170,12 @@ describe('native adapter activity classification across all six tools', () => {
 
   it('classifies Antigravity and OpenCode ACP tool calls from kind, rawInput, diff content, and title', () => {
     // Antigravity: `File <path>` is ambiguous by title alone, so ACP `kind` disambiguates read vs edit.
-    const readActivity = acpToolActivity({ kind: 'read', title: 'File Workspace/gate/client/src/App.tsx' });
+    const readActivity = acpToolActivity({ kind: 'read', title: 'File projects/app/client/src/App.tsx' });
     expect(readActivity).toBe('reading');
-    expect(acpToolActivity({ kind: 'edit', title: 'File Workspace/gate/client/src/App.tsx' })).toBe('editing');
+    expect(acpToolActivity({ kind: 'edit', title: 'File projects/app/client/src/App.tsx' })).toBe('editing');
     // Subsequent tool_call_update without `kind` keeps the initial activity for the same title.
-    expect(acpToolActivity({ title: 'File Workspace/gate/client/src/App.tsx', status: 'completed' },
-      { title: 'File Workspace/gate/client/src/App.tsx', activity: readActivity })).toBe('reading');
+    expect(acpToolActivity({ title: 'File projects/app/client/src/App.tsx', status: 'completed' },
+      { title: 'File projects/app/client/src/App.tsx', activity: readActivity })).toBe('reading');
     expect(acpToolActivity({ kind: 'search', title: 'grep -rn foo src/' })).toBe('searching');
     expect(acpToolActivity({ kind: 'fetch', title: 'https://example.com' })).toBe('browsing');
     expect(acpToolActivity({ kind: 'think', title: 'Plan steps' })).toBe('thinking');
@@ -219,8 +219,8 @@ describe('native adapter activity classification across all six tools', () => {
     expect(classifyItemTitle('File changes')).toBe('editing');
     expect(classifyItemTitle('Plan')).toBe('thinking');
     expect(classifyItemTitle('$ rg foo src/')).toBe('searching');
-    expect(classifyItemTitle('File Workspace/gate/a.ts')).toBe('running');
-    expect(classifyItemTitle('File Workspace/gate/a.ts', '@@ -1,2 +1,2 @@\n-a\n+b')).toBe('editing');
+    expect(classifyItemTitle('File projects/app/a.ts')).toBe('running');
+    expect(classifyItemTitle('File projects/app/a.ts', '@@ -1,2 +1,2 @@\n-a\n+b')).toBe('editing');
     expect(classifyToolName('mcp__github__search_code')).toBe('searching');
     expect(classifyItem({ kind: 'assistant', text: 'Working on it' })).toBe('thinking');
     expect(classifyItem({ kind: 'tool', title: 'Unknown custom tool', text: '' })).toBe('running');
