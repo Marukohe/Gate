@@ -231,12 +231,61 @@ test('the others start in the repository of the conversation, or in its folder w
   expect(new Set(created[0].members.map(({ cwd }) => cwd))).toEqual(new Set(['/repo']));
 });
 
-test('a folder outside Git is filled in as the directory', async ({ page, gate }) => {
+test('a folder outside Git is never taken for a repository', async ({ page, gate }) => {
+  const created = [], prompts = [];
+  gate.native.suggest = async (_serverId, prompt) => { prompts.push(prompt); return plan(prompt); };
+  gate.native.beforeApi = (req, res, next) => {
+    if (creating(req)) created.push(req.body);
+    return req.path.endsWith('/git/worktrees') ? res.json(null) : next();
+  };
+  // The goal names the folder, so the suggestion of the tool and the match by name both choose it.
+  await byHand(page, gate, 'Improve repo');
+  const repositories = page.getByRole('region', { name: 'Repositories' }), directory = repositories.getByLabel('Directory');
+  const outside = async (path) => {
+    await expect(directory).toHaveValue(path);
+    await expect(repositories.getByRole('button', { name: /^Remove/ })).toHaveCount(0);
+    await expect(button(page, 'Create team')).toBeEnabled();
+  };
+  await outside('/repo');
+  // A member the user changed takes the directory of the team too, unless it has one of its own.
+  await row(page, 'developer').click();
+  await page.getByRole('group', { name: 'Member developer' }).getByLabel('Duty', { exact: true }).fill('My own duty');
+  await directory.fill('/repo/manual');
+  await button(page, 'Suggest again').click();
+  await expect(row(page, 'Omar')).toBeVisible();
+  await outside('/repo/manual');
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(page, 'Start over').click();
+  await goal(page).fill('Improve repo');
+  await button(page, 'Suggest a team').click();
+  await reviewing(page);
+  await expect(row(page, 'Omar')).toBeVisible();
+  await outside('/repo');
+  await directory.fill('/repo/manual');
+  await row(page, 'Rae').click();
+  await page.getByRole('group', { name: 'Member Rae' }).getByLabel('Working directory').fill('/repo');
+  await button(page, 'Suggest again').click();
+  await expect(page.getByText('Members updated. Rae stayed as you left it.')).toBeVisible();
+  await outside('/repo/manual');
+  expect(prompts).toHaveLength(3);
+  await button(page, 'Create team').click();
+  await expect(chat(page)).toBeVisible();
+  expect(created[0].members.map(({ handle, cwd }) => [handle, cwd]).sort()).toEqual([['Lead', '/repo'], ['Omar', '/repo/manual'], ['Rae', '/repo']]);
+});
+
+test('a failed suggestion does not bring a folder outside Git back as a repository', async ({ page, gate }) => {
+  gate.native.suggest = async () => 'nothing useful';
   gate.native.beforeApi = (req, res, next) => req.path.endsWith('/git/worktrees') ? res.json(null) : next();
-  await byHand(page, gate);
-  const repositories = page.getByRole('region', { name: 'Repositories' });
-  await expect(repositories.getByLabel('Directory')).toHaveValue('/repo');
-  await expect(repositories.getByRole('button', { name: /^Remove/ })).toHaveCount(0);
+  await gate.open(page);
+  await start(page);
+  await goal(page).fill('Improve repo');
+  await button(page, 'Suggest a team').click();
+  await expect(page.getByText('gave an answer that Gate cannot use')).toBeVisible();
+  await button(page, 'Set up by hand').click();
+  await reviewing(page);
+  await expect(page.getByRole('region', { name: 'Repositories' }).getByLabel('Directory')).toHaveValue('/repo');
+  await expect(page.getByText('matching repository names')).toHaveCount(0);
   await expect(button(page, 'Create team')).toBeEnabled();
 });
 

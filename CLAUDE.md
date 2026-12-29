@@ -150,7 +150,8 @@ keep other project workflows out.
   before sending the first team turn. Leave schedules and todos in place. See [Team sessions](docs/session-monitor.md#team-sessions).
   On the web **Start a team** in the session details opens `#team/new/<server>/<session>` (`LeadTeam` in `NewTeam.tsx`). `leadDraft` keeps
   one draft per conversation, apart from the ordinary one. The store puts the conversation in place as the only lead after every suggestion
-  and repository change; only its name, duty and model can be edited. Preselect its repository, or fill in its folder outside Git.
+  and repository change; only its name, duty and model can be edited. Preselect its repository. Outside Git fill in its folder as the directory instead,
+  also when a suggestion chose that folder, and keep the directory the user entered.
   Creating replaces the page in the browser history, so Back leads to the conversation. An unanswered request never reads as "Not created".
   Hide the entry for sessions of a team and those without input. Without `leadSession` show it disabled and name the open Gate, not the session's server.
   Introduce the team, rules and reply format once;

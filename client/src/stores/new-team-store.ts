@@ -180,18 +180,28 @@ const createDraft = (conversation?: LeadConversation) => create<NewTeamState>((s
     const token = run, draft = get(), kept = again ? keptOf(draft.members) : [];
     let { projects } = proposal;
     const found = chosen(projects).length > 0, home = homeOf(projects);
-    if (home && !home.suggested && !(again && draft.projectsEdited) && await (git ??= worksInGit(draft.lead!)) !== false) {
+    if (home && !(again && draft.projectsEdited)) {
+      // Gate lists any folder that a conversation uses. One outside Git is not a repository, also when the suggestion chose it.
+      const suggested = await (git ??= worksInGit(draft.lead!)) !== false;
       if (token !== run) return;
-      projects = projects.map((project) => project === home ? { ...project, suggested: true } : project);
+      projects = projects.map((project) => project.key === home.key ? { ...project, suggested } : project);
     }
-    if (token !== run) return;
-    const members = settle(place(adoptRows(proposal.members, again ? draft.members : []), projects));
+    const alone = !chosen(projects).length, machine = again && draft.machine ? draft.machine : '';
+    let rows = adoptRows(proposal.members, again ? draft.members : []);
+    if (home && alone) {
+      // Without a repository the directory below applies, unless the user gave a member its own.
+      const own = new Map(kept.map(({ key, cwd }) => [key, cwd]));
+      rows = rows.map((member) => member.cwd === home.path ? { ...member, cwd: own.get(member.key) ?? '', projectKey: undefined } : member);
+      if (machine) rows = onMachine(rows, machine);
+      if (found && !again) notice = '';
+    }
+    const members = settle(place(rows, projects));
     if (again) notice = `Members updated.${kept.length ? ` ${list(kept.map(({ handle }) => handle))} stayed as you left ${kept.length > 1 ? 'them' : 'it'}.` : ''}${notice && ` ${notice}`}`;
     set({
-      step: 'review', askedGoal: draft.goal, members, matched, projects, reason: draft.lead && !found ? '' : proposal.reason ?? '', notice, error: '',
+      step: 'review', askedGoal: draft.goal, members, matched, projects, reason: draft.lead && (alone || !found) ? '' : proposal.reason ?? '', notice, error: '',
       job: undefined, failure: undefined, busy: undefined, ...(!draft.nameEdited && { name: proposal.name }),
-      machine: again && draft.machine ? draft.machine : machineFor(members),
-      ...(!chosen(projects).length && beside(members)),
+      machine: machine || machineFor(members),
+      ...(alone && beside(members)),
     });
   };
 
