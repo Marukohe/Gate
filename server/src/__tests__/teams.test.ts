@@ -4912,6 +4912,180 @@ exec ${quote(nativeGit)} "$@"
     expect(transport.worktreeCalls).toEqual([]);
   });
 
+  describe('direct follow-ups', () => {
+    const choice = { ...startWork, title: 'Confirm button size', detail: 'Use the larger one', files: false };
+    const done = { actions: [{ type: 'done', summary: 'Confirmed.' }] };
+
+    it('moves the direct request, clarification and images into the active task before restarting', async () => {
+      const [, dev] = store.members(team.id);
+      const notices: string[] = [];
+      store.onTaskNotice(n => { if (!n.questionId) notices.push(n.taskId); });
+      const transport = new FakeTransport(({ prompt, handle }) => {
+        if (handle === 'lead') return report;
+        if (prompt.includes('The user wrote to you directly')) return { actions: [{ type: 'ask_user', text: 'Which size?' }] };
+        if (prompt.includes('The user answered')) return { actions: [{ ...choice, task: '#125' }] };
+        return done;
+      });
+      const subject = engine(transport);
+      const original = store.createTask(team.id, 'Attachment button', 40);
+      store.updateTask(original.id, { number: 125, phase: 'working' });
+      store.addMessage({ teamId: team.id, taskId: original.id, from: 'user', kind: 'message', text: original.request });
+      const image = png('button');
+      const { taskId, message } = subject.say(team, 'Use this size', { memberIds: [dev.id], images: decoded(image) });
+      store.updateTask(taskId, { number: 131 });
+      await settle(subject);
+      expect(transport.turns[0].prompt).toContain('#125 Attachment button (open)');
+      expect(transport.turns[0].prompt).toContain('when unsure');
+      subject.answer(store.openMessages(taskId, 'question')[0].id, 'Larger');
+      await subject.tick();
+      await subject.tick();
+      expect(store.message(message.id)?.taskId).toBe(original.id);
+      expect(store.task(taskId)?.phase).toBe('cancelled');
+      expect(store.taskMessages(taskId)).toEqual([]);
+      expect(store.items(taskId)).toEqual([]);
+      expect(store.deliveries('queued')).toMatchObject([{ taskId: original.id, purpose: 'work', replyTo: message.id }]);
+      store = createTeamStore(db);
+      store.onTaskNotice(n => { if (!n.questionId) notices.push(n.taskId); });
+      await settle(engine(transport));
+      const work = transport.turns.find(t => t.prompt.includes('Your assignment'))!;
+      expect(work.images).toEqual([image]);
+      expect(work.prompt).toContain('task #125');
+      expect(work.prompt).toContain('Larger');
+      expect(store.items(original.id)).toMatchObject([{ status: 'done', assigneeId: dev.id }]);
+      expect(kinds().filter(kind => kind === 'report')).toHaveLength(1);
+      expect(notices).toEqual([original.id]);
+    });
+
+    it('reopens a finished task for actual new file work and checks the combined request', async () => {
+      const [, dev] = store.members(team.id);
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (turn.prompt.includes('The user wrote to you directly')) return { actions: [{ ...startWork, task: 1 }] };
+        return happy(() => transport)(turn);
+      });
+      const subject = engine(transport);
+      const original = store.createTask(team.id, 'Export tool', 40);
+      store.addMessage({ teamId: team.id, taskId: original.id, from: 'user', kind: 'message', text: original.request });
+      store.updateTask(original.id, { phase: 'done', finishedAt: 1 });
+      const { taskId } = subject.say(team, 'Add CSV', { memberIds: [dev.id] });
+      await subject.tick();
+      await subject.tick();
+      expect(transport.turns[0].prompt).toContain('#1 Export tool (finished)');
+      expect(store.task(original.id)?.phase).toBe('working');
+      expect(store.task(original.id)?.finishedAt).toBeUndefined();
+      await settle(subject);
+      expect(store.task(taskId)?.phase).toBe('cancelled');
+      expect(store.task(original.id)?.phase).toBe('done');
+      expect(store.items(original.id)).toMatchObject([{ status: 'done', review: true, commit: expect.any(String) }]);
+      expect(transport.turns.find(isAccept)?.prompt).toMatch(/Export tool[\s\S]*Later they added:[\s\S]*Add CSV/);
+    });
+
+    it.each(['start', 'merge_into'])('rechecks the combined request when %s arrives during final review', async route => {
+      const [, dev] = store.members(team.id);
+      const events: string[] = [];
+      store.onTaskNotice(({ taskId }) => events.push(taskId));
+      const transport: FakeTransport = new FakeTransport(turn => {
+        if (isAccept(turn) && !turn.prompt.includes('Use larger buttons')) return undefined;
+        if (turn.prompt.includes('The user wrote to you directly')) {
+          return { actions: [route === 'start' ? { ...choice, task: 1 } : choice] };
+        }
+        if (turn.prompt.includes('Your assignment [direct-')) return done;
+        if (turn.prompt.includes('No files were changed')) return { actions: [{ type: 'merge_into', task: 1 }] };
+        return happy(() => transport)(turn);
+      });
+      const subject = engine(transport);
+      const { taskId } = subject.say(team, 'Add export');
+      for (let i = 0; i < 25 && !transport.turns.some(isAccept); i++) await subject.tick();
+      const [check] = store.deliveries('running');
+      expect(check.purpose).toBe('accept');
+      const { taskId: extra } = subject.say(team, 'Use larger buttons', { memberIds: [dev.id] });
+      await settle(subject);
+      expect(store.delivery(check.id)?.status).toBe('dropped');
+      expect(store.task(extra)?.phase).toBe('cancelled');
+      expect(transport.turns.filter(isAccept)).toHaveLength(2);
+      expect(transport.turns.filter(isAccept)[1].prompt).toContain('Use larger buttons');
+      expect(kinds().filter(k => k === 'report')).toHaveLength(1);
+      expect(events).toEqual([taskId]);
+    });
+
+    it.each([['stopped', 1, 'was stopped'], ['other team', 3, 'does not exist in this team'],
+      ['missing', 99, 'does not exist in this team'], ['invalid', 0, 'positive task number']] as const)(
+      'asks for correction before moving a request to a %s task', async (_, number, reason) => {
+        const [, dev] = store.members(team.id);
+        const transport = new FakeTransport(({ prompt }) => prompt.includes('reply again') ? { say: 'Understood.' }
+          : { actions: [{ ...choice, task: number }] });
+        const subject = engine(transport);
+        const other = store.createTeam('Other', 'Separate', members);
+        store.updateTask(store.createTask(other.id, 'Elsewhere', 40).id, { number: 3 });
+        const stopped = store.createTask(team.id, 'Stopped', 40);
+        await subject.cancel(stopped.id);
+        const { taskId, message } = subject.say(team, 'Confirm', { memberIds: [dev.id] });
+        await settle(subject);
+        expect(transport.turns[1].prompt).toContain(reason);
+        expect(store.message(message.id)?.taskId).toBe(taskId);
+        expect(store.task(stopped.id)?.phase).toBe('cancelled');
+        expect(store.teamItems(team.id)).toEqual([]);
+        expect(store.teamItems(other.id)).toEqual([]);
+      });
+
+    it('lets the lead fold a completed read-only follow-up without reporting or waking the original again', async () => {
+      const [, dev] = store.members(team.id);
+      const events: string[] = [];
+      store.onTaskNotice(({ taskId }) => events.push(taskId));
+      const transport = new FakeTransport(({ prompt, handle }) => {
+        if (handle === 'lead') return prompt.includes('task #131')
+          ? { say: 'Already included.', actions: [{ type: 'merge_into', task: 125 }] } : report;
+        return prompt.includes('Your assignment') ? done : { actions: [choice] };
+      });
+      const subject = engine(transport);
+      const { taskId: first } = subject.say(team, 'Attachment button', { memberIds: [dev.id] });
+      store.updateTask(first, { number: 125 });
+      await settle(subject);
+      const before = store.task(first);
+      const { taskId: second, message } = subject.say(team, 'Use the larger one', { memberIds: [dev.id], images: decoded(png()) });
+      store.updateTask(second, { number: 131 });
+      await subject.tick();
+      await subject.tick();
+      const [extra] = store.items(second);
+      store.updateItem(extra.id, { key: store.items(first)[0].key });
+      await settle(engine(transport));
+      expect(transport.turns.at(-1)?.prompt).toContain('merge_into');
+      expect(transport.turns.at(-1)?.prompt).toContain('#125 Attachment button (finished)');
+      expect(store.message(message.id)?.taskId).toBe(first);
+      expect(store.task(first)).toEqual(before);
+      expect(store.task(second)?.phase).toBe('cancelled');
+      expect(store.items(second)).toEqual([]);
+      expect(new Set(store.items(first).map(i => i.key)).size).toBe(2);
+      expect(store.item(extra.id)).toMatchObject({ status: 'done', taskId: first, summary: 'Confirmed.' });
+      expect(kinds().filter(k => k === 'report')).toHaveLength(1);
+      expect(events).toEqual([first]);
+    });
+
+    it.each(['files', 'commit', 'question', 'doubt', 'turn', 'unfinished', 'check'])(
+      'refuses to merge a task with outstanding obligations: %s', async reason => {
+        const [lead, dev] = store.members(team.id);
+        const subject = engine(new FakeTransport(() => ({ actions: [{ type: 'merge_into', task: 1 }] })));
+        const target = store.createTask(team.id, 'Button', 40);
+        const source = store.createTask(team.id, 'Larger', 40);
+        store.updateTask(source.id, { phase: reason === 'check' ? 'accepting' : 'reporting' });
+        const item = store.addItem(source.id, { key: 'choice', ...choice, files: reason === 'files', after: [], review: false, assigneeId: dev.id });
+        store.updateItem(item.id, { status: reason === 'unfinished' ? 'working' : 'done', commit: reason === 'commit' ? 'abc' : undefined });
+        store.addDelivery({ teamId: team.id, taskId: source.id, memberId: lead.id, purpose: 'lead', event: 'Consider merging' });
+        if (reason === 'turn') {
+          store.updateMember(dev.id, { paused: true });
+          store.addDelivery({ teamId: team.id, taskId: source.id, memberId: dev.id, purpose: 'work', event: 'Pending' });
+        }
+        if (reason === 'question' || reason === 'doubt') store.addMessage({ teamId: team.id, taskId: source.id, from: dev.id,
+          kind: reason, text: 'Still open', payload: { open: true } });
+        await subject.tick();
+        await subject.tick();
+        expect(store.deliveries('queued').some(d => d.nudged && d.memberId === lead.id)).toBe(true);
+        expect(store.item(item.id)?.taskId).toBe(source.id);
+        expect(store.task(source.id)?.phase).not.toBe('cancelled');
+        expect(store.task(target.id)).toEqual(target);
+        expect(kinds()).not.toContain('report');
+      });
+  });
+
   it('merges a follow-up into the open task the lead names', async () => {
     const transport: FakeTransport = new FakeTransport((turn) => turn.prompt.includes('Second') && turn.prompt.includes('new request')
       ? { say: 'Part of #1.', actions: [{ type: 'merge_into', task: 1 }] } : happy(() => transport)(turn));

@@ -157,21 +157,15 @@ describe('team alerts', () => {
     expect(sent).toHaveLength(3);
   });
 
-  it('drops pending alerts after an answer, stop, merge, reopen, or deletion', async () => {
+  it('drops pending alerts after an answer, stop, reopen, or deletion', async () => {
     f = fixture();
     f.boot();
-    const { task, ask, store, team, lead } = f;
+    const { task, ask, store, team } = f;
     const engine = f.engine();
     engine.answer(ask(task().id).id, 'Gala');
     const stopped = task();
     ask(stopped.id);
     await engine.cancel(stopped.id);
-    const target = task(), source = task();
-    ask(source.id);
-    const delivery = store.addDelivery({ teamId: team.id, taskId: source.id, memberId: lead.id, purpose: 'lead', event: 'merge' });
-    engine['apply'](source, lead, delivery, { say: '', actions: [{ type: 'merge_into', task: target.number,
-      recipients: [], after: [], evidence: [], unverified: [], reasons: [], options: [] }] });
-    expect(store.task(source.id)?.phase).toBe('cancelled');
     const reopened = task();
     store.updateTask(reopened.id, { phase: 'done' });
     store.updateTask(reopened.id, { phase: 'working' });
@@ -181,6 +175,42 @@ describe('team alerts', () => {
     store.deleteTeam(team.id);
     await f.flush();
     expect(f.sent).toEqual([]);
+  });
+
+  it('keeps a pending question visible and never pushes a second result for a completed supplement', async () => {
+    f = fixture();
+    f.boot();
+    const { task, ask, store, team, lead, dev, sent, flush } = f;
+    const engine = f.engine();
+    const target = task(), source = task();
+    const item = store.addItem(source.id, { key: 'choice', title: 'Choose', detail: 'Confirm size', files: false,
+      review: false, assigneeId: dev.id, after: [] });
+    store.updateItem(item.id, { status: 'done' });
+    store.updateTask(source.id, { phase: 'reporting' });
+    const fields = { recipients: [], after: [], evidence: [], unverified: [], reasons: [], options: [] };
+    const turn = (taskId: string) => store.addDelivery({ teamId: team.id, taskId, memberId: lead.id, purpose: 'report', event: 'Report' });
+    const first = turn(target.id);
+    store.updateDelivery(first.id, { status: 'done' });
+    store.updateTask(target.id, { phase: 'reporting' });
+    engine['apply'](store.task(target.id)!, lead, first, { say: 'Ready', actions: [{ ...fields, type: 'report' }] });
+    await flush();
+    const question = ask(source.id);
+    const merge = (delivery: typeof first) => store.transaction(() => {
+      store.updateDelivery(delivery.id, { status: 'done' });
+      engine['apply'](store.task(source.id)!, lead, delivery, { say: '', actions: [{ ...fields, type: 'merge_into', task: target.number }] });
+    });
+    merge(turn(source.id));
+    expect(store.task(source.id)?.phase).toBe('reporting');
+    await flush();
+    expect(sent.map(x => x.body.kind)).toEqual(['team-done', 'team-question']);
+    store.updateMessage(question.id, { payload: { open: false, answer: 'Gala' } });
+    merge(store.deliveries('queued')[0]);
+    expect(store.task(source.id)?.phase).toBe('cancelled');
+    expect(store.taskMessages(target.id).filter(m => m.kind === 'report')).toHaveLength(1);
+    await flush();
+    f.boot();
+    await flush();
+    expect(sent.map(x => [x.body.kind, x.body.taskId])).toEqual([['team-done', target.id], ['team-question', source.id]]);
   });
 
   it('ignores member work and lead-resolvable blocks, alerts only on escalation to the user', async () => {

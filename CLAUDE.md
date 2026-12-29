@@ -151,8 +151,12 @@ keep other project workflows out.
   Each turn ends with a `gate-team` block whose allowed actions depend on its purpose. Gate moves tasks forward from those
   actions: dependencies, review, rejected rounds, doubts, the final check and the report.
   Only a user message addressed to a single non-lead member lets that member use `start` in chat. Gate queues a separate
-  assignment for that member in the same task, including the original images. File changes follow normal review and
-  integration. The lead sees the plan on its next turn and reports the result. The lead coordinates multi-member requests.
+  assignment for that member, including the original images. A direct follow-up can name another task in the same team
+  with `start.task`. Move the request and queue work together, reopening a finished target. Without a number keep the
+  current task. File changes follow normal review and integration. The lead sees the plan on its next turn and reports
+  the result. The lead coordinates multi-member requests. At report time the lead can use `merge_into` for completed
+  read-only work that belongs to another task. Keep the original result if already reported. Never close a source
+  with pending turns, open questions, doubts or file changes. See [Team turns](docs/session-monitor.md#team-turns).
   Members never mark their own work as accepted. A doubt must be settled by somebody else before the final check.
   One question message may address several members; the asker continues once, after all have answered. Items with `files: false` get no worktree.
   Run the final check only when files may have changed or an item asked for a review. Only the user can overrule it

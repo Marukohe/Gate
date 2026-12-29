@@ -800,8 +800,12 @@ export class TeamEngine {
       const attachedImages = selectedIds.map((id) => dataUrls?.get(id)).filter((url): url is string => !!url);
       const handbook = this.store.handbook.inbox(this.store.member(member.id)!, delivery);
       const smallReview = delivery.purpose === 'review' && delivery.itemId && this.store.smallReview(delivery.itemId);
+      const direct = this.directRequest(delivery, member);
+      const otherTasks = member.role === 'lead' ? this.otherTasks(task)
+        : direct && !member.taskId && task.phase === 'planning' && taskMessages.find(m => m.from === 'user')?.id === direct.id
+          ? this.store.tasks(team.id).filter(t => t.id !== task.id && t.phase !== 'cancelled') : [];
       const { prompt, told: next } = buildPrompt({ smallReview: !!smallReview, handbook, team: this.store.team(team.id)!, task, member, machine: (id) => this.machines.get(id) ?? 'another machine', patch, members: this.activeMembers(team.id, task.id),
-        directRequest: !!this.directRequest(delivery, member),
+        directRequest: !!direct,
         directStarts: member.role === 'lead' ? this.store.directStarts(team.id, Math.max(told.message ?? 0, told.lastDirectStart ?? 0)) : undefined,
         backlog: member.role === 'lead' ? this.store.backlog.open(team.id) : undefined,
         items: this.store.items(task.id), taskMessages, told, settings,
@@ -810,7 +814,7 @@ export class TeamEngine {
           : member.role === 'lead' ? this.store.messagesAfter(team.id, told.message ?? 0, 60)
           : this.store.addressedAfter(team.id, told.message ?? 0, member),
         imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
-        taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks: member.role === 'lead' ? this.otherTasks(task) : [] });
+        taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks });
       if (this.dropRemovedTurn(delivery) || this.store.member(member.id)?.paused || this.store.team(team.id)?.paused ||
           this.reportHeld(delivery) || !this.store.claim(delivery.id)) return;
       // Clear the previous turn's cached progress as soon as a new turn starts so canceling
@@ -1264,7 +1268,6 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
   private apply(task: TeamTask, member: TeamMember, delivery: Delivery, reply: TeamReply, inspected?: Inspection, superseded = false, conflictCheck?: ConflictResolutionCheck) {
     const say = (kind: TeamMessageKind, text: string, options: Parameters<TeamEngine['post']>[4] = {}) =>
       this.post(task, member.id, kind, text, { itemId: delivery.itemId, delivery, ...options });
-    const members = this.activeMembers(task.teamId, task.id);
     const item = delivery.itemId ? this.store.item(delivery.itemId) : undefined;
 
     const leadTurn = delivery.purpose === 'lead' || delivery.purpose === 'report';
@@ -1288,6 +1291,21 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
       }
       // A clarification or a retried delivery can refer to the same request. Keep one durable plan per user message.
       if (this.store.taskMessages(task.id).some((entry) => entry.kind === 'plan' && entry.payload.replyTo === source.id)) return [];
+      const number = starts[0].task;
+      if (task.phase === 'cancelled') {
+        this.nudge(task, member, delivery, 'This task was stopped. Do not start work.');
+        return [];
+      }
+      if (number !== undefined && number !== task.number) {
+        const target = member.taskId ? 'A temporary member can only work on their own task.'
+          : this.mergeTarget(task, number, source);
+        if (typeof target === 'string') {
+          this.nudge(task, member, delivery, `${target} Correct the task number or omit "task" to start here.`);
+          return [];
+        }
+        this.store.foldTask(task, target);
+        task = target;
+      }
       const keys = new Set(this.store.items(task.id).map(({ key }) => key));
       let key = `direct-${source.id}`;
       for (let n = 2; keys.has(key); n++) key = `direct-${source.id}-${n}`;
@@ -1298,6 +1316,7 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     }
 
     // Actions everybody can use alongside their main one.
+    const members = this.activeMembers(task.teamId, task.id);
     const currentMember = members.find((entry) => entry.id === member.id);
     const canCloseBacklog = !superseded && !!currentMember && !currentMember.removed && !currentMember.taskId && currentMember.role === 'lead';
     applyBacklogActions(this.store.backlog, task, currentMember ?? member, reply.actions, canCloseBacklog);
@@ -1328,7 +1347,13 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
 
     const main = reply.actions.find(({ type }) => ['done', 'approve', 'reject', 'ask', 'blocked'].includes(type));
     if (delivery.purpose === 'chat') {
-      if (starts.length) return this.dropFinalTurns(task.id);
+      if (starts.length) {
+        const interrupted = this.dropFinalTurns(task.id);
+        // finish() advances the original delivery's task. Queue redirected work in
+        // the same transaction, after its plan and any accompanying doubts exist.
+        if (task.id !== delivery.taskId) this.advance(this.store.task(task.id)!);
+        return interrupted;
+      }
       const source = delivery.replyTo && this.store.message(delivery.replyTo);
       if (source && source.kind === 'ask' && source.payload.open && askedUser) {
         if (reply.say) say('message', reply.say);
@@ -1474,6 +1499,30 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     if (work && item.commit) this.store.updateWork(work.id, { merge: { commit: item.commit } });
   }
 
+  // A member can redirect only the request that created this task. The lead can
+  // also consolidate finished steps, but only once all required checks passed.
+  private mergeTarget(task: TeamTask, number?: number, direct?: TeamMessage): TeamTask | string {
+    const target = this.store.tasks(task.teamId).find(t => t.number === number);
+    if (!target) return `Task #${number ?? '?'} does not exist in this team.`;
+    if (target.id === task.id) return 'Choose a different task to merge into.';
+    if (target.phase === 'cancelled') return `Task #${number} was stopped.`;
+    if (this.pending(task).length) return 'Other turns are still pending on this task.';
+    const messages = this.store.taskMessages(task.id);
+    if (direct && messages.some(m => m.from === 'user' && m.kind === 'message' && m.id !== direct.id)) {
+      return 'Keep work in the task the user selected.';
+    }
+    if (messages.some(m => m.payload.open)) return 'Resolve the open questions or doubts on this task first.';
+    if (messages.some(m => m.kind === 'report')) return 'This task already has a report.';
+    const items = this.store.items(task.id);
+    if (task.workspaces.length || this.store.taskWork(task.id).length || items.some(i => i.files || i.commit)) {
+      return 'This task has file work and needs its own checks and report.';
+    }
+    if (!items.length && task.phase === 'planning') return target;
+    if (!direct && items.length && items.every(i => i.status === 'done') &&
+        (task.phase === 'reporting' || (task.phase === 'working' && !task.acceptRounds && items.every(i => !i.review)))) return target;
+    return 'Only a new request or completed read-only work ready to report can be merged.';
+  }
+
   private applyLead(task: TeamTask, lead: TeamMember, delivery: Delivery, reply: TeamReply, members: TeamMember[],
     say: (kind: TeamMessageKind, text: string, options?: Parameters<TeamEngine['post']>[4]) => TeamMessage,
     saveHandbook?: () => void): Delivery[] {
@@ -1483,13 +1532,20 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
     const merge = reply.actions.find(({ type }) => type === 'merge_into');
     if (merge) {
-      const target = this.store.tasks(task.teamId).find((entry) => entry.number === merge.task && entry.id !== task.id && entry.phase !== 'cancelled');
-      if (!target || this.store.items(task.id).length) { retry(`Task #${merge.task ?? '?'} does not exist or was stopped.`); return []; }
+      const target = this.mergeTarget(task, merge.task);
+      if (typeof target === 'string') { retry(target); return []; }
       saveHandbook?.();
-      if (source) this.store.updateMessage(source.id, { taskId: target.id });
+      this.store.foldTask(task, target);
+      // A completed supplement needs no second response or completion event.
+      // A check in progress must cover the additional request as well.
+      if (task.phase !== 'planning') {
+        if (target.phase === 'done' || target.phase === 'working') return [];
+        const interrupted = target.phase === 'planning' ? [] : this.dropFinalTurns(target.id);
+        this.store.updateTask(target.id, { phase: 'working' });
+        this.advance(this.store.task(target.id)!);
+        return interrupted;
+      }
       this.post(target, lead.id, 'message', reply.say || `This belongs to #${target.number}.`, { delivery });
-      this.closeBlocked(task.id);
-      this.store.updateTask(task.id, { phase: 'cancelled', finishedAt: Date.now() });
       this.addToTask(target, lead, task.request, source?.id, source?.payload.images?.length ?? 0);
       return [];
     }
@@ -2166,7 +2222,7 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     if (current.some(({ files, review }) => files || review)) { this.accept(task, current, last); return; }
     this.store.updateTask(task.id, { phase: 'reporting' });
     this.deliver(task, lead, 'report', `All items are finished. No files were changed, so there is no final check. Results:\n${this.results(current)}\n` +
-      'Answer the user with {"type":"report","text":"..."}.');
+      'Answer the user with {"type":"report","text":"..."}. If this only completed part of another task, use {"type":"merge_into","task":3} with its number instead. This attaches the finished work without another report or restarting a finished task.');
   }
   private unfinished(task: TeamTask) { return this.store.items(task.id).filter(({ status }) => status !== 'done' && status !== 'dropped'); }
   private pending(task: TeamTask) { return this.store.deliveries('queued', 'sending', 'running', 'recheck').filter((delivery) => delivery.taskId === task.id); }

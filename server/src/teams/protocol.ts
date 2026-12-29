@@ -64,6 +64,9 @@ export function parseReply(text: string, purpose: DeliveryPurpose): TeamReply | 
     if (handbook && 'problem' in handbook) return handbook;
     const entryId = type === 'later' ? count(source.entry) : undefined;
     const body = words(source.text, 8000);
+    if (type === 'start' && 'task' in source && !count(source.task)) {
+      return { problem: 'Use a positive task number for "task" or omit it to start here.' };
+    }
     if (type === 'later' && 'entry' in source && source.entry !== undefined) {
       if (!entryId) return { problem: 'A "later" close action needs a positive integer "entry" number.' };
       if (!body) return { problem: 'A "later" close action needs a non-empty "text" reason.' };
@@ -128,7 +131,7 @@ ${HIRE_GUIDE}
 - {"type":"resolve","doubt":12,"text":"how it was settled"} — close a doubt raised by somebody else.
 ${handbookGuide}
 ${LATER_GUIDE_LEAD}
-- {"type":"merge_into","task":3} — the message continues that task, open or finished, instead of starting a new one.
+- {"type":"merge_into","task":3} — the message continues that task, open or finished. Use before assigning work, or instead of a duplicate report for completed work without file changes.
 - {"type":"finish"} — the request is answered. The user reads the whole group, so after members answered, leave "say" empty or add only what is new. Do not repeat or summarize their answers unless the user asked for that.
 - {"type":"report","text":"..."} — the final result for the user, only when Gate asks you to report.`,
   work: `Do the work yourself, test it, and commit it on the current branch before you report it.
@@ -425,7 +428,7 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
   const fullRequest = newTask || purpose === 'accept' || context.smallReview;
   if (fullRequest) {
     // A request merged into the task can predate its original message.
-    const firstUser = taskMessages.find(({ from, text }) => from === 'user' && (!context.smallReview || text === task.request));
+    const firstUser = taskMessages.find(({ from, text }) => from === 'user' && text === task.request);
     const later = taskMessages.filter((entry) => entry.from === 'user' && (firstUser ? entry.id !== firstUser.id : entry.text !== task.request));
     const firstImages = describeImages(firstUser?.payload.images?.length);
     const requestText = task.request || firstImages || '(no text)';
@@ -459,7 +462,7 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
     } else if (task.workspaces.length) {
       parts.push(`Work in progress is in:\n${task.workspaces.map((entry) => `- ${entry.directory}${entry.branch ? ` (branch ${entry.branch})` : ''}`).join('\n')}`);
     }
-    if (newTask && otherTasks.length) {
+    if ((newTask || delivery.purpose === 'report') && otherTasks.length) {
       parts.push(`Other tasks of this team:\n${otherTasks.map((entry) => `- #${entry.number} ${entry.title} (${entry.phase === 'done' ? 'finished' : 'open'}` +
         `${entry.workspaces.map(({ branch, root }) => branch ? `, branch ${branch} of ${root}` : '').join('')})` +
         (entry.result && (introduce || !told.tasks?.includes(entry.id)) ? `. Result: ${entry.result}` : '')).join('\n')}`);
@@ -555,9 +558,12 @@ If the change is correct but needs a separate check, approve with "finalCheck":"
   if (imageNote) parts.push(imageNote);
 
   const guide = purpose === 'work' && items.some(({ id, files }) => id === delivery.itemId && !files) ? 'read' : purpose;
+  if (context.directRequest && otherTasks.length) {
+    parts.push(`Other tasks of this team:\n${otherTasks.map(t => `- #${t.number} ${t.title} (${t.phase === 'done' ? 'finished' : 'open'})`).join('\n')}`);
+  }
   if (context.directRequest) parts.push(`The user addressed only you. For a question, answer in "say". If the user asks you to do work, start it yourself now. Do not refer them to the lead or ask them to send it again.
 Use one action {"type":"start","title":"short title","detail":"what to do and how to verify it","files":true}. Set "files":false for work that changes no files. Gate queues a separate work turn for you, with a branch and review for file changes.
-${smallGuide}
+${otherTasks.length ? 'If this continues an existing task, add its number to start (for example "task":3). This reopens a finished task. For a new request or when unsure, omit "task" to keep this work separate.\n' : ''}${smallGuide}
 If a decision is essential, use {"type":"ask_user","text":"..."} before starting.`);
   else if (purpose === 'chat') parts.push('You cannot start work from this message. The lead arranges work addressed to several people.');
   const explained = introduce || told.handbook === undefined ? [] : told.guides ?? [];
