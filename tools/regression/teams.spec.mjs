@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
+import { chooseTask, teamTool } from './team-tools.mjs';
 
 // The members sit beside the chat or in a sheet above it. Opening one reads its current session settings.
 async function openMember(page, handle) {
@@ -250,14 +251,17 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(wideMetrics.worst.height).toBeLessThanOrEqual(24);
   expect(wideMetrics.worst.span).toBeLessThanOrEqual(24);
 
-  // Task menu lists all finished tasks (not truncated to 6).
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: /^#\d+ / })).toHaveCount(11);
-  await page.getByRole('menuitem', { name: /#1 / }).click();
+  // The list of tasks starts with the latest finished ones and reaches all of them.
+  await teamTool(page, 'Tasks');
+  const finishedTasks = page.locator('.team-panel [data-task]');
+  await expect(finishedTasks).toHaveCount(8);
+  await page.getByRole('button', { name: 'Show 3 more', exact: true }).click();
+  await expect(finishedTasks).toHaveCount(11);
+  await chooseTask(page, 1);
 
   // Consecutive user messages in the same task within 5 minutes do not leave an empty header container.
-  await page.getByRole('button', { name: 'Pause team', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Resume team', exact: true })).toBeVisible();
+  await teamTool(page, 'Pause team');
+  await expect(page.getByText('The team is paused.', { exact: false })).toBeVisible();
   await input.fill('First follow-up');
   await page.getByRole('button', { name: 'Send to the team', exact: true }).click();
   await expect(log.getByText('First follow-up', { exact: true })).toBeVisible();
@@ -268,7 +272,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(await secondUser.locator('div.mb-1').count()).toBe(0);
 });
 
-test('team top bar keeps the task menu, members and controls clear across narrow and resized widths', async ({ page, gate }) => {
+test('the team header and the chosen task keep their controls clear across narrow and resized widths', async ({ page, gate }) => {
   let planned = false;
   const heldWorkers = [];
   let finishAcceptance = null;
@@ -340,15 +344,9 @@ test('team top bar keeps the task menu, members and controls clear across narrow
 
   await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Narrow bar/ }).click();
   await expect(page.getByRole('list', { name: 'Working now' }).locator('li')).toHaveCount(3);
-  const selectLongTask = async () => {
-    const trigger = page.getByRole('button', { name: 'Filter by task', exact: true });
-    await expect(trigger).toBeVisible();
-    if (!(await trigger.textContent())?.includes('#1 ')) {
-      await trigger.click();
-      await page.getByRole('menuitem', { name: /#1 Refactor team page/ }).click();
-      await expect(trigger).toContainText('#1 Refactor team page');
-    }
-  };
+  // The task that the chat is limited to stays through a reload of the page.
+  const strip = page.getByRole('region', { name: 'Selected task' });
+  const selectLongTask = async () => { if (!await strip.isVisible()) await chooseTask(page, 1); };
   await selectLongTask();
 
   const cases = [
@@ -363,110 +361,65 @@ test('team top bar keeps the task menu, members and controls clear across narrow
     { width: 1440, height: 900, sidebar: 320 },
     { width: 1440, height: 900, sidebar: 520 },
   ];
-
-  const checkLayout = async (label, viewportWidth, expectedStatus) => {
-    const layout = await page.evaluate(() => {
-      const trigger = document.querySelector('button[aria-label="Filter by task"]');
-      const bar = trigger?.parentElement;
-      const pause = document.querySelector('button[aria-label="Pause team"], button[aria-label="Resume team"]');
-      const settings = document.querySelector('button[aria-label="Team settings"]');
-      const tools = document.querySelector('button[aria-label="Simple mode"]');
-      const membersButton = document.querySelector('button[aria-label^="Members"]');
-      const spans = trigger ? [...trigger.querySelectorAll(':scope > span')] : [];
-      const titleRect = spans[0]?.getBoundingClientRect();
-      const statusEl = spans[1];
-      const statusVisible = !!statusEl && getComputedStyle(statusEl).display !== 'none';
-      const statusRect = statusVisible ? statusEl.getBoundingClientRect() : null;
-      const chevronRect = trigger?.querySelector(':scope > svg')?.getBoundingClientRect();
-      const barRect = bar?.getBoundingClientRect();
-      const triggerRect = trigger?.getBoundingClientRect();
-      const toolsRect = tools?.getBoundingClientRect();
-      const membersRect = membersButton?.getBoundingClientRect();
-      const pauseRect = pause?.getBoundingClientRect();
-      const settingsRect = settings?.getBoundingClientRect();
-      return {
-        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
-        barWidth: barRect?.width ?? 0,
-        barRight: barRect?.right ?? 0,
-        triggerRect: triggerRect ? { left: triggerRect.left, right: triggerRect.right, width: triggerRect.width } : null,
-        titleWidth: titleRect?.width ?? 0,
-        titleRight: titleRect?.right ?? 0,
-        statusText: statusVisible ? statusEl.textContent?.trim() ?? '' : null,
-        statusRect: statusRect ? { left: statusRect.left, right: statusRect.right, width: statusRect.width } : null,
-        chevronLeft: chevronRect?.left ?? 0,
-        chevronRight: chevronRect?.right ?? 0,
-        toolsRect: toolsRect ? { left: toolsRect.left, right: toolsRect.right, width: toolsRect.width } : null,
-        membersRect: membersRect ? { left: membersRect.left, right: membersRect.right, width: membersRect.width } : null,
-        pauseRect: pauseRect ? { left: pauseRect.left, right: pauseRect.right, width: pauseRect.width, height: pauseRect.height } : null,
-        settingsRect: settingsRect ? { left: settingsRect.left, right: settingsRect.right, width: settingsRect.width, height: settingsRect.height } : null,
-      };
+  // Everything visible in a row from left to right, without overlaps and inside of it.
+  const inRow = async (label, row, parts) => {
+    const places = await row.evaluate((element, parts) => {
+      const place = (node) => { const { left, right, width } = node.getBoundingClientRect(); return { left, right, width }; };
+      return { row: place(element), overflow: document.documentElement.scrollWidth > innerWidth,
+        parts: parts.map((part) => [...element.querySelectorAll(part)].filter((node) => node.getClientRects().length).map(place)[0]) };
+    }, parts);
+    expect(places.overflow, `${label}: page overflow`).toBe(false);
+    places.parts.forEach((place, index) => {
+      expect(place, `${label}: ${parts[index]} is there`).toBeTruthy();
+      const before = places.parts[index - 1];
+      expect(place.left, `${label}: ${parts[index]} does not overlap`).toBeGreaterThanOrEqual((before?.right ?? places.row.left) - 1);
+      expect(place.right, `${label}: ${parts[index]} inside`).toBeLessThanOrEqual(places.row.right + 1);
     });
-    expect(layout.pageOverflow, `${label}: page overflow`).toBe(false);
-    expect(layout.triggerRect, `${label}: trigger present`).not.toBeNull();
-    expect(layout.titleWidth, `${label}: legible task title width`).toBeGreaterThanOrEqual(viewportWidth <= 320 ? 55 : 70);
-    expect(layout.triggerRect.right, `${label}: trigger does not overlap the members`).toBeLessThanOrEqual(layout.membersRect.left + 1);
-    expect(layout.chevronRight, `${label}: chevron stays inside trigger`).toBeLessThanOrEqual(layout.triggerRect.right + 1);
-    if (layout.barWidth >= 560) {
-      expect(layout.statusRect, `${label}: status visible in wide pane`).not.toBeNull();
-      if (expectedStatus) expect(layout.statusText, `${label}: status text`).toBe(expectedStatus);
-    }
-    if (layout.statusRect) {
-      expect(layout.statusRect.left, `${label}: status does not overlap title`).toBeGreaterThanOrEqual(layout.titleRight - 1);
-      expect(layout.statusRect.right, `${label}: status stays before chevron`).toBeLessThanOrEqual(layout.chevronLeft + 1);
-      expect(layout.statusRect.right, `${label}: status does not overlap the members`).toBeLessThanOrEqual(layout.membersRect.left + 1);
-    }
-    expect(layout.toolsRect.width, `${label}: mode button visible`).toBeGreaterThanOrEqual(24);
-    expect(layout.toolsRect.left, `${label}: mode button after members`).toBeGreaterThanOrEqual(layout.membersRect.right - 1);
-    expect(layout.toolsRect.right, `${label}: mode button does not overlap pause`).toBeLessThanOrEqual(layout.pauseRect.left + 1);
-    expect(layout.pauseRect.width, `${label}: pause button visible`).toBeGreaterThanOrEqual(24);
-    expect(layout.pauseRect.right, `${label}: pause inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
-    expect(layout.settingsRect.width, `${label}: settings button visible`).toBeGreaterThanOrEqual(24);
-    expect(layout.settingsRect.left, `${label}: settings after pause`).toBeGreaterThanOrEqual(layout.pauseRect.right - 1);
-    expect(layout.settingsRect.right, `${label}: settings inside bar`).toBeLessThanOrEqual(layout.barRight + 1);
+    return places;
   };
-
+  const checkLayout = async (label, status) => {
+    const header = page.locator('.gate-workspace .gate-header'), width = await header.evaluate((element) => element.clientWidth);
+    const wide = width > 700, names = wide
+      ? ['[aria-label^="Tasks"]', '[aria-label^="Members"]', '[aria-label="Handbook"]', '[aria-label="Simple mode"]', '[aria-label$=" team"]', '[aria-label="Team settings"]', '[aria-label="Search Gate"]']
+      : ['[aria-label^="Tasks"]', '[aria-label^="Members"]', '[aria-label="More team actions"]'];
+    const places = await inRow(label, header, ['.team-title', ...names]);
+    expect(places.parts[0].width, `${label}: legible team name`).toBeGreaterThanOrEqual(50);
+    await inRow(`${label}, task`, strip, ['.task-ring', '.task-strip-text', '[aria-label="Show steps"]', '[aria-label="Show all tasks"]']);
+    expect(await strip.locator('.task-strip-text').evaluate((element) => element.clientWidth), `${label}: legible task`).toBeGreaterThanOrEqual(120);
+    await expect(strip, label).toContainText(status);
+  };
   const applyViewport = async ({ width, height, sidebar }) => {
-    if (sidebar !== null) {
-      await page.evaluate((w) => {
-        localStorage.setItem('gate-sidebar-open', 'true');
-        localStorage.setItem('gate-sidebar-widths', JSON.stringify({ sessions: w, files: 352 }));
-      }, sidebar);
-      await page.setViewportSize({ width, height });
-      await page.reload();
-    } else {
-      await page.setViewportSize({ width, height });
-    }
+    if (sidebar !== null) await page.evaluate((w) => {
+      localStorage.setItem('gate-sidebar-open', 'true');
+      localStorage.setItem('gate-sidebar-widths', JSON.stringify({ sessions: w, files: 352 }));
+    }, sidebar);
+    await page.setViewportSize({ width, height });
+    if (sidebar !== null) await page.reload();
+    await expect(page.getByRole('group', { name: 'Team tools' })).toBeVisible();
     await selectLongTask();
   };
 
   for (const spec of cases) {
     await applyViewport(spec);
-    await checkLayout(`${spec.width}px (sidebar=${spec.sidebar ?? 'mobile'})`, spec.width, 'Working');
+    await checkLayout(`${spec.width}px (sidebar=${spec.sidebar ?? 'mobile'})`, '0 of 3 done');
   }
 
-  // Advance to Final check phase and verify the longer "Final check" status never overlaps avatars.
   for (const done of heldWorkers) done();
   await expect.poll(() => finishAcceptance !== null).toBe(true);
-  await expect(page.getByRole('button', { name: 'Filter by task', exact: true })).toContainText('Final check');
-  for (const spec of [
-    { width: 768, height: 700, sidebar: 320 },
-    { width: 768, height: 700, sidebar: 520 },
-    { width: 1024, height: 768, sidebar: 320 },
-    { width: 1024, height: 768, sidebar: 520 },
-    { width: 1440, height: 900, sidebar: 520 },
-  ]) {
+  for (const spec of cases.slice(3, 7)) {
     await applyViewport(spec);
-    await checkLayout(`Final check ${spec.width}px (sidebar=${spec.sidebar})`, spec.width, 'Final check');
+    await expect(strip).toContainText('Final check');
+    await checkLayout(`Final check ${spec.width}px (sidebar=${spec.sidebar})`, 'Final check');
   }
 
-  // Confirm Pause/Resume and Settings buttons stay visible and clickable at the narrowest desktop + widest sidebar width.
+  // Everything stays within reach at the narrowest desktop and widest sidebar.
   await applyViewport({ width: 768, height: 700, sidebar: 520 });
-  await page.getByRole('button', { name: 'Pause team', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Resume team', exact: true })).toBeVisible();
-  await checkLayout('Paused 768px (sidebar=520)', 768, 'Final check');
-  await page.getByRole('button', { name: 'Resume team', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Pause team', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Team settings', exact: true }).click();
+  await teamTool(page, 'Pause team');
+  await expect(page.getByText('The team is paused.', { exact: false })).toBeVisible();
+  await checkLayout('Paused 768px (sidebar=520)', 'Final check');
+  await teamTool(page, 'Resume team');
+  await expect(page.getByText('The team is paused.', { exact: false })).toHaveCount(0);
+  await teamTool(page, 'Team settings');
   await expect(page.getByRole('form', { name: 'Team settings' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('form', { name: 'Team settings' })).toHaveCount(0);
@@ -1538,16 +1491,14 @@ test('@all and mention suggestions use only members available to the current tas
   await expect(suggestions()).toHaveText([/lead/, /developer/, /all/]);
   await expect(log.locator('button[data-mention="tester-2"]').first()).toBeVisible();
 
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await page.getByRole('menuitem', { name: /#1 First scoped request/ }).click();
+  await chooseTask(page, 1);
   await input.clear();
   await input.fill('@');
   await expect(suggestions()).toHaveText([/lead/, /developer/, /tester/, /all/]);
   await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toHaveCount(0);
   await submit('Follow-up for everyone', ids('lead', 'developer', 'tester'), firstTask.id);
   await expect(log.getByText('Reply from tester.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await page.getByRole('menuitem', { name: /#2 Second scoped request/ }).click();
+  await chooseTask(page, 2);
   await input.fill('@');
   await expect(page.getByRole('option', { name: 'tester-2', exact: true })).toBeVisible();
   await expect(page.getByRole('option', { name: 'tester', exact: true })).toHaveCount(0);
@@ -1939,8 +1890,7 @@ test('question dock supports multiple questions, task filters, drafts, jump, col
   await expect(dock).toContainText('#1');
 
   // Filtering to task #2 must still show task #1's open question in the dock.
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await page.getByRole('menuitem', { name: /#2 / }).click();
+  await chooseTask(page, 2);
   await expect(dock).toContainText('1 of 2');
   await expect(dock).toContainText('#1');
 
@@ -3090,8 +3040,7 @@ test('user messages reply immediately while three workers run and show live wait
   // A follow-up on the task that the lead works on waits too. Its details are not about the turn that runs.
   let reads = 0;
   page.on('request', (request) => { if (request.url().endsWith('/progress')) reads++; });
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await page.getByRole('menuitem', { name: /#3 / }).click();
+  await chooseTask(page, 3);
   await input.fill('Follow-up on the same task');
   await sendBtn.click();
   await expect(working.getByRole('listitem')).toHaveCount(2);
@@ -3105,8 +3054,7 @@ test('user messages reply immediately while three workers run and show live wait
   await working.getByRole('button', { name: /^lead is working/ }).click();
   await expect(members.getByRole('group', { name: 'Progress' })).toContainText(/Just started|Working for/);
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'All tasks', exact: true }).click();
+  await chooseTask(page);
 
   // Pausing helper and messaging @helper immediately displays the paused note.
   expect((await page.request.put(`${gate.origin}/api/teams/${id}/members/${helper.id}`, { headers, data: { paused: true } })).status()).toBe(204);
