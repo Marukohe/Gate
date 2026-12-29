@@ -219,6 +219,8 @@ export interface TeamMessagePayload {
   turn?: string;
   // Everybody one question went to, with the answers so far.
   asked?: { id: string; answer?: string }[];
+  // A lead's question before any assignments, and the replies intended for the user.
+  forUser?: boolean;
   // The full result behind a short remark.
   summary?: string;
   // The lead's reading of the request, and open points members listed before the final check.

@@ -407,6 +407,30 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     })();
   }
 
+  // Old questions have no record of when work was assigned. Only infer intent
+  // for tasks that never had an item, and follow the exact reply link. A member
+  // can change roles, so prefer the original turn over today's roster.
+  if (!db.prepare("SELECT 1 FROM team_migrations WHERE name = 'chat-answers-v1'").get()) {
+    db.transaction(() => db.exec(`
+      UPDATE team_messages SET payload = json_set(payload, '$.forUser', json('true'))
+      WHERE id IN (
+        SELECT q.id FROM team_messages q
+        JOIN team_members m ON m.id = q.sender AND m.teamId = q.teamId
+        JOIN team_tasks t ON t.id = q.taskId AND t.teamId = q.teamId
+        LEFT JOIN team_deliveries d ON d.id = json_extract(q.payload, '$.turn') AND d.memberId = q.sender AND d.taskId = q.taskId
+        WHERE q.kind = 'ask' AND coalesce(d.purpose IN ('lead', 'report'), m.role = 'lead')
+          AND NOT EXISTS (SELECT 1 FROM team_items i WHERE i.taskId = t.id)
+      );
+      UPDATE team_messages AS a SET payload = json_set(payload, '$.forUser', json('true'))
+      WHERE a.kind = 'answer' AND EXISTS (
+        SELECT 1 FROM team_messages q WHERE q.id = json_extract(a.payload, '$.replyTo')
+          AND q.kind = 'ask' AND q.teamId = a.teamId AND q.taskId = a.taskId
+          AND json_extract(q.payload, '$.forUser') = 1
+      );
+      INSERT INTO team_migrations (name) VALUES ('chat-answers-v1');
+    `))();
+  }
+
   let txDepth = 0;
   let listener: ((notice: TaskNotice) => void) | undefined;
   const pendingNotices: TaskNotice[] = [];

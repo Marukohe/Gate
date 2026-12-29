@@ -38,6 +38,96 @@ async function startSimple(page, gate) {
   await page.reload();
 }
 
+test('a group question stays folded as each answer for the user arrives', async ({ page, gate }) => {
+  await gate.open(page);
+  const { id, store, members, say, open, refresh } = await team(page, gate);
+  store.addMember(id, { handle: 'Ari', role: 'developer', duty: 'Demo', serverId: gate.serverUrl.split('/').at(-1), cwd: '/repo' });
+  await startSimple(page, gate);
+  const request = say('user', 'message', 'Hello everyone');
+  const asked = [members.kai, members.rae, members.tess].map(id => ({ id }));
+  const question = say('mira', 'ask', 'Introduce yourselves.', { payload: { forUser: true, asked, open: true } });
+  await open();
+  const summary = lines(page).locator('summary');
+  await expect(summary).toHaveText('Mira asked Kai, Rae and Tess');
+  await expect(summary.locator('.team-avatar')).toHaveCount(4);
+  const top = () => summary.evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  const replies = [];
+  for (const { id: from } of [asked[2], asked[0], asked[1]]) {
+    const text = 'Greeting ' + (replies.length + 1);
+    const answer = say(from, 'answer', text, { to: 'mira', payload: { forUser: true, replyTo: question.id } });
+    replies.push(answer);
+    store.updateMessage(question.id, { payload: { forUser: true, open: replies.length !== 3,
+      asked: asked.map(entry => ({ ...entry, answer: replies.find(m => m.from === entry.id)?.text })) } });
+    await refresh();
+    await expect(row(page, answer)).toBeInViewport();
+    await expect(row(page, answer).locator('header').getByText('Mira', { exact: true })).toHaveCount(0);
+    await expect(summary).toHaveText('Mira asked Kai, Rae and Tess');
+    expect(Math.abs(await top() - before)).toBeLessThan(2);
+    await expect(page.locator('.team-row[aria-current="page"]')).toContainText(text);
+  }
+  const last = say('mira', 'message', 'Welcome!');
+  await refresh();
+  await expect(row(page, last)).toBeVisible();
+  const ids = [request, question, ...replies, last].map(m => m.id);
+  const order = () => chat(page).locator('article[data-message-id]').evaluateAll(rows => rows.map(el => Number(el.dataset.messageId)));
+  expect(await order()).toEqual(ids);
+  await switchMode(page);
+  await expect(lines(page)).toHaveCount(0);
+  await expect(row(page, question)).toContainText('Introduce yourselves.');
+  await expect(row(page, replies[0]).locator('header').getByText('Mira', { exact: true })).toBeVisible();
+  expect(await order()).toEqual(ids);
+  await switchMode(page);
+  await expect(summary).toHaveText('Mira asked Kai, Rae and Tess');
+  expect(await order()).toEqual(ids);
+});
+
+test('a private note with the first answer keeps all three recipients on the question line', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gate.open(page);
+  await page.goto(gate.origin);
+  const { id, store, members, say, open, refresh } = await team(page, gate);
+  store.addMember(id, { handle: 'Ari', role: 'developer', duty: 'Demo', serverId: gate.serverUrl.split('/').at(-1), cwd: '/repo' });
+  await startSimple(page, gate);
+  say('user', 'message', 'Hello everyone');
+  const asked = [members.kai, members.rae, members.tess].map(id => ({ id }));
+  const question = say('mira', 'ask', 'Say hello.', { payload: { forUser: true, asked, open: true } });
+  await open();
+  const summary = lines(page).locator('summary');
+  const names = 'Mira asked Kai, Rae and Tess';
+  await expect(summary).toHaveText(names);
+  const faces = () => summary.locator('.team-avatar').evaluateAll(nodes => nodes.map(node => node.dataset.figure));
+  const before = await faces();
+  expect(before).toHaveLength(4);
+
+  // The engine writes actions before the member's answer in the same turn.
+  const note = say('kai', 'notify', 'A private note.', { to: 'mira' });
+  const answer = say('kai', 'answer', 'Hello!', { to: 'mira', payload: { forUser: true, replyTo: question.id } });
+  await refresh();
+  await expect(row(page, answer)).toBeInViewport();
+  await expect(summary).toHaveText(names);
+  expect(await faces()).toEqual(before);
+  await expect(row(page, note)).toBeHidden();
+  await summary.click();
+  await expect(row(page, note)).toBeVisible();
+});
+
+test('loading the question from an older page keeps the answer visible', async ({ page, gate }) => {
+  await gate.open(page);
+  const { members, say, open } = await team(page, gate);
+  await startSimple(page, gate);
+  const asked = [members.kai, members.rae, members.tess].map(id => ({ id }));
+  const question = say('mira', 'ask', 'Hello?', { payload: { forUser: true, asked } });
+  const answer = say('kai', 'answer', 'Hello!', { to: 'mira', payload: { forUser: true, replyTo: question.id } });
+  for (let n = 0; n < 199; n++) say('user', 'message', `Row ${n}`);
+  await open();
+  await expect(row(page, answer)).toContainText('Hello!');
+  await expect(row(page, question)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show earlier messages', exact: true }).click();
+  await expect(lines(page).locator('summary')).toHaveText('Mira asked everyone');
+  await expect(row(page, answer)).toContainText('Hello!');
+});
+
 test('simple mode shows what concerns the user, folds the rest into lines and hides nothing', async ({ page, gate }) => {
   await gate.open(page);
   const { say, item, open, store, refresh } = await team(page, gate);
@@ -63,6 +153,8 @@ test('simple mode shows what concerns the user, folds the rest into lines and hi
     unknown: say('mira', 'message', 'Placeholder'),
     report: say('mira', 'report', 'Refunds now take one minute.', { to: 'user', payload: { evidence: ['Checked one'], unverified: ['Old browsers'] } }),
   };
+  // The initial empty team list may have loaded before we seeded the store.
+  await refresh();
   await open();
   await expect(chat(page).locator('article')).toHaveCount(Object.keys(said).length);
   await expectMode(page, 'false');

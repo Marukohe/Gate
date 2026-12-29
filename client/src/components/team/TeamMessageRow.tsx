@@ -308,7 +308,8 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
   } else if (kind === 'done') badge = <span className="text-xs text-muted-foreground">finished{item ? ` ${item.title}` : ''}</span>;
   else if (kind === 'report') badge = simple ? <span className="flex items-center gap-1 text-xs font-medium monitor-passed"><Check className="size-3.5" />Result</span> : <span className="text-xs font-medium">Result</span>;
   else if (payload.blocked) badge = <span className={`flex items-center gap-1 text-xs font-medium ${payload.open === false ? 'text-muted-foreground' : 'text-destructive'}`}><CircleAlert className="size-3.5" />{payload.open === false ? 'Was stuck' : 'Stuck'}</span>;
-  const directed = !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? []
+  // In full mode keep the route through the lead. In Simple mode the member speaks to the user.
+  const directed = (simple && kind === 'answer' && payload.forUser) || !['ask', 'answer', 'notify', 'done', 'approve', 'reject'].includes(kind) ? []
     : (payload.asked ? payload.asked.map(({ id }) => context.members.get(id)) : [recipient]).filter((member): member is TeamMember => !!member);
 
   // Several remarks in a row read as one.
