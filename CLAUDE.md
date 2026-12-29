@@ -278,7 +278,7 @@ keep other project workflows out.
   panel closes. One request per entry at a time; a failure restores the row with the reason.
   Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
   `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]` and exposes
-  the 12 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
+  the 15 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
   four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store specialized or custom display names in optional
   `TeamMember.title` (up to 40 chars, upgraded on old databases with `ALTER TABLE team_members ADD COLUMN title TEXT`
   without modifying existing rows). `PUT /teams/:id` preserves existing `title` when omitted by older clients and clears

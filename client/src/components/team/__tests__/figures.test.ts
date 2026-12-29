@@ -10,7 +10,8 @@ const presets = ([
   ['backend-developer', 'Backend developer', 'developer'],
   ['ios-developer', 'iOS developer', 'developer'],
   ['android-developer', 'Android developer', 'developer'],
-  ['desktop-developer', 'Desktop developer', 'developer'],
+  ['macos-developer', 'macOS developer', 'developer'],
+  ['windows-developer', 'Windows developer', 'developer'],
   ['ux-designer', 'UX designer', 'developer'],
   ['marketing', 'Marketing', 'developer'],
   ['technical-writer', 'Technical writer', 'developer'],
@@ -24,7 +25,7 @@ describe('figures', () => {
   it('has a picture of its own for every role preset', () => {
     const urls = [...presets, ...retiredRoles].map(({ id }) => figureUrl(id));
     expect(urls.every(Boolean)).toBe(true);
-    expect(new Set(urls).size).toBe(15);
+    expect(new Set(urls).size).toBe(16);
   });
   it('follows the title when it names a preset and the part in the team otherwise', () => {
     expect(presets.map((preset) => figureOf(preset, presets))).toEqual(presets.map(({ id }) => id));

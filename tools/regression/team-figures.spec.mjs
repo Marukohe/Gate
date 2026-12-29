@@ -28,7 +28,7 @@ const drawn = (page, url) => page.evaluate(async (src) => {
 }, url);
 
 // Phones and desktops each have a preset of their own. A Gate that still offers the common one for phones is brought up to date.
-const platforms = [['ios-developer', 'iOS developer'], ['android-developer', 'Android developer'], ['desktop-developer', 'Desktop developer']];
+const platforms = [['ios-developer', 'iOS developer'], ['android-developer', 'Android developer'], ['macos-developer', 'macOS developer'], ['windows-developer', 'Windows developer']];
 function offerPlatforms(gate) {
   gate.native.beforeApi = (req, res, next) => {
     if (req.method === 'GET' && req.path.endsWith('/teams')) {
@@ -44,7 +44,7 @@ test('every role preset has its own figure in the chat and in the list of roles'
   offerPlatforms(gate);
   await gate.open(page);
   const { roles } = await (await page.request.get(`${gate.origin}/api/teams`)).json();
-  expect(roles).toHaveLength(14);
+  expect(roles).toHaveLength(15);
   expect(roles.map(({ id }) => id)).toEqual(expect.arrayContaining(platforms.map(([id]) => id)));
   const team = await crew(page, gate, roles.map(({ role, title }, index) => [`M${index}`, role, title]));
   roles.forEach((_, index) => team.say(`M${index}`, `Hello from ${index}.`));
@@ -60,7 +60,7 @@ test('every role preset has its own figure in the chat and in the list of roles'
     expect(await drawn(page, url), id).toBe(true);
     seen.add(url);
   }
-  expect(seen.size).toBe(14);
+  expect(seen.size).toBe(15);
   // The sidebar's picture shows the same figures.
   await expect(page.getByRole('navigation', { name: 'Teams' }).locator('.team-disc > [data-figure]')).toHaveCount(4);
 
@@ -68,7 +68,7 @@ test('every role preset has its own figure in the chat and in the list of roles'
   await page.getByRole('button', { name: 'Team settings', exact: true }).first().click();
   await page.getByRole('form', { name: 'Team settings' }).getByRole('button', { name: /^Role: / }).first().click();
   const dialog = page.getByRole('dialog', { name: /^Role for / });
-  await expect(dialog.locator('.team-avatar')).toHaveCount(14);
+  await expect(dialog.locator('.team-avatar')).toHaveCount(15);
   expect(new Set(await dialog.locator('.team-avatar').evaluateAll((all) => all.map(({ dataset }) => dataset.figure)))).toEqual(new Set(roles.map(({ id }) => id)));
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
