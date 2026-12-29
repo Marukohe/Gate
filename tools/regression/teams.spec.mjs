@@ -380,8 +380,8 @@ test('the team header and the chosen task keep their controls clear across narro
   const checkLayout = async (label, status) => {
     const header = page.locator('.gate-workspace .gate-header'), width = await header.evaluate((element) => element.clientWidth);
     const wide = width > 700, names = wide
-      ? ['[aria-label^="Tasks"]', '[aria-label^="Members"]', '[aria-label="Handbook"]', '[aria-label="Simple mode"]', '[aria-label$=" team"]', '[aria-label="Team settings"]', '[aria-label="Search Gate"]']
-      : ['[aria-label^="Tasks"]', '[aria-label^="Members"]', '[aria-label="More team actions"]'];
+      ? ['[aria-label^="Members"]', '[aria-label^="Tasks"]', '[aria-label="Handbook"]', '[aria-label="Simple mode"]', '[aria-label$=" team"]', '[aria-label="Team settings"]', '[aria-label="Search Gate"]']
+      : ['[aria-label^="Members"]', '[aria-label^="Tasks"]', '[aria-label="More team actions"]'];
     const places = await inRow(label, header, ['.team-title', ...names]);
     expect(places.parts[0].width, `${label}: legible team name`).toBeGreaterThanOrEqual(50);
     await inRow(`${label}, task`, strip, ['.task-ring', '.task-strip-text', '[aria-label="Show steps"]', '[aria-label="Show all tasks"]']);

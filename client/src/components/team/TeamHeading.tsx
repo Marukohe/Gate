@@ -23,10 +23,10 @@ export function TeamHeading({ paused, tasks, faces, working, order, backlog, pan
     <button ref={(node) => buttonRef(id, node)} type="button" className={`team-tool ${className}`} aria-label={says} title={label} aria-expanded={panel === id} onClick={() => onPanel(id)}>{content}</button>;
   const pause = paused ? 'Resume team' : 'Pause team';
   return <div className="team-toolbar" role="group" aria-label="Team tools">
-    {tool('tasks', 'Tasks', `Tasks${tasks ? `, ${tasks} open` : ''}`, <><List aria-hidden="true" className="team-tool-icon" />Tasks{tasks > 0 && <span className="team-tool-count">{tasks}</span>}</>)}
     {tool('members', 'Members', `Members${working ? `, ${working} working` : ''}`, <>
       <span className="team-faces">{faces.map((member) => <MemberAvatar key={member.id} member={member} index={order.get(member.id)} size="size-5" />)}</span>
       {working > 0 && <span className="team-tool-wide gap-1 tabular-nums">{working}<span className="team-tool-full">working</span></span>}</>)}
+    {tool('tasks', 'Tasks', `Tasks${tasks ? `, ${tasks} open` : ''}`, <><List aria-hidden="true" className="team-tool-icon" />Tasks{tasks > 0 && <span className="team-tool-count">{tasks}</span>}</>)}
     {backlog !== undefined && tool('backlog', 'Backlog', `Backlog${backlog ? `, ${backlog} open` : ''}`, <><ListTodo aria-hidden="true" className="team-tool-icon" />Backlog{backlog > 0 && <span className="team-tool-count">{backlog}</span>}</>, 'team-tool-wide')}
     {tool('handbook', 'Handbook', 'Handbook', <><BookOpen aria-hidden="true" className="size-4" /><span className="team-tool-full">Handbook</span></>, 'team-tool-wide')}
     <span aria-hidden="true" className="team-tool-wide mx-1 h-4.5 border-l" />
