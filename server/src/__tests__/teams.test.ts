@@ -22,6 +22,7 @@ import { TeamEngine, Unavailable } from '../teams/engine.js';
 import { deliveryTag, parseReply } from '../teams/protocol.js';
 import { proposeTeam } from '../teams/propose.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
+import { isDirectTeamMessage } from '../team-visibility.js';
 import { createTeamTransport, endpointOf, type TeamTransport } from '../teams/transport.js';
 import { SessionGit } from '../session-git.js';
 import { projectPathsCommand, quote, runShell, shellCommand } from '../ssh.js';
@@ -4381,6 +4382,71 @@ exec ${quote(nativeGit)} "$@"
     store = createTeamStore(db);
     expect(store.message(late.id)).toEqual(late);
     expect(store.message(second.id)?.payload.forUser).toBe(true);
+  });
+
+  it('skips Gate session-wait notices in lastDirectMessage without changing chat history, latestForUser, or other senders', () => {
+    let store = createTeamStore(db);
+    const { id: teamId } = store.createTeam('Waits', 'Goal', [
+      { handle: 'lead', role: 'lead', duty: '', serverId: 's1', cwd: '/repo' },
+      { handle: 'kit', role: 'developer', duty: '', serverId: 's1', cwd: '/repo' },
+      { handle: 'rex', role: 'reviewer', duty: '', serverId: 's1', cwd: '/repo' },
+    ]);
+    const [lead, kit, rex] = store.members(teamId);
+    store.saveSession(kit.id, { serverId: 's1', cwd: '/repo', sessionId: 'kit-1', told: {} });
+    store.saveSession(rex.id, { serverId: 's1', cwd: '/repo', sessionId: 'rex-1', told: {} });
+
+    // No messages yet -> undefined even after a wait notice.
+    expect(store.lastDirectMessage(teamId)).toBeUndefined();
+    expect(store.observeSessionQuestion(kit.id, 's1', 'kit-1', true)).toBe(teamId);
+    const waitNotice = store.messages(teamId, 10).at(-1)!;
+    expect(waitNotice.from).toBe('gate');
+    expect(waitNotice.kind).toBe('system');
+    expect(isDirectTeamMessage(waitNotice)).toBe(true);
+    expect(store.lastDirectMessage(teamId)).toBeUndefined();
+
+    // User message stays last while members start and finish waiting.
+    const check = store.addMessage({ teamId, from: 'user', kind: 'message', text: 'Check the build', payload: {} });
+    expect(store.lastDirectMessage(teamId)?.id).toBe(check.id);
+    expect(store.observeSessionQuestion(rex.id, 's1', 'rex-1', true)).toBe(teamId);
+    expect(store.lastDirectMessage(teamId)?.id).toBe(check.id);
+    expect(store.observeSessionQuestion(rex.id, 's1', 'rex-1', false)).toBe(teamId);
+    expect(store.observeSessionQuestion(kit.id, 's1', 'kit-1', false)).toBe(teamId);
+    expect(store.lastDirectMessage(teamId)?.id).toBe(check.id);
+
+    // Open group question followed by a member wait keeps the group question in last and latest.
+    const task = store.createTask(teamId, 'Ship', 40);
+    const q = store.addMessage({ teamId, taskId: task.id, from: lead.id, to: 'user', kind: 'question', text: 'Use CSV?', payload: { open: true } });
+    expect(store.observeSessionQuestion(kit.id, 's1', 'kit-1', true)).toBe(teamId);
+    expect(store.lastDirectMessage(teamId)?.id).toBe(q.id);
+    expect(store.latestForUser(teamId)?.id).toBe(q.id);
+
+    // Other Gate system alerts and user/member messages with identical text are NOT skipped.
+    const otherSystem = store.addMessage({ teamId, from: 'gate', to: 'user', kind: 'system', text: 'Could not reach @kit.', payload: {} });
+    expect(store.lastDirectMessage(teamId)?.id).toBe(otherSystem.id);
+    const sameText = '@kit is waiting for an answer inside its session. Open the session to reply.';
+    const fromUser = store.addMessage({ teamId, from: 'user', kind: 'message', text: sameText, payload: {} });
+    expect(store.lastDirectMessage(teamId)?.id).toBe(fromUser.id);
+    const fromMember = store.addMessage({ teamId, from: kit.id, to: 'user', kind: 'message', text: sameText, payload: {} });
+    expect(store.lastDirectMessage(teamId)?.id).toBe(fromMember.id);
+
+    // Existing DB rows and >32 consecutive Gate session-wait notices are paginated past cleanly.
+    const beforeFlood = store.addMessage({ teamId, from: 'user', kind: 'message', text: 'Before flood', payload: {} });
+    for (let i = 0; i < 35; i++) {
+      store.addMessage({ teamId, from: 'gate', to: 'user', kind: 'system',
+        text: `@member${i} is waiting for an answer inside its session. Open the session to reply.`, payload: {} });
+    }
+    store = createTeamStore(db);
+    expect(store.lastDirectMessage(teamId)?.id).toBe(beforeFlood.id);
+
+    // Team containing only >32 wait notices returns undefined.
+    const { id: onlyWaits } = store.createTeam('OnlyWaits', 'Goal', [
+      { handle: 'lead', role: 'lead', duty: '', serverId: 's1', cwd: '/repo' },
+    ]);
+    for (let i = 0; i < 35; i++) {
+      store.addMessage({ teamId: onlyWaits, from: 'gate', to: 'user', kind: 'system',
+        text: `@m${i} is waiting for an answer inside its session. Open the session to reply.`, payload: {} });
+    }
+    expect(store.lastDirectMessage(onlyWaits)).toBeUndefined();
   });
 
   it('reports work that changes no files without a branch or a final check', async () => {

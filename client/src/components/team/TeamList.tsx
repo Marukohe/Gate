@@ -13,8 +13,12 @@ import { warmFigures } from './figures';
 import { shortDate } from './labels';
 import { TeamAvatar } from './TeamAvatar';
 
-// `latest` may be a question that is already answered, so only what was said last is quoted here.
-function sentence({ id, last, members }: TeamSummary) {
+// `latest` may be a question that is already answered, so quote `last` — except when only
+// native member sessions are waiting, where `waitingSessions` holds the live list.
+function sentence({ id, last, members, needsUser, waitingSessions }: TeamSummary) {
+  if (waitingSessions?.length && needsUser <= waitingSessions.length) {
+    return waitingSessionPreview(waitingSessions);
+  }
   // Only servers that list the members are known to report `last`.
   if (!last) return members ? 'What should the team do?' : '';
   const speaker = last.from === 'user' ? 'You' : last.from === 'gate' ? 'Gate' : last.handle ?? useTeamStore.getState().details[id]?.members.find((member) => member.id === last.from)?.handle;

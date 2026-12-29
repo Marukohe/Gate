@@ -9,6 +9,17 @@ import { ensureMemberTitleColumn } from './roles.js';
 import { createBacklogStore } from './backlog.js';
 import { createSessionOwners } from './session-owners.js';
 
+// Shared wording for Gate's native member-session wait notice: kept in group history,
+// skipped by `lastDirectMessage` because `waitingSessions` reports active waits directly.
+const SESSION_WAIT_NOTICE_SUFFIX = ' is waiting for an answer inside its session. Open the session to reply.';
+const sessionWaitNoticeText = (handle: string) => `@${handle}${SESSION_WAIT_NOTICE_SUFFIX}`;
+function isSessionWaitNotice(entry: Pick<TeamMessage, 'from' | 'kind' | 'text'>): boolean {
+  if (entry.from !== 'gate' || entry.kind !== 'system') return false;
+  if (!entry.text.startsWith('@') || !entry.text.endsWith(SESSION_WAIT_NOTICE_SUFFIX)) return false;
+  const handle = entry.text.slice(1, -SESSION_WAIT_NOTICE_SUFFIX.length);
+  return handle.length > 0 && !/\s/.test(handle);
+}
+
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | 'report';
 // What a member's session already heard, so that later turns only bring what is new.
@@ -822,7 +833,7 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
             payload: json<TeamMessagePayload>(row.payload, {}),
             createdAt: Number(row.createdAt),
           };
-          if (isDirectTeamMessage(candidate)) {
+          if (isDirectTeamMessage(candidate) && !isSessionWaitNotice(candidate)) {
             return { id: candidate.id, from: candidate.from, kind: candidate.kind, text: candidate.text, createdAt: candidate.createdAt };
           }
         }
@@ -913,7 +924,7 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
         run('INSERT OR REPLACE INTO team_session_waits (memberId, serverId, sessionId, createdAt) VALUES (?, ?, ?, ?)', memberId, serverId, sessionId, Date.now());
         store.addMessage({ teamId, taskId: delivery?.taskId, itemId: delivery?.itemId, serverId, sessionId,
           from: 'gate', to: 'user', kind: 'system',
-          text: `@${handle} is waiting for an answer inside its session. Open the session to reply.` });
+          text: sessionWaitNoticeText(handle) });
       });
       return teamId;
     },
