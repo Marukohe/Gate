@@ -15,6 +15,8 @@ export function placeTeamMessage(message: Pick<TeamMessage, 'from' | 'to' | 'kin
   const { payload } = message;
   if (message.from === 'user' || message.to === 'user') return message.kind === 'system' ? 'alert' : 'show';
   switch (message.kind) {
+    case 'answer':
+      return payload.forUser ? 'show' : 'fold';
     case 'question':
     case 'plan':
     case 'report':
@@ -33,7 +35,6 @@ export function placeTeamMessage(message: Pick<TeamMessage, 'from' | 'to' | 'kin
     case 'done':
     case 'approve':
     case 'ask':
-    case 'answer':
     case 'resolved':
       return 'fold';
     default:

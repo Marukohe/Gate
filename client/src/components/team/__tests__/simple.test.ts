@@ -1,7 +1,7 @@
 import { describe as group, expect, it } from 'vitest';
 import { placeTeamMessage as place } from '@shared/team-visibility';
 import type { TeamItem, TeamMessage, TeamMessageKind, TeamMessagePayload } from '@shared/types';
-import { alertHeading, createArranger, describe, fullRows, keepApart, rowIndex, verdict, type Row } from '../simple';
+import { alertHeading, createArranger, describe, fullRows, keepApart, lineFaces, rowIndex, verdict, type Row } from '../simple';
 
 let id = 0;
 const message = (kind: TeamMessageKind, values: Partial<TeamMessage> = {}, payload: TeamMessagePayload = {}): TeamMessage =>
@@ -15,6 +15,43 @@ const contents = (rows: Row[]) => rows.flatMap((row) => row.line ? row.line.mess
 const name = (value?: string) => ({ kai: 'Kai', rae: 'Rae', tess: 'Tess' })[value ?? ''] ?? '?';
 
 group('Simple mode of the group chat', () => {
+  it('shows each answer on arrival, even if the question is on an earlier page', () => {
+    const request = said(), update = createArranger();
+    const asked = ['kai', 'rae', 'tess'].map(id => ({ id }));
+    const question = message('ask', { from: 'lead', to: undefined }, { forUser: true, asked });
+    const answers = asked.map(({ id }) => message('answer', { from: id, to: 'lead' }, { replyTo: question.id, forUser: true }));
+    for (let n = 0; n <= answers.length; n++) {
+      const loaded = [request, question, ...answers.slice(0, n)];
+      const rows = update(loaded, true);
+      expect(kinds(rows)).toEqual(['show', 'talk', ...answers.slice(0, n).map(() => 'show')]);
+      expect(contents(rows)).toEqual(loaded.map(m => m.id));
+      expect(rows[1].line?.people).toEqual(['lead', 'kai', 'rae', 'tess']);
+    }
+    expect(kinds(arrange(answers, true))).toEqual(['show', 'show', 'show']);
+    expect(fullRows([question, ...answers]).map(row => row.message)).toEqual([question, ...answers]);
+  });
+
+  it('names and pictures the same participants, including unanswered recipients and other speakers', () => {
+    const ask = (...ids: string[]) => message('ask', { from: 'lead', to: undefined }, { asked: ids.map(id => ({ id })) });
+    const summary = (messages: TeamMessage[], active: string[] = []) => {
+      const line = arrange(messages)[0].line!;
+      return { ...lineFaces(line), text: describe(line, id => id!, new Map(), active.map(id => ({ id }))).join('') };
+    };
+    const people = ['lead', 'kai', 'rae', 'tess'];
+    const all = ask('kai', 'rae', 'tess');
+    expect(summary([all], [...people, 'another'])).toEqual({ ids: people, extra: 0, text: 'lead asked kai, rae and tess' });
+    expect(summary([all], people).text).toBe('lead asked everyone');
+    expect(summary([all], ['lead', 'kai', 'rae', 'other']).text).toBe('lead asked kai, rae and tess');
+    expect(summary([ask('kai', 'tess', 'a', 'b', 'c', 'd', 'e')])).toEqual({
+      ids: ['lead', 'kai', 'tess'], extra: 5, text: 'lead asked kai, tess and 5 others',
+    });
+    expect(summary([message('ask'), message('answer', { from: 'rae', to: 'kai' }), message('notify', { from: 'tess' })]))
+      .toEqual({ ids: ['kai', 'rae', 'tess'], extra: 0, text: 'kai, rae and tess talked' });
+    const internal = [ask('kai', 'rae'), message('answer', { from: 'kai', to: 'lead' }), message('done', { itemId: 'work' })];
+    expect(kinds(arrange(internal))).toEqual(['talk', 'finished']);
+    expect(summary(internal).text).toBe('lead asked kai and rae');
+  });
+
   it('shows what concerns the user and folds what members tell each other', () => {
     const places: [TeamMessage, ReturnType<typeof place>][] = [
       [said(), 'show'], [message('answer', { from: 'user' }), 'show'], [message('answer', { to: 'user' }), 'show'],

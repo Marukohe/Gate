@@ -309,6 +309,10 @@ keep other project workflows out.
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
   Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.
   Shared Simple-mode placement rules live in `server/src/team-visibility.ts` (`@shared/team-visibility`).
+  A lead's `ask` before the task has any items carries `payload.forUser: true`. Copy it to each linked `answer` so
+  the answer appears directly even when the question is on an older page. Keep the question folded. Backfill old
+  lead questions and their answers once, only on tasks without items. The sidebar preview uses the same rule.
+  In `simple.ts` collect all recipients and speakers for a folded discussion. Keep names and faces in the same order.
   Member `blocked` reports emit `notify` with `itemId`
   and `payload: { blocked: true, open: true }`, closing `open` to `false` when the item restarts, is reassigned or dropped,
   or the task finishes or cancels (voluntary `notify` omits `blocked`). Acceptance `handoff` and `approve` messages include

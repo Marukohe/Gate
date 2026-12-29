@@ -4304,6 +4304,7 @@ exec ${quote(nativeGit)} "$@"
     expect(transport.turns.find(({ prompt }) => prompt.includes('@tester answered: CSV.'))?.handle).toBe('dev');
     const answer = store.messages(team.id, 500).find(({ kind }) => kind === 'answer')!;
     expect(store.member(answer.to!)?.handle).toBe('dev');
+    expect(answer.payload).not.toHaveProperty('forUser');
   });
 
   it('asks several members at once and continues when all have answered', async () => {
@@ -4319,10 +4320,66 @@ exec ${quote(nativeGit)} "$@"
     expect(task().turns).toBe(5);
     // One message addresses everybody.
     expect(kinds()).toEqual(['message', 'message', 'ask', 'answer', 'answer', 'answer', 'message']);
-    expect(store.messages(team.id, 99)[2].payload).toMatchObject({ open: false, asked: [{}, {}, {}] });
+    const messages = store.messages(team.id, 99);
+    expect(messages[2].payload).toMatchObject({ forUser: true, open: false, asked: [{}, {}, {}] });
+    for (const reply of messages.slice(3, 6)) expect(reply.payload).toMatchObject({ forUser: true, replyTo: messages[2].id });
     expect(transport.turns.at(-1)!.prompt).toMatch(/@dev answered[\s\S]*@reviewer answered[\s\S]*@tester answered/);
     expect(task().phase).toBe('done');
     expect(transport.worktreeCalls).toEqual([]);
+  });
+
+  it('keeps questions internal when the lead assigns work and asks in the same turn', async () => {
+    const transport = new FakeTransport(turn => {
+      if (turn.handle === 'tester') return { say: 'I checked.', actions: [] };
+      if (turn.handle !== 'lead' || !turn.fresh) return undefined;
+      const reply = plan({ key: 'look', to: 'dev', title: 'Look', files: false, review: false });
+      return { ...reply, actions: [...reply.actions, { type: 'ask', to: 'tester', text: 'Can you check?' }] };
+    });
+    const subject = engine(transport);
+    subject.say(team, 'Check the page');
+    for (let i = 0; i < 10 && !kinds().includes('answer'); i++) await subject.tick(Date.now() + i * 1000);
+    const chat = store.taskMessages(task().id).filter(m => m.kind === 'ask' || m.kind === 'answer');
+    expect(chat.map(m => m.kind)).toEqual(['ask', 'answer']);
+    for (const entry of chat) expect(entry.payload).not.toHaveProperty('forUser');
+  });
+
+  it('backfills only replies to a lead on tasks without assignments, once, without new notices', () => {
+    const [lead, dev, reviewer] = store.members(team.id);
+    const teamId = team.id;
+    const chat = store.createTask(teamId, 'Hello', 10), work = store.createTask(teamId, 'Build', 10);
+    store.addItem(work.id, { key: 'build', title: 'Build', detail: '', assigneeId: dev.id, after: [], review: false, files: false });
+    const ask = (taskId: string, from: string) => store.addMessage({ taskId, teamId, from, kind: 'ask', text: 'Ready?',
+      payload: { open: false, asked: [{ id: dev.id }, { id: reviewer.id }] } });
+    const answer = (question: ReturnType<typeof ask>, from: string) => store.addMessage({ taskId: question.taskId, teamId, from,
+      to: question.from, kind: 'answer', text: 'Yes', payload: { replyTo: question.id } });
+    const question = ask(chat.id, lead.id);
+    const turn = store.addDelivery({ teamId, taskId: chat.id, memberId: lead.id, purpose: 'lead', event: 'Hello' });
+    store.updateDelivery(turn.id, { status: 'done' });
+    question.payload.turn = turn.id;
+    store.updateMessage(question.id, { payload: question.payload });
+    store.updateMember(lead.id, { role: 'developer' });
+    store.updateMember(dev.id, { role: 'lead' });
+    const first = answer(question, dev.id), second = answer(question, reviewer.id);
+    const internal = ask(chat.id, reviewer.id), assigned = ask(work.id, dev.id);
+    const other = [internal, assigned, answer(internal, dev.id), answer(assigned, reviewer.id)];
+    db.exec("DELETE FROM team_migrations WHERE name = 'chat-answers-v1'");
+    store = createTeamStore(db);
+    for (const entry of [question, first, second]) {
+      expect(store.message(entry.id)).toEqual({ ...entry, payload: { ...entry.payload, forUser: true } });
+    }
+    for (const entry of other) expect(store.message(entry.id)).toEqual(entry);
+    expect(store.lastDirectMessage(teamId)?.id).toBe(second.id);
+    expect(store.latestForUser(teamId)).toBeUndefined();
+    const notify = vi.fn();
+    store.onTaskNotice(notify);
+    const next = store.addMessage({ teamId, taskId: chat.id, from: dev.id, to: lead.id, kind: 'answer', text: 'Hello',
+      payload: { forUser: true, replyTo: question.id } });
+    expect(store.lastDirectMessage(teamId)?.id).toBe(next.id);
+    expect(notify).not.toHaveBeenCalled();
+    const late = ask(chat.id, dev.id);
+    store = createTeamStore(db);
+    expect(store.message(late.id)).toEqual(late);
+    expect(store.message(second.id)?.payload.forUser).toBe(true);
   });
 
   it('reports work that changes no files without a branch or a final check', async () => {

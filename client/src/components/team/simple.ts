@@ -8,6 +8,8 @@ export interface Line {
   type: LineType; messages: TeamMessage[]; taskId?: string; itemId?: string;
   // The member who did the work and the one who looked at it.
   a?: string; b?: string; count?: number; total?: number;
+  // Talk lines keep participants in speaking and addressing order, even before replies arrive.
+  people?: string[]; asked?: boolean;
   // The lines behind "2 more".
   lines?: Line[];
 }
@@ -43,21 +45,36 @@ function itemLine(itemId: string, group: TeamMessage[]): Line | undefined {
 
 function talkLine(messages: TeamMessage[]): Line {
   const [first] = messages;
-  const base = { messages, taskId: first.taskId, itemId: first.itemId, a: first.from, b: first.to ?? first.payload.asked?.[0]?.id };
-  if (first.kind === 'doubt' || first.kind === 'resolved') return { ...base, type: 'settled' };
-  return first.kind === 'handoff' ? { ...base, type: 'handed', a: first.to, b: undefined } : { ...base, type: 'talk' };
+  const base = { messages, taskId: first.taskId, itemId: first.itemId };
+  if (messages.every(({ kind }) => kind === 'doubt' || kind === 'resolved')) return { ...base, type: 'settled', a: first.from, b: first.to };
+  if (messages.every(({ kind }) => kind === 'handoff')) return { ...base, type: 'handed', a: first.to };
+  const people = new Set<string>();
+  for (const { from, to, payload } of messages) {
+    if (from !== 'gate') people.add(from);
+    for (const { id } of payload.asked ?? []) people.add(id);
+    if (to) people.add(to);
+  }
+  const asked = first.kind === 'ask' && messages.every(({ kind, from, to }) =>
+    (kind === 'ask' && from === first.from) || (kind === 'answer' && to === first.from));
+  return { ...base, type: 'talk', people: [...people], asked };
 }
 
 const SHOWN_LINES = 3;
 // One line for each piece of work between two messages that are shown.
 function foldRun(run: TeamMessage[], loaded: TeamMessage[], complete: boolean): Line[] {
   const checks = new Map<string, TeamMessage[]>(), items = new Map<string, TeamMessage[]>(), rest: TeamMessage[] = [], quiet: TeamMessage[] = [];
+  // A work summary names only its author and reviewer. Keep group questions with their own participants.
+  const groupQuestions = new Set(run.filter(m => m.kind === 'ask' && (m.payload.forUser || (m.payload.asked?.length ?? 0) > 1)).map(m => m.taskId));
+  const talk = new Map<string, TeamMessage[]>();
   const add = (groups: Map<string, TeamMessage[]>, key: string, message: TeamMessage) => {
     const group = groups.get(key);
     if (group) group.push(message); else groups.set(key, [message]);
   };
   for (const message of run) {
     if (placeTeamMessage(message) === 'routine') quiet.push(message);
+    else if (groupQuestions.has(message.taskId) && ['ask', 'answer', 'notify', 'message'].includes(message.kind)) {
+      add(talk, message.taskId ?? '', message);
+    }
     // An old check without a number must not be mixed with another round.
     else if (isCheck(message)) add(checks, `${message.taskId}/${message.payload.check ?? `#${message.id}`}`, message);
     else if (message.itemId) add(items, message.itemId, message);
@@ -69,12 +86,11 @@ function foldRun(run: TeamMessage[], loaded: TeamMessage[], complete: boolean): 
     if (line) lines.push(line); else rest.push(...group);
   }
   // Questions and notes between members join a line of their task, or get one of their own.
-  const talk = new Map<string, TeamMessage[]>();
   for (const message of rest.sort((a, b) => a.id - b.id)) {
     const host = lines.filter((line) => line.taskId === message.taskId && !line.type.startsWith('check')).at(-1);
     if (host) host.messages = [...host.messages, message].sort((a, b) => a.id - b.id); else add(talk, message.taskId ?? '', message);
   }
-  for (const group of talk.values()) lines.push(talkLine(group));
+  for (const group of talk.values()) lines.push(talkLine(group.sort((a, b) => a.id - b.id)));
   lines.sort((a, b) => a.messages[0].id - b.messages[0].id);
   if (quiet.length && lines.length) {
     const last = lines[lines.length - 1];
@@ -154,8 +170,22 @@ export function rowIndex(list: Row[], id: number) {
 }
 
 export type Phrase = [before: string, title: string, after: string];
+function names(ids: string[], name: (id?: string) => string, extra: number) {
+  const list = ids.map(id => name(id));
+  if (extra) list.push(`${extra} others`);
+  return list.length < 2 ? list[0] : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+}
+
+/** Avatars follow the same order and cutoff as the names, with the asker shown separately. */
+export function lineFaces(line: Line) {
+  if (!line.people) return { ids: [line.type === 'checked' ? undefined : line.a, line.b].filter((id): id is string => !!id), extra: 0 };
+  const limit = line.asked ? 4 : 3;
+  const ids = line.people.length > limit ? line.people.slice(0, limit - 1) : line.people;
+  return { ids, extra: line.people.length - ids.length };
+}
+
 /** What a line says. The title of the work is set apart in the middle. */
-export function describe(line: Line, name: (id?: string) => string, items: Map<string, TeamItem>): Phrase {
+export function describe(line: Line, name: (id?: string) => string, items: Map<string, TeamItem>, active: Pick<TeamMember, 'id' | 'taskId'>[] = []): Phrase {
   const a = name(line.a), b = name(line.b), item = line.itemId ? items.get(line.itemId) : undefined, title = item?.title ?? 'an assignment';
   // Only work that waits for its review now is in review; an old line must not say so for ever.
   const review = item?.status === 'review' ? ', in review' : '';
@@ -170,7 +200,16 @@ export function describe(line: Line, name: (id?: string) => string, items: Map<s
     case 'check-passed': return [a, '', ''];
     case 'check-part': return [`${a} approved, ${line.count} of ${line.total} final checks`, '', ''];
     case 'check-approved': return [`${a} approved the final check`, '', ''];
-    case 'talk': return [line.b ? `${a} and ${b} talked` : `${a} wrote to the team`, '', ''];
+    case 'talk': {
+      const people = line.people ?? [];
+      if (people.length < 2) return [`${name(people[0])} wrote to the team`, '', ''];
+      const { ids, extra } = lineFaces(line);
+      if (!line.asked) return [`${names(ids, name, extra)} talked`, '', ''];
+      const [asker, ...targets] = people;
+      const others = active.filter(m => m.id !== asker && (!m.taskId || m.taskId === line.taskId));
+      const everyone = targets.length === others.length && others.every(m => targets.includes(m.id));
+      return [`${name(asker)} asked ${everyone ? 'everyone' : names(ids.slice(1), name, extra)}`, '', ''];
+    }
     case 'settled': return ['A concern was settled', '', ''];
     case 'handed': return item ? [`${a} took over `, title, ''] : [`${a} took over`, '', ''];
     case 'notes': return [`Gate notes · ${line.count}`, '', ''];
