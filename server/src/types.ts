@@ -225,6 +225,10 @@ export interface TeamActivity {
   memberId: string; taskId?: string; itemId?: string; state: 'queued' | 'running'; note?: string; doing?: TeamActivityDoing; startedAt?: number;
   serverId: string; sessionId?: string;
 }
+export interface TeamMemberProgress {
+  says?: string[];
+  changedAt?: number;
+}
 export interface TeamSummary extends Team {
   running: number; needsUser: number; activeTasks: number;
   // Permanent members only. Order indexes the full TeamDetail roster for avatar colors.
