@@ -43,20 +43,30 @@ function itemLine(itemId: string, group: TeamMessage[]): Line | undefined {
   return { ...base, a: done?.from ?? last.to, b: last.from, type: last.kind === 'reject' ? 'changes' : rejects ? 'rounds' : done ? 'approved' : 'checked' };
 }
 
-function talkLine(messages: TeamMessage[]): Line {
-  const [first] = messages;
-  const base = { messages, taskId: first.taskId, itemId: first.itemId };
-  if (messages.every(({ kind }) => kind === 'doubt' || kind === 'resolved')) return { ...base, type: 'settled', a: first.from, b: first.to };
-  if (messages.every(({ kind }) => kind === 'handoff')) return { ...base, type: 'handed', a: first.to };
+function participants(messages: TeamMessage[]) {
   const people = new Set<string>();
   for (const { from, to, payload } of messages) {
     if (from !== 'gate') people.add(from);
     for (const { id } of payload.asked ?? []) people.add(id);
     if (to) people.add(to);
   }
-  const asked = first.kind === 'ask' && messages.every(({ kind, from, to }) =>
-    (kind === 'ask' && from === first.from) || (kind === 'answer' && to === first.from));
-  return { ...base, type: 'talk', people: [...people], asked };
+  return [...people];
+}
+
+function talkLine(messages: TeamMessage[]): Line {
+  const [first] = messages;
+  const base = { messages, taskId: first.taskId, itemId: first.itemId };
+  if (messages.every(({ kind }) => kind === 'doubt' || kind === 'resolved')) return { ...base, type: 'settled', a: first.from, b: first.to };
+  if (messages.every(({ kind }) => kind === 'handoff')) return { ...base, type: 'handed', a: first.to };
+  const people = participants(messages);
+  const questions = messages.filter(({ kind }) => kind === 'ask');
+  if (questions.length && questions.every(({ from }) => from === questions[0].from)) {
+    // An internal note can arrive before the answer. Keep the question's order
+    // if its participants (a subset of the whole line) already cover everyone.
+    const addressed = participants(questions);
+    if (addressed.length === people.length) return { ...base, type: 'talk', people: addressed, asked: true };
+  }
+  return { ...base, type: 'talk', people };
 }
 
 const SHOWN_LINES = 3;

@@ -41,6 +41,11 @@ group('Simple mode of the group chat', () => {
     const all = ask('kai', 'rae', 'tess');
     expect(summary([all], [...people, 'another'])).toEqual({ ids: people, extra: 0, text: 'lead asked kai, rae and tess' });
     expect(summary([all], people).text).toBe('lead asked everyone');
+    const pair = ask('kai', 'rae');
+    const note = message('notify', { from: 'tess', to: 'lead' });
+    expect(summary([all, note])).toEqual(summary([all]));
+    expect(summary([all, note], people).text).toBe('lead asked everyone');
+    expect(summary([pair, note])).toEqual({ ids: ['lead', 'kai'], extra: 2, text: 'lead, kai and 2 others talked' });
     expect(summary([all], ['lead', 'kai', 'rae', 'other']).text).toBe('lead asked kai, rae and tess');
     expect(summary([ask('kai', 'tess', 'a', 'b', 'c', 'd', 'e')])).toEqual({
       ids: ['lead', 'kai', 'tess'], extra: 5, text: 'lead asked kai, tess and 5 others',

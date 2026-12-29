@@ -82,6 +82,36 @@ test('a group question stays folded as each answer for the user arrives', async 
   expect(await order()).toEqual(ids);
 });
 
+test('a private note with the first answer keeps all three recipients on the question line', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gate.open(page);
+  await page.goto(gate.origin);
+  const { id, store, members, say, open, refresh } = await team(page, gate);
+  store.addMember(id, { handle: 'Ari', role: 'developer', duty: 'Demo', serverId: gate.serverUrl.split('/').at(-1), cwd: '/repo' });
+  await startSimple(page, gate);
+  say('user', 'message', 'Hello everyone');
+  const asked = [members.kai, members.rae, members.tess].map(id => ({ id }));
+  const question = say('mira', 'ask', 'Say hello.', { payload: { forUser: true, asked, open: true } });
+  await open();
+  const summary = lines(page).locator('summary');
+  const names = 'Mira asked Kai, Rae and Tess';
+  await expect(summary).toHaveText(names);
+  const faces = () => summary.locator('.team-avatar').evaluateAll(nodes => nodes.map(node => node.dataset.figure));
+  const before = await faces();
+  expect(before).toHaveLength(4);
+
+  // The engine writes actions before the member's answer in the same turn.
+  const note = say('kai', 'notify', 'A private note.', { to: 'mira' });
+  const answer = say('kai', 'answer', 'Hello!', { to: 'mira', payload: { forUser: true, replyTo: question.id } });
+  await refresh();
+  await expect(row(page, answer)).toBeInViewport();
+  await expect(summary).toHaveText(names);
+  expect(await faces()).toEqual(before);
+  await expect(row(page, note)).toBeHidden();
+  await summary.click();
+  await expect(row(page, note)).toBeVisible();
+});
+
 test('loading the question from an older page keeps the answer visible', async ({ page, gate }) => {
   await gate.open(page);
   const { members, say, open } = await team(page, gate);
