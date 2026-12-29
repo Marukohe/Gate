@@ -450,7 +450,9 @@ keep other project workflows out.
   The popover shows the native thread's context and cumulative token counts. The authenticated usage endpoint
   caches buckets and optional account together per connection, adds ageMs at read time and invalidates pending
   reads on sign-in. Group only by tool and matching account.key. Never expose identity in monitor, events,
-  notifications, logs or errors. See [account quota sources](docs/session-monitor.md#account-usage) for key inputs.
+  notifications, logs or errors. The flat Usage dialog (`UsageDialog`) lists one hairline-separated section per
+  merged tool account (picking the single reading with lowest `ageMs`, hiding per-server filters and cards, refreshing
+  each account with one forced read plus fallback, and never storing `account.label` in `localStorage`). See [account quota sources](docs/session-monitor.md#account-usage) for key inputs.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
   and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` and `initialize` through
   the native CLI on its account Gate, without submitting a prompt or persisting a session. Qoder CLI reports plan
