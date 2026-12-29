@@ -17,7 +17,7 @@ const doingNames: Record<TeamActivityDoing, string> = {
 export const isOpen = (phase: TeamTaskPhase) => phase !== 'done' && phase !== 'cancelled';
 
 /** "running tests · Team data": what a member does, without the command. */
-export function doingText(entry: TeamActivity, item?: TeamItem) {
+export function doingText(entry: TeamActivity, item?: TeamItem, short = false) {
   const action = entry.doing === 'compacting'
     ? doingNames.compacting
     : item?.status === 'review'
@@ -25,7 +25,7 @@ export function doingText(entry: TeamActivity, item?: TeamItem) {
       : entry.doing
         ? (doingNames[entry.doing] ?? 'working')
         : 'working';
-  return `${action}${item ? ` · ${item.title}` : ''}`;
+  return `${action}${item && !short ? ` · ${item.title}` : ''}`;
 }
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }), day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });

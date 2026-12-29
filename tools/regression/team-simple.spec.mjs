@@ -347,14 +347,9 @@ test('long logs and long runs of work fold, and several workers share one line',
   await expect(more.getByText('Finished 0.')).toBeVisible();
 
   // Four at once are one line. Commands belong to full mode.
-  const busyLine = page.getByRole('button', { name: '4 working', exact: true });
-  await expect(busyLine).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByRole('list', { name: 'Working now' })).toHaveCount(0);
-  await busyLine.click();
-  const now = page.getByRole('list', { name: 'Working now' });
-  await expect(now.getByRole('listitem')).toHaveCount(4);
-  await expect(now).toContainText('Mira is running tests');
-  await expect(now).not.toContainText('secret-command');
+  const busyLine = page.getByRole('button', { name: '4 working', exact: true }), now = page.getByRole('list', { name: 'Working now' });
+  await expect(busyLine).toBeVisible();
+  await expect(now).toHaveCount(0);
   await mode(page).click();
   await expect(now).toContainText('secret-command');
   await expect(chat(page).getByText('step 11')).toBeVisible();
@@ -363,9 +358,11 @@ test('long logs and long runs of work fold, and several workers share one line',
   await mode(page).click();
   await page.reload();
   await expect(now.getByRole('listitem')).toHaveCount(3);
+  await expect(now).toContainText('Mira is running tests');
+  await expect(now).not.toContainText('secret-command');
 });
 
-test('the faces of working members keep their distance, open and folded', async ({ page, gate }) => {
+test('the faces of working members keep their distance, listed and on one line', async ({ page, gate }) => {
   await gate.open(page);
   await startSimple(page, gate);
   const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1), handles = ['Mira', 'Kai', 'Rae', 'Tess', 'June', 'Otto'];
@@ -374,13 +371,15 @@ test('the faces of working members keep their distance, open and folded', async 
   const members = store.members(id), task = store.createTask(id, 'Faster refunds', 40);
   store.addMessage({ teamId: id, taskId: task.id, from: members[0].id, kind: 'message', text: 'Everybody is on it.', payload: {} });
   const activity = members.map(({ id: memberId }) => ({ memberId, taskId: task.id, state: 'running', serverId, sessionId: `session-${memberId}`, doing: 'editing' }));
+  let shown = 6;
   gate.native.beforeApi = (req, res, next) => {
     if (req.method === 'GET' && req.path.endsWith(`/teams/${id}`)) {
       const json = res.json.bind(res);
-      res.json = (body) => json({ ...body, activity });
+      res.json = (body) => json({ ...body, activity: activity.slice(0, shown) });
     }
     next();
   };
+  const work = async (count) => { shown = count; expect((await page.request.put(`${gate.origin}/api/teams/${id}`, { headers: { Origin: gate.origin }, data: { paused: true } })).ok()).toBe(true); };
   await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Busy/ }).click();
   const folded = page.getByRole('button', { name: '6 working', exact: true }), list = page.getByRole('list', { name: 'Working now' });
   // Every circle, with its ring when it has one.
@@ -401,14 +400,14 @@ test('the faces of working members keep their distance, open and folded', async 
     expect(label.height).toBeLessThan(24);
     expect(label.over).toBeLessThanOrEqual(0);
     expect((await folded.boundingBox()).height).toBeCloseTo(height, 1);
-    await folded.click();
-    await expect(list.getByRole('listitem')).toHaveCount(6);
-    await expect(list.locator('.team-avatar[data-active]')).toHaveCount(6);
+    await work(3);
+    await expect(list.getByRole('listitem')).toHaveCount(3);
+    await expect(list.locator('.team-avatar[data-active]')).toHaveCount(3);
     const faces = await circles(list);
     faces.forEach((face) => { expect(face.x).toBeCloseTo(above.x, 1); expect(face.width).toBe(24); });
     faces.slice(1).forEach((face, index) => expect(face.top - faces[index].bottom).toBeGreaterThanOrEqual(12));
     expect((await list.getByRole('button').first().boundingBox()).height).toBeCloseTo(height, 1);
-    await folded.click();
+    await work(6);
   }
 });
 

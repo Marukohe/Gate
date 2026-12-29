@@ -673,6 +673,17 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 @media (pointer: coarse) { .team-backlog-title { min-height: 2.75rem; } .team-backlog-actions > button { height: 2.75rem; } }
 .team-member { display: flex; align-items: center; width: 100%; gap: 0.75rem; padding: 0.625rem 1rem; text-align: left; }
 @media (hover: hover) { .team-member:hover { background: var(--row-hover); } }
+.team-member-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+@media (pointer: coarse) { .team-member-actions > button { height: 2.75rem; } }
+/* One part for each step of the task. With very many of them the gaps go first. */
+.team-steps { display: flex; gap: 2px; height: 3px; margin-top: 0.5rem; }
+.team-steps[data-tight] { gap: 0; }
+.team-steps > i { flex: 1; border-radius: 2px; background: color-mix(in srgb, var(--foreground) 22%, var(--background)); }
+.team-steps[data-tight] > i { border-radius: 0; }
+.team-steps > [data-step="done"] { background: var(--foreground); }
+.team-steps > [data-step="active"] { background: var(--status-running); }
+.team-steps > [data-step="waiting"] { background: var(--status-waiting-dot); }
+.team-says-placeholder { display: block; height: 0.75rem; margin-top: 0.5rem; border-radius: 0.25rem; background: var(--muted); }
 /* New team and Team settings: thin frames on a flat page, with the actions in a bar that stays in view. */
 .team-frame { overflow: clip; border: 1px solid var(--border); border-radius: 0.5rem; }
 .team-frame > li + li { border-top: 1px solid var(--border); }
@@ -750,6 +761,7 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 .team-details > summary { list-style: none; }
 .team-details > summary::-webkit-details-marker { display: none; }
 .team-details[open] > summary > svg { transform: rotate(90deg); }
+.team-details[open] > .team-line > svg { transform: rotate(180deg); }
 
 .gate-menu {
   z-index: 50; max-width: calc(100vw - 1.5rem); max-height: var(--radix-dropdown-menu-content-available-height); overflow-y: auto;
@@ -800,6 +812,16 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 @media (hover: hover) and (pointer: fine) {
   .message-action { opacity: 0; }
   article:is(:hover, :focus-within) .message-action { opacity: 1; }
+}
+/* The way from a message to the session behind it: at the end of a narrow message, otherwise beside the name. */
+.message-session { position: relative; display: inline-flex; flex-shrink: 0; align-items: center; gap: 0.125rem; border-radius: 0.25rem; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1rem; white-space: nowrap; }
+.message-foot { display: flex; margin-top: 0.5rem; }
+@media (min-width: 640px) { .message-foot { position: absolute; top: 0.125rem; right: 0; margin: 0; } }
+@media (hover: hover) { .message-session:hover { color: var(--foreground); } }
+/* The finger gets 44px, taken from the space between two messages rather than from the text. */
+@media (pointer: coarse) {
+  .message-session::after { content: ''; position: absolute; inset: -0.5rem -0.5rem -1.25rem; }
+  @media (min-width: 640px) { .message-foot > .message-session::after { inset: -1.5rem -0.5rem -0.25rem; } }
 }
 @media (pointer: coarse) {
   .gate-menu-item { min-height: 2.5rem; font-size: 0.875rem; }

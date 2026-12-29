@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Check, ChevronRight } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { MemberAvatar } from './MemberAvatar';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
@@ -38,7 +38,7 @@ export const TeamLineRow = memo(function TeamLineRow({ line, context, opened, on
       <summary className="team-line">
         {!light && <Faces line={line} context={context} />}
         <Sentence phrase={describe(line, senderName(context.members), context.items)} result={verdict(line)} />
-        {!light && <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />}
+        {!light && <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />}
       </summary>
       {!open ? <div>{plainText(line.messages, context.members)}</div>
         : line.lines ? line.lines.map((entry) => <TeamLineRow key={entry.messages[0].id} line={entry} context={context} opened={opened} onToggle={onToggle} nested />)
