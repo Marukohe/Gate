@@ -165,6 +165,35 @@ test('one panel at a time, kept beside the chat after a reload without taking th
   await expect(page.getByRole('complementary', { name: 'Handbook' })).toBeVisible();
 });
 
+for (const width of [390, 700, 1440]) test(`Members comes before Tasks, which stays in place while members start and stop at ${width}px`, async ({ page, gate }) => {
+  const { tasks, kai, uma, mira, activity, changed } = await setup(page, gate, { width });
+  const tools = page.getByRole('group', { name: 'Team tools' }).getByRole('button');
+  const names = await tools.evaluateAll((all) => all.filter((one) => one.checkVisibility()).map((one) => one.getAttribute('aria-label').split(',')[0]));
+  expect(names.slice(0, 4)).toEqual(width === 390 ? ['Members', 'Tasks', 'More team actions'] : ['Members', 'Tasks', 'Backlog', 'Handbook']);
+  const place = async () => { const { x, width: wide } = await button(page, 'Tasks').boundingBox(); return [x, wide]; };
+  const before = await place(), left = async () => (await button(page, 'Members').boundingBox()).x, first = await left();
+  expect(first).toBeLessThan(before[0]);
+  for (const who of [[kai], [kai, uma, mira], []]) {
+    activity.splice(0, Infinity, ...who.map(({ id }) => ({ memberId: id, taskId: tasks[0].task.id, state: 'running', doing: 'editing', startedAt: Date.now() })));
+    // An empty list leaves the answer of the server alone, and nobody works there.
+    await changed();
+    await expect(button(page, 'Members')).toHaveAccessibleName(who.length ? `Members, ${who.length} working` : 'Members');
+    expect(await place()).toEqual(before);
+    if (width > 640 && who.length) expect(await left()).toBeLessThan(first);
+  }
+  // The keyboard follows the same order, and closing a panel returns to its own button.
+  await button(page, 'Members').focus();
+  await page.keyboard.press('Tab');
+  await expect(button(page, 'Tasks')).toBeFocused();
+  for (const name of ['Members', 'Tasks']) {
+    await button(page, name).press('Enter');
+    await expect(page.locator('.team-panel').getByRole('heading', { name, exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.team-panel')).toHaveCount(0);
+    await expect(button(page, name)).toBeFocused();
+  }
+});
+
 for (const width of [390, 1440]) test(`the handbook opens, searches and edits in place at ${width}px`, async ({ page, gate }) => {
   const { id, store } = await setup(page, gate, { width, timed: false });
   await teamTool(page, 'Handbook');

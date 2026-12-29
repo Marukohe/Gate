@@ -283,8 +283,9 @@ keep other project workflows out.
   `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
   finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
   The web shows the backlog behind a neutral header button with the open count, and no button without `backlog` in the detail.
-  The team page draws its name and tools into the shared header (`TeamHeading.tsx`): Tasks, Members, Backlog, Handbook, then Simple,
-  Pause, settings and search. They follow the width of the header; below 640px all but Tasks and Members move into a ⋯ menu.
+  The team page draws its name and tools into the shared header (`TeamHeading.tsx`): Members, Tasks, Backlog, Handbook, then Simple,
+  Pause, settings and search. They follow the width of the header; below 640px all but Members and Tasks move into a ⋯ menu.
+  The buttons are aligned to the right, so a change in the number working moves only the left edge of Members.
   Tasks, members, backlog and handbook share one place on the right (`use-side-panel.ts`, `SidePanel.tsx`): one at a time, 380px wide beside
   the chat from 800px of the team page, otherwise a sheet, which fills a phone. The browser keeps the panel beside the chat, never the sheet.
   A panel restored after a reload never takes the focus, and closing one returns the focus to its button or to ⋯.
