@@ -24,7 +24,7 @@ function renderDefault(markdown: string): string {
 }
 
 describe('remarkCjkEmphasis', () => {
-  it('renders CJK bold, italic, and strikethrough with Chinese or English punctuation adjacent to CJK characters', () => {
+  it('renders CJK strong and strikethrough with Chinese or English punctuation, code spans, and tech tokens', () => {
     expect(render('**“稍大”**那版')).toBe('<p><strong>“稍大”</strong>那版</p>');
     expect(render('请看**“稍大”**那版')).toBe('<p>请看<strong>“稍大”</strong>那版</p>');
     expect(render('**注意：**先备份')).toBe('<p><strong>注意：</strong>先备份</p>');
@@ -34,10 +34,6 @@ describe('remarkCjkEmphasis', () => {
     expect(render('**注意:**先备份')).toBe('<p><strong>注意:</strong>先备份</p>');
     expect(render('**注意：**API会返回404')).toBe('<p><strong>注意：</strong>API会返回404</p>');
     expect(render('请看**（重点）**和**【注意】**说明')).toBe('<p>请看<strong>（重点）</strong>和<strong>【注意】</strong>说明</p>');
-    expect(render('*“斜体”*文字')).toBe('<p><em>“斜体”</em>文字</p>');
-    expect(render('请看*《说明》*第二页')).toBe('<p>请看<em>《说明》</em>第二页</p>');
-    expect(render('请看_“斜体”_文字')).toBe('<p>请看<em>“斜体”</em>文字</p>');
-    expect(render('请看_注意：_先备份')).toBe('<p>请看<em>注意：</em>先备份</p>');
     expect(render('请看__注意：__先备份')).toBe('<p>请看<strong>注意：</strong>先备份</p>');
     expect(render('请看__《说明》__第二页')).toBe('<p>请看<strong>《说明》</strong>第二页</p>');
     expect(render('~~“旧版”~~新版')).toBe('<p><del>“旧版”</del>新版</p>');
@@ -46,6 +42,25 @@ describe('remarkCjkEmphasis', () => {
     expect(render('运行**`npm run build`**命令')).toBe('<p>运行<strong><code>npm run build</code></strong>命令</p>');
     expect(render('**`file.ts`**文档')).toBe('<p><strong><code>file.ts</code></strong>文档</p>');
     expect(render('**先看`a.ts`**再改')).toBe('<p><strong>先看<code>a.ts</code></strong>再改</p>');
+    expect(render('**C++**语言')).toBe('<p><strong>C++</strong>语言</p>');
+    expect(render('使用**--fast**选项')).toBe('<p>使用<strong>--fast</strong>选项</p>');
+    expect(render('编辑**.env**文件')).toBe('<p>编辑<strong>.env</strong>文件</p>');
+  });
+
+  it('keeps single * and _ on standard CommonMark rules so Chinese arithmetic keeps multiplication signs', () => {
+    const singleMarkerCases = [
+      '单价*(1+税率)*数量',
+      '长*（宽+高）*2',
+      '*“斜体”*文字',
+      '请看*《说明》*第二页',
+      '请看_注意：_先备份',
+      '请看_“斜体”_文字',
+    ];
+    for (const sample of singleMarkerCases) {
+      expect(render(sample)).toBe(renderDefault(sample));
+    }
+    expect(render('单价*(1+税率)*数量')).toBe('<p>单价*(1+税率)*数量</p>');
+    expect(render('长*（宽+高）*2')).toBe('<p>长*（宽+高）*2</p>');
   });
 
   it('inserts no invisible characters into rendered text', () => {
@@ -71,14 +86,17 @@ describe('remarkCjkEmphasis', () => {
     expect(mathHtml).not.toContain('<em>');
   });
 
-  it('does not alter 2**3**4, file globs, snake_case, or pure English Markdown behavior', () => {
+  it('does not alter 2**3**4, file globs, slash-ending bold, snake_case, or pure English Markdown behavior', () => {
     const unchanged = [
       '2**3**4',
       '2 ** 3 ** 4',
       'a * b * c',
+      '**/*.ts 和 **/*.tsx',
       '*.ts and **/*.tsx',
       '匹配*.ts和*.tsx',
       '匹配**/*.ts和**/*.tsx',
+      '匹配src/**和test/**目录',
+      '进入**src/**目录',
       '目录src/*和lib/*下的文件',
       '匹配*-test.ts和*-spec.ts',
       'foo_bar_baz',
@@ -86,6 +104,9 @@ describe('remarkCjkEmphasis', () => {
       'a**"b"**c',
       'Read**“this”**now',
       'run**`cmd`**now',
+      'edit**.env**file',
+      'use**--fast**flag',
+      'use**C++**now',
       'foo**bar:**baz',
       'a*"b"*c',
       '~~"old"~~new',
@@ -94,6 +115,8 @@ describe('remarkCjkEmphasis', () => {
     for (const sample of unchanged) {
       expect(render(sample)).toBe(renderDefault(sample));
     }
+    expect(render('匹配src/**和test/**目录')).toBe('<p>匹配src/**和test/**目录</p>');
+    expect(render('进入**src/**目录')).toBe('<p>进入**src/**目录</p>');
     expect(render('匹配*.ts和*.tsx')).toBe('<p>匹配*.ts和*.tsx</p>');
     expect(render('匹配**/*.ts')).toBe('<p>匹配**/*.ts</p>');
     expect(render('目录src/*和lib/*下的文件')).toBe('<p>目录src/*和lib/*下的文件</p>');
@@ -112,11 +135,16 @@ describe('remarkCjkEmphasis', () => {
 });
 
 describe('plainMarkdownPreview', () => {
-  it('strips bold, italic, strikethrough, and code backticks cleanly while preserving code internals, globs, and math', () => {
+  it('strips strong, strikethrough, and code backticks cleanly while preserving arithmetic, globs, code internals, and path underscores', () => {
     expect(plainMarkdownPreview('**“稍大”**那版')).toBe('“稍大”那版');
-    expect(plainMarkdownPreview('已更新为**“稍大”**那版，支持*“斜体”*和~~“旧版”~~新版对比。')).toBe(
-      '已更新为“稍大”那版，支持“斜体”和“旧版”新版对比。',
+    expect(plainMarkdownPreview('**C++**语言、使用**--fast**选项、编辑**.env**文件')).toBe('C++语言、使用--fast选项、编辑.env文件');
+    expect(plainMarkdownPreview('已更新为**“稍大”**那版，支持~~“旧版”~~新版对比。')).toBe(
+      '已更新为“稍大”那版，支持“旧版”新版对比。',
     );
+    expect(plainMarkdownPreview('单价*(1+税率)*数量 和 长*（宽+高）*2')).toBe('单价*(1+税率)*数量 和 长*（宽+高）*2');
+    expect(plainMarkdownPreview('匹配src/**和test/**目录')).toBe('匹配src/**和test/**目录');
+    expect(plainMarkdownPreview('进入**src/**目录')).toBe('进入**src/**目录');
+    expect(plainMarkdownPreview('**/*.ts 和 **/*.tsx')).toBe('**/*.ts 和 **/*.tsx');
     expect(plainMarkdownPreview('**请看 `file.ts`** 文档')).toBe('请看 file.ts 文档');
     expect(plainMarkdownPreview('**请看 `**star**`** 文档')).toBe('请看 **star** 文档');
     expect(plainMarkdownPreview('修复 #135**重点**内容')).toBe('修复 #135重点内容');

@@ -1,4 +1,6 @@
-// Parser-level CJK-friendly flanking rules for emphasis (*, _), strong (**, __), and GFM strikethrough (~, ~~).
+// Parser-level CJK-friendly flanking rules for strong (**, __) and GFM strikethrough (~~).
+// Single-marker emphasis (* and _) keeps standard CommonMark rules so Chinese arithmetic expressions
+// like `单价*(1+税率)*数量` and `长*（宽+高）*2` never lose multiplication signs.
 // Registered as a remark plugin via micromarkExtensions so source text is never rewritten, no invisible
 // characters are inserted, and code blocks, inline code, math, URLs, and escaped markers stay untouched.
 
@@ -50,15 +52,18 @@ const UNICODE_SPACE = /\s/;
 // Scripts that do not separate words with spaces (Han, Hiragana, Katakana, Hangul).
 const CJK_SCRIPT = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
 
-// Non-CJK-exclusive punctuation allowed to open an emphasized span when preceded by a CJK character.
-// Excludes `.`, `/`, `-`, `+` so file globs like `匹配*.ts和*.tsx`, `匹配*-test.ts和*-spec.ts`,
-// and `匹配**/*.ts` stay literal.
+// Non-CJK-exclusive punctuation allowed to open a strong/strikethrough span (`**`, `__`, `~~`)
+// when preceded by a CJK character. Includes `.`, `-`, `+` for common tech terms (`**.env**`,
+// `**--fast**`, `**+1**`), while excluding `/` so globs like `**/*.ts` stay untouched.
 const SHARED_OPEN_PUNCT = new Set([
   34, // "
   35, // #
   36, // $
   39, // '
   40, // (
+  43, // +
+  45, // -
+  46, // .
   60, // <
   64, // @
   91, // [
@@ -71,14 +76,16 @@ const SHARED_OPEN_PUNCT = new Set([
   0x2026, // …
 ]);
 
-// Non-CJK-exclusive punctuation allowed to close an emphasized span when followed by a CJK character.
-// Excludes `/` and `\` so path globs like `目录src/*和lib/*下的文件` stay literal.
+// Non-CJK-exclusive punctuation allowed to close a strong/strikethrough span (`**`, `__`, `~~`)
+// when followed by a CJK character. Includes `+` for `**C++**语言`, while excluding `/` and `\`
+// so path globs like `匹配src/**和test/**目录` stay literal.
 const SHARED_CLOSE_PUNCT = new Set([
   33, // !
   34, // "
   37, // %
   39, // '
   41, // )
+  43, // +
   44, // ,
   46, // .
   58, // :
@@ -150,6 +157,7 @@ const cjkAttentionConstruct: MicromarkConstruct = {
     const previous = this.previous;
     const before = classify(previous);
     let marker: MicromarkCode = null;
+    let size = 0;
 
     const start: MicromarkState = (code) => {
       marker = code;
@@ -160,16 +168,20 @@ const cjkAttentionConstruct: MicromarkConstruct = {
     const inside: MicromarkState = (code) => {
       if (code === marker) {
         effects.consume(code);
+        size++;
         return inside;
       }
       const token = effects.exit('attentionSequence');
       const after = classify(code);
-      const cjkOpen = isCjkOpenFlank(previous, code, after);
-      const cjkClose = isCjkCloseFlank(previous, code, before);
+      // Only relax strong sequences (`**`, `__`, length >= 2); keep single `*` / `_` strictly CommonMark
+      // so arithmetic like `单价*(1+税率)*数量` and `长*（宽+高）*2` keep their multiplication signs.
+      const allowCjk = size >= 2;
+      const cjkOpen = allowCjk && isCjkOpenFlank(previous, code, after);
+      const cjkClose = allowCjk && isCjkCloseFlank(previous, code, before);
       const open = !after || (after === PUNCTUATION && Boolean(before)) || cjkOpen || (code !== null && attentionMarkers.includes(code));
       const close = !before || (before === PUNCTUATION && Boolean(after)) || cjkClose || (previous !== null && attentionMarkers.includes(previous));
-      // Allow `_` / `__` between CJK characters (e.g. `请看_注意：_先备份`), while keeping ASCII/mixed `foo_bar_baz` and `变量_1_值` literal.
-      const betweenCjk = isCjk(previous) && isCjk(code);
+      // Allow `__` between CJK characters (e.g. `请看__注意：__先备份`), while keeping single `_` and ASCII/mixed snake_case standard.
+      const betweenCjk = allowCjk && isCjk(previous) && isCjk(code);
       const openBoundary = Boolean(before) || cjkOpen || betweenCjk;
       const closeBoundary = Boolean(after) || cjkClose || betweenCjk;
       token._open = Boolean(marker === ASTERISK ? open : open && (openBoundary || !close));
@@ -207,8 +219,9 @@ const cjkStrikethroughConstruct: MicromarkConstruct = {
       const token = effects.exit('strikethroughSequenceTemporary');
       const before = classify(previous);
       const after = classify(code);
-      const cjkOpen = isCjkOpenFlank(previous, code, after);
-      const cjkClose = isCjkCloseFlank(previous, code, before);
+      const allowCjk = size >= 2;
+      const cjkOpen = allowCjk && isCjkOpenFlank(previous, code, after);
+      const cjkClose = allowCjk && isCjkCloseFlank(previous, code, before);
       token._open = Boolean(!after || (after === PUNCTUATION && Boolean(before)) || cjkOpen);
       token._close = Boolean(!before || (before === PUNCTUATION && Boolean(after)) || cjkClose);
       return ok(code);
@@ -227,7 +240,7 @@ const cjkMicromarkExtension: MicromarkExtension = {
 };
 
 /**
- * Remark plugin that extends micromark's attention and GFM strikethrough flanking checks
+ * Remark plugin that extends micromark's strong (`**`, `__`) and GFM strikethrough (`~~`) flanking checks
  * so CJK punctuation and CJK-adjacent punctuation pair cleanly without modifying source text.
  */
 export function remarkCjkEmphasis(this: { data(): object }) {
@@ -237,15 +250,15 @@ export function remarkCjkEmphasis(this: { data(): object }) {
 }
 
 /**
- * Strips inline Markdown emphasis/code markers for single-line plain-text previews
- * (sidebar team rows, member remarks, Needs-you question previews), while keeping
- * inline code contents, file globs (`*.ts`, `*-test.ts`, `src/*`, `**\/*.tsx`),
- * math (`a * b * c`, `2**3**4`), and `snake_case` intact.
+ * Strips inline Markdown strong/strikethrough/code markers for single-line plain-text previews
+ * (sidebar team rows, member remarks, Needs-you question previews), while keeping single `*`/`_`,
+ * inline code contents, file globs (`*.ts`, `src/**`, `**\/*.tsx`), arithmetic (`单价*(1+税率)*数量`,
+ * `2**3**4`), and path underscores (`__tests__`) intact.
  */
 export function plainMarkdownPreview(text: string): string {
   // Mask inline code spans and numeric exponentiation (`2**3**4`, `2**10`) with collision-free tokens
-  // so emphasis spanning inline code (e.g. `**请看 `file.ts`** 文档`) pairs cleanly while code internals
-  // and exponent asterisks stay intact.
+  // so strong/strikethrough spanning inline code (e.g. `**请看 `file.ts`** 文档`) pairs cleanly
+  // while code internals and exponent asterisks stay intact.
   let sentinel = '\uE000';
   while (text.includes(sentinel)) sentinel += '\uE000';
   const saved: string[] = [];
@@ -258,12 +271,10 @@ export function plainMarkdownPreview(text: string): string {
   s = s.replace(/(?<=\d)\*\*(?=\d)/g, () => stash('**'));
 
   s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1');
-  s = s.replace(/(?<!\/)\*\*(?![/\s])(.+?)(?<=\S)\*\*(?!\/)/g, '$1');
+  s = s.replace(/(?<!\/)\*\*(?![/\s])(.+?)(?<![/\s])\*\*(?!\/)/g, '$1');
   s = s.replace(/(?<![\w/\\])__(?=\S)(.+?)(?<=\S)__(?![\w/\\])/g, '$1');
-  s = s.replace(/(?<![*\w/])\*(?![*.\s/-])(.+?)(?<=\S)\*(?![*\w/])/g, '$1');
-  s = s.replace(/(?<![\w/\\])_(?=\S)(.+?)(?<=\S)_(?![\w/\\])/g, '$1');
-  // Clean up dangling markers left by server-side truncation (e.g. "**正在处理中…" or "`file…").
-  s = s.replace(/(?<!\/)\*\*(?![/\s])/g, '').replace(/`/g, '');
+  // Clean up dangling markers left by server-side truncation ending with ellipsis (e.g. "**正在处理中…" or "`file…").
+  s = s.replace(/(?<!\/)\*\*(?![/\s])([^*\n]+…)$/, '$1').replace(/`/g, '');
 
   if (saved.length) {
     const restore = new RegExp(`${sentinel}(\\d+)\uE001`, 'g');
