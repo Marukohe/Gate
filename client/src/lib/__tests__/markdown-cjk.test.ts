@@ -50,6 +50,17 @@ describe('remarkCjkEmphasis', () => {
     expect(render('使用**--fast**选项')).toBe('<p>使用<strong>--fast</strong>选项</p>');
     expect(render('编辑**.env**文件')).toBe('<p>编辑<strong>.env</strong>文件</p>');
     expect(render('编辑**.env**和**.env.local**文件')).toBe('<p>编辑<strong>.env</strong>和<strong>.env.local</strong>文件</p>');
+    expect(render('Edit **.env**.')).toBe('<p>Edit <strong>.env</strong>.</p>');
+    expect(render('**中文**.')).toBe('<p><strong>中文</strong>.</p>');
+    expect(render('请看**版本**-v2')).toBe('<p>请看<strong>版本</strong>-v2</p>');
+    expect(render('匹配**.ts和**.tsx，**注意：**先备份')).toBe('<p>匹配**.ts和**.tsx，<strong>注意：</strong>先备份</p>');
+    expect(render('匹配**.ts,**注意：**先备份')).toBe('<p>匹配**.ts,<strong>注意：</strong>先备份</p>');
+    expect(render('匹配src/**和test/**目录，使用**--fast**选项。')).toBe(
+      '<p>匹配src/**和test/**目录，使用<strong>--fast</strong>选项。</p>',
+    );
+    expect(render('匹配**/*.ts和**/*.tsx，**注意：**先备份')).toBe(
+      '<p>匹配**/*.ts和**/*.tsx，<strong>注意：</strong>先备份</p>',
+    );
   });
 
   it('keeps single * and _ on standard CommonMark rules so Chinese arithmetic keeps multiplication signs', () => {
@@ -103,6 +114,7 @@ describe('remarkCjkEmphasis', () => {
       '**/*.ts 和 **/*.tsx',
       '匹配*.ts和*.tsx',
       '匹配**.ts和**.tsx',
+      '匹配**.ts和**-test.ts',
       '匹配**-test.ts和**-spec.ts',
       '匹配**/*.ts和**/*.tsx',
       '匹配src/**和test/**目录',
@@ -158,6 +170,19 @@ describe('plainMarkdownPreview', () => {
     expect(plainMarkdownPreview('匹配src/**和test/**目录')).toBe('匹配src/**和test/**目录');
     expect(plainMarkdownPreview('进入**src/**目录')).toBe('进入**src/**目录');
     expect(plainMarkdownPreview('**/*.ts 和 **/*.tsx')).toBe('**/*.ts 和 **/*.tsx');
+    expect(plainMarkdownPreview('Edit **.env**.')).toBe('Edit .env.');
+    expect(plainMarkdownPreview('**中文**.')).toBe('中文.');
+    expect(plainMarkdownPreview('请看**版本**-v2')).toBe('请看版本-v2');
+    expect(plainMarkdownPreview('***“既粗又斜”***那版')).toBe('“既粗又斜”那版');
+    expect(plainMarkdownPreview('Read**“this”**now')).toBe('Read**“this”**now');
+    expect(plainMarkdownPreview('匹配**.ts和**.tsx，**注意：**先备份')).toBe('匹配**.ts和**.tsx，注意：先备份');
+    expect(plainMarkdownPreview('匹配**.ts,**注意：**先备份')).toBe('匹配**.ts,注意：先备份');
+    expect(plainMarkdownPreview('匹配src/**和test/**目录，使用**--fast**选项。')).toBe(
+      '匹配src/**和test/**目录，使用--fast选项。',
+    );
+    expect(plainMarkdownPreview('匹配**/*.ts和**/*.tsx，**注意：**先备份')).toBe('匹配**/*.ts和**/*.tsx，注意：先备份');
+    expect(plainMarkdownPreview('匹配**.ts和**-test.ts')).toBe('匹配**.ts和**-test.ts');
+    expect(plainMarkdownPreview('运行**`npm run build`**命令')).toBe('运行npm run build命令');
     expect(plainMarkdownPreview('匹配**.ts和**.tsx 和 匹配**-test.ts和**-spec.ts')).toBe(
       '匹配**.ts和**.tsx 和 匹配**-test.ts和**-spec.ts',
     );

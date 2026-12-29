@@ -9,6 +9,8 @@ type MicromarkState = (code: MicromarkCode) => MicromarkState | void;
 
 interface MicromarkToken {
   type: string;
+  start: unknown;
+  end: unknown;
   _open?: boolean;
   _close?: boolean;
   _cjkDotDashOpen?: boolean;
@@ -29,6 +31,7 @@ interface MicromarkConstruct {
 interface MicromarkTokenizeContext {
   previous: MicromarkCode;
   events: [string, MicromarkToken, MicromarkTokenizeContext][];
+  sliceSerialize(token: { start: unknown; end: unknown }): string;
   parser: {
     constructs: {
       attentionMarkers: { null?: number[] };
@@ -157,12 +160,16 @@ function delegateResolveAll(name: string) {
   };
 }
 
+// Compact dot/dash tech token allowed inside CJK-adjacent `**.env**` / `**--fast**` bold spans
+// (ASCII identifier/path chars ending in alphanumeric, so globs like `**.ts和**.tsx`, `**.ts,` or `**.tsx，` never open bold).
+const COMPACT_DOT_DASH_TOKEN = /^[.-][A-Za-z0-9._/+=-]*[A-Za-z0-9]$/;
+
 const cjkAttentionConstruct: MicromarkConstruct = {
   name: 'cjkAttention',
   resolveAll(events, context) {
-    // Prevent consecutive glob-like `CJK + ** + (.|-)` sequences (e.g. `匹配**.ts和**.tsx`,
-    // `匹配**-test.ts和**-spec.ts`) from pairing with each other while allowing `编辑**.env**文件`
-    // and `使用**--fast**选项` to pair with their closing `**`.
+    // Only allow CJK-preceded `**.` / `**-` runs to open when immediately closed by `**` around a compact
+    // tech token (e.g. `编辑**.env**文件`, `使用**--fast**选项`). Globs (`匹配**.ts和**.tsx`,
+    // `匹配**.ts和**-test.ts`, `匹配**.ts和**.tsx，**注意：**先备份`) cannot open bold spans.
     const typed = events as [string, MicromarkToken, MicromarkTokenizeContext][];
     const seqTokens: MicromarkToken[] = [];
     for (let i = 0; i < typed.length; i++) {
@@ -170,10 +177,15 @@ const cjkAttentionConstruct: MicromarkConstruct = {
         seqTokens.push(typed[i][1]);
       }
     }
-    for (let i = 0; i + 1 < seqTokens.length; i++) {
-      if (seqTokens[i]._cjkDotDashOpen && seqTokens[i + 1]._cjkDotDashOpen) {
-        seqTokens[i]._open = false;
-        seqTokens[i + 1]._close = false;
+    for (let i = 0; i < seqTokens.length; i++) {
+      const current = seqTokens[i];
+      if (!current._cjkDotDashOpen) continue;
+      const next = seqTokens[i + 1];
+      const between = next && next._close && !next._cjkDotDashOpen && context.sliceSerialize(next).startsWith('**')
+        ? context.sliceSerialize({ start: current.end, end: next.start })
+        : '';
+      if (!COMPACT_DOT_DASH_TOKEN.test(between)) {
+        current._open = false;
       }
     }
     const builtin = context.parser.constructs.insideSpan.null?.find((construct) => construct.name === 'attention');
@@ -199,10 +211,12 @@ const cjkAttentionConstruct: MicromarkConstruct = {
         return inside;
       }
       const token = effects.exit('attentionSequence');
-      // Keep numeric exponentiation (`2**3**4`) and slash-dot file globs (`**/*.ts`, `/*.tsx`) literal
-      // so rendered Markdown and plain-text previews both preserve them verbatim.
+      // Keep numeric exponentiation (`2**3**4`), directory/recursive globs (`src/**`, `**/*.ts`),
+      // and slash-dot globs (`/*.tsx`) literal so they never pair with later bold spans
+      // and rendered Markdown matches plain-text previews.
       if (
         (marker === ASTERISK && size === 2 && isAsciiDigit(previous) && isAsciiDigit(code)) ||
+        (marker === ASTERISK && size === 2 && (previous === SLASH || code === SLASH)) ||
         (marker === ASTERISK && size === 1 && previous === SLASH && code === DOT)
       ) {
         token._open = false;
@@ -289,6 +303,80 @@ export function remarkCjkEmphasis(this: { data(): object }) {
   extensions.push(cjkMicromarkExtension);
 }
 
+function stripStrongAsterisks(s: string): string {
+  interface AsteriskRun {
+    start: number;
+    end: number;
+    remaining: number;
+    open: boolean;
+    close: boolean;
+    cjkDotDashOpen: boolean;
+  }
+
+  const runs: AsteriskRun[] = [];
+  for (const match of s.matchAll(/\*{2,}/g)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const prevCode = start > 0 ? s.charCodeAt(start - 1) : null;
+    const nextCode = end < s.length ? s.charCodeAt(end) : null;
+    const before = classify(prevCode);
+    const after = classify(nextCode);
+    const cjkOpen = isCjkOpenFlank(prevCode, nextCode, after);
+    const cjkClose = isCjkCloseFlank(prevCode, nextCode, before);
+    const open = !after || (after === PUNCTUATION && Boolean(before)) || cjkOpen;
+    const close = !before || (before === PUNCTUATION && Boolean(after)) || cjkClose;
+    runs.push({
+      start,
+      end,
+      remaining: match[0].length,
+      open,
+      close,
+      cjkDotDashOpen: cjkOpen && (nextCode === DOT || nextCode === HYPHEN),
+    });
+  }
+  if (runs.length < 2) return s;
+
+  for (let i = 0; i < runs.length; i++) {
+    const current = runs[i];
+    if (!current.cjkDotDashOpen) continue;
+    const next = runs[i + 1];
+    const between = next && next.close && !next.cjkDotDashOpen ? s.slice(current.end, next.start) : '';
+    if (!COMPACT_DOT_DASH_TOKEN.test(between)) {
+      current.open = false;
+    }
+  }
+
+  const stack: AsteriskRun[] = [];
+  let prevEnd = 0;
+  for (const run of runs) {
+    if (s.slice(prevEnd, run.start).includes('\n\n')) {
+      stack.length = 0;
+    }
+    prevEnd = run.end;
+    while (run.close && run.remaining >= 2 && stack.length > 0) {
+      const opener = stack[stack.length - 1];
+      if (run.start === opener.end) break;
+      const take = Math.min(opener.remaining, run.remaining);
+      opener.remaining -= take;
+      run.remaining -= take;
+      if (opener.remaining < 2) stack.pop();
+    }
+    if (run.open && run.remaining >= 2) {
+      stack.push(run);
+    }
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (const run of runs) {
+    out += s.slice(cursor, run.start);
+    if (run.remaining > 0) out += '*'.repeat(run.remaining);
+    cursor = run.end;
+  }
+  out += s.slice(cursor);
+  return out;
+}
+
 /**
  * Strips inline Markdown strong/italic/strikethrough/code markers for single-line plain-text previews
  * (sidebar team rows, member remarks, Needs-you question previews), matching rendered Markdown:
@@ -296,9 +384,9 @@ export function remarkCjkEmphasis(this: { data(): object }) {
  * file globs (`*.ts`, `**.ts`, `**-test.ts`, `src/**`, `**\/*.tsx`), and path underscores (`__tests__`) intact.
  */
 export function plainMarkdownPreview(text: string): string {
-  // Mask inline code spans and numeric exponentiation (`2**3**4`, `2**10`) with collision-free tokens
-  // so strong/strikethrough spanning inline code (e.g. `**请看 `file.ts`** 文档`) pairs cleanly
-  // while code internals and exponent asterisks stay intact.
+  // Mask inline code spans, numeric exponentiation, and directory/recursive globs with collision-free
+  // tokens. Inline code keeps surrounding backticks during strong pairing so boundary flanking checks
+  // match the Markdown parser (e.g. `运行**`npm run build`**命令` and `**请看 `file.ts`** 文档`).
   let sentinel = '\uE000';
   while (text.includes(sentinel)) sentinel += '\uE000';
   const saved: string[] = [];
@@ -307,25 +395,20 @@ export function plainMarkdownPreview(text: string): string {
     saved.push(value);
     return `${sentinel}${id}\uE001`;
   };
-  let s = text.replace(/`([^`\n]+)`/g, (_match, inner: string) => stash(inner));
+  let s = text.replace(/`([^`\n]+)`/g, (_match, inner: string) => `\`${stash(inner)}\``);
   s = s.replace(/(?<=\d)\*\*(?=\d)/g, () => stash('**'));
+  s = s.replace(/\/\*\*(?!\*)/g, () => stash('/**'));
+  s = s.replace(/(?<!\*)\*\*\//g, () => stash('**/'));
 
   s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1');
-  s = s.replace(/(?<!\/)\*\*(?![/\s])(.+?)(?<![/\s])\*\*(?!\/)/g, (match, inner: string, offset: number, whole: string) => {
-    // Keep consecutive glob-like patterns (`匹配**.ts和**.tsx`, `匹配**-test.ts和**-spec.ts`) literal.
-    const nextChar = whole[offset + match.length];
-    if ((inner.startsWith('.') && nextChar === '.') || (inner.startsWith('-') && nextChar === '-')) {
-      return match;
-    }
-    return inner;
-  });
+  s = stripStrongAsterisks(s);
   s = s.replace(/(?<![\w/\\])__(?=\S)(.+?)(?<=\S)__(?![\w/\\])/g, '$1');
   // Strip standard space-bounded italic (`Read *this* and _that_.`, `请看 *重点* 和 _注意_。`)
   // without touching CJK-adjacent arithmetic (`单价*(1+税率)*数量`, `长*（宽+高）*2`) or globs.
   s = s.replace(/(^|\s)\*(?![\s*\p{P}\p{S}])([^*\n]+?)(?<![\s*])\*(?=$|\s|[\p{P}\p{S}])/gu, '$1$2');
   s = s.replace(/(^|\s)_(?![\s_\p{P}\p{S}])([^_\n]+?)(?<![\s_])_(?=$|\s|[\p{P}\p{S}])/gu, '$1$2');
   // Clean up dangling markers left by server-side truncation ending with ellipsis (e.g. "**正在处理中…" or "`file…").
-  s = s.replace(/(?<!\/)\*\*(?![/\s])([^*\n]+…)$/, '$1').replace(/`/g, '');
+  s = s.replace(/(?<!\/)\*\*(?![/\s.-])([^*\n]+…)$/, '$1').replace(/`/g, '');
 
   if (saved.length) {
     const restore = new RegExp(`${sentinel}(\\d+)\uE001`, 'g');

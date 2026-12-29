@@ -15,6 +15,10 @@ const sampleMarkdown = [
   '- 2**3**4',
   '- **/*.ts 和 **/*.tsx',
   '- 保持 `**“代码”**那版` 和 \\*\\*“转义”\\*\\*那版',
+  '- Edit **.env**.',
+  '- 匹配**.ts和**.tsx，**注意：**先备份',
+  '- 匹配src/**和test/**目录，使用**--fast**选项。',
+  '- 匹配**.ts和**-test.ts',
   '- 匹配src/**和test/**目录',
   '- 匹配**.ts和**.tsx',
   '- 匹配**-test.ts和**-spec.ts',
@@ -27,14 +31,14 @@ const sampleMarkdown = [
 
 async function assertCjkMarkdown(container) {
   await expect(container.locator('strong', { hasText: '“稍大”' })).toBeVisible();
-  await expect(container.locator('strong', { hasText: '注意：' })).toHaveCount(2);
+  await expect(container.locator('strong', { hasText: '注意：' })).toHaveCount(3);
   await expect(container.locator('strong', { hasText: '《说明》' })).toBeVisible();
   await expect(container.locator('strong', { hasText: '"beta"' })).toBeVisible();
   await expect(container.locator('strong', { hasText: '完成。' })).toBeVisible();
   await expect(container.locator('strong code', { hasText: 'npm run build' })).toBeVisible();
   await expect(container.locator('strong', { hasText: 'C++' })).toBeVisible();
-  await expect(container.locator('strong', { hasText: '--fast' })).toBeVisible();
-  await expect(container.locator('strong', { hasText: '.env' })).toBeVisible();
+  await expect(container.locator('strong', { hasText: '--fast' })).toHaveCount(2);
+  await expect(container.locator('strong', { hasText: '.env' })).toHaveCount(2);
   await expect(container.locator('del', { hasText: '“旧版”' })).toBeVisible();
 
   // Standard italic still renders cleanly, while arithmetic keeps all literal asterisks.
@@ -50,6 +54,10 @@ async function assertCjkMarkdown(container) {
   await expect(container).toContainText('**/*.ts 和 **/*.tsx');
   await expect(container.locator('code', { hasText: '**“代码”**那版' })).toBeVisible();
   await expect(container).toContainText('**“转义”**那版');
+  await expect(container).toContainText('Edit .env.');
+  await expect(container).toContainText('匹配**.ts和**.tsx，注意：先备份');
+  await expect(container).toContainText('匹配src/**和test/**目录，使用--fast选项。');
+  await expect(container).toContainText('匹配**.ts和**-test.ts');
   await expect(container).toContainText('匹配src/**和test/**目录');
   await expect(container).toContainText('匹配**.ts和**.tsx');
   await expect(container).toContainText('匹配**-test.ts和**-spec.ts');
@@ -100,7 +108,7 @@ test('team chat and sidebar team preview stay consistent across CJK strong, stan
       id: 2,
       from: 'm1',
       handle: 'Claude',
-      text: 'Read *this* and _that_. 请看 *重点* 和 _注意_。修复 #135**C++**语言、单价*(1+税率)*数量、2**3**4、**/*.ts 和 **/*.tsx、匹配**.ts和**.tsx、client/src/lib/__tests__/usage.test.ts。',
+      text: 'Edit **.env**. 匹配**.ts和**-test.ts，匹配src/**和test/**目录，使用**--fast**选项。Read *this* and _that_. 请看 *重点* 和 _注意_。2**3**4、**/*.ts 和 **/*.tsx、client/src/lib/__tests__/usage.test.ts。',
       createdAt: now - 30_000,
     },
   };
@@ -133,7 +141,7 @@ test('team chat and sidebar team preview stay consistent across CJK strong, stan
   const teamRow = page.locator('.team-row', { hasText: 'CJK Demo' });
   await expect(teamRow).toBeVisible();
   await expect(teamRow.locator('.team-said')).toHaveText(
-    'Claude: Read this and that. 请看 重点 和 注意。修复 #135C++语言、单价*(1+税率)*数量、2**3**4、**/*.ts 和 **/*.tsx、匹配**.ts和**.tsx、client/src/lib/__tests__/usage.test.ts。',
+    'Claude: Edit .env. 匹配**.ts和**-test.ts，匹配src/**和test/**目录，使用--fast选项。Read this and that. 请看 重点 和 注意。2**3**4、**/*.ts 和 **/*.tsx、client/src/lib/__tests__/usage.test.ts。',
   );
 
   await teamRow.click();
