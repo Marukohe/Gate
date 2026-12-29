@@ -154,6 +154,13 @@ test('one panel at a time, kept beside the chat after a reload without taking th
   await page.keyboard.press('Escape');
   await expect(tasksPanel(page)).toHaveCount(0);
   await expect(button(page, 'Tasks')).toBeFocused();
+  await button(page, 'Members').press('Enter');
+  await expect(page.getByRole('complementary', { name: 'Members' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Close members' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(panels).toHaveCount(0);
+  await expect(button(page, 'Members')).toBeFocused();
   // Until the panel for it is there, the handbook is in the settings.
   await button(page, 'Handbook').click();
   await expect(page.getByRole('form', { name: 'Team settings' }).getByLabel('Handbook')).toBeVisible();
@@ -166,6 +173,18 @@ for (const width of [390, 1024]) test(`the tasks are a sheet at ${width}px that 
   await expect(sheet).toBeVisible();
   const { x, width: wide } = await sheet.boundingBox();
   expect([x + wide, wide]).toEqual([width, width === 390 ? 390 : 380]);
+  // Escape first clears the search, then closes the sheet.
+  const find = sheet.getByRole('searchbox');
+  await find.fill('refunds');
+  await expect(sheet.locator('[data-task]')).toHaveCount(1);
+  await find.press('Escape');
+  await expect(find).toHaveValue('');
+  await expect(find).toBeFocused();
+  await expect(sheet).toBeVisible();
+  await find.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(button(page, 'Tasks')).toBeFocused();
+  await button(page, 'Tasks').click();
   await sheet.locator(`[data-task="${tasks[0].task.number}"]`).click();
   await expect(sheet).toHaveCount(0);
   await expect(button(page, 'Tasks')).toBeFocused();

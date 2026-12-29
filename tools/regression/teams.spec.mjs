@@ -1359,7 +1359,7 @@ claudeTest('team settings keep a tool and its model configuration together', asy
   const developer = async () => (await roster()).find(({ handle }) => handle === 'developer');
   const waitForConfiguration = (configuration) => page.waitForResponse(async (response) => {
     if (response.url() !== url || response.request().method() !== 'GET' || !response.ok()) return false;
-    const current = (await response.json()).members.find(({ handle }) => handle === 'developer');
+    const current = (await response.json()).members?.find(({ handle }) => handle === 'developer');
     return current && Object.entries(configuration).every(([field, value]) => current[field] === value);
   });
   const setConfiguration = async (configuration) => {
