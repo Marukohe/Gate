@@ -8,6 +8,7 @@ import type { AgentService } from './agents/service.js';
 import type { Gateways } from './gateways.js';
 import type { MonitorServer, TeamMessage } from './types.js';
 import type { TaskNotice } from './teams/store.js';
+import { reportToAmend } from './teams/protocol.js';
 import { visibleSessions } from './visibility.js';
 import { log } from './logger.js';
 
@@ -58,7 +59,7 @@ interface SessionSnap {
   attention: string;
 }
 
-type PendingTeamNotice = TaskNotice & { tokens: Set<string> };
+type PendingTeamNotice = TaskNotice & { tokens: Set<string>; awaitingRevision?: boolean };
 
 const HEX_TOKEN = /^[0-9a-fA-F]{32,512}$/;
 const DEVICE_ID = /^[A-Za-z0-9._-]{4,128}$/;
@@ -376,24 +377,34 @@ export class ApnsPushService {
       this.teamNotices.set(event.questionId === undefined ? event.taskId : `q:${event.questionId}`, { ...event, tokens });
       this.teamTimer ??= setTimeout(() => {
         this.teamTimer = undefined;
-        const batch = [...this.teamNotices.values()];
-        this.teamNotices.clear();
-        for (const notice of batch) {
-          try { this.sendTeamNotice(notice); }
-          catch (error) { log.warn('APNs team evaluation error', { error: (error as Error).message }); }
-        }
+        this.flushTeamNotices();
       }, 600).unref();
     });
   }
 
-  private sendTeamNotice({ taskId, questionId, tokens }: PendingTeamNotice) {
+  private flushTeamNotices() {
+    for (const [key, notice] of this.teamNotices) {
+      try {
+        if (this.sendTeamNotice(notice) === 'wait') continue;
+      } catch (error) { log.warn('APNs team evaluation error', { error: (error as Error).message }); }
+      this.teamNotices.delete(key);
+    }
+  }
+
+  private sendTeamNotice(notice: PendingTeamNotice) {
+    const { taskId, questionId, tokens } = notice;
     if (!this.sender || !this.config) return;
     const store = this.db.teams;
     const task = store.task(taskId);
     if (!task || task.phase === 'cancelled') return;
     const question = questionId === undefined ? undefined : store.message(questionId);
     if (questionId === undefined) {
-      if (task.phase !== 'done') return;
+      if (task.phase !== 'done') {
+        // The original completion may still be in the debounce window when a
+        // late start arrives. Its revision won't enqueue a second notification.
+        notice.awaitingRevision ??= !!reportToAmend(store.taskMessages(taskId));
+        return notice.awaitingRevision ? 'wait' : undefined;
+      }
     } else {
       if (!question?.payload.open || question.taskId !== taskId) return;
       if (question.from !== 'gate' && store.member(question.from)?.role !== 'lead') return;
@@ -472,6 +483,8 @@ export class ApnsPushService {
     }
     this.evaluating = true;
     try {
+      // Revisit deferred, unsent results on the existing poll only.
+      if (!this.teamTimer && this.teamNotices.size) this.flushTeamNotices();
       const allServers = await this.collectServers();
       const hostNames = this.buildHostNames(allServers);
       const connected = allServers.filter((s) => s.tool !== 'ssh' && s.state === 'connected');

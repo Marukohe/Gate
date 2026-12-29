@@ -263,6 +263,31 @@ including mentions already delivered out of order. A long notice from a differen
 Unicode characters, the task number and the group message number. The full notice stays in chat.
 A notice by itself starts no turn.
 
+When you address one member directly, the member can start work on an existing task in the same team.
+The member sees task numbers and titles and can include the number when the request is a continuation.
+For example, a member confirming a choice for task 12 can reply with this action.
+
+```json
+{"type":"start","task":12,"title":"Confirm size","detail":"Check the selected size against the preview","files":false}
+```
+
+Omit `task` for a separate request or when unsure. Gate moves the request, its images and clarifications
+into the named task and queues the assignment in the same transaction. A finished task reopens for new work.
+Gate asks the member to correct an invalid number or a reference to a stopped task. File changes still go
+through review and integration, and new work supersedes a final check or report already in progress.
+
+Sometimes the lead reports a result while the member is still deciding which task to use. If you sent
+the request before that report, Gate runs the required checks again and updates the original result in place.
+You get one completion alert. Gate compares the original message IDs, so restarting Gate or answering
+a clarification later does not turn that request into new work. A new request sent after the report
+gets its own result. Unrelated tasks can finish while the member decides.
+
+If a follow-up started separately, the lead can use `{"type":"merge_into","task":12}` before assigning it
+or in place of a duplicate report once its read-only assignments are complete. In the latter case Gate
+attaches the completed steps and messages without asking the lead to do the work again. A finished target
+keeps its existing result. The temporary task closes without a report or completion alert. Pending turns,
+unresolved questions or doubts, unfinished steps and file work prevent the merge.
+
 After the introduction, Gate lists only members who joined, changed or became unavailable. The lead can
 append requirements to an unfinished item without restating the original instructions.
 
@@ -292,6 +317,7 @@ and the body includes the task title and a short result or question. All alerts 
 
 Only committed changes observed while push devices are registered can generate alerts. Gate checks again
 before sending and skips settled questions, stopped or merged tasks, and completions superseded by new work.
+If an unsent completion is waiting for a revised report, Gate holds it until the task finishes again.
 Delivery is best effort. Gate neither retries failed sends nor replays past alerts after a restart.
 Routine member updates and problems the lead can resolve stay in the chat. Individual member sessions
 do not generate separate push alerts. Live Activity tracking continues as usual.
