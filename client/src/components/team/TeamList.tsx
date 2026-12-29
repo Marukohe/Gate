@@ -3,6 +3,7 @@ import { Plus, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useBusyTeams } from '@/hooks/use-busy-teams';
 import { useEvents } from '@/hooks/use-events';
+import { plainMarkdownPreview } from '@/lib/markdown-cjk';
 import { playNotificationChime, sendBrowserNotification } from '@/lib/notifications';
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
@@ -85,7 +86,7 @@ export function TeamList({ current, selected, filter, onOpen }: {
     </div>
     <div className="sidebar-box team-list">
       {shown?.map((team) => {
-        const { label, tone } = status(team), said = sentence(team).replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
+        const { label, tone } = status(team), said = plainMarkdownPreview(sentence(team));
         return <button key={team.id} type="button" aria-current={selected !== team.id ? undefined : current ? 'page' : 'true'} onClick={() => onOpen(team.id)}
           className="sidebar-row team-row">
           {team.members?.length ? <TeamAvatar members={team.members} tone={tone === 'waiting' || tone === 'running' ? tone : undefined} />
