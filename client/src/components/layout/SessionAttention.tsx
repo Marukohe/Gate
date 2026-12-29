@@ -8,6 +8,7 @@ import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import { sessionKey } from '@/stores/session-view-store';
 import { needsAttention, otherSessions, type AttentionSession, type SessionTarget } from '@/lib/attention';
+import { waitingSessionKey, waitingSessionPreview } from '@/lib/team-sessions';
 import {
   attentionLabel,
   detectSessionNotice,
@@ -21,10 +22,12 @@ import {
 import { ToolTag } from '@/components/monitor/ToolTag';
 import type { MonitorServer, SessionState, TeamDetail, TeamMessage, TeamSummary } from '@shared/types';
 
-const questionState = ({ needsUser, latest }: TeamSummary) => `${needsUser}:${latest?.id ?? 0}`;
+const questionState = ({ needsUser, latest, waitingSessions }: TeamSummary) =>
+  `${needsUser}:${latest?.id ?? 0}:${waitingSessions?.map(waitingSessionKey).join(',') ?? ''}`;
 
-// The start of each team's newest open question. The team list cannot tell which question is still open, since another
-// browser may have answered it, so read the teams while the list is open. Show nothing that is not confirmed.
+// The start of each team's newest open question, or the member(s) waiting in their own session.
+// The team list cannot tell which group question is still open, since another browser may have answered it,
+// so read the teams while the list is open. Show nothing that is not confirmed.
 function useTeamQuestions(teams: TeamSummary[], active: boolean) {
   const [previews, setPreviews] = useState<Record<string, { state: string; text: string }>>({});
   const wanted = active ? JSON.stringify(teams.map((team) => [team.id, questionState(team)])) : '[]';
@@ -33,11 +36,14 @@ function useTeamQuestions(teams: TeamSummary[], active: boolean) {
     for (const [id, state] of JSON.parse(wanted) as [string, string][]) {
       // The team store also keeps older pages, whose questions may have been answered since.
       void api<TeamDetail & { questions?: TeamMessage[] }>(`/teams/${encodeURIComponent(id)}`, { signal: request.signal, cache: 'no-store' })
-        .then(({ questions, messages }) => {
+        .then(({ questions, messages, waitingSessions }) => {
           if (request.signal.aborted) return;
           // An older Gate returns only its newest page of messages.
           const question = (questions ?? messages).filter(({ kind, payload }) => kind === 'question' && payload.open).at(-1);
-          setPreviews((old) => ({ ...old, [id]: { state, text: question?.text.slice(0, 300).replace(/\*\*|`/g, '') ?? '' } }));
+          const text = question
+            ? question.text.slice(0, 300).replace(/\*\*|`/g, '')
+            : waitingSessionPreview(waitingSessions);
+          setPreviews((old) => ({ ...old, [id]: { state, text } }));
         }).catch(() => { /* The row stays general without a confirmed question. */ });
     }
     return () => { request.abort(); setPreviews({}); };
