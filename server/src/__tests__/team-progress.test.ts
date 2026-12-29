@@ -441,6 +441,73 @@ describe('GET /api/teams/:id/members/:member/progress', () => {
     expect((await getProgress(team.id, lead.id)).body.says).toEqual(['第四句', '第三句补充', '第二句']);
   });
 
+  it('does not resurrect the previous turn after a newly started turn is cancelled or fails without a found prompt', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-29T06:20:00.000Z'));
+    const { db, fake, engine, team, dev, getProgress } = await setupHttp();
+
+    // Case 1: Turn 1 finishes on dev, Turn 2 starts and is cancelled before its first poll.
+    const first = engine.say(team, '第一轮任务', { memberIds: [dev.id] });
+    await engine.tick();
+    const delivery1 = db.teams.deliveries('running').find((d) => d.memberId === dev.id)!;
+    const sess = fake.sessions.get(delivery1.sessionId!)!;
+    sess.items.push({
+      id: 'd1-a1',
+      kind: 'assistant',
+      text: '第一句。\n```gate-team\n{"say":"第一轮完成","actions":[]}\n```',
+    });
+    sess.busy = false;
+    await engine.tick();
+    expect(db.teams.deliveries('running')).toHaveLength(0);
+    expect((await getProgress(team.id, dev.id)).body).toEqual({
+      says: ['第一句。'],
+      changedAt: Date.parse('2026-12-29T06:20:00.000Z'),
+    });
+
+    vi.setSystemTime(new Date('2026-12-29T06:21:00.000Z'));
+    const second = engine.say(team, '第二轮任务', { memberIds: [dev.id] });
+    expect(second.taskId).not.toBe(first.taskId);
+    await engine.tick(); // claims and sends Turn 2 -> running, not yet polled
+    expect(db.teams.deliveries('running').some((d) => d.memberId === dev.id && d.taskId === second.taskId)).toBe(true);
+    expect((await getProgress(team.id, dev.id)).body).toEqual({});
+
+    await engine.cancel(second.taskId);
+    expect(db.teams.deliveries('running')).toHaveLength(0);
+    expect(db.teams.task(second.taskId)?.phase).toBe('cancelled');
+    // Must stay unread ({}), never resurrect Turn 1's says or changedAt.
+    expect((await getProgress(team.id, dev.id)).body).toEqual({});
+
+    // Case 2: Turn 3 finishes and caches remarks, then Turn 4 starts and fails because its prompt never appears.
+    sess.busy = false;
+    vi.setSystemTime(new Date('2026-12-29T06:22:00.000Z'));
+    engine.say(team, '第三轮任务', { memberIds: [dev.id] });
+    await engine.tick();
+    expect(db.teams.deliveries('running').some((d) => d.memberId === dev.id)).toBe(true);
+    sess.items.push({
+      id: 'd3-a1',
+      kind: 'assistant',
+      text: '第三轮发言。\n```gate-team\n{"say":"第三轮完成","actions":[]}\n```',
+    });
+    sess.busy = false;
+    await engine.tick();
+    expect((await getProgress(team.id, dev.id)).body.says).toEqual(['第三轮发言。']);
+
+    vi.setSystemTime(new Date('2026-12-29T06:23:00.000Z'));
+    const fourth = engine.say(team, '第四轮任务', { memberIds: [dev.id] });
+    await engine.tick(); // starts Turn 4 -> running
+    expect((await getProgress(team.id, dev.id)).body).toEqual({});
+
+    // Simulate missing prompt in session history when session goes idle -> Turn 4 fails.
+    sess.items = [{ id: 'd3-a1', kind: 'assistant', text: '第三轮发言。' }];
+    sess.busy = false;
+    vi.setSystemTime(new Date('2026-12-29T06:23:05.000Z'));
+    await engine.tick();
+    expect(db.teams.deliveries('running')).toHaveLength(0);
+    expect(db.teams.deliveries('failed').some((d) => d.taskId === fourth.taskId && d.memberId === dev.id)).toBe(true);
+    // Must stay unread ({}), never resurrect Turn 3's says or changedAt.
+    expect((await getProgress(team.id, dev.id)).body).toEqual({});
+  });
+
   it('serves cached progress for a member running on a remote Gateway without extra peer reads', async () => {
     const peerToken = 'peer-secret';
     const localToken = 'local-secret';
