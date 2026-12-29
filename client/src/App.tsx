@@ -471,7 +471,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     {!mobile && sidebarOpen && resizeHandle('sessions')}
     <div className="gate-workspace">
       <AppHeader current={selected} onOpen={attentionOpen} onOpenTeam={openTeam} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
-        tools={tools} draftServer={teamName ?? (draftGroup && serverLabel(draftGroup))} team={teamId && teamId !== 'new' ? teamName : undefined}
+        tools={tools} draftServer={teamName ?? (draftGroup && serverLabel(draftGroup))} team={teamId && teamId !== 'new' ? teamName : undefined} creatingTeam={teamId === 'new'}
         sessionTitleRef={setSessionTitleTarget}
         back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
         next={canReturn && pending[0] ? { count: pending.length, run: () => open(pending[0].serverId, pending[0].threadId) } : undefined} />

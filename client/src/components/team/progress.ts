@@ -1,9 +1,8 @@
-import type { TeamItem, TeamMessage, TeamTask } from '@shared/types';
+import type { TeamItem, TeamTask } from '@shared/types';
 import { isOpen, phaseNames } from './labels';
 
 /** As long as the server waits before it tells the group that a member shows no progress. */
 export const QUIET_MINUTES = 45;
-export type Step = 'done' | 'active' | 'waiting' | 'open';
 
 export const minutesSince = (from: number, now: number) => Math.floor(Math.max(0, now - from) / 60_000);
 export const duration = (minutes: number) => minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
@@ -33,12 +32,3 @@ export function taskProgress(task: TeamTask, items: TeamItem[], asked: boolean):
 /** "3 of 6 done", or the phase while there is nothing to count. */
 export const progressText = (task: TeamTask, { done, total }: TaskProgress) =>
   total && done < total ? `${done} of ${total} done` : task.phase === 'working' && total ? 'All steps done' : phaseNames[task.phase];
-
-/** The parts of a task in the order done, under way, not started. The iOS app draws the same bar above the chat. */
-export function taskSteps(task: TeamTask, items: Iterable<TeamItem>, questions: TeamMessage[]) {
-  const { state, done, active, total } = taskProgress(task, [...items].filter((item) => item.taskId === task.id), questions.some(({ taskId }) => taskId === task.id));
-  const steps: Step[] = state === 'done' ? ['done'] : [
-    ...Array<Step>(done).fill('done'), ...Array<Step>(active).fill(state === 'waiting' ? 'waiting' : 'active'), ...Array<Step>(Math.max(0, total - done - active)).fill('open'),
-  ];
-  return { done, total, steps: steps.length ? steps : ['open' as Step] };
-}
