@@ -26,9 +26,9 @@ const valid = {
 };
 const goal = '改进 host 的移动界面';
 const threeRepos = async () => [server('claude', 'alpha'), server('codex', 'beta'), server('pi', 'gamma')];
-async function proposal(reply: unknown, inventory = servers) {
+async function proposal(reply: unknown, inventory = servers, request = goal) {
   const jobs = new ProposalJobs({ servers: inventory, suggest: async () => JSON.stringify(reply) });
-  const job = jobs.start(goal);
+  const job = jobs.start(request);
   await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
   return job.proposal!;
 }
@@ -115,7 +115,19 @@ describe('team suggestions', () => {
     expect(JSON.stringify(p.members)).not.toMatch(/internal|secret|"model"/);
   });
 
-  it('accepts new platform presets and handles a retired mobile-developer preset from AI without dropping the proposal', async () => {
+  it('enforces platform constraints on AI proposals and converts retired mobile-developer to valid roles', async () => {
+    const notesRepo = async () => {
+      const host = server('claude', 'demo');
+      host.sessions = [{ ...host.sessions[0], cwd: '/demo/notes' }];
+      return [host];
+    };
+    const notesWinRepo = async () => {
+      const host = server('claude', 'demo');
+      host.sessions = [{ ...host.sessions[0], cwd: '/demo/notes-windows' }];
+      return [host];
+    };
+
+    // Explicit multi-platform goal allows all four platform presets.
     const platformReply = await proposal({
       name: '跨端客户端开发',
       projects: [{ id: 'repo_1', reason: '客户端代码' }],
@@ -126,7 +138,7 @@ describe('team suggestions', () => {
         { ...member('macos-developer'), handle: 'macos', duty: '开发 macOS 桌面端' },
         { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
       ],
-    });
+    }, servers, '开发 iOS、Android、macOS 和 Windows 跨端客户端');
     expect(platformReply.source).toBe('ai');
     expect(platformReply.members).toMatchObject([
       { role: 'lead', title: 'Lead' },
@@ -136,23 +148,146 @@ describe('team suggestions', () => {
       { handle: 'windows', role: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端' },
     ]);
 
-    // If an AI still emits the retired mobile-developer preset, keep the member valid as Mobile developer
-    // (or keep its custom title) rather than throwing away the whole AI suggestion.
-    const legacyReply = await proposal({
+    // Desktop goal without Windows converts windows-developer to macOS developer and states macOS in duty.
+    const desktopFromWin = await proposal({
+      name: 'Notes 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes 桌面端代码' }],
+      members: [
+        member('lead'),
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
+      ],
+    }, notesRepo, '开发 notes 桌面端');
+    expect(desktopFromWin.source).toBe('ai');
+    expect(desktopFromWin.members).toMatchObject([
+      { role: 'lead', title: 'Lead' },
+      { handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 桌面端' },
+    ]);
+
+    // Desktop goal without platform appends macOS to generic macos-developer duty and drops redundant windows-developer.
+    const desktopDefaultMac = await proposal({
+      name: 'Notes 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes 桌面端代码' }],
+      members: [
+        member('lead'),
+        { ...member('macos-developer'), handle: 'macos', duty: '开发桌面端界面' },
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
+      ],
+    }, notesRepo, '开发 notes 桌面端');
+    expect(desktopDefaultMac.source).toBe('ai');
+    expect(desktopDefaultMac.members).toHaveLength(2);
+    expect(desktopDefaultMac.members[1]).toMatchObject({
+      handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发桌面端界面（macOS）',
+    });
+
+    // Explicit Windows goal or Windows repository preserves Windows developer.
+    const winByGoal = await proposal({
+      name: 'Notes Windows 版',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
+      ],
+    }, notesRepo, '开发 notes Windows 版');
+    expect(winByGoal.source).toBe('ai');
+    expect(winByGoal.members[1]).toMatchObject({
+      handle: 'windows', role: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端',
+    });
+
+    const winByRepo = await proposal({
+      name: 'Notes 桌面端',
+      projects: [{ id: 'repo_1', reason: 'notes-windows 代码' }],
+      members: [
+        member('lead'),
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
+      ],
+    }, notesWinRepo, '开发 notes 桌面端');
+    expect(winByRepo.source).toBe('ai');
+    expect(winByRepo.members[1]).toMatchObject({
+      handle: 'windows', role: 'developer', title: 'Windows developer',
+    });
+
+    // iOS-only goal drops android-developer and windows-developer; Android-only goal drops ios-developer.
+    const iosOnly = await proposal({
+      name: 'Notes iOS 版',
+      projects: [{ id: 'repo_1', reason: 'notes iOS 代码' }],
+      members: [
+        member('lead'),
+        { ...member('ios-developer'), handle: 'ios', duty: '开发 iOS 界面' },
+        { ...member('android-developer'), handle: 'android', duty: '开发 Android 界面' },
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 界面' },
+      ],
+    }, notesRepo, '开发 notes iOS 版');
+    expect(iosOnly.source).toBe('ai');
+    expect(iosOnly.members.map((m) => m.title)).toEqual(['Lead', 'iOS developer']);
+
+    const iosOnlyWithWrongPlatform = await proposal({
+      name: 'Notes iOS 版',
+      projects: [{ id: 'repo_1', reason: 'notes iOS 代码' }],
+      members: [
+        member('lead'),
+        { ...member('android-developer'), handle: 'android', duty: '开发 Android 界面' },
+      ],
+    }, notesRepo, '开发 notes iOS 版');
+    expect(iosOnlyWithWrongPlatform).toMatchObject({ source: 'rules', fallback: 'invalid' });
+    expect(iosOnlyWithWrongPlatform.members.some((m) => m.title === 'Android developer')).toBe(false);
+
+    const androidOnly = await proposal({
+      name: 'Notes Android 版',
+      projects: [{ id: 'repo_1', reason: 'notes Android 代码' }],
+      members: [
+        member('lead'),
+        { ...member('android-developer'), handle: 'android', duty: '开发 Android 界面' },
+        { ...member('ios-developer'), handle: 'ios', duty: '开发 iOS 界面' },
+      ],
+    }, notesRepo, '开发 notes Android 版');
+    expect(androidOnly.source).toBe('ai');
+    expect(androidOnly.members.map((m) => m.title)).toEqual(['Lead', 'Android developer']);
+
+    // Retired mobile-developer never appears in new AI suggestions: convert to iOS/Android/Developer.
+    const legacyIos = await proposal({
+      name: 'Notes iOS 版',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('mobile-developer'), handle: 'mobile', duty: '开发移动端界面' },
+      ],
+    }, notesRepo, '开发 notes iOS 版');
+    expect(legacyIos.source).toBe('ai');
+    expect(legacyIos.members).toMatchObject([
+      { role: 'lead', title: 'Lead' },
+      { handle: 'ios', role: 'developer', title: 'iOS developer', duty: '开发移动端界面' },
+    ]);
+
+    const legacyAndroid = await proposal({
+      name: 'Notes Android 版',
+      projects: [{ id: 'repo_1', reason: 'notes 代码' }],
+      members: [
+        member('lead'),
+        { ...member('mobile-developer'), handle: 'mobile', duty: '开发移动端界面' },
+      ],
+    }, notesRepo, '开发 notes Android 版');
+    expect(legacyAndroid.source).toBe('ai');
+    expect(legacyAndroid.members).toMatchObject([
+      { role: 'lead', title: 'Lead' },
+      { handle: 'android', role: 'developer', title: 'Android developer', duty: '开发移动端界面' },
+    ]);
+
+    const legacyCross = await proposal({
       name: '跨平台移动优化',
       projects: [{ id: 'repo_1', reason: '移动仓库' }],
       members: [
         member('lead'),
-        { ...member('mobile-developer'), handle: '', duty: '负责 iOS 与 Android 两端实现' },
+        { ...member('mobile-developer'), handle: 'mobile', duty: '负责 iOS 与 Android 两端实现' },
         { ...member('mobile-developer'), handle: 'app', title: 'Flutter 开发', duty: '维护跨端组件' },
       ],
-    });
-    expect(legacyReply.source).toBe('ai');
-    expect(legacyReply.members).toMatchObject([
+    }, servers, '开发跨平台移动应用（iOS 和 Android）');
+    expect(legacyCross.source).toBe('ai');
+    expect(legacyCross.members).toMatchObject([
       { role: 'lead', title: 'Lead' },
-      { handle: 'mobile', role: 'developer', title: 'Mobile developer', duty: '负责 iOS 与 Android 两端实现' },
+      { handle: 'developer', role: 'developer', title: 'Developer', duty: '负责 iOS 与 Android 两端实现' },
       { handle: 'app', role: 'developer', title: 'Flutter 开发', duty: '维护跨端组件' },
     ]);
+    expect(legacyCross.members.some((m) => m.title === 'Mobile developer')).toBe(false);
   });
 
   it('restores repository coverage after keeping a lead with an edited directory', async () => {

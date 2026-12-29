@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { MonitorServer, ProposedMember, TeamProject, TeamProposal, TeamProposalJob } from '../types.js';
 import type { TeamTransport } from './transport.js';
 import { chinese, covers, developer, goalName, memberHandle, noProject, proposeTeam, rank } from './propose.js';
-import { LEGACY_ROLE_PRESETS, TEAM_ROLE_PRESETS } from './roles.js';
+import { LEGACY_ROLE_PRESETS, resolvePlatformPreset, TEAM_ROLE_PRESETS } from './roles.js';
 
 const repoCode = (index: number) => `repo_${index + 1}`;
 
@@ -62,23 +62,41 @@ function checked(raw: string, base: TeamProposal, goal: string, tools: MonitorSe
   }
 
   const selected = projects.filter(p => p.suggested);
+  const rawMembers: unknown[] = data.members;
+  const hasExplicitMacos = (projectKey?: string) => rawMembers.some((entry) =>
+    object(entry) && entry.preset === 'macos-developer' && projectAt(entry.project)?.key === projectKey);
   const members: ProposedMember[] = [];
-  for (const row of data.members) {
+  for (const row of rawMembers) {
     if (!object(row)) continue;
-    const preset = typeof row.preset === 'string'
+    const rawPreset = typeof row.preset === 'string'
       ? TEAM_ROLE_PRESETS.find(p => p.id === row.preset) ?? LEGACY_ROLE_PRESETS.find(p => p.id === row.preset)
       : undefined;
-    const duty = field(row.duty, 500), reason = proposalReason(row.reason, candidates);
-    if (!preset || !duty || !reason) continue;
+    const rawDuty = field(row.duty, 500), reason = proposalReason(row.reason, candidates);
+    if (!rawPreset || !rawDuty || !reason) continue;
     const project = projectAt(row.project);
     if (selected.length ? !project?.suggested : row.project != null) continue;
+    const contextText = [goal, ...(project ? [project.name, project.path] : selected.flatMap(p => [p.name, p.path]))].join('\n');
+    const rawTitle = field(row.title, 40);
+    const safeTitle = rawTitle && rawTitle.toLowerCase() !== 'mobile developer' ? rawTitle : undefined;
+    const candidate = field(row.handle, 40);
+    const validCandidate = /^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(candidate) ? candidate : undefined;
+    const resolved = resolvePlatformPreset(rawPreset, contextText, {
+      duty: rawDuty,
+      title: safeTitle,
+      handle: validCandidate,
+      hintText: `${rawDuty}\n${reason}`,
+    });
+    if (!resolved) continue;
+    if (resolved.convertedFrom === 'windows-developer' && (
+      hasExplicitMacos(project?.key) || members.some((m) => m.title === 'macOS developer' && m.projectKey === project?.key)
+    )) continue;
+    const { preset } = resolved;
     // Resolve IDs and paths ourselves. A tool on another machine can never be paired with this path.
     const available = project?.tools ?? tools.map(t => ({ serverId: t.id, tool: t.tool }));
     const tool = available.find(t => t.tool === row.tool) ?? available[0];
     if (!tool) continue;
-    const candidate = field(row.handle, 40);
-    const handle = memberHandle(/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(candidate) ? candidate : preset.handle, members);
-    members.push({ handle, role: preset.role, title: field(row.title, 40) || preset.title, duty, reason,
+    const handle = memberHandle(resolved.handle || preset.handle, members);
+    members.push({ handle, role: preset.role, title: resolved.title || preset.title, duty: resolved.duty || rawDuty, reason,
       serverId: tool.serverId, cwd: project?.path ?? '', ...(project && { projectKey: project.key }) });
   }
   if (members.length < 2 || members.length > 6 || members.filter(m => m.role === 'lead').length !== 1 ||

@@ -813,4 +813,110 @@ describe('team roles in prompts, hire, and workflow', () => {
     expect(sysTexts.some((t) => t.includes('@marketing-3 joined the team as Marketing (proposed as @marketing): Product site'))).toBe(true);
     expect(leadPrompts.some((p) => p.includes('joined as @marketing-3 because @marketing was already taken'))).toBe(true);
   });
+
+  it('enforces desktop macOS default, explicit Windows targeting, and iOS-only restrictions during lead hires', async () => {
+    // 1. Desktop request without Windows: lead hiring windows-developer is redirected to macOS developer with macOS in duty.
+    const desktopTeam = store.createTeam('NotesDesktop', '开发笔记桌面端', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
+      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
+    ]);
+    let desktopStep = 0;
+    const desktopEngine = new TeamEngine(store, new FakeTransport((turn) => {
+      if (turn.handle === 'lead') {
+        desktopStep++;
+        if (desktopStep === 1) {
+          return {
+            say: 'Proposing desktop developer.',
+            actions: [
+              { type: 'plan', title: '桌面端', understanding: '开发笔记桌面端' },
+              { type: 'hire', preset: 'windows-developer', duty: '开发笔记桌面端界面' },
+            ],
+          };
+        }
+        return { say: 'Done.', actions: [{ type: 'finish' }] };
+      }
+      return { say: 'Ok.', actions: [] };
+    }), () => {}, { pollInterval: 0, settleTime: 0 });
+    desktopEngine.say(desktopTeam, '开发笔记桌面端');
+    await runUntilQuiet(desktopEngine);
+
+    const desktopQs = store.openQuestions(desktopTeam.id);
+    expect(desktopQs).toHaveLength(1);
+    expect(desktopQs[0].payload.hire).toMatchObject({
+      handle: 'macos',
+      role: 'developer',
+      title: 'macOS developer',
+      duty: '开发笔记桌面端界面（macOS）',
+    });
+
+    // 2. Explicit Windows request preserves Windows developer hire.
+    const winTeam = store.createTeam('NotesWin', '开发笔记桌面端', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
+      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
+    ]);
+    let winStep = 0;
+    const winEngine = new TeamEngine(store, new FakeTransport((turn) => {
+      if (turn.handle === 'lead') {
+        winStep++;
+        if (winStep === 1) {
+          return {
+            say: 'Proposing Windows developer.',
+            actions: [
+              { type: 'plan', title: 'Windows 版', understanding: '开发笔记 Windows 版' },
+              { type: 'hire', preset: 'windows-developer', duty: '开发 Windows 桌面端' },
+            ],
+          };
+        }
+        return { say: 'Done.', actions: [{ type: 'finish' }] };
+      }
+      return { say: 'Ok.', actions: [] };
+    }), () => {}, { pollInterval: 0, settleTime: 0 });
+    winEngine.say(winTeam, '开发笔记 Windows 版');
+    await runUntilQuiet(winEngine);
+
+    const winQs = store.openQuestions(winTeam.id);
+    expect(winQs).toHaveLength(1);
+    expect(winQs[0].payload.hire).toMatchObject({
+      handle: 'windows',
+      role: 'developer',
+      title: 'Windows developer',
+      duty: '开发 Windows 桌面端',
+    });
+
+    // 3. iOS-only request blocks android-developer and windows-developer hires and maps legacy mobile-developer to iOS developer.
+    const iosTeam = store.createTeam('NotesIOS', '开发笔记 iOS 版', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: 'Coordinate', serverId: 'claude', cwd: '/demo/notes' },
+      { handle: 'dev', role: 'developer', duty: 'Code', serverId: 'claude', cwd: '/demo/notes' },
+    ]);
+    let iosStep = 0;
+    const iosEngine = new TeamEngine(store, new FakeTransport((turn) => {
+      if (turn.handle === 'lead') {
+        iosStep++;
+        if (iosStep === 1) {
+          return {
+            say: 'Trying platform hires.',
+            actions: [
+              { type: 'plan', title: 'iOS 版', understanding: '开发笔记 iOS 版' },
+              { type: 'hire', preset: 'android-developer', duty: 'Android' },
+              { type: 'hire', preset: 'windows-developer', duty: 'Windows' },
+              { type: 'hire', preset: 'mobile-developer', duty: '开发 iOS 界面' },
+            ],
+          };
+        }
+        return { say: 'Done.', actions: [{ type: 'finish' }] };
+      }
+      return { say: 'Ok.', actions: [] };
+    }), () => {}, { pollInterval: 0, settleTime: 0 });
+    iosEngine.say(iosTeam, '开发笔记 iOS 版');
+    await runUntilQuiet(iosEngine);
+
+    const iosQs = store.openQuestions(iosTeam.id);
+    expect(iosQs).toHaveLength(1);
+    expect(iosQs[0].payload.hire).toMatchObject({
+      handle: 'ios',
+      role: 'developer',
+      title: 'iOS developer',
+      duty: '开发 iOS 界面',
+    });
+  });
 });

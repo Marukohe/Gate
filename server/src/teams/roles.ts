@@ -217,16 +217,119 @@ export function uniqueHandle(base: string, taken: Iterable<string>): string {
   return candidate;
 }
 
+const IOS_SIGNAL = /(?:^|[^a-z])(?:ios|ipados|iphone|ipad|uikit|xcode|cocoapods)(?=$|[^a-z])|(?:^|[^a-z0-9])apple(?=$|[^a-z0-9])|苹果手机|苹果平板/i;
+const ANDROID_SIGNAL = /(?:^|[^a-z])(?:android|kotlin|jetpack|apk|aab)(?=$|[^a-z])|安卓/i;
+const CROSS_MOBILE_SIGNAL = /(?:^|[^a-z])(?:flutter|react[\s-]?native|kmp|kmm|capacitor|ionic|uni-?app|cross[- ]?platform)(?=$|[^a-z])|跨平台|双端|两端/i;
+const WINDOWS_SIGNAL = /(?:^|[^a-z])(?:windows|win32|win64|winui|wpf|uwp|msix)(?=$|[^a-z])|(?:^|[-_/\\.\s])win(?:10|11)?(?=$|[-_/\\.\s])/i;
+const MACOS_SIGNAL = /(?:^|[^a-z])(?:macos|mac\s?os|appkit|cocoa)(?=$|[^a-z])|苹果电脑/i;
+const DESKTOP_SIGNAL = /(?:^|[^a-z])(?:desktop|electron|tauri)(?=$|[^a-z])|桌面端|桌面应用|桌面版|桌面程序|桌面/i;
+const WINDOWS_SPECIFIC_TECH = /(?:^|[^a-z])(?:win32|win64|winui|wpf|uwp|msix)(?=$|[^a-z])|c#\/\.net/i;
+
+function presetById(id: string): TeamRolePreset {
+  return TEAM_ROLE_PRESETS.find((preset) => preset.id === id)!;
+}
+
+function ensureMacosDuty(duty: string, fallbackDuty: string, replacedWindows: boolean): string {
+  const trimmed = duty.trim();
+  if (!trimmed) return fallbackDuty;
+  if (replacedWindows && WINDOWS_SPECIFIC_TECH.test(trimmed)) return fallbackDuty;
+  const rewritten = replacedWindows ? trimmed.replace(/\bwindows\b/gi, 'macOS') : trimmed;
+  if (MACOS_SIGNAL.test(rewritten)) return rewritten.slice(0, 500);
+  const suffix = /\p{Script=Han}/u.test(rewritten) ? '（macOS）' : ' (macOS)';
+  return `${rewritten.slice(0, 500 - suffix.length)}${suffix}`;
+}
+
+export interface PlatformPresetResolution {
+  preset: TeamRolePreset;
+  title?: string;
+  duty?: string;
+  handle?: string;
+  convertedFrom?: string;
+}
+
+export function resolvePlatformPreset(
+  preset: TeamRolePreset,
+  contextText: string,
+  options: { duty?: string; title?: string; handle?: string; hintText?: string } = {},
+): PlatformPresetResolution | undefined {
+  const hasIos = IOS_SIGNAL.test(contextText);
+  const hasAndroid = ANDROID_SIGNAL.test(contextText);
+  const hasCrossMobile = CROSS_MOBILE_SIGNAL.test(contextText);
+  const hasWindows = WINDOWS_SIGNAL.test(contextText);
+  const hasMacos = MACOS_SIGNAL.test(contextText);
+  const hasDesktop = DESKTOP_SIGNAL.test(contextText);
+
+  if (preset.id === 'mobile-developer') {
+    let target: TeamRolePreset;
+    if (hasIos && !hasAndroid && !hasCrossMobile) target = presetById('ios-developer');
+    else if (hasAndroid && !hasIos && !hasCrossMobile) target = presetById('android-developer');
+    else if (!hasIos && !hasAndroid && !hasCrossMobile && options.hintText) {
+      const hintIos = IOS_SIGNAL.test(options.hintText);
+      const hintAndroid = ANDROID_SIGNAL.test(options.hintText);
+      const hintCross = CROSS_MOBILE_SIGNAL.test(options.hintText);
+      target = hintIos && !hintAndroid && !hintCross
+        ? presetById('ios-developer')
+        : hintAndroid && !hintIos && !hintCross
+          ? presetById('android-developer')
+          : presetById('developer');
+    } else {
+      target = presetById('developer');
+    }
+    const title = options.title && options.title.toLowerCase() !== 'mobile developer' ? options.title : undefined;
+    const handle = options.handle && options.handle.toLowerCase() !== 'mobile' ? options.handle : target.handle;
+    return { preset: target, title, duty: options.duty, handle, convertedFrom: preset.id };
+  }
+
+  if (preset.id === 'windows-developer') {
+    if (hasWindows) return { preset, title: options.title, duty: options.duty, handle: options.handle };
+    if (!hasDesktop && !hasMacos) return undefined;
+    const macos = presetById('macos-developer');
+    const title = options.title && !WINDOWS_SIGNAL.test(options.title) ? options.title : undefined;
+    const handle = options.handle && !/^win(?:dows)?$/i.test(options.handle) ? options.handle : macos.handle;
+    const duty = options.duty !== undefined ? ensureMacosDuty(options.duty, macos.duty, true) : macos.duty;
+    return { preset: macos, title, duty, handle, convertedFrom: preset.id };
+  }
+
+  if (preset.id === 'macos-developer') {
+    const duty = hasDesktop && !hasMacos && options.duty !== undefined
+      ? ensureMacosDuty(options.duty, preset.duty, false)
+      : options.duty;
+    return { preset, title: options.title, duty, handle: options.handle };
+  }
+
+  if (preset.id === 'android-developer' && hasIos && !hasAndroid && !hasCrossMobile) return undefined;
+  if (preset.id === 'ios-developer' && hasAndroid && !hasIos && !hasCrossMobile) return undefined;
+
+  return { preset, title: options.title, duty: options.duty, handle: options.handle };
+}
+
 export function resolveHire(
   action: { preset?: string; role?: string; title?: string; duty?: string; permanent?: boolean },
   allMembers: TeamMember[],
   activeMembers: TeamMember[],
   lead: TeamMember,
   reservedHandles: Iterable<string> = [],
+  platformContext?: string,
 ): HireDraft | undefined {
   const byPreset = findRolePreset(action.preset);
   const baseRole = (['developer', 'reviewer', 'tester'] as const).find((value) => value === action.role?.toLowerCase());
-  const preset = byPreset ?? (!baseRole ? findRolePreset(action.role) : undefined);
+  const rawPreset = byPreset ?? (!baseRole ? findRolePreset(action.role) : undefined);
+  const customTitle = action.title?.replace(/[\0\r\n]+/g, ' ').trim().slice(0, ROLE_TITLE_MAX) || undefined;
+  const rawDuty = action.duty?.trim().slice(0, 500) || undefined;
+  let preset = rawPreset;
+  let resolvedTitle = customTitle;
+  let resolvedDuty = rawDuty;
+  if (preset && platformContext !== undefined) {
+    const enforced = resolvePlatformPreset(preset, platformContext, {
+      duty: rawDuty,
+      title: customTitle,
+      hintText: rawDuty,
+    });
+    if (!enforced) return undefined;
+    preset = enforced.preset;
+    resolvedTitle = enforced.title;
+    resolvedDuty = enforced.duty;
+  }
   const role: TeamRole | undefined = preset ? (preset.role === 'lead' ? undefined : preset.role) : baseRole;
   if (!role) return undefined;
   const model = activeMembers.find((entry) => entry.role === role)
@@ -234,9 +337,8 @@ export function resolveHire(
     ?? lead;
   const baseHandle = preset ? preset.handle : role;
   const handle = uniqueHandle(baseHandle, [...allMembers.map((entry) => entry.handle), ...reservedHandles]);
-  const customTitle = action.title?.replace(/[\0\r\n]+/g, ' ').trim().slice(0, ROLE_TITLE_MAX) || undefined;
-  const title = customTitle ?? preset?.title;
-  const duty = action.duty?.trim().slice(0, 500) || preset?.duty || role;
+  const title = resolvedTitle ?? preset?.title;
+  const duty = resolvedDuty || preset?.duty || role;
   const permanent = Boolean(action.permanent) || role === 'developer';
   return { handle, role, ...(title && { title }), duty, serverId: model.serverId, cwd: model.cwd, permanent };
 }

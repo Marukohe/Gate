@@ -2142,12 +2142,25 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
   }
 
   private applyHire(task: TeamTask, lead: TeamMember, action: TeamAction, say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
+    const active = this.activeMembers(task.teamId, task.id);
+    const team = this.store.team(task.teamId);
+    const userTexts = this.store.taskMessages(task.id)
+      .filter((message) => message.from === 'user')
+      .map((message) => message.text);
+    const platformContext = [
+      team?.goal ?? '',
+      task.request,
+      ...userTexts,
+      ...active.map(({ cwd }) => cwd),
+      ...task.workspaces.flatMap(({ root, directory }) => [root, directory]),
+    ].filter(Boolean).join('\n');
     const draft = resolveHire(
       action,
       this.store.members(task.teamId, true),
-      this.activeMembers(task.teamId, task.id),
+      active,
       lead,
       this.pendingHireHandles(task.teamId),
+      platformContext,
     );
     if (!draft) return;
     const { permanent, ...hire } = draft;
