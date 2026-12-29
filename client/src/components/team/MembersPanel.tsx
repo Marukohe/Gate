@@ -96,10 +96,10 @@ function List({ members, activity, opened, onOpened, target, onReached, ...props
     onOpen={() => onOpened(opened?.id === member.id ? null : { id: member.id })} />)}</ul>;
 }
 
-export function MembersPanel({ docked, returnTo, onClose, ...props }: PanelProps & Choice & PanelPlace) {
+export function MembersPanel({ docked, takeFocus, returnTo, onClose, ...props }: PanelProps & Choice & PanelPlace) {
   const mention = useRef<string | null>(null);
   // In the sheet the message takes the focus, not the button that opened this.
-  return <SidePanel title="Members" docked={docked} returnTo={returnTo} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
+  return <SidePanel title="Members" docked={docked} takeFocus={takeFocus} returnTo={returnTo} onClose={onClose} onClosed={() => { if (mention.current) props.onMention(mention.current); return !!mention.current; }}>
     <List {...props} onMention={docked ? props.onMention : (handle) => { mention.current = handle; onClose(); }} />
   </SidePanel>;
 }

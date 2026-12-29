@@ -61,7 +61,7 @@ export function TasksPanel({ groups, selected, context, onSelect, ...place }: Pa
     event.preventDefault(); next.focus();
   };
   const active = groups.waiting.length + groups.open.length;
-  return <SidePanel title="Tasks" count={active ? `${active} open` : undefined} {...place}>
+  return <SidePanel title="Tasks" count={active ? `${active} open` : undefined} {...place} holdsEscape={(event) => event.isComposing || (!!query && event.target instanceof HTMLInputElement)}>
     <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
       <label className="task-find"><Search aria-hidden="true" />
         <input type="search" aria-label="Find a task, number or member" placeholder="Find a task, number or member" autoComplete="off" value={query}
