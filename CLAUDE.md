@@ -110,6 +110,7 @@ keep other project workflows out.
   Scheduled prompts keep the name of such a session but offer no way into it.
   Preserve the full monitor snapshot for direct session access from teams.
   The header reads team details when its list opens and previews only a question or waiting member session that this read confirms as open (preferring group questions), never one from cached older pages.
+  Sidebar team rows show the same waiting-session preview when only native sessions are waiting; `GET /teams` `last` skips Gate session-wait notices so clearing waits restores the previous message across reloads (older Gates keep their `last` unchanged).
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
   `groupServers` and `otherSessions` leave team sessions out. Read `connection.sessions` where every session matters, such as directory
   suggestions and update checks. Pins stay saved and return with the session. `busyTeams` lists the teams for Running in the sidebar and
