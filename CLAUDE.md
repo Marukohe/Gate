@@ -80,7 +80,7 @@ keep other project workflows out.
   Place the shared search control before the file toggle. Ctrl/Cmd+F finds text within the open file when the file pane has focus.
 - Colour in the interface chrome means state only: amber needs you, blue runs, red failed, green passed a check. Use the
   `--status-*` variables in `client/src/index.css`, with the deeper amber for text. Counts and buttons stay
-  neutral. Tool tags are one exception: each tool keeps its own colour (`ToolTag.tsx`), and an unknown tool is neutral. Team member avatars are the other: a cat on the member's own colour. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams and pins
+  neutral. Tool tags are one exception: each tool keeps its own colour (`ToolTag.tsx`), and an unknown tool is neutral. Team member avatars are the other: a robot on the member's own colour. The sidebar is flat: 1px lines, grey fills and 8px corners, with no shadows, gradients or raised cards. Teams and pins
   have one white frame each, 10px from both edges. A server is a heading over a line, without a frame. Below it each repository is a name on
   the grey ground with one white frame around its sessions, and space separates repositories. Folded repositories in a row keep the session row height. Lines between sessions start at the name.
   A hovered or selected session has no line above or below, because its fill reaches both edges.
@@ -246,10 +246,11 @@ keep other project workflows out.
   server) or neither Claude Code nor Codex connected. `suggestionGap` derives this from the monitor. A failed request keeps its own text.
   New team and Team settings share `MemberEditor`: settings beside the list from 720px of its own width, otherwise in a dialog.
   Read role presets from `GET /teams`, never copy them into the client. Without them (older Gate) offer the four workflow roles.
-  Member avatars are the cats in `client/src/assets/cats`, one per role preset, drawn for Gate (`cats.ts`, `MemberAvatar`). A title that names
-  a preset picks its cat; own names and members without a title have the cat of their workflow role. Below 28px use the `-head` file, without
-  props. Load them by URL as a background, never inline in rows. The ground, not the cat, tells members apart, so keep it on the member's
-  colour. `@` tags keep letters, and Gate keeps its own white cat. A new preset needs both files.
+  Member avatars are the tool robots in `client/src/assets/members`, one per role preset, drawn for Gate (`figures.ts`, `MemberAvatar`). The
+  outline is the tool of the role, such as a crown or a magnifier. A title that names a preset picks its robot; own names and members without
+  a title have the robot of their workflow role. One file serves every size, centred at 90% of the circle. Load it by URL as a background,
+  never inline in rows. Members with the same role differ only by the ground, so keep it on the member's colour, the same in the chat and in
+  team pictures. `groundOf` lists the ten grounds, neighbouring hues alternating in lightness; the iOS app has the same values. `@` tags keep letters, and Gate keeps its own white cat. A new preset needs a file with an outline of its own.
   Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
   Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
   Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
@@ -319,8 +320,8 @@ keep other project workflows out.
   Members sit in a panel beside the chat when it has 800px, otherwise in a sheet that holds the focus.
   The team row in the sidebar quotes `last`, never `latest`, which may be an answered question.
   Its picture follows iMessage groups: a neutral disc of a fixed size with up to four members as separate circles, the lead's
-  first and largest. Work never reorders them. Each circle shows the head of the member's cat, or the initial when a role has no cat.
-  Circles stay above 14px, where cats can be told apart, and the head fills 90% so that the member's colour shows. Show fewer members rather than smaller cats.
+  first and largest. Work never reorders them. Each circle shows the member's robot, or the initial when a role has none.
+  Circles stay above 14px, where robots can be told apart. Show fewer members rather than smaller robots.
   Colours follow each member's `order` in `GET /teams`, which counts removed members, so they match the chat. The corner dot
   shows waiting or running and the row repeats it in words. Without `members` from an older server the row keeps its state dot.
 - Codex subscribes to native threads and sends via `turn/start` or `turn/steer`. ACP lists/loads native sessions and uses

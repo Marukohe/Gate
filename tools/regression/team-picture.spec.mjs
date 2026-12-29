@@ -2,7 +2,7 @@ import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
 const handles = ['Mira', 'Kai', 'Rae', 'Tess', 'June', 'Otto'];
-// Everybody has another role, so every cat says whose it is.
+// Everybody has another role, so every figure says whose it is.
 const titles = ['Lead', 'UX designer', 'Marketing', 'Researcher', 'Frontend developer', 'Backend developer'];
 function create(gate, name, size, { lead = 0, paused = true } = {}) {
   const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1);
@@ -24,8 +24,8 @@ function answer(gate, change) {
 }
 const row = (page, name) => page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: new RegExp('^' + name) });
 const faces = (page, name) => row(page, name).locator('.team-disc > *');
-const cats = (page, name) => faces(page, name).evaluateAll((all) => all.map(({ dataset }) => dataset.cat));
-const expectCats = (page, name, ids) => expect.poll(() => cats(page, name)).toEqual(ids);
+const figures = (page, name) => faces(page, name).evaluateAll((all) => all.map(({ dataset }) => dataset.figure));
+const expectFigures = (page, name, ids) => expect.poll(() => figures(page, name)).toEqual(ids);
 const shapes = (entry) => entry.locator('.team-disc').evaluate((disc) => {
   const circle = (element) => {
     const box = element.getBoundingClientRect();
@@ -58,7 +58,7 @@ test('team pictures keep one size and line up the names for any number of member
           expect(Math.hypot(face.x - other.x, face.y - other.y) - face.r - other.r, name).toBeGreaterThan(0.75);
         }
         if (index) expect(face.r, name).toBeLessThan(faces[0].r);
-        // Smaller than this, the cats look alike.
+        // Smaller than this, the figures look alike.
         expect(face.r * 2, name).toBeGreaterThan(14);
       });
     }
@@ -66,12 +66,12 @@ test('team pictures keep one size and line up the names for any number of member
     expect(boxes[0][0]).toBe(boxes[0][1]);
     expect(boxes[0][4]).toBeCloseTo(56, 1);
   }
-  await expectCats(page, 'Team 1', ['lead']);
-  await expectCats(page, 'Team 3', ['lead', 'ux-designer', 'marketing']);
+  await expectFigures(page, 'Team 1', ['lead']);
+  await expectFigures(page, 'Team 3', ['lead', 'ux-designer', 'marketing']);
   // The lead first, then the others in their own order.
-  await expectCats(page, 'Team 6', ['lead', 'developer', 'ux-designer', 'marketing']);
+  await expectFigures(page, 'Team 6', ['lead', 'developer', 'ux-designer', 'marketing']);
   await expect(faces(page, 'Team 6')).toHaveText(['', '', '', '']);
-  expect(await faces(page, 'Team 6').evaluateAll((all) => all.every((element) => /-head-[^/]+\.svg/.test(getComputedStyle(element).backgroundImage)))).toBe(true);
+  expect(await faces(page, 'Team 6').evaluateAll((all) => all.every((element) => /\/assets\/[a-z-]+-[^/]+\.svg/.test(getComputedStyle(element).backgroundImage)))).toBe(true);
   // None of these teams was opened.
   await expect(row(page, 'Team 2')).toContainText('Kai: The page is ready.');
   await expect(row(page, 'Fresh')).toContainText('What should the team do?');
@@ -103,7 +103,7 @@ test('team pictures follow joins and departures and keep the chat colours', asyn
   const { id, members, say } = create(gate, 'Crew', 3);
   say('Kai', 'message', 'I am done here.');
   await gate.open(page);
-  await expectCats(page, 'Crew', ['lead', 'ux-designer', 'marketing']);
+  await expectFigures(page, 'Crew', ['lead', 'ux-designer', 'marketing']);
   const before = await hue(faces(page, 'Crew').nth(2));
   const url = gate.origin + '/api/teams/' + id, serverId = gate.serverUrl.split('/').at(-1);
   const save = async (list) => {
@@ -111,7 +111,7 @@ test('team pictures follow joins and departures and keep the chat colours', asyn
     expect(response.ok(), await response.text()).toBe(true);
   };
   await save([['Mira', 'lead'], ['Rae', 'developer', 'Marketing'], ['Tess', 'tester', '']]);
-  await expectCats(page, 'Crew', ['lead', 'marketing', 'tester']);
+  await expectFigures(page, 'Crew', ['lead', 'marketing', 'tester']);
   expect(await hue(faces(page, 'Crew').nth(1))).toBe(before);
   await expect(row(page, 'Crew')).toContainText('Kai: I am done here.');
   // The same member has the same colour in the chat.
@@ -120,18 +120,18 @@ test('team pictures follow joins and departures and keep the chat colours', asyn
   await expect(page.getByRole('log', { name: 'Group messages' }).getByText('Taking over.')).toBeVisible();
   const chat = page.getByRole('log', { name: 'Group messages' }).locator('article').filter({ hasText: 'Taking over.' }).locator('.team-avatar').first();
   expect(await hue(chat)).toBe(before);
-  // Another role is another cat, also here and in the same colour. An own name for a role has the cat of its part in the team.
+  // Another role is another figure, also here and in the same colour. An own name for a role has the figure of its part in the team.
   await save([['Mira', 'lead'], ['Rae', 'developer', 'Technical writer'], ['Tess', 'tester', 'Poet']]);
-  await expectCats(page, 'Crew', ['lead', 'technical-writer', 'tester']);
+  await expectFigures(page, 'Crew', ['lead', 'technical-writer', 'tester']);
   expect(await hue(faces(page, 'Crew').nth(1))).toBe(before);
 });
 
-test('a member whose role has no cat keeps the letter', async ({ page, gate }) => {
+test('a member whose role has no figure keeps the letter', async ({ page, gate }) => {
   create(gate, 'Newer', 3).say('Kai', 'message', 'Ready.');
   answer(gate, (team) => ({ ...team, members: team.members.map((member, index) => index === 1 ? { ...member, role: 'astronaut', title: 'Astronaut' } : member) }));
   await gate.open(page);
   await expect(faces(page, 'Newer')).toHaveText(['', 'K', '']);
-  await expect(faces(page, 'Newer').nth(1)).not.toHaveAttribute('data-cat');
+  await expect(faces(page, 'Newer').nth(1)).not.toHaveAttribute('data-figure');
 });
 
 test('teams from an older server keep the state dot', async ({ page, gate }) => {
