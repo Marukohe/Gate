@@ -72,7 +72,6 @@ if (apns) {
   agents.on('event', () => apns.notifyEvent());
 }
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
-if (process.env.GATE_ACCOUNT !== '1') accountGates.start();
 const teamTransport = createTeamTransport(agents, gateways, (serverId, sessionId) => db.cachedVisibility(serverId).archivedIds.has(sessionId));
 const teamChanged = (teamId: string) => {
   broadcast({ type: 'team', serverId: '', teamId }, true);
@@ -80,7 +79,9 @@ const teamChanged = (teamId: string) => {
 };
 // Teams belong to the Gate the user opens. Account Gates only run the members' sessions.
 const teams = process.env.GATE_ACCOUNT === '1' ? undefined
-  : new TeamEngine(db.teams, teamTransport, teamChanged);
+  : new TeamEngine(db.teams, teamTransport, teamChanged, { accountUpdateYield: accountGates.yieldHook() });
+if (teams) accountGates.attachTeams(teams.accountUpdateObserver());
+if (process.env.GATE_ACCOUNT !== '1') accountGates.start();
 const manager = new ToolManager(db, agents);
 const terminals = new Terminals(db, agents, gateways, manager);
 const updates = createUpdateControl(() => manager.busy || terminalWss.clients.size > 0 || terminals.busy || scheduledPrompts.busy || todos.busy || agents.busy || !!teams?.busy);

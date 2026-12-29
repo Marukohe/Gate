@@ -32,7 +32,12 @@ Profiles for one host, port and username share an account Gate. On first setup t
 connections with their IDs and executables, plus directory rules, archives, display names, schedules and todos. After the
 account Gate confirms, the parent deletes its schedules and todos, so they run only once. Its other data stays in place,
 and retrying adoption keeps existing rows. The account Gate moves to the parent's build only while none of its
-conversations is running or waiting. An older Mac desktop child is stopped once its account has moved.
+conversations is running or waiting. When a newer build is waiting and only team sessions keep that account Gate busy,
+teams defer new automatic turns on that account for up to five minutes (direct user messages still run immediately, and
+standalone user conversations never trigger yielding). As soon as the account Gate becomes idle, the parent holds new
+team starts on that account, updates and reconnects immediately, and then resumes queued turns once each. Timeout,
+update failure, disconnect, or parent restart restores normal scheduling with the standard ten-minute retry interval. An
+older Mac desktop child is stopped once its account has moved.
 
 ## Gateways
 
