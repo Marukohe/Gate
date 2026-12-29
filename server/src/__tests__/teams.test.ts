@@ -549,6 +549,71 @@ describe('team engine', () => {
     });
     afterEach(() => { rmSync(scratch, { recursive: true, force: true }); });
 
+    it.each([
+      ['no change', false],
+      ['fast-forward', false],
+      ['two fast-forwards', false],
+      ['fast-forward in a linked worktree', false],
+      ['fast-forward with existing local edits', false],
+      ['fast-forward and new edits', true],
+      ['local edits', true],
+      ['commit', true],
+      ['reset', true],
+      ['switch at the same commit', true],
+      ['non-fast-forward merge', true],
+      ['commit, reset and fast-forward', true],
+      ['missing reflog', true],
+      ['failed reflog read', true],
+    ] as const)('checks the original checkout during work: %s', async (change, warn) => {
+      git(repo, 'checkout', '-b', 'other');
+      file(repo, 'first', 'one');
+      git(repo, 'branch', 'first');
+      file(repo, 'second', 'two');
+      git(repo, 'checkout', 'main');
+      if (change === 'fast-forward in a linked worktree') {
+        const linked = join(scratch, "owner's checkout");
+        git(repo, 'worktree', 'add', '-b', 'linked', linked);
+        repo = linked;
+        for (const member of store.members(team.id)) store.updateMember(member.id, { cwd: repo });
+      }
+      const edit = () => writeFileSync(join(repo, 'common'), 'local edits');
+      if (change === 'fast-forward with existing local edits') edit();
+      const transport = new GitTransport(turn => isAccept(turn) ? approve : turn.handle === 'lead'
+        ? isReport(turn) ? report : plan(assignment('a', 'dev')) : undefined);
+      const subject = engine(transport);
+      subject.say(team, 'Edit');
+      await until(subject, () => transport.turns.some(turn => turn.handle === 'dev'));
+      file(work('a').directory, 'work', 'done');
+      switch (change) {
+        case 'no change': break;
+        case 'local edits': edit(); break;
+        case 'commit': file(repo, 'extra', 'unexpected'); break;
+        case 'reset': git(repo, 'reset', '--hard', 'other'); break;
+        case 'switch at the same commit': git(repo, 'checkout', '-b', 'different'); break;
+        case 'non-fast-forward merge': git(repo, 'merge', '--no-ff', '-m', 'Merge other', 'other'); break;
+        default:
+          if (change === 'commit, reset and fast-forward') {
+            file(repo, 'extra', 'unexpected');
+            git(repo, 'reset', '--hard', 'HEAD^');
+          }
+          if (change === 'two fast-forwards') git(repo, 'merge', '--ff-only', 'first');
+          git(repo, 'merge', '--ff-only', 'other');
+          if (change === 'fast-forward and new edits') edit();
+          if (change === 'missing reflog') git(repo, 'reflog', 'expire', '--expire=all', 'HEAD');
+          if (change === 'failed reflog read') {
+            const run = transport.shell.bind(transport);
+            transport.shell = async (...args) => {
+              if (args[2].includes('tail -c +')) throw new Error('Could not read reflog');
+              return run(...args);
+            };
+          }
+      }
+      transport.finish('dev', done);
+      await settle(subject);
+      expect(task().phase).toBe('done');
+      expect(store.taskMessages(task().id).filter(m => m.text.startsWith('Your own checkout '))).toHaveLength(warn ? 1 : 0);
+    });
+
     describe('automatic worktree cleanup', () => {
       const hour = 3_600_000;
       const removed = () => store.taskMessages(task().id).filter(m => m.kind === 'system' && m.text.includes('Branches and commits'));
