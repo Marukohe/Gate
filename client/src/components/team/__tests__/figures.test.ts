@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TeamRole, TeamRolePreset } from '@shared/types';
-import { catOf, catUrl } from '../cats';
+import { figureOf, figureUrl } from '../figures';
 
 // The presets of server/src/teams/roles.ts. The browser tests compare the pictures with what the server really sends.
 const presets = ([
@@ -18,21 +18,21 @@ const presets = ([
   ['release-engineer', 'Release engineer', 'developer'],
 ] as [string, string, TeamRole][]).map(([id, title, role]) => ({ id, title, role }) as TeamRolePreset);
 
-describe('cats', () => {
-  it('has two pictures for every role preset', () => {
-    const urls = presets.flatMap(({ id }) => [catUrl(id), catUrl(id, true)]);
+describe('figures', () => {
+  it('has a picture of its own for every role preset', () => {
+    const urls = presets.map(({ id }) => figureUrl(id));
     expect(urls.every(Boolean)).toBe(true);
-    expect(new Set(urls).size).toBe(24);
+    expect(new Set(urls).size).toBe(12);
   });
   it('follows the title when it names a preset and the part in the team otherwise', () => {
-    expect(presets.map((preset) => catOf(preset, presets))).toEqual(presets.map(({ id }) => id));
-    expect(catOf({ role: 'developer', title: ' backend DEVELOPER ' }, presets)).toBe('backend-developer');
-    expect(catOf({ role: 'reviewer', title: 'Data analyst' }, presets)).toBe('reviewer');
-    expect(catOf({ role: 'tester' }, presets)).toBe('tester');
-    expect(catOf({ role: 'developer', title: '' }, presets)).toBe('developer');
+    expect(presets.map((preset) => figureOf(preset, presets))).toEqual(presets.map(({ id }) => id));
+    expect(figureOf({ role: 'developer', title: ' backend DEVELOPER ' }, presets)).toBe('backend-developer');
+    expect(figureOf({ role: 'reviewer', title: 'Data analyst' }, presets)).toBe('reviewer');
+    expect(figureOf({ role: 'tester' }, presets)).toBe('tester');
+    expect(figureOf({ role: 'developer', title: '' }, presets)).toBe('developer');
   });
   it('falls back to the part in the team for a Gate without presets and for presets without a picture', () => {
-    expect(catOf({ role: 'developer', title: 'UX designer' })).toBe('developer');
-    expect(catOf({ role: 'developer', title: 'Poet' }, [...presets, { ...presets[1], id: 'poet', title: 'Poet' }])).toBe('developer');
+    expect(figureOf({ role: 'developer', title: 'UX designer' })).toBe('developer');
+    expect(figureOf({ role: 'developer', title: 'Poet' }, [...presets, { ...presets[1], id: 'poet', title: 'Poet' }])).toBe('developer');
   });
 });

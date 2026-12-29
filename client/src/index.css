@@ -597,9 +597,10 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
   background: oklch(0.9 0.06 var(--team-hue)); color: oklch(0.38 0.1 var(--team-hue));
 }
 .dark .team-avatar { background: oklch(0.34 0.07 var(--team-hue)); color: oklch(0.88 0.07 var(--team-hue)); }
-/* A cat has its own colours, so it needs a stronger ground than a letter. Only the ground says who it is. */
-.team-avatar[data-cat] { background: oklch(0.86 0.075 var(--team-hue)) center / 100% no-repeat; }
-.dark .team-avatar[data-cat] { background-color: oklch(0.5 0.09 var(--team-hue)); }
+/* A robot has its own colours, so it needs a stronger ground than a letter. The ground tells members with the same role apart,
+   so the figure leaves some of it free all around. */
+.team-avatar[data-figure] { background: oklch(0.8 0.115 var(--team-hue)) center / 90% no-repeat; }
+.dark .team-avatar[data-figure] { background-color: oklch(0.6 0.12 var(--team-hue)); }
 .team-avatar[data-active]::after {
   content: ''; position: absolute; inset: -3px; border-radius: 9999px; border: 2px solid var(--status-running);
 }
@@ -731,12 +732,9 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 /* The notch keeps the state dot readable on every row background. */
 .team-disc[data-marked] { mask: radial-gradient(circle at calc(100% - 0.1875rem) calc(100% - 0.1875rem), transparent 0.34375rem, #000 0.375rem); }
 .team-disc > * { position: absolute; display: grid; place-items: center; border-radius: 50%; font-weight: 650; line-height: 1; }
-/* Stronger fills than in the chat, because small circles on grey need more contrast. The hue stays the same. */
-.team-disc > .team-avatar { background-color: oklch(0.83 0.1 var(--team-hue)); color: oklch(0.32 0.1 var(--team-hue)); }
-.dark .team-disc > .team-avatar { background-color: oklch(0.45 0.11 var(--team-hue)); color: oklch(0.95 0.04 var(--team-hue)); }
-/* A little smaller than its circle, so that the member's colour still shows around the ears. */
-.team-disc > .team-avatar[data-cat] { background-size: 90%; background-position: center bottom; }
-.dark .team-disc > .team-avatar[data-cat] { background-color: oklch(0.6 0.11 var(--team-hue)); }
+/* Stronger fills for letters than in the chat, because small circles on grey need more contrast. The hue stays the same. */
+.team-disc > .team-avatar:not([data-figure]) { background-color: oklch(0.83 0.1 var(--team-hue)); color: oklch(0.32 0.1 var(--team-hue)); }
+.dark .team-disc > .team-avatar:not([data-figure]) { background-color: oklch(0.45 0.11 var(--team-hue)); color: oklch(0.95 0.04 var(--team-hue)); }
 .team-picture > .monitor-dot { position: absolute; right: -0.0625rem; bottom: -0.0625rem; width: 0.5rem; height: 0.5rem; }
 .team-said { display: block; overflow: hidden; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1.0625rem; text-overflow: ellipsis; white-space: nowrap; }
 
