@@ -5,6 +5,7 @@ import { createDb } from '../db.js';
 import { teamRoutes } from '../routes/teams.js';
 import { TeamEngine } from '../teams/engine.js';
 import { ProposalJobs } from '../teams/proposal-jobs.js';
+import { proposeTeam } from '../teams/propose.js';
 import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
 import type { AgentService } from '../agents/service.js';
 import { Gateways } from '../gateways.js';
@@ -352,5 +353,15 @@ describe('team suggestions', () => {
       http.close();
       db.close();
     }
+  });
+
+  it('does not select a Desktop directory when matching repositories for a goal mentioning Windows', () => {
+    const host = server('claude');
+    host.sessions = [
+      { ...host.sessions[0], id: 's1', cwd: '/Users/me/Desktop', updatedAt: 2 },
+      { ...host.sessions[0], id: 's2', cwd: '/repos/notes', updatedAt: 1 },
+    ];
+    const result = proposeTeam([host], 'notes 只做 iOS，不做 Windows');
+    expect(result.projects.filter((project) => project.suggested).map((project) => project.path)).toEqual(['/repos/notes']);
   });
 });
