@@ -10,7 +10,7 @@ import { resolveHire, uniqueHandle } from './roles.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, type TeamAction, type TeamReply } from './protocol.js';
 import { checkScope, type Delivery, type MemberWork, type TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
-import { endpointOf, locksWorktreeContainer, type TeamTransport, type TurnState } from './transport.js';
+import { endpointOf, locksWorktreeContainer, sessionAsking, type TeamTransport, type TurnState } from './transport.js';
 import { IntegrationGit, integrationKey, type ConflictResolutionCheck } from './integration.js';
 import { restoreWorkspace, sessionFor, TeamCleanup } from './cleanup.js';
 import { hiddenTaskWorktree, withWorktreeContainerLock, worktreeContainerOf } from '../worktree-container.js';
@@ -187,6 +187,7 @@ export class TeamEngine {
   private readonly cleanup: TeamCleanup;
   private readonly compactor: TeamCompactor;
   private lastLookup = 0;
+  private nextQuestionCheck = 0;
   private serverLookup?: Promise<MonitorServer[]>;
   private sending = 0;
 
@@ -217,6 +218,7 @@ export class TeamEngine {
     try {
       await this.learnEndpoints(undefined, now);
       for (const delivery of this.startable(now)) work.push(track(this.exclusive(delivery, () => this.start(delivery))));
+      if (now >= this.nextQuestionCheck) work.push(track(this.checkSessionQuestions(now)));
       for (const entry of this.mergeable(now)) work.push(track(this.integrate(entry)));
       work.push(track(this.cleanup.tick(now)));
     } catch (error) {
@@ -274,6 +276,31 @@ export class TeamEngine {
     await this.lookupServers().catch(() => []);
     for (const id of missing) {
       if (!this.endpoints.has(id)) this.missingEndpoints.set(id, now + ENDPOINT_RETRY);
+    }
+  }
+
+  // A user can chat directly with a member even while the team is paused.
+  // Check one shared monitor snapshot without resuming any native sessions.
+  private async checkSessionQuestions(now: number) {
+    const interval = this.options.pollInterval ?? POLL_INTERVAL;
+    this.nextQuestionCheck = now + interval;
+    // Give a starting turn's detail read precedence over its monitor snapshot.
+    const starting = new Set([...this.inFlight.values()].map(d => d.memberId));
+    const bindings = this.store.unobservedSessions().filter(b => !starting.has(b.memberId));
+    if (!bindings.length) return;
+    const servers = await this.transport.servers(interval).catch(() => []);
+    for (const server of servers) {
+      if (server.state !== 'connected') continue;
+      const members = new Map(bindings.filter(b => b.serverId === server.id).map(b => [b.sessionId, b]));
+      if (!members.size) continue;
+      for (const session of server.sessions) {
+        const member = members.get(session.id);
+        if (!member || session.state === 'unknown' || session.compacting) continue;
+        const asking = sessionAsking(session);
+        if (asking === Boolean(member.waiting)) continue;
+        const teamId = this.store.observeSessionQuestion(member.memberId, server.id, session.id, asking);
+        if (teamId) this.publish(teamId);
+      }
     }
   }
 
@@ -747,13 +774,14 @@ export class TeamEngine {
       }
       const existingState = existing ? await this.transport.read(existing.serverId, existing.sessionId) : undefined;
       const waitForSession = (state: TurnState) => {
-        if (!existing || !state.busy) return;
-        this.busySessions.get(member.serverId)?.add(existing.sessionId);
+        if (!existing) return;
         // This session can already be awaiting input before a queued team turn starts.
         asking = state.asking;
-        if (asking && !this.watches.get(delivery.id)?.asked && this.store.delivery(delivery.id)?.status === 'queued') {
-          this.sessionQuestion({ ...delivery, serverId: existing.serverId, sessionId: existing.sessionId });
+        if (this.store.delivery(delivery.id)?.status === 'queued') {
+          this.sessionQuestion({ ...delivery, serverId: existing.serverId, sessionId: existing.sessionId }, asking);
         }
+        if (!state.busy) return;
+        this.busySessions.get(member.serverId)?.add(existing.sessionId);
         throw new Unavailable('is waiting for its session to become idle');
       };
       if (existingState) waitForSession(existingState);
@@ -1138,14 +1166,17 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         changedAt: watch.changedAt,
       });
     }
-    if (state.asking !== Boolean(watch.asked)) {
+    if (state.asking !== watch.asked) {
+      const wasAsking = watch.asked;
       watch.asked = state.asking;
-      if (state.asking) this.sessionQuestion(delivery);
-      else this.publish(delivery.teamId);
+      this.sessionQuestion(delivery, state.asking);
+      if (wasAsking) this.publish(delivery.teamId);
     }
   }
-  private sessionQuestion(delivery: Delivery) {
-    this.gateNotice(delivery, `@${this.handle(delivery.memberId)} is waiting for an answer inside its session. Open the session to reply.`);
+  private sessionQuestion(delivery: Delivery, asking: boolean) {
+    if (!delivery.serverId || !delivery.sessionId) return;
+    const teamId = this.store.observeSessionQuestion(delivery.memberId, delivery.serverId, delivery.sessionId, asking, delivery);
+    if (teamId) this.publish(teamId);
   }
   private gateNotice(delivery: Delivery, text: string) {
     const task = this.store.task(delivery.taskId);

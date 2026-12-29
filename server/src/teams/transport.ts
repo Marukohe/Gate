@@ -3,9 +3,13 @@ import type { Gateways } from '../gateways.js';
 import { SessionGit } from '../session-git.js';
 import { quote } from '../ssh.js';
 import { withWorktreeContainerLock, worktreeContainerOf, worktreeContainerScript } from '../worktree-container.js';
-import type { GitWorktrees, Item, MonitorServer, SessionDetail, SessionUsage, ShellResult, VisibilityOptions } from '../types.js';
+import type { GitWorktrees, Item, MonitorServer, Session, SessionDetail, SessionUsage, ShellResult, VisibilityOptions } from '../types.js';
 
 class WorktreeContainerError extends Error {}
+
+// Codex can ask an asynchronous question while the turn keeps running.
+export const sessionAsking = (session: Session) => session.state === 'waiting' ||
+  (session.state === 'running' && Boolean(session.attentionReason));
 
 export interface TurnState {
   busy: boolean; asking: boolean; turnId: string | null; items: Item[]; nextCursor?: string | null; name?: string; cwd?: string;
@@ -14,7 +18,7 @@ export interface TurnState {
   canCompact?: boolean;
 }
 export interface TeamTransport {
-  servers(): Promise<MonitorServer[]>;
+  servers(maxAgeMs?: number): Promise<MonitorServer[]>;
   suggest?(id: string, prompt: string, signal: AbortSignal): Promise<string | undefined>;
   unfilteredDirectories?(serverId: string): Promise<string[] | undefined>;
   start(serverId: string, cwd: string, prompt: string, options: { model?: string; effort?: string; images?: string[] }): Promise<{ sessionId: string; error?: string; turnId?: string }>;
@@ -103,8 +107,8 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
   };
   containerLockedAddWorktree.add(addWorktree);
   const transport: TeamTransport = {
-    async servers() {
-      const remote = await gateways.monitor();
+    async servers(maxAgeMs) {
+      const remote = await gateways.monitor(false, maxAgeMs);
       // Local backends return all sessions directly. Remote monitors can omit hidden and archived sessions.
       return [...agents.monitor().servers.map(server => ({ hasFilters: false, ...server })), ...remote.servers];
     },
@@ -141,9 +145,7 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       const path = session(sessionId) + (cursor ? `?${new URLSearchParams({ cursor })}` : '');
       const detail = (await gateways.call<SessionDetail>(id, path))?.value ?? await agents.detail(id, sessionId, cursor);
       const { state, name, cwd } = detail.session;
-      // Codex can ask an asynchronous question while the turn keeps running.
-      const asking = detail.requests.length > 0 || state === 'waiting' ||
-        (state === 'running' && Boolean(detail.session.attentionReason));
+      const asking = detail.requests.length > 0 || sessionAsking(detail.session);
       return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId,
         items: detail.items, nextCursor: detail.nextCursor, name, cwd, supportsImages: detail.capabilities?.images,
         usage: detail.usage, canCompact: detail.capabilities?.compact };

@@ -204,6 +204,10 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     memberId TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE, serverId TEXT NOT NULL, cwd TEXT NOT NULL,
     sessionId TEXT NOT NULL, told TEXT NOT NULL DEFAULT '{}'
   );
+  CREATE TABLE IF NOT EXISTS team_session_waits (
+    memberId TEXT PRIMARY KEY REFERENCES team_sessions(memberId) ON DELETE CASCADE,
+    serverId TEXT NOT NULL, sessionId TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS team_member_work (
     id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE,
     itemId TEXT NOT NULL REFERENCES team_items(id) ON DELETE CASCADE, memberId TEXT NOT NULL,
@@ -408,6 +412,14 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
   };
   const backlog = createBacklogStore(db);
   const owners = createSessionOwners(db, onSessionsChanged);
+  const currentSessions = `FROM team_sessions s JOIN team_members m ON m.id = s.memberId
+    LEFT JOIN team_session_waits w ON w.memberId = s.memberId AND w.serverId = s.serverId AND w.sessionId = s.sessionId
+    WHERE NOT m.removed AND s.serverId = m.serverId AND s.cwd = m.cwd`;
+  const unobserved = db.prepare(`SELECT s.memberId, s.serverId, s.sessionId, w.memberId IS NOT NULL AS waiting
+    ${currentSessions} AND NOT EXISTS (SELECT 1 FROM team_deliveries d
+      WHERE d.memberId = s.memberId AND d.status IN ('sending','running'))`);
+  const binding = db.prepare(`SELECT m.teamId, m.handle, w.memberId IS NOT NULL AS waiting
+    ${currentSessions} AND s.memberId = ? AND s.serverId = ? AND s.sessionId = ?`);
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -744,6 +756,25 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
     session: (memberId: string) => one((row) => ({ ...row, told: json(row.told, {}) }) as unknown as MemberSession, 'SELECT * FROM team_sessions WHERE memberId = ?', memberId),
     sessionOwners: owners.get,
+    // Running turns already read native detail. For the rest, check only current bindings, including paused ones.
+    unobservedSessions: () => unobserved.all() as { memberId: string; serverId: string; sessionId: string; waiting: number }[],
+    // One waiting interval can span a queue, a turn, a pause and a restart. Record it with the chat notice.
+    observeSessionQuestion(memberId: string, serverId: string, sessionId: string, asking: boolean, delivery?: Delivery): string | undefined {
+      const current = binding.get(memberId, serverId, sessionId) as { teamId: string; handle: string; waiting: number } | undefined;
+      if (!current || Boolean(current.waiting) === asking) return;
+      if (!asking) {
+        run('DELETE FROM team_session_waits WHERE memberId = ?', memberId);
+        return;
+      }
+      const { teamId, handle } = current;
+      store.transaction(() => {
+        run('INSERT OR REPLACE INTO team_session_waits (memberId, serverId, sessionId) VALUES (?, ?, ?)', memberId, serverId, sessionId);
+        store.addMessage({ teamId, taskId: delivery?.taskId, itemId: delivery?.itemId, serverId, sessionId,
+          from: 'gate', to: 'user', kind: 'system',
+          text: `@${handle} is waiting for an answer inside its session. Open the session to reply.` });
+      });
+      return teamId;
+    },
     saveSession(memberId: string, { serverId, cwd, sessionId, told }: MemberSession) {
       const changed = run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
         DO UPDATE SET serverId = excluded.serverId, cwd = excluded.cwd, sessionId = excluded.sessionId, told = excluded.told`,

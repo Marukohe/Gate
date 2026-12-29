@@ -265,8 +265,12 @@ Neither operation deletes or archives a session or removes its pin.
 On upgrade, Gate records each existing binding's origin from `team_sessions.told.adopted` before importing older
 delivery references. For a replaced session with only old deliveries, earlier Gate versions kept no adoption flag.
 Gate treats that history as team-created. The separate `team_session_origins` table preserves new bindings through
-renewal, prompt resets and rollback. Native questions during a member turn or while work waits for a busy session
-appear in team chat with the session link. Answer them inside the session.
+renewal, prompt resets and rollback.
+
+When a current member's tool asks for input, Gate posts a reminder in team chat with the session link.
+This includes direct chats outside team turns, paused members and paused teams. Gate checks the shared monitor
+between turns and reads session details during turns. It remembers the wait across restarts and reconnects,
+and can notify again once it sees the session leave that state. Answer the tool inside the session.
 
 ## Team turns
 

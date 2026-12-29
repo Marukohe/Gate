@@ -143,6 +143,8 @@ keep other project workflows out.
   Apply `Session.teamId` on the parent monitor after qualifying connections. Invalidate cached monitors on binding
   and membership changes. `team_session_origins` keeps team-created sessions inside the team after replacement or
   departure. Adopted sessions return to ordinary lists when unbound. Deleting the team releases both kinds.
+  Check current member sessions for native questions even without a turn or while paused. Share monitor snapshots
+  between turns and deduplicate chat notices across restarts and turn changes with `team_session_waits`.
   See [Team push notifications](docs/session-monitor.md#team-push-notifications).
   Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
   validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit

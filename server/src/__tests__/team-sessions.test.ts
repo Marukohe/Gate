@@ -157,7 +157,87 @@ it('shows a native question in team chat once per waiting interval, including as
   } finally { db.close(); }
 });
 
-it('flags a pre-existing question while a queued turn waits without sending or repeating the notice', async () => {
+it.each(['no turn', 'paused member', 'paused team'])('alerts from the monitor with %s, once per wait even after restart', async mode => {
+  const db = createDb(':memory:');
+  try {
+    const store = db.teams;
+    const team = store.createTeam('Demo', 'Goal', [lead, { ...lead, handle: 'dev', role: 'developer' }]);
+    const member = store.members(team.id).find(m => m.handle === 'dev')!;
+    store.saveSession(member.id, binding('old'));
+    store.saveSession(member.id, binding('active', true));
+    if (mode !== 'no turn') {
+      const task = store.createTask(team.id, 'Example', 10);
+      store.addDelivery({ teamId: team.id, taskId: task.id, memberId: member.id, purpose: 'chat', event: 'test' });
+      if (mode === 'paused team') store.updateTeam(team.id, { paused: true });
+      else store.updateMember(member.id, { paused: true });
+    }
+    const active = { id: 'active', state: 'waiting', attentionReason: '' };
+    const local = { id: 'local', state: 'connected', sessions: [active, { id: 'old', state: 'waiting' }] };
+    const agents = { detail: vi.fn(), monitor: () => ({ servers: [{ ...local, id: 'other' }] }) };
+    const gateways = { call: vi.fn(), monitor: async () => ({ servers: [local] }) };
+    const transport = createTeamTransport(agents as unknown as AgentService, gateways as unknown as Gateways);
+    const create = () => new TeamEngine(store, transport, () => {}, { pollInterval: 0 });
+    let engine = create();
+    const read = () => store.messages(team.id, 20);
+    await engine.tick();
+    await engine.tick();
+    expect(read()).toMatchObject([{ from: 'gate', kind: 'system', to: 'user', serverId: 'local', sessionId: 'active' }]);
+    expect(placeTeamMessage(read()[0])).toBe('alert');
+    expect(store.openQuestions(team.id)).toHaveLength(0);
+    engine = create();
+    local.state = 'error';
+    active.state = 'idle';
+    await engine.tick();
+    local.state = 'connected';
+    active.state = 'unknown';
+    await engine.tick();
+    active.state = 'waiting';
+    await engine.tick();
+    expect(read()).toHaveLength(1);
+    active.state = 'running';
+    await engine.tick();
+    active.attentionReason = 'Waiting for your answer';
+    await engine.tick();
+    await engine.tick();
+    expect(read()).toHaveLength(2);
+    if (mode === 'no turn') {
+      active.attentionReason = '';
+      await engine.tick();
+      store.updateMember(member.id, { removed: true });
+      active.state = 'waiting';
+      await engine.tick();
+      expect(read()).toHaveLength(2);
+    }
+    expect(agents.detail).not.toHaveBeenCalled();
+    expect(gateways.call).not.toHaveBeenCalled();
+  } finally { db.close(); }
+});
+
+it('shares a rate-limited monitor across idle members and rechecks bindings after the read', async () => {
+  const db = createDb(':memory:');
+  try {
+    const store = db.teams;
+    const team = store.createTeam('Demo', 'Goal', [lead, { ...lead, handle: 'dev', role: 'developer' }]);
+    const [first, second] = store.members(team.id);
+    store.saveSession(first.id, binding('a'));
+    store.saveSession(second.id, binding('b'));
+    const monitor = vi.fn(async () => {
+      store.saveSession(first.id, binding('replacement'));
+      return { servers: [{ id: 'local', state: 'connected', sessions: ['a', 'b', 'replacement'].map(id => ({ id, state: 'waiting' })) }] };
+    });
+    const transport = createTeamTransport({ monitor: () => ({ servers: [] }) } as unknown as AgentService, { monitor } as unknown as Gateways);
+    const engine = new TeamEngine(store, transport, () => {});
+    await engine.tick(1000);
+    await engine.tick(2000);
+    expect(monitor).toHaveBeenCalledOnce();
+    expect(store.messages(team.id, 20).map(m => m.sessionId)).toEqual(['b']);
+    await engine.tick(4000);
+    expect(monitor).toHaveBeenCalledTimes(2);
+    expect(store.messages(team.id, 20).map(m => m.sessionId)).toEqual(['b', 'replacement']);
+  } finally { db.close(); }
+});
+
+it.each([false, true])('flags a pre-existing question once while a queued turn waits (initially paused: %s)', async paused => {
   const db = createDb(':memory:');
   try {
     const store = db.teams;
@@ -168,11 +248,17 @@ it('flags a pre-existing question while a queued turn waits without sending or r
     const d = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: member.id, purpose: 'lead', event: 'test' });
     const agents = {
       detail: async () => ({ session: { state: 'waiting' }, items: [], requests: [{ id: 'decision' }] }),
-      monitor: () => ({ servers: [{ id: 'local', state: 'connected', host: 'example.invalid', sessions: [] }] }),
+      monitor: () => ({ servers: [{ id: 'local', state: 'connected', host: 'example.invalid', sessions: [{ id: 'mine', state: 'waiting' }] }] }),
     };
     const gateways = { call: async () => undefined, monitor: async () => ({ servers: [] }) };
     const transport = createTeamTransport(agents as unknown as AgentService, gateways as unknown as Gateways);
     const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 0 });
+    if (paused) {
+      store.updateMember(member.id, { paused: true });
+      await engine.tick();
+      expect(store.messages(team.id, 20)).toHaveLength(1);
+      store.updateMember(member.id, { paused: false });
+    }
     await engine.tick();
     await engine.tick();
     expect(store.delivery(d.id)?.status).toBe('queued');
