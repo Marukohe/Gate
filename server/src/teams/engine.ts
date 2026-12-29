@@ -1077,7 +1077,16 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     watch.next = now + (this.options.pollInterval ?? POLL_INTERVAL);
     let state: TurnState;
     // An unreachable machine does not end the turn that runs there.
-    try { state = await this.transport.read(delivery.serverId!, delivery.sessionId!); } catch { return; }
+    try { state = await this.transport.read(delivery.serverId!, delivery.sessionId!); } catch (error) {
+      if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
+      if (isMissingSessionError(error)) {
+        const wasAsking = watch.asked;
+        watch.asked = false;
+        const published = this.sessionQuestion(delivery, false);
+        if (wasAsking && !published) this.publish(delivery.teamId);
+      }
+      return;
+    }
     if (this.store.delivery(delivery.id)?.status !== 'running') { this.watches.delete(delivery.id); return; }
     // A follow-up holds the report, but the lead's tool can still need an answer.
     const archived = state.asking && await this.isSessionArchived(delivery.serverId!, delivery.sessionId!, true);
