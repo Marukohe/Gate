@@ -189,3 +189,54 @@ describe('incremental team reads', () => {
     expect(token(3)).toBe('saved');
   });
 });
+
+describe('team list refresh retry state', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchTeam);
+    useTeamStore.setState({ teams: null, listFailed: false, listStale: false, sessions: new Set(), supportsImages: false, roles: undefined });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    fetchTeam.mockReset();
+  });
+
+  it('marks transient failures stale on initial load and after an empty list, but not on 404', async () => {
+    fetchTeam.mockResolvedValueOnce(Response.json({ error: 'Not found' }, { status: 404 }));
+    await state().refresh();
+    expect(state().listFailed).toBe(true);
+    expect(state().listStale).toBe(false);
+
+    useTeamStore.setState({ teams: null, listFailed: false, listStale: false });
+    fetchTeam.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503 }));
+    await state().refresh();
+    expect(state().listFailed).toBe(true);
+    expect(state().listStale).toBe(true);
+
+    respond({ teams: [], sessions: [] });
+    await state().refresh();
+    expect(state().teams).toEqual([]);
+    expect(state().listFailed).toBe(false);
+    expect(state().listStale).toBe(false);
+
+    // A transient 503 after an empty list was already confirmed still schedules recovery.
+    fetchTeam.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503 }));
+    await state().refresh();
+    expect(state().teams).toEqual([]);
+    expect(state().listStale).toBe(true);
+
+    // Recovering with an unchanged empty list clears listStale so polling stops again.
+    respond({ teams: [], sessions: [] });
+    await state().refresh();
+    expect(state().listStale).toBe(false);
+
+    // A 503 followed by 404 clears listStale so polling stops for older Gates without teams.
+    useTeamStore.setState({ teams: null, listFailed: false, listStale: false });
+    fetchTeam.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503 }));
+    await state().refresh();
+    expect(state().listStale).toBe(true);
+    fetchTeam.mockResolvedValueOnce(Response.json({ error: 'Not found' }, { status: 404 }));
+    await state().refresh();
+    expect(state().listFailed).toBe(true);
+    expect(state().listStale).toBe(false);
+  });
+});

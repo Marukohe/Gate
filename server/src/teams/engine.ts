@@ -207,6 +207,7 @@ export class TeamEngine {
 
   // Starts due work and returns when that work settles. Overlapping calls never handle the same delivery twice.
   async tick(now = Date.now()) {
+    if (!this.inFlight.size && !this.store.hasTeams()) return;
     const errors: unknown[] = [];
     const track = (promise: Promise<void>) => promise.catch((error: unknown) => { errors.push(error); });
     const active = this.store.deliveries('running', 'recheck');

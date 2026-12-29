@@ -420,6 +420,9 @@ keep other project workflows out.
   `modeReady` (up to 1.2 seconds), then default to simple mode. When the mode changes, retain the end or anchor
   the first visible message, using its nearest visible neighbor if it disappears.
   Simple mode may prefill a bounded number of pages when tools leave little visible dialogue.
+  In finished single-session turns, simple mode folds short progress remarks before the last tool step into one
+  expandable disclosure line (`simple-turns.ts`, `SimpleTurnRows.tsx`) using `hidden="until-found"`, keeping the
+  reading position fixed and deferring folding when updates are in view or folding would shift the reply.
   Collapse Claude Code context summaries in full view and exclude them from simple-mode display and history counts.
   Auto-load once per entry into the top zone; failed requests wait for explicit retry.
   Keep the history control stable during loading, with a delayed progress indicator in reserved space.

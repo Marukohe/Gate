@@ -158,14 +158,14 @@ describe('team suggestions', () => {
 
   it('restores repository coverage after keeping a lead with an edited directory', async () => {
     const host = server('codex');
-    host.sessions = ['/w/gate', '/w/gate-mobile'].map((cwd, i) => ({ ...host.sessions[0], cwd, updatedAt: 2 - i }));
+    host.sessions = ['/w/api', '/w/mobile'].map((cwd, i) => ({ ...host.sessions[0], cwd, updatedAt: 2 - i }));
     const suggest = async () => JSON.stringify({ ...valid, projects: [...valid.projects, { id: 'repo_2', reason: 'iOS' }],
       members: [member('lead'), { ...member('ios-developer'), project: 'repo_2' }] });
     const jobs = new ProposalJobs({ servers: async () => [host], suggest });
-    const request = 'Gate 服务端加 iOS';
+    const request = 'API 服务端加 iOS';
     const original = jobs.start(request);
     await vi.waitFor(() => expect(original.status).toBe('done'), { interval: 1 });
-    const lead = { ...original.proposal!.members[0], keep: true, cwd: '/w/gate-mobile' };
+    const lead = { ...original.proposal!.members[0], keep: true, cwd: '/w/mobile' };
     expect(lead.projectKey).toBe(original.proposal!.projects[0].key); // stale after editing cwd
     const job = jobs.start(request, undefined, [lead]);
     await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
@@ -174,7 +174,7 @@ describe('team suggestions', () => {
     expect(result.members).toContainEqual(lead);
     expect(result.projects.filter(p => p.suggested)).toHaveLength(2);
     expect(result.members).toContainEqual(expect.objectContaining({
-      role: 'developer', serverId: 'codex', cwd: '/w/gate', projectKey: lead.projectKey,
+      role: 'developer', serverId: 'codex', cwd: '/w/api', projectKey: lead.projectKey,
     }));
   });
 

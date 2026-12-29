@@ -28,13 +28,17 @@ function status(team: TeamSummary) {
 
 export function TeamList({ current, waitingOnly, onOpen }: { current: string | null; waitingOnly: boolean; onOpen: (id: string) => void }) {
   const teams = useTeamStore((state) => state.teams);
+  const listStale = useTeamStore((state) => state.listStale);
   const refresh = useTeamStore((state) => state.refresh);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const shouldPoll = Boolean(teams?.length) || listStale;
   useEffect(() => {
-    void refresh();
+    if (!shouldPoll) return;
     const poll = setInterval(() => { if (!document.hidden) void refresh(); }, 15_000);
-    return () => { clearInterval(poll); clearTimeout(timer.current); };
-  }, [refresh]);
+    return () => { clearInterval(poll); };
+  }, [shouldPoll, refresh]);
+  useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     if (!teams) return;
     const wait = setTimeout(() => void warmFigures(teams.flatMap(({ members }) => members ?? []), useTeamStore.getState().roles), 300);

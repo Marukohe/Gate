@@ -481,6 +481,22 @@ export class Gateways {
           upstream.resume();
           throw new Error('Unexpected redirect');
         }
+        if (family === 'teams' && status === 404) {
+          const chunks: Buffer[] = [];
+          let total = 0;
+          for await (const chunk of upstream) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (total < 4096) { chunks.push(buf); total += buf.length; }
+          }
+          let message: unknown;
+          try { message = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: unknown } | null)?.error; } catch { /* Legacy HTML 404. */ }
+          res.status(404).json({
+            error: message === 'Team not found.'
+              ? 'Team not found.'
+              : `${link.peer.name} is running an older Gate that does not support safe handbook updates. Upgrade ${link.peer.name} to save changes.`,
+          });
+          return;
+        }
         // Keep proxy credentials and cookies out of the browser. File navigations remain inert on this origin.
         for (const header of ['allow', 'content-type', 'content-length', 'content-disposition', 'etag', 'content-encoding', 'vary']) {
           const value = upstream.headers[header];

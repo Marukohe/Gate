@@ -66,7 +66,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   const threads = script(gate.native, (member, prompt) => {
     if (prompt.includes('The acceptance check passed')) return { say: '', actions: [{ type: 'report', text: 'Export is ready.' }] };
     if (member === 'lead' && prompt.includes('The user asked, in their own words:\n"""\nSecond export\n"""')) {
-      return { say: 'Starting second export.', actions: [{ type: 'plan', title: 'Second export', understanding: 'Second export' }, { type: 'assign', key: 'export2', to: 'ServerC', title: 'Write second export' }] };
+      return { say: 'Starting second export.', actions: [{ type: 'plan', title: 'Second export', understanding: 'Second export' }, { type: 'assign', key: 'export2', to: 'WorkerC', title: 'Write second export' }] };
     }
     if (member === 'lead' && (prompt.includes('Quick check') || prompt.includes('follow-up'))) return { say: 'Noted.', actions: [{ type: 'finish' }] };
     if (member === 'lead' && !asked) {
@@ -74,7 +74,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
       return { say: 'Which format?', actions: [{ type: 'ask_user', text: 'CSV or JSON?', options: ['CSV', 'JSON'] }] };
     }
     if (member === 'lead') return { say: 'Starting with CSV.', actions: [{ type: 'plan', title: 'Export', understanding: 'CSV only' }, { type: 'assign', key: 'export', to: 'repo', title: 'Write the export' }] };
-    if (member === 'repo' || member === 'ServerC') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
+    if (member === 'repo' || member === 'WorkerC') return { say: 'Export written.', actions: [{ type: 'done', summary: 'Export written', evidence: ['npm test: 4 passed'], unverified: ['Windows'] }] };
     if ((member === 'reviewer' || member === 'Reviewer') && prompt.includes('Write second export') && !secondReview) {
       secondReview = true;
       return { hold: 'second', say: 'Approved.', actions: [{ type: 'approve', evidence: ['checked'] }] };
@@ -196,11 +196,11 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   expect(headerMetrics.height).toBeLessThanOrEqual(24);
   expect(headerMetrics.span).toBeLessThanOrEqual(24);
 
-  // Double-digit task number with realistic handles and a wide PM timestamp ("Reviewer to ServerC Approved #10 11:33 PM") also fits on one line at 390px.
+  // Double-digit task number with realistic handles and a wide PM timestamp ("Reviewer to WorkerC Approved #10 11:33 PM") also fits on one line at 390px.
   const detailBefore = await (await page.request.get(`${gate.origin}/api/teams/${teamId}`)).json();
   const renamed = detailBefore.members.map((entry) => ({
     id: entry.id,
-    handle: entry.handle === 'reviewer' ? 'Reviewer' : entry.handle === 'repo' ? 'ServerC' : entry.handle,
+    handle: entry.handle === 'reviewer' ? 'Reviewer' : entry.handle === 'repo' ? 'WorkerC' : entry.handle,
     role: entry.role, duty: entry.duty, serverId: entry.serverId, cwd: entry.cwd,
   }));
   expect((await page.request.put(`${gate.origin}/api/teams/${teamId}`, { headers, data: { members: renamed } })).status()).toBe(200);
@@ -229,7 +229,7 @@ test('a team turns one message into planned, reviewed and checked work in the gr
   const wideApproveHeader = log.locator('[data-kind="approve"]').filter({ has: page.getByRole('button', { name: '#10', exact: true }) }).first().locator('header');
   await expect(wideApproveHeader.getByRole('button', { name: '#10', exact: true })).toBeVisible();
   await expect(wideApproveHeader).toContainText('Reviewer');
-  await expect(wideApproveHeader).toContainText('ServerC');
+  await expect(wideApproveHeader).toContainText('WorkerC');
   const wideMetrics = await wideApproveHeader.evaluate((header) => {
     const measure = () => {
       const height = header.getBoundingClientRect().height;
@@ -3090,4 +3090,80 @@ test('user messages reply immediately while three workers run and show live wait
   releaseLead();
   for (const done of releaseWorkers) done();
   await expect(log.getByText('Finished long lead turn.', { exact: true })).toBeVisible();
+});
+
+test('team list skips idle polling when empty and recovers after transient 503 on initial load or first-team creation', async ({ page, gate }) => {
+  test.setTimeout(120_000);
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const headers = { Origin: gate.origin };
+
+  // 1. Confirmed empty list does not poll periodically, and a 503 on the WS-triggered refresh recovers automatically.
+  let calls = 0;
+  let failNext = 0;
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/teams') {
+      calls++;
+      if (failNext > 0) {
+        failNext--;
+        res.status(503).json({ error: 'Temporary outage' });
+        return;
+      }
+    }
+    next();
+  };
+
+  await gate.open(page);
+  await expect(page.getByRole('button', { name: 'Set up your first team', exact: true })).toBeVisible();
+  await page.waitForTimeout(800);
+  const settled = calls;
+  await page.waitForTimeout(16_000);
+  expect(calls).toBe(settled);
+
+  // Create the first team while its WS-triggered GET /api/teams fails with 503.
+  failNext = 1;
+  const created = await page.request.post(`${gate.origin}/api/teams`, {
+    headers,
+    data: {
+      name: 'Recovered Team',
+      goal: 'Ship safely',
+      members: [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+        { handle: 'dev', role: 'developer', duty: 'Build', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status()).toBe(201);
+  await expect.poll(() => failNext, { timeout: 5_000 }).toBe(0);
+  await expect(page.getByRole('button', { name: 'Set up your first team', exact: true })).toBeVisible();
+  // Without another WS event, the stale-list retry recovers automatically.
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Recovered Team/ })).toBeVisible({ timeout: 22_000 });
+
+  // 2. Two initial 503s on reload also recover automatically without an extra WS event.
+  failNext = 2;
+  await page.reload();
+  await expect.poll(() => failNext, { timeout: 5_000 }).toBe(0);
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Recovered Team/ })).toBeVisible({ timeout: 22_000 });
+
+  // 3. Initial 503 followed by 404 (older Gate without teams) clears retry state and stops polling.
+  let mode = '503-then-404';
+  let legacyCalls = 0;
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/teams') {
+      legacyCalls++;
+      if (mode === '503-then-404') {
+        mode = '404';
+        res.status(503).json({ error: 'Temporary outage' });
+        return;
+      }
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    next();
+  };
+  await page.reload();
+  await expect.poll(() => legacyCalls, { timeout: 5_000 }).toBeGreaterThanOrEqual(2);
+  await page.waitForTimeout(800);
+  const after404 = legacyCalls;
+  await page.waitForTimeout(16_000);
+  expect(legacyCalls).toBe(after404);
 });
