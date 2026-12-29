@@ -12,7 +12,7 @@ async function setup(page, gate) {
   gate.secondary.sessions.set('solo', session('solo', 'My own task', '/repo', 'running'));
   gate.secondary.sessions.set('build', session('build', members[0], '/atlas', 'running'));
   gate.secondary.sessions.set('check', session('check', members[1], '/repo', 'waiting'));
-  const marks = new Map(), team = { running: 1, needsUser: 0 };
+  const marks = new Map(), team = { running: 1, needsUser: 0 }, monitor = { teamSessions: true };
   await page.route('**/api/monitor', async (route) => {
     const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
     const snapshot = await response.json();
@@ -22,7 +22,8 @@ async function setup(page, gate) {
       item.state = gate.secondary.sessions.get(item.id)?.state ?? item.state;
       if (marks.has(item.id)) item.teamId = marks.get(item.id);
     }
-    await route.fulfill({ response, json: snapshot });
+    delete snapshot.teamSessions;
+    await route.fulfill({ response, json: { ...snapshot, ...monitor } });
   });
   await page.route('**/api/teams', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
@@ -43,7 +44,7 @@ async function setup(page, gate) {
     expect(joined.status()).toBe(204);
   }
   const mark = () => { marks.set('build', id); marks.set('check', id); };
-  return { id, marks, mark, team };
+  return { id, marks, mark, team, monitor };
 }
 
 const parts = (page) => ({
@@ -133,19 +134,72 @@ test('a session that leaves its team returns to the lists without a notice', asy
   expect(await page.getByRole('button', { name: 'Dismiss session notice' }).count()).toBe(0);
 });
 
+// What a session did for its team stays in the `sessions` of GET /teams for ten minutes after the task.
+const worked = (page, gate, ...ids) => page.route('**/api/teams', async (route) => {
+  if (route.request().method() !== 'GET') return route.fallback();
+  const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } }), list = await response.json();
+  await route.fulfill({ response, json: { ...list, sessions: ids.map((id) => JSON.stringify([gate.claudeId, id])),
+    teams: list.teams.map((entry) => ({ ...entry, running: 1, needsUser: 0 })) } });
+});
+
+test('a busy team counts while its session is hidden and an earlier one is listed again', async ({ page, gate }) => {
+  const { id, marks } = await setup(page, gate);
+  // Build is the user's own again. Check works for the team, but a filter hides it.
+  await worked(page, gate, 'build', 'check');
+  gate.secondary.sessions.get('build').state = 'idle';
+  marks.set('check', id);
+  const hidden = await page.request.post(`${gate.origin}/api/servers/${gate.claudeId}/sessions/check/archive`, { headers: { Origin: gate.origin }, data: { name: members[1], cwd: '/repo' } });
+  expect(hidden.ok()).toBe(true);
+  await page.reload();
+  const { sidebar, row, filter, header } = parts(page);
+  await expect(sidebar.getByRole('group', { name: 'Project /atlas' })).toBeVisible();
+  await expect(row).toBeVisible();
+  await expect(filter('Running')).toHaveText(/2$/);
+  await expect(header('Running sessions and teams')).toHaveText(/2$/);
+  await header('Running sessions and teams').click();
+  await expect(page.getByRole('dialog', { name: 'Running sessions and teams' }).getByRole('button', { name: /^Atlas 1 working/ })).toBeVisible();
+});
+
+for (const state of ['idle', 'running']) test(`new work of a session that left its team ${state} is announced`, async ({ page, gate }) => {
+  const { id, marks } = await setup(page, gate);
+  await worked(page, gate, 'build', 'check');
+  const build = gate.secondary.sessions.get('build');
+  build.state = state;
+  marks.set('build', id).set('check', id);
+  await page.reload();
+  const { sidebar } = parts(page), row = sidebar.getByRole('group', { name: 'Project /atlas' }); // Folded while idle.
+  const notice = page.getByRole('button', { name: 'Dismiss session notice' });
+  const poll = async () => { await page.waitForResponse('**/api/monitor'); await page.waitForResponse('**/api/monitor'); };
+  await expect(sidebar.getByRole('button', { name: /^My own task/ })).toBeVisible();
+  await expect(row).toHaveCount(0);
+  marks.delete('build');
+  await expect(row).toBeVisible();
+  await poll();
+  if (state === 'running') {
+    // The end of the turn it began for the team is not news.
+    build.state = 'idle';
+    await poll();
+    expect(await notice.count()).toBe(0);
+  }
+  build.state = 'running';
+  await poll();
+  build.state = 'idle';
+  await expect(page.getByRole('status').filter({ has: notice })).toContainText('Build page');
+});
+
 for (const [name, width] of [['a wide window', 1280], ['a 390px window', 390]]) {
   test(`a member's session opened from the team survives a reload and leads back in ${name}`, async ({ page, gate }) => {
     await page.setViewportSize({ width, height: 800 });
     const { id, mark } = await setup(page, gate);
     mark();
+    gate.teamStore.addMessage({ teamId: id, from: gate.teamStore.members(id)[0].id, kind: 'message', text: 'The page is ready.', serverId: gate.claudeId, sessionId: 'build' });
+    // Full mode has the way into a session on each message.
+    expect((await page.request.put(gate.origin + '/api/preferences/simple-mode', { headers: { Origin: gate.origin }, data: { enabled: false } })).ok()).toBe(true);
     await watch(page);
     const { sidebar, row } = parts(page), back = page.getByRole('button', { name: 'Return to Atlas', exact: true });
     await page.goto(`${gate.origin}/#team/${id}`);
     await page.reload();
-    await page.getByRole('button', { name: /^Members/ }).click();
-    const panel = page.getByRole('complementary', { name: 'Members' }).or(page.getByRole('dialog', { name: 'Members' }));
-    await panel.getByRole('button', { name: /^Kai/ }).click();
-    await panel.getByRole('button', { name: 'Open session' }).click();
+    await page.getByRole('article').filter({ hasText: 'The page is ready.' }).getByRole('button', { name: 'Open session' }).click();
     const title = page.getByRole('heading', { name: 'Build page', level: 1 });
     await expect(title).toBeVisible();
     await expect(back).toBeVisible();
@@ -174,7 +228,7 @@ for (const [name, width] of [['a wide window', 1280], ['a 390px window', 390]]) 
 }
 
 test('without marks from an older Gate the sessions are listed and counted as before', async ({ page, gate }) => {
-  await setup(page, gate);
+  delete (await setup(page, gate)).monitor.teamSessions;
   // An older Gate names the sessions its teams work in, but not in the monitor.
   await page.route('**/api/teams', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();

@@ -19,7 +19,7 @@ import {
   type SessionSnapshot,
 } from '@/lib/notifications';
 import { ToolTag } from '@/components/monitor/ToolTag';
-import type { TeamDetail, TeamMessage, TeamSummary } from '@shared/types';
+import type { MonitorServer, SessionState, TeamDetail, TeamMessage, TeamSummary } from '@shared/types';
 
 const questionState = ({ needsUser, latest }: TeamSummary) => `${needsUser}:${latest?.id ?? 0}`;
 
@@ -60,6 +60,8 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
   const teamQuestion = useTeamQuestions(waitingTeams, panel === 'waiting');
   const [notices, setNotices] = useState<SessionNotice[]>([]);
   const previous = useRef(new Map<string, SessionSnapshot>());
+  // The last state of each session while it belonged to a team.
+  const inTeam = useRef(new Map<string, SessionState>());
   const onOpenRef = useRef(onOpen);
   useEffect(() => { onOpenRef.current = onOpen; }, [onOpen]);
   const [lastCurrent, setLastCurrent] = useState(current);
@@ -88,6 +90,15 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
     return { waiting, running, anyDisconnected };
   }, [servers, error]);
   useEffect(() => {
+    const rememberTeams = (servers: MonitorServer[]) => {
+      for (const server of servers) for (const session of server.sessions) {
+        if (!session.teamId || session.state === 'unknown') continue;
+        const key = pairKey(server.id, session.id);
+        previous.current.delete(key);
+        inTeam.current.set(key, session.state);
+      }
+    };
+    rememberTeams(useMonitorStore.getState().servers ?? []);
     for (const item of otherSessions(useMonitorStore.getState().servers, null)) {
       const key = pairKey(item.serverId, item.threadId);
       if (item.session.state !== 'unknown' && !previous.current.has(key)) previous.current.set(key, snapshotOf(item));
@@ -106,13 +117,16 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
         if (item.session.state === 'unknown') continue;
         const key = pairKey(item.serverId, item.threadId);
         latestByKey.set(key, item);
+        // A session that left its team starts afresh. The turn it still runs belongs to the team, later ones do not.
+        if (inTeam.current.get(key) === 'running' && item.session.state === 'running') continue;
+        inTeam.current.delete(key);
         const before = previous.current.get(key);
         previous.current.set(key, snapshotOf(item));
         // First observation and reconnection establish a baseline, rather than a new alert.
         const detected = detectSessionNotice(before, item);
         if (!detected) continue;
         // An older Gate does not mark team sessions. A team announces its own results; its members finish many turns on the way.
-        if (detected.kind === 'completed' && useTeamStore.getState().sessions.has(sessionKey(item.serverId, item.threadId))) continue;
+        if (detected.kind === 'completed' && !state.marksTeamSessions && useTeamStore.getState().sessions.has(sessionKey(item.serverId, item.threadId))) continue;
         const isCurrent = !!current && current.serverId === item.serverId && current.threadId === item.threadId;
         if (!isCurrent || document.hidden) {
           if (desktopNotifications) {
@@ -126,10 +140,7 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
         }
         if (current && !isCurrent) incoming.push(detected);
       }
-      // A session that leaves its team starts afresh, without a notice about its work there.
-      for (const server of servers) for (const session of server.sessions) {
-        if (session.teamId) previous.current.delete(pairKey(server.id, session.id));
-      }
+      rememberTeams(servers);
       if (chimeKind) playNotificationChime(chimeKind);
       setNotices((old) => {
         if (!old.length && !incoming.length) return old;

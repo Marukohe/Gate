@@ -112,7 +112,9 @@ keep other project workflows out.
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
   `groupServers` and `otherSessions` leave team sessions out. Read `connection.sessions` where every session matters, such as directory
   suggestions and update checks. Pins stay saved and return with the session. `busyTeams` lists the teams for Running in the sidebar and
-  the header. An older Gate sends no `teamId`; its sessions stay listed and count themselves, not their team.
+  the header. `teamSessions: true` in the monitor says that the Gate marks team sessions. Never guess it from the marks or from `sessions` in
+  `GET /teams`, which keeps finished work for ten minutes. Without it (older Gate) sessions stay listed and count themselves, not their team.
+  A session that left its team is announced again, except for the turn it began there.
   A member's session opens from its team, selects the team in the sidebar and has a button back to it in the header. A session missing
   from the monitor takes its team from the history entry.
 - App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.

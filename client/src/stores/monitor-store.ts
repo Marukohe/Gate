@@ -12,10 +12,12 @@ const rememberMode = (simpleMode: boolean) => { try { localStorage.setItem(lastM
 // A read that never ends would also hold up every later one.
 const readLimit = 15_000;
 type Pins = { pinnedSessions: string[] };
-type Monitor = { servers: MonitorServer[]; gateways?: GatewayStatus[]; simpleMode?: boolean; pinnedSessions?: string[] };
+type Monitor = { servers: MonitorServer[]; gateways?: GatewayStatus[]; simpleMode?: boolean; pinnedSessions?: string[]; teamSessions?: boolean };
 
 export const useMonitorStore = create<{
   servers: MonitorServer[] | null; gateways: GatewayStatus[]; error: string;
+  // The Gate marks team sessions with `teamId`. An older one does not say so, and its sessions stay listed.
+  marksTeamSessions: boolean;
   // `modeReady` turns true when the Gate has told the mode, or when a conversation should no longer wait for that.
   simpleMode: boolean; modeReady: boolean; hasRememberedMode: boolean; savingSimpleMode: boolean;
   saveSimpleMode: (enabled: boolean) => Promise<void>;
@@ -38,7 +40,7 @@ export const useMonitorStore = create<{
     return { simpleMode, modeReady: true };
   };
   return {
-    servers: null, gateways: [], error: '', simpleMode: initialMode !== 'false', modeReady: false,
+    servers: null, gateways: [], error: '', marksTeamSessions: false, simpleMode: initialMode !== 'false', modeReady: false,
     hasRememberedMode: initialMode === 'true' || initialMode === 'false', savingSimpleMode: false,
     pinnedSessions: [], savingPins: false, pinError: '',
     toggleSessionPin: async (key, pinned = !get().pinnedSessions.includes(key)) => {
@@ -87,7 +89,7 @@ export const useMonitorStore = create<{
       const request = readSnapshot('/monitor', snapshot, AbortSignal.timeout(readLimit))
         .then(async (next) => {
           if (pending !== request || (next === snapshot && !get().error)) return;
-          const { servers, gateways, simpleMode, pinnedSessions } = next.data;
+          const { servers, gateways, simpleMode, pinnedSessions, teamSessions } = next.data;
           sharedPins = pinnedSessions !== undefined;
           let pins = pinnedSessions;
           let pinError = '';
@@ -106,7 +108,7 @@ export const useMonitorStore = create<{
           // A poll started before a pin write must not undo it or cache stale pins.
           const applyPins = revision === pinRevision && !get().savingPins;
           snapshot = applyPins && !(sharedPins && keys.length) ? next : undefined;
-          set({ servers, gateways: gateways ?? [], ...learnMode(simpleMode ?? false), error: '',
+          set({ servers, gateways: gateways ?? [], marksTeamSessions: teamSessions === true, ...learnMode(simpleMode ?? false), error: '',
             ...(applyPins ? { pinnedSessions: pins ?? keys, pinError } : {}) });
         })
         .catch((error: Error) => { if (pending === request) set({ error: error.name === 'TimeoutError' ? 'Gate did not answer in time.' : error.message, modeReady: true }); })
@@ -121,7 +123,7 @@ export const useMonitorStore = create<{
       sharedPins = false;
       clearTimeout(modeTimer);
       modeTimer = undefined;
-      set({ servers: null, gateways: [], error: '', modeReady: modeKnown, pinnedSessions: [], savingPins: false, pinError: '' });
+      set({ servers: null, gateways: [], error: '', marksTeamSessions: false, modeReady: modeKnown, pinnedSessions: [], savingPins: false, pinError: '' });
     },
   };
 });

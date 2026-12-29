@@ -22,12 +22,17 @@ describe('sessions of team members', () => {
 
   it('counts a busy team once, also when its sessions are hidden by filters', () => {
     const teams = [team('a', 3), team('b', 0)], working = new Set(['["tool","member"]']);
-    expect(names(busyTeams(teams, monitor(session('member', 'a')), working))).toEqual(['a']);
-    expect(names(busyTeams(teams, monitor(session('own')), working))).toEqual(['a']);
-    expect(busyTeams(null, null, new Set())).toEqual([]);
+    expect(names(busyTeams(teams, monitor(session('member', 'a')), working, true))).toEqual(['a']);
+    expect(names(busyTeams(teams, monitor(session('own')), working, true))).toEqual(['a']);
+    expect(busyTeams(null, null, new Set(), true)).toEqual([]);
   });
 
   it('does not count the work twice when an older Gate lists the sessions themselves', () => {
-    expect(busyTeams([team('a', 1)], monitor(session('member')), new Set(['["tool","member"]']))).toEqual([]);
+    expect(busyTeams([team('a', 1)], monitor(session('member')), new Set(['["tool","member"]']), false)).toEqual([]);
+  });
+
+  it('counts a busy team although a session it worked in earlier is the user\'s own again', () => {
+    const recent = new Set(['["tool","released"]', '["tool","hidden"]']);
+    expect(names(busyTeams([team('a', 1)], monitor(session('released')), recent, true))).toEqual(['a']);
   });
 });
