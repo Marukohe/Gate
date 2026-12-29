@@ -73,7 +73,7 @@ if (apns) {
 }
 const accountGates = new AccountGates(db, gateways, accountCacheDir(dataDir));
 if (process.env.GATE_ACCOUNT !== '1') accountGates.start();
-const teamTransport = createTeamTransport(agents, gateways);
+const teamTransport = createTeamTransport(agents, gateways, (serverId, sessionId) => db.cachedVisibility(serverId).archivedIds.has(sessionId));
 const teamChanged = (teamId: string) => {
   broadcast({ type: 'team', serverId: '', teamId }, true);
   apns?.notifyEvent();

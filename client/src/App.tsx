@@ -386,7 +386,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
       </div>
-      <SessionMonitor teams={<TeamList current={teamId} selected={teamId ?? sessionTeam?.id ?? null} filter={monitorFilter} onOpen={openTeam} />} current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
+      <SessionMonitor teams={<TeamList current={teamId} selected={teamId ?? sessionTeam?.id ?? null} currentSession={selected} filter={monitorFilter} onOpen={openTeam} />} current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={editServer}
         onAddServer={add} />

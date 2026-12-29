@@ -94,6 +94,10 @@ function applyDelta(old: TeamDetail, patch: TeamDelta): TeamDetail {
   const team = patch.team ?? old.team;
   const activity = patch.activity ?? old.activity;
   const backlog = patch.backlog ?? old.backlog;
+  const nextWaiting = patch.waitingSessions !== undefined
+    ? (patch.waitingSessions.length ? patch.waitingSessions : undefined)
+    : old.waitingSessions;
+  const waitingSessions = same(old.waitingSessions, nextWaiting) ? old.waitingSessions : nextWaiting;
   const members = upsert(old.members, patch.members);
   const tasks = upsert(old.tasks, patch.tasks);
   const items = upsert(old.items, patch.items);
@@ -111,9 +115,12 @@ function applyDelta(old: TeamDetail, patch: TeamDelta): TeamDetail {
     const updated = upsert(questions, edits).filter(m => m.payload.open).sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
     if (!same(questions, updated)) questions = updated;
   }
-  if (old.team === team && old.activity === activity && old.backlog === backlog && old.members === members && old.tasks === tasks &&
-      old.items === items && old.messages === messages && old.questions === questions) return old;
-  return { ...old, team, members, tasks, items, messages, questions, backlog, activity };
+  if (old.team === team && old.activity === activity && old.backlog === backlog && old.waitingSessions === waitingSessions &&
+      old.members === members && old.tasks === tasks && old.items === items && old.messages === messages && old.questions === questions) return old;
+  const next: TeamDetail = { ...old, team, members, tasks, items, messages, questions, backlog, activity };
+  if (waitingSessions) next.waitingSessions = waitingSessions;
+  else delete next.waitingSessions;
+  return next;
 }
 
 export const useTeamStore = create<{

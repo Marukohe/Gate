@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MonitorServer, Session, TeamSummary } from '@shared/types';
 import { otherSessions } from '../attention';
 import { groupServers } from '../server-groups';
-import { busyTeams } from '../team-sessions';
+import { busyTeams, waitingSessionKey, waitingSessionPreview } from '../team-sessions';
 
 const session = (id: string, teamId?: string): Session =>
   ({ id, name: id, cwd: '/repo', preview: '', updatedAt: 1, state: 'running', canInput: true, ...(teamId && { teamId }) });
@@ -34,5 +34,20 @@ describe('sessions of team members', () => {
   it('counts a busy team although a session it worked in earlier is the user\'s own again', () => {
     const recent = new Set(['["tool","released"]', '["tool","hidden"]']);
     expect(names(busyTeams([team('a', 1)], monitor(session('released')), recent, true))).toEqual(['a']);
+  });
+
+  it('formats waiting-session previews and stable wait keys', () => {
+    const wait = (memberId: string, handle: string, sessionId = memberId) =>
+      ({ memberId, handle, serverId: 's1', sessionId });
+    expect(waitingSessionPreview()).toBe('');
+    expect(waitingSessionPreview([])).toBe('');
+    expect(waitingSessionPreview([wait('m1', 'Kit')])).toBe('@Kit is waiting for an answer in its session');
+    expect(waitingSessionPreview([wait('m1', 'Kit'), wait('m2', 'Dom')])).toBe(
+      '@Kit and @Dom are waiting for an answer in their sessions',
+    );
+    expect(waitingSessionPreview([wait('m1', 'Kit'), wait('m2', 'Dom'), wait('m3', 'Rae')])).toBe(
+      '@Kit, @Dom and 1 more are waiting for an answer in their sessions',
+    );
+    expect(waitingSessionKey(wait('m1', 'Kit', 'sess-1'))).toBe('m1\0s1\0sess-1');
   });
 });

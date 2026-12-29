@@ -4,7 +4,9 @@ import { Button } from '@/components/ui/button';
 import { useBusyTeams } from '@/hooks/use-busy-teams';
 import { useEvents } from '@/hooks/use-events';
 import { plainMarkdownPreview } from '@/lib/markdown-cjk';
-import { playNotificationChime, sendBrowserNotification } from '@/lib/notifications';
+import { playNotificationChime, sendBrowserNotification, type SessionNoticeKind } from '@/lib/notifications';
+import type { SessionTarget } from '@/lib/attention';
+import { waitingSessionKey, waitingSessionPreview } from '@/lib/team-sessions';
 import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import type { TeamSummary } from '@shared/types';
@@ -12,8 +14,12 @@ import { warmFigures } from './figures';
 import { shortDate } from './labels';
 import { TeamAvatar } from './TeamAvatar';
 
-// `latest` may be a question that is already answered, so only what was said last is quoted here.
-function sentence({ id, last, members }: TeamSummary) {
+// `latest` may be a question that is already answered, so quote `last` — except when only
+// native member sessions are waiting, where `waitingSessions` holds the live list.
+function sentence({ id, last, members, needsUser, waitingSessions }: TeamSummary) {
+  if (waitingSessions?.length && needsUser <= waitingSessions.length) {
+    return waitingSessionPreview(waitingSessions);
+  }
   // Only servers that list the members are known to report `last`.
   if (!last) return members ? 'What should the team do?' : '';
   const speaker = last.from === 'user' ? 'You' : last.from === 'gate' ? 'Gate' : last.handle ?? useTeamStore.getState().details[id]?.members.find((member) => member.id === last.from)?.handle;
@@ -28,11 +34,13 @@ function status(team: TeamSummary) {
   return { label: '', tone: 'saved' };
 }
 
-export function TeamList({ current, selected, filter, onOpen }: {
+export function TeamList({ current, selected, currentSession, filter, onOpen }: {
   /** The open team, which needs no notices. */
   current: string | null;
   /** The open team, or the team of the open session. */
   selected: string | null;
+  /** The open native session, so its own wait needs no duplicate notice. */
+  currentSession?: SessionTarget | null;
   filter: 'running' | 'waiting' | null; onOpen: (id: string) => void;
 }) {
   const busy = useBusyTeams();
@@ -54,23 +62,45 @@ export function TeamList({ current, selected, filter, onOpen }: {
     return () => clearTimeout(wait);
   }, [teams]);
   const seen = useRef<Map<string, number> | null>(null);
+  const seenWaits = useRef<Map<string, Set<string>> | null>(null);
   useEffect(() => {
     if (!teams) return;
     const previous = seen.current;
+    const previousWaits = seenWaits.current;
     seen.current = new Map(teams.map((team) => [team.id, team.latest?.id ?? 0]));
-    if (!previous) return;
+    seenWaits.current = new Map(teams.map((team) => [team.id, new Set(team.waitingSessions?.map(waitingSessionKey) ?? [])]));
+    if (!previous || !previousWaits) return;
     const { desktopNotifications, notificationSound } = useUIStore.getState();
-    for (const { id, name, latest } of teams) {
+    let chimeKind: SessionNoticeKind | null = null;
+    for (const { id, name, latest, waitingSessions } of teams) {
+      const hiddenOrAway = current !== id || document.hidden;
       // A question that was answered before this refresh no longer needs a notice.
-      if (!latest || latest.id <= (previous.get(id) ?? 0) || (current === id && !document.hidden)) continue;
-      const attention = latest.kind === 'question';
-      if (desktopNotifications) {
-        sendBrowserNotification({ serverId: 'team', threadId: id, serverName: 'Team', toolName: attention ? 'Needs you' : 'Task finished',
-          kind: attention ? 'attention' : 'completed', message: latest.text, title: name }, (_server, team) => onOpen(team), notificationSound);
+      let alerted = false;
+      if (latest && latest.id > (previous.get(id) ?? 0) && hiddenOrAway) {
+        const attention = latest.kind === 'question';
+        alerted = attention;
+        if (desktopNotifications) {
+          sendBrowserNotification({ serverId: 'team', threadId: id, serverName: 'Team', toolName: attention ? 'Needs you' : 'Task finished',
+            kind: attention ? 'attention' : 'completed', message: latest.text, title: name }, (_server, team) => onOpen(team), notificationSound);
+        }
+        if (notificationSound) chimeKind = attention ? 'attention' : (chimeKind ?? 'completed');
       }
-      if (notificationSound) playNotificationChime(attention ? 'attention' : 'completed');
+      const prevTeamWaits = previousWaits.get(id);
+      const addedWaits = (waitingSessions ?? []).filter((wait) => {
+        if (prevTeamWaits?.has(waitingSessionKey(wait))) return false;
+        if (!document.hidden && currentSession && currentSession.serverId === wait.serverId && currentSession.threadId === wait.sessionId) return false;
+        return true;
+      });
+      if (addedWaits.length && hiddenOrAway) {
+        if (desktopNotifications && !alerted) {
+          sendBrowserNotification({ serverId: 'team', threadId: id, serverName: 'Team', toolName: 'Needs you',
+            kind: 'attention', message: waitingSessionPreview(addedWaits), title: name }, (_server, team) => onOpen(team), notificationSound);
+        }
+        if (notificationSound) chimeKind = 'attention';
+      }
     }
-  }, [teams, current, onOpen]);
+    if (chimeKind) playNotificationChime(chimeKind);
+  }, [teams, current, currentSession, onOpen]);
   useEvents((event) => {
     if (event.type !== 'team' && event.type !== 'connected') return;
     clearTimeout(timer.current);

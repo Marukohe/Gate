@@ -104,12 +104,13 @@ keep other project workflows out.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
-  Needs you, in the sidebar and in the conversation header, also counts each team with open questions once and lists it.
+  Needs you, in the sidebar and in the conversation header, also counts each team with open questions or a member waiting in its session once and lists it.
   Take teams from the team store that TeamList refreshes while mounted, even when hidden. Count a working team once.
   Exclude sessions marked `teamId` from standalone lists, pins, search, status counts and transition notices.
   Scheduled prompts keep the name of such a session but offer no way into it.
   Preserve the full monitor snapshot for direct session access from teams.
-  The header reads team details when its list opens and previews only a question that this read confirms as open, never one from cached older pages.
+  The header reads team details when its list opens and previews only a question or waiting member session that this read confirms as open (preferring group questions), never one from cached older pages.
+  Sidebar team rows show the same waiting-session preview when only native sessions are waiting; `GET /teams` `last` skips Gate session-wait notices so clearing waits restores the previous message across reloads (older Gates keep their `last` unchanged).
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
   `groupServers` and `otherSessions` leave team sessions out. Read `connection.sessions` where every session matters, such as directory
   suggestions and update checks. Pins stay saved and return with the session. `busyTeams` lists the teams for Running in the sidebar and
@@ -159,12 +160,19 @@ keep other project workflows out.
   Only the lead edits handbook entries in agent replies. Persist member suggestions and return decisions on normal turns.
   APNs observes committed team questions and task completions without replay. Recheck the current decision or
   task before sending. Suppress individual member alerts. Live Activities use one row per working or waiting team,
-  with waiting taking precedence. Keep `GET /teams` running and question counts independent.
+  with waiting taking precedence (including active native member-session waits, even when idle or paused). Keep
+  `GET /teams` running and question counts independent: `needsUser` sums open group questions plus active
+  `waitingSessions`, while `questions` and `latest` stay scoped to group messages. Both `GET /teams` and
+  `GET /teams/:id` include `waitingSessions` only when non-empty (`TeamDelta` sends it whenever changed, including `[]`).
   Apply `Session.teamId` on the parent monitor after qualifying connections. Invalidate cached monitors on binding
   and membership changes. `team_session_origins` keeps team-created sessions inside the team after replacement or
   departure. Adopted sessions return to ordinary lists when unbound. Deleting the team releases both kinds.
   Check current member sessions for native questions even without a turn or while paused. Share monitor snapshots
-  between turns and deduplicate chat notices across restarts and turn changes with `team_session_waits`.
+  between turns, deduplicate chat notices across restarts and turn changes with `team_session_waits`, clear stale
+  waits on answer, interrupt/stop, session change, member tool/directory/removal edits, or missing/archived sessions
+  on connected servers (staying `connecting` until Codex/ACP complete their initial list, preserving waits across
+  disconnects, applying the same archive check across monitor and turn reads, and confirming via visibility + direct
+  read before clearing a wait absent from a `hasFilters`/`hasMore` list), and publish team updates on wait start/end.
   See [Team push notifications](docs/session-monitor.md#team-push-notifications).
   Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
   validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit

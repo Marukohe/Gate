@@ -229,12 +229,13 @@ for (const [name, width] of [['a wide window', 1280], ['a 390px window', 390]]) 
 
 test('without marks from an older Gate the sessions are listed and counted as before', async ({ page, gate }) => {
   delete (await setup(page, gate)).monitor.teamSessions;
-  // An older Gate names the sessions its teams work in, but not in the monitor.
+  // An older Gate names the sessions its teams work in, but not in the monitor,
+  // and does not count native member-session waits in team needsUser.
   await page.route('**/api/teams', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     const response = await route.fetch(), list = await response.json();
     await route.fulfill({ response, json: { ...list, sessions: [JSON.stringify([gate.claudeId, 'build'])],
-      teams: list.teams.map((entry) => ({ ...entry, running: 1 })) } });
+      teams: list.teams.map(({ waitingSessions: _w, ...entry }) => ({ ...entry, running: 1, needsUser: 0 })) } });
   });
   await page.reload();
   const { sidebar, row, filter } = parts(page);

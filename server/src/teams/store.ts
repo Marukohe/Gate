@@ -4,10 +4,21 @@ import { createHandbook } from './handbook.js';
 import { mentions } from './protocol.js';
 import type { GateSqlite } from '../sqlite.js';
 import { isDirectTeamMessage, ROUTINE_SYSTEM_TEXT } from '../team-visibility.js';
-import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWorkspace } from '../types.js';
+import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWaitingSession, TeamWorkspace } from '../types.js';
 import { ensureMemberTitleColumn } from './roles.js';
 import { createBacklogStore } from './backlog.js';
 import { createSessionOwners } from './session-owners.js';
+
+// Shared wording for Gate's native member-session wait notice: kept in group history,
+// skipped by `lastDirectMessage` because `waitingSessions` reports active waits directly.
+const SESSION_WAIT_NOTICE_SUFFIX = ' is waiting for an answer inside its session. Open the session to reply.';
+const sessionWaitNoticeText = (handle: string) => `@${handle}${SESSION_WAIT_NOTICE_SUFFIX}`;
+function isSessionWaitNotice(entry: Pick<TeamMessage, 'from' | 'kind' | 'text'>): boolean {
+  if (entry.from !== 'gate' || entry.kind !== 'system') return false;
+  if (!entry.text.startsWith('@') || !entry.text.endsWith(SESSION_WAIT_NOTICE_SUFFIX)) return false;
+  const handle = entry.text.slice(1, -SESSION_WAIT_NOTICE_SUFFIX.length);
+  return handle.length > 0 && !/\s/.test(handle);
+}
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | 'report';
@@ -212,7 +223,7 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
   );
   CREATE TABLE IF NOT EXISTS team_session_waits (
     memberId TEXT PRIMARY KEY REFERENCES team_sessions(memberId) ON DELETE CASCADE,
-    serverId TEXT NOT NULL, sessionId TEXT NOT NULL
+    serverId TEXT NOT NULL, sessionId TEXT NOT NULL, createdAt INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS team_member_work (
     id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES team_tasks(id) ON DELETE CASCADE,
@@ -233,6 +244,9 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
   CREATE INDEX IF NOT EXISTS team_images_message ON team_images(messageId);
   CREATE TABLE IF NOT EXISTS team_migrations (name TEXT PRIMARY KEY)`);
   ensureMemberTitleColumn(db);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('team_session_waits') WHERE name = 'createdAt'").get()) {
+    db.exec('ALTER TABLE team_session_waits ADD COLUMN createdAt INTEGER NOT NULL DEFAULT 0');
+  }
   const acceptanceColumns = (db.prepare('PRAGMA table_info(team_lead_acceptances)').all() as { name: string }[]).map((column) => column.name);
   if (!acceptanceColumns.includes('unchangedConflictFiles')) {
     db.exec('ALTER TABLE team_lead_acceptances ADD COLUMN unchangedConflictFiles TEXT');
@@ -454,6 +468,18 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     ${sessionBindings} AND s.memberId = ? AND s.serverId = ? AND s.sessionId = ?
     AND ((${matchesSettings}) OR EXISTS (SELECT 1 FROM team_deliveries d WHERE d.id = ? AND d.status = 'running'
       AND d.memberId = s.memberId AND d.serverId = s.serverId AND d.sessionId = s.sessionId))`);
+  const activeWaitJoin = `FROM team_session_waits w
+    JOIN team_sessions s ON s.memberId = w.memberId AND s.serverId = w.serverId AND s.sessionId = w.sessionId
+    JOIN team_members m ON m.id = w.memberId
+    WHERE NOT m.removed AND ((${matchesSettings}) OR EXISTS (SELECT 1 FROM team_deliveries d
+      WHERE d.memberId = s.memberId AND d.status = 'running' AND d.serverId = s.serverId AND d.sessionId = s.sessionId))`;
+  const allWaitingStmt = db.prepare(`SELECT m.teamId, w.memberId, m.handle, w.serverId, w.sessionId ${activeWaitJoin} ORDER BY m.rowid`);
+  const teamWaitingStmt = db.prepare(`SELECT w.memberId, m.handle, w.serverId, w.sessionId ${activeWaitJoin} AND m.teamId = ? ORDER BY m.rowid`);
+  const pruneWaitStmt = db.prepare(`DELETE FROM team_session_waits WHERE memberId = ? AND NOT EXISTS (
+    SELECT 1 FROM team_sessions s JOIN team_members m ON m.id = s.memberId
+    WHERE s.memberId = team_session_waits.memberId AND s.serverId = team_session_waits.serverId AND s.sessionId = team_session_waits.sessionId
+      AND NOT m.removed AND ((${matchesSettings}) OR EXISTS (SELECT 1 FROM team_deliveries d
+        WHERE d.memberId = s.memberId AND d.status = 'running' AND d.serverId = s.serverId AND d.sessionId = s.sessionId)))`);
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -626,7 +652,10 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
         if (current) backfillLegacyRoster(current.teamId);
       }
       const changed = patch('team_members', id, values);
-      if ('serverId' in values || 'cwd' in values || 'removed' in values) owners.invalidate();
+      if ('serverId' in values || 'cwd' in values || 'removed' in values) {
+        pruneWaitStmt.run(id);
+        owners.invalidate();
+      }
       return changed;
     },
     tasks: (teamId: string) => all(task, 'SELECT * FROM team_tasks WHERE teamId = ? ORDER BY number', teamId),
@@ -806,7 +835,7 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
             payload: json<TeamMessagePayload>(row.payload, {}),
             createdAt: Number(row.createdAt),
           };
-          if (!candidate.payload.leadSession && isDirectTeamMessage(candidate)) {
+          if (!candidate.payload.leadSession && isDirectTeamMessage(candidate) && !isSessionWaitNotice(candidate)) {
             return { id: candidate.id, from: candidate.from, kind: candidate.kind, text: candidate.text, createdAt: candidate.createdAt };
           }
         }
@@ -874,6 +903,10 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     updateDelivery(id: string, values: Partial<Delivery>) {
       patch('team_deliveries', id, values);
       if (values.sessionId) owners.rememberTurn(id);
+      if (values.status && values.status !== 'running') {
+        const row = db.prepare('SELECT memberId FROM team_deliveries WHERE id = ?').get(id) as { memberId: string } | undefined;
+        if (row) pruneWaitStmt.run(row.memberId);
+      }
     },
     claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
     session: (memberId: string) => one((row) => ({ ...row, told: json(row.told, {}) }) as unknown as MemberSession, 'SELECT * FROM team_sessions WHERE memberId = ?', memberId),
@@ -884,25 +917,37 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     observeSessionQuestion(memberId: string, serverId: string, sessionId: string, asking: boolean, delivery?: Delivery): string | undefined {
       const current = binding.get(memberId, serverId, sessionId, delivery?.id ?? null) as { teamId: string; handle: string; waiting: number } | undefined;
       if (!current || Boolean(current.waiting) === asking) return;
+      const { teamId, handle } = current;
       if (!asking) {
         run('DELETE FROM team_session_waits WHERE memberId = ?', memberId);
-        return;
+        return teamId;
       }
-      const { teamId, handle } = current;
       store.transaction(() => {
-        run('INSERT OR REPLACE INTO team_session_waits (memberId, serverId, sessionId) VALUES (?, ?, ?)', memberId, serverId, sessionId);
+        run('INSERT OR REPLACE INTO team_session_waits (memberId, serverId, sessionId, createdAt) VALUES (?, ?, ?, ?)', memberId, serverId, sessionId, Date.now());
         store.addMessage({ teamId, taskId: delivery?.taskId, itemId: delivery?.itemId, serverId, sessionId,
           from: 'gate', to: 'user', kind: 'system',
-          text: `@${handle} is waiting for an answer inside its session. Open the session to reply.` });
+          text: sessionWaitNoticeText(handle) });
       });
       return teamId;
     },
+    waitingSessions() {
+      const rows = allWaitingStmt.all() as (TeamWaitingSession & { teamId: string })[];
+      const byTeam = new Map<string, TeamWaitingSession[]>();
+      for (const { teamId, ...entry } of rows) {
+        const list = byTeam.get(teamId) ?? [];
+        list.push(entry);
+        byTeam.set(teamId, list);
+      }
+      return byTeam;
+    },
+    teamWaitingSessions: (teamId: string) => teamWaitingStmt.all(teamId) as TeamWaitingSession[],
     saveSession(memberId: string, { serverId, cwd, sessionId, told }: MemberSession) {
       const current = store.member(memberId);
       if (current) backfillLegacyRoster(current.teamId, memberId);
       const changed = run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
         DO UPDATE SET serverId = excluded.serverId, cwd = excluded.cwd, sessionId = excluded.sessionId, told = excluded.told`,
       memberId, serverId, cwd, sessionId, JSON.stringify(told));
+      pruneWaitStmt.run(memberId);
       owners.invalidate();
       return changed;
     },
@@ -912,6 +957,7 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     forgetSession(memberId: string) {
       const current = store.member(memberId);
       if (current) backfillLegacyRoster(current.teamId, memberId);
+      run('DELETE FROM team_session_waits WHERE memberId = ?', memberId);
       const deleted = run('DELETE FROM team_sessions WHERE memberId = ?', memberId);
       if (deleted) owners.invalidate();
       return deleted;
@@ -919,18 +965,22 @@ export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
     // Legacy /teams clients use this short-lived list to suppress individual turn alerts.
     activeSessions: () => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d
       JOIN team_tasks t ON t.id = d.taskId WHERE d.sessionId IS NOT NULL AND (t.finishedAt IS NULL OR t.finishedAt > ?)`, Date.now() - 10 * 60_000),
-    // Same sources as /teams. A question may remain after every member has gone idle.
+    // Same sources as /teams. A question or native session wait may remain after every member has gone idle or paused.
     liveTeams: () => db.prepare(`WITH work AS (
         SELECT teamId, count(DISTINCT memberId) AS members, max(startedAt) AS startedAt
         FROM team_deliveries WHERE status IN ('sending','running') GROUP BY teamId
       ), questions AS (
         SELECT teamId, max(createdAt) AS askedAt FROM team_messages
         WHERE kind = 'question' AND json_extract(payload, '$.open') GROUP BY teamId
+      ), session_waits AS (
+        SELECT m.teamId, max(w.createdAt) AS waitedAt ${activeWaitJoin} GROUP BY m.teamId
       )
-      SELECT t.id, t.name, coalesce(w.members, 0) AS members, q.askedAt IS NOT NULL AS waiting,
-        max(coalesce(w.startedAt, t.createdAt), coalesce(q.askedAt, 0)) AS updatedAt
+      SELECT t.id, t.name, coalesce(w.members, 0) AS members,
+        (q.askedAt IS NOT NULL OR sw.teamId IS NOT NULL) AS waiting,
+        max(coalesce(w.startedAt, t.createdAt), coalesce(q.askedAt, 0), coalesce(sw.waitedAt, 0)) AS updatedAt
       FROM teams t LEFT JOIN work w ON w.teamId = t.id LEFT JOIN questions q ON q.teamId = t.id
-      WHERE w.teamId IS NOT NULL OR q.teamId IS NOT NULL`).all() as {
+      LEFT JOIN session_waits sw ON sw.teamId = t.id
+      WHERE w.teamId IS NOT NULL OR q.teamId IS NOT NULL OR sw.teamId IS NOT NULL`).all() as {
         id: string; name: string; members: number; waiting: number; updatedAt: number;
       }[],
   };
