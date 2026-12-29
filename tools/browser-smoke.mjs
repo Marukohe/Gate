@@ -2280,9 +2280,10 @@ try {
   ]);
   await page.keyboard.press('Escape');
   const afterReconnect = { id: 'reconnected-note', kind: 'assistant', text: 'Live updates resumed after reconnect.' };
-  detail.items = [...detail.items, afterReconnect];
+  // Push over WebSocket before updating HTTP fixture state so periodic polling cannot mask a dead socket.
   emit({ type: 'item', item: afterReconnect });
   await page.getByText(afterReconnect.text, { exact: true }).waitFor();
+  detail.items = [...detail.items, afterReconnect];
   assert.equal(writes.length, beforeReconnect, 'Reconnect must never replay writes');
   await showSidebar();
   const beforeNew = writes.length;
