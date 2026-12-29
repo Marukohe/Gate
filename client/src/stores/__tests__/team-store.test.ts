@@ -228,5 +228,15 @@ describe('team list refresh retry state', () => {
     respond({ teams: [], sessions: [] });
     await state().refresh();
     expect(state().listStale).toBe(false);
+
+    // A 503 followed by 404 clears listStale so polling stops for older Gates without teams.
+    useTeamStore.setState({ teams: null, listFailed: false, listStale: false });
+    fetchTeam.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503 }));
+    await state().refresh();
+    expect(state().listStale).toBe(true);
+    fetchTeam.mockResolvedValueOnce(Response.json({ error: 'Not found' }, { status: 404 }));
+    await state().refresh();
+    expect(state().listFailed).toBe(true);
+    expect(state().listStale).toBe(false);
   });
 });

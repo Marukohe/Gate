@@ -200,8 +200,8 @@ export const useTeamStore = create<{
       const current = get();
       // Release the initial sidebar wait, but keep null until the first real notification baseline.
       const listFailed = !current.teams ? true : current.listFailed;
-      // Retry transient failures even after an empty list was confirmed; never poll older Gates returning 404.
-      const listStale = !unsupported ? true : current.listStale;
+      // Retry transient failures even after an empty list was confirmed; stop polling once 404 confirms teams are unsupported.
+      const listStale = !unsupported;
       if (listFailed !== current.listFailed || listStale !== current.listStale) set({ listFailed, listStale });
     }
   }),

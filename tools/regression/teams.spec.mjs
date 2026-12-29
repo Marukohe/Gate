@@ -3093,7 +3093,7 @@ test('user messages reply immediately while three workers run and show live wait
 });
 
 test('team list skips idle polling when empty and recovers after transient 503 on initial load or first-team creation', async ({ page, gate }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const serverId = gate.serverUrl.split('/').at(-1);
   const headers = { Origin: gate.origin };
 
@@ -3143,4 +3143,27 @@ test('team list skips idle polling when empty and recovers after transient 503 o
   await page.reload();
   await expect.poll(() => failNext, { timeout: 5_000 }).toBe(0);
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Recovered Team/ })).toBeVisible({ timeout: 22_000 });
+
+  // 3. Initial 503 followed by 404 (older Gate without teams) clears retry state and stops polling.
+  let mode = '503-then-404';
+  let legacyCalls = 0;
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/teams') {
+      legacyCalls++;
+      if (mode === '503-then-404') {
+        mode = '404';
+        res.status(503).json({ error: 'Temporary outage' });
+        return;
+      }
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    next();
+  };
+  await page.reload();
+  await expect.poll(() => legacyCalls, { timeout: 5_000 }).toBeGreaterThanOrEqual(2);
+  await page.waitForTimeout(800);
+  const after404 = legacyCalls;
+  await page.waitForTimeout(16_000);
+  expect(legacyCalls).toBe(after404);
 });
