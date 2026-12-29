@@ -126,6 +126,37 @@ for (const simple of [true, false]) test(`a waiting row is not about other work 
   await expect(progress).toContainText('Refunds in one step');
 });
 
+for (const simple of [true, false]) test(`a waiting follow-up is not about the running turn of its task, ${simple ? 'simple' : 'full'} mode`, async ({ page, gate }) => {
+  await page.setViewportSize({ width: 1440, height: 844 });
+  const team = await busy(page, gate, { simple });
+  const runs = team.at('mira', { itemId: undefined }), waits = { ...runs, state: 'queued', doing: undefined, startedAt: undefined, note: 'is finishing #1 and will read your message next' };
+  team.state.activity = [runs, waits];
+  team.state.progress = (_req, res) => res.json({ says: ['About the first question.'], changedAt: Date.now() });
+  await team.open();
+  const mira = beside(page).getByRole('group', { name: 'Mira' }), progress = mira.getByRole('group', { name: 'Progress' });
+  const queued = working(page).getByRole('button', { name: /^Mira is finishing #1/ }), running = working(page).getByRole('button', { name: /^Mira is (changing|working)/ });
+  await queued.click();
+  await expect(mira).toContainText('Up next · Refunds in one step');
+  await page.waitForTimeout(600);
+  await expect(progress).toHaveCount(0);
+  expect(team.state.reads).toBe(0);
+  // From the running turn to the waiting one: what was shown goes and reading stops.
+  await running.click();
+  await expect(progress).toContainText('About the first question.');
+  await queued.click();
+  await expect(progress).toHaveCount(0);
+  const reads = team.state.reads;
+  await page.waitForTimeout(5500);
+  expect(team.state.reads).toBe(reads);
+  await expect(mira).not.toContainText('About the first question.');
+  // The follow-up starts.
+  team.state.progress = (_req, res) => res.json({ says: ['About the second question.'], changedAt: Date.now() });
+  team.state.activity = [{ ...runs, startedAt: Date.now() }];
+  await team.refresh();
+  await expect(progress).toContainText('About the second question.');
+  await expect(progress).toContainText('Just started');
+});
+
 test('from a message only a button with words leaves the chat', async ({ browser, gate }) => {
   for (const [width, hasTouch] of [[390, true], [834, true], [1440, false]]) {
     const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch }), page = await context.newPage();

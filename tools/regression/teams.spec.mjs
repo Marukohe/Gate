@@ -3087,6 +3087,27 @@ test('user messages reply immediately while three workers run and show live wait
   await sendBtn.click();
   await expect(working.getByText('lead is finishing #3 (1 message ahead)', { exact: false })).toBeVisible();
 
+  // A follow-up on the task that the lead works on waits too. Its details are not about the turn that runs.
+  let reads = 0;
+  page.on('request', (request) => { if (request.url().endsWith('/progress')) reads++; });
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: /#3 / }).click();
+  await input.fill('Follow-up on the same task');
+  await sendBtn.click();
+  await expect(working.getByRole('listitem')).toHaveCount(2);
+  const members = page.getByRole('complementary', { name: 'Members' }).or(page.getByRole('dialog', { name: 'Members' }));
+  await working.getByRole('button', { name: /^lead is finishing #3/ }).click();
+  await expect(members.getByRole('group', { name: 'lead' })).toContainText('Up next');
+  await page.waitForTimeout(600);
+  await expect(members.getByRole('group', { name: 'Progress' })).toHaveCount(0);
+  expect(reads).toBe(0);
+  await page.keyboard.press('Escape');
+  await working.getByRole('button', { name: /^lead is working/ }).click();
+  await expect(members.getByRole('group', { name: 'Progress' })).toContainText(/Just started|Working for/);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Filter by task', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'All tasks', exact: true }).click();
+
   // Pausing helper and messaging @helper immediately displays the paused note.
   expect((await page.request.put(`${gate.origin}/api/teams/${id}/members/${helper.id}`, { headers, data: { paused: true } })).status()).toBe(204);
   await input.fill('@helper Quick check');

@@ -41,8 +41,10 @@ function MemberEntry({ team, member, open, queued, onOpen, activity, questions, 
   const running = activity.find(({ state }) => state === 'running'), offline = !!server && server.state !== 'connected';
   // Opening the panel should not replay the pulse for work already underway.
   const [initialStart] = useState(running?.startedAt);
-  // Opened from work that waits, the details are not about something else that runs meanwhile.
-  const elsewhere = !!queued && !!running && (running.taskId !== queued.taskId || running.itemId !== queued.itemId);
+  // Opened from work that waits, the details are not about what runs meanwhile. That may be an earlier turn of the same task,
+  // so the work has only started once nothing like it waits any more.
+  const same = (entry: TeamActivity) => entry.taskId === queued?.taskId && entry.itemId === queued?.itemId;
+  const elsewhere = !!queued && !!running && (!same(running) || activity.some((entry) => entry.state === 'queued' && same(entry)));
   const turn = useTurn(running, open && !elsewhere, turns.get(member.id)?.lastMessageAt);
   // Nothing is known about the work on a machine that is not connected.
   const state = member.paused ? 'Paused' : offline ? 'Offline' : running ? 'Working' : activity.length ? 'Up next' : turn ? 'Just finished' : 'Idle';
