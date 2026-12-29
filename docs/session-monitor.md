@@ -253,6 +253,15 @@ unverified points into the report. The team does not receive a duplicate check r
 
 ## Team turns
 
+When the lead asks members a question before assigning any work, Simple mode shows each member's answer
+as it arrives. The question stays on a folded line. That line names up to three recipients, gives the first two
+and a count for larger groups, or says “everyone” for the entire active roster except the sender.
+Questions between members and discussions on assigned work stay folded. Full mode keeps the original routing.
+
+Gate marks the lead's question and each linked answer with `payload.forUser: true`. Clients can show the answer
+without loading the question. The team list can quote the answer in `last` without changing `latest` or sending an
+alert. On upgrade Gate applies this rule once to older lead questions and replies on tasks that have no assignments.
+
 The lead follows the whole group. Other members get discussion for the current task and messages addressed
 to them. Switching tasks leaves unseen discussion in the original task. Reviews omit group discussion.
 Final checks include only the current task’s discussion. Both leave mentions from other tasks for the next ordinary turn.

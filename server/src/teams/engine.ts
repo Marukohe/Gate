@@ -1381,7 +1381,9 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
   private answerTo(task: TeamTask, member: TeamMember, delivery: Delivery, text: string,
     say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string; itemId?: string }) => TeamMessage) {
     const source = delivery.replyTo ? this.store.message(delivery.replyTo) : undefined;
-    say('answer', text, { to: source?.from, itemId: source?.itemId, payload: { replyTo: source?.id } });
+    // Keep the intent of the original question even if the lead assigned work in the meantime.
+    say('answer', text, { to: source?.from, itemId: source?.itemId,
+      payload: { replyTo: source?.id, ...(source?.payload.forUser && { forUser: true }) } });
     if (source) this.resume(task, source, member.id, `@${member.handle} answered: ${text}`);
   }
   private recipients(members: TeamMember[], names: string[], self: TeamMember) {
@@ -1395,9 +1397,10 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     return { targets: [...targets.values()], unknown };
   }
   private ask(task: TeamTask, asker: TeamMember, targets: TeamMember[], question: string, delivery: Delivery,
-    say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage) {
+    say: (kind: TeamMessageKind, text: string, options?: { payload?: TeamMessagePayload; to?: string }) => TeamMessage, forUser = false) {
     const message = say('ask', question, { to: targets.length === 1 ? targets[0].id : undefined,
-      payload: { open: true, turn: delivery.id, replyTo: this.finalDecision(task, delivery)?.id, asked: targets.map(({ id }) => ({ id })) } });
+      payload: { open: true, turn: delivery.id, replyTo: this.finalDecision(task, delivery)?.id,
+        asked: targets.map(({ id }) => ({ id })), ...(forUser && { forUser: true }) } });
     for (const target of targets) if (target.role === 'lead') this.deliver(task, target, 'lead', `@${asker.handle} asks you: ${question}\n${ANSWER_HINT}`, { replyTo: message.id, itemId: message.itemId });
     else this.deliver(task, target, 'chat', `@${asker.handle} asks ${targets.length > 1 ? `${targets.map(({ handle }) => `@${handle}`).join(', ')}. Answer for yourself` : 'you'}: ${question}`, { replyTo: message.id });
   }
@@ -1580,7 +1583,8 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         task = { ...task, phase: 'working', finishedAt: undefined };
       }
     }
-    const hasItems = this.store.items(task.id).some(({ status }) => status !== 'dropped');
+    const items = this.store.items(task.id);
+    const hasItems = items.some(({ status }) => status !== 'dropped');
     if (task.phase === 'working' && !hasItems) {
       this.store.updateTask(task.id, { phase: 'planning' });
       task = { ...task, phase: 'planning' };
@@ -1602,7 +1606,8 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         this.resume(task, source, lead.id, `@${lead.handle} answered: ${reply.say}`);
       }
     }
-    for (const { targets, text } of addressed) if (targets.length) this.ask(task, lead, targets, text, delivery, say);
+    // Even a dropped assignment means this was a work task.
+    for (const { targets, text } of addressed) if (targets.length) this.ask(task, lead, targets, text, delivery, say, items.length === 0);
     if (problems.length) return assigned.interrupted;
     // Nothing assigned and nothing pending: the request needed only an answer.
     if (!report && task.phase === 'planning' && !hasItems && !pending) {

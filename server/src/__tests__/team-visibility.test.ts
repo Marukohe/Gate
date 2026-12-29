@@ -14,6 +14,13 @@ const msg = (
 });
 
 describe('team-visibility (shared Simple-mode placement rules)', () => {
+  it('quotes the answer alone when a lead asks for the user', () => {
+    const payload = { forUser: true };
+    expect(placeTeamMessage(msg('ask', { payload }))).toBe('fold');
+    expect(placeTeamMessage(msg('answer', { from: 'dev', to: 'lead', payload }))).toBe('show');
+    expect(placeTeamMessage(msg('answer', { from: 'dev', to: 'lead' }))).toBe('fold');
+  });
+
   it('places user-authored and user-addressed messages directly', () => {
     expect(placeTeamMessage(msg('message', { from: 'user', to: 'lead' }))).toBe('show');
     expect(placeTeamMessage(msg('answer', { from: 'user', to: 'lead' }))).toBe('show');

@@ -3,15 +3,16 @@ import { Check, ChevronDown } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { MemberAvatar } from './MemberAvatar';
 import { TeamMessageRow, type RowContext } from './TeamMessageRow';
-import { describe, isOpened, plainText, senderName, verdict, type Line, type Phrase } from './simple';
+import { describe, isOpened, lineFaces, plainText, senderName, verdict, type Line, type Phrase } from './simple';
 
 
 function Faces({ line, context }: { line: Line; context: RowContext }) {
   if (line.type === 'more') return <span className="team-line-faces" />;
   if (line.type === 'notes') return <span className="team-line-faces [&>.gate-mark]:size-5!"><GateMark variant="avatar" /></span>;
-  // Approved work without its first half on this page only names the reviewer.
-  const people = [line.type === 'checked' ? undefined : line.a, line.b].filter((id): id is string => !!id && context.members.has(id));
-  return <span className="team-line-faces">{people.map((id) => <MemberAvatar key={id} member={context.members.get(id)} index={context.order.get(id)} size="size-5" />)}</span>;
+  const { ids, extra } = lineFaces(line);
+  const people = ids.filter(id => context.members.has(id));
+  return <span className="team-line-faces">{people.map((id) => <MemberAvatar key={id} member={context.members.get(id)} index={context.order.get(id)} size="size-5" />)}
+    {extra > 0 && <span aria-hidden="true" className="ml-0.5 text-xs">+{extra}</span>}</span>;
 }
 function Sentence({ phrase: [before, title, after], result }: { phrase: Phrase; result: string }) {
   return <span className="min-w-0 flex-1 break-words">{before}{title && <strong className="font-medium text-foreground">{title}</strong>}{after}
@@ -24,8 +25,10 @@ interface LineProps {
   height?: number; nested?: boolean;
 }
 
+const phrase = (line: Line, context: RowContext) => describe(line, senderName(context.members), context.items, context.active);
 function facts({ line, context, height, nested, opened }: LineProps) {
-  return JSON.stringify([line.type, describe(line, senderName(context.members), context.items), verdict(line), [line.a, line.b].map((id) => id && [context.members.get(id)?.handle, context.members.get(id)?.role, context.members.get(id)?.title, context.order.get(id)]),
+  const { ids, extra } = lineFaces(line);
+  return JSON.stringify([line.type, phrase(line, context), verdict(line), extra, ids.map((id) => id && [context.members.get(id)?.handle, context.members.get(id)?.role, context.members.get(id)?.title, context.order.get(id)]),
     line.messages.map(({ id }) => id), height, nested, isOpened(line, opened)]);
 }
 // The closed line keeps its messages as plain text: find in page reaches and opens them.
@@ -37,7 +40,7 @@ export const TeamLineRow = memo(function TeamLineRow({ line, context, opened, on
     <details className="team-details" open={open} onToggle={(event) => { if (event.target === event.currentTarget) onToggle(line, event.currentTarget.open, !!nested); }}>
       <summary className="team-line">
         {!light && <Faces line={line} context={context} />}
-        <Sentence phrase={describe(line, senderName(context.members), context.items)} result={verdict(line)} />
+        <Sentence phrase={phrase(line, context)} result={verdict(line)} />
         {!light && <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />}
       </summary>
       {!open ? <div>{plainText(line.messages, context.members)}</div>
