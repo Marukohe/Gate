@@ -43,14 +43,17 @@ describe('team suggestions', () => {
     expect(suggest.mock.calls.map(([id]) => id)).toEqual(['claude', 'codex']);
     expect(job.tool?.serverId).toBe('codex');
     const prompt = suggest.mock.calls[1][1];
-    for (const term of [goal, '/host', 'machine', 'codex', 'ios-developer', 'android-developer', 'desktop-developer', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
+    for (const term of [goal, '/host', 'machine', 'codex', 'ios-developer', 'android-developer', 'macos-developer', 'windows-developer', 'ux-designer', 'marketing', 'language of the goal']) expect(prompt).toContain(term);
     expect(prompt).toContain('refer to repositories by name');
     expect(prompt).toContain('"project":"repo_1"');
     expect(prompt).toContain('do not suggest android-developer for an iOS-only project');
+    expect(prompt).toContain('only suggest windows-developer when the goal or a selected project explicitly targets Windows');
+    expect(prompt).toContain('default to macos-developer and state macOS in the duty');
     const payload = JSON.parse(prompt.split('\n').at(-1)!);
     expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('mobile-developer');
-    expect(payload.presets.slice(2, 7).map((p: { id: string }) => p.id)).toEqual([
-      'frontend-developer', 'backend-developer', 'ios-developer', 'android-developer', 'desktop-developer',
+    expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('desktop-developer');
+    expect(payload.presets.slice(2, 8).map((p: { id: string }) => p.id)).toEqual([
+      'frontend-developer', 'backend-developer', 'ios-developer', 'android-developer', 'macos-developer', 'windows-developer',
     ]);
     expect(payload.repositories).toMatchObject([
       { id: 'repo_1', name: 'host' }, { id: 'repo_2', name: 'other' },
@@ -120,7 +123,8 @@ describe('team suggestions', () => {
         member('lead'),
         { ...member('ios-developer'), handle: 'ios', duty: '开发 iOS 客户端' },
         { ...member('android-developer'), handle: 'android', duty: '开发 Android 客户端' },
-        { ...member('desktop-developer'), handle: 'desktop', duty: '开发 macOS 和 Windows 桌面端' },
+        { ...member('macos-developer'), handle: 'macos', duty: '开发 macOS 桌面端' },
+        { ...member('windows-developer'), handle: 'windows', duty: '开发 Windows 桌面端' },
       ],
     });
     expect(platformReply.source).toBe('ai');
@@ -128,7 +132,8 @@ describe('team suggestions', () => {
       { role: 'lead', title: 'Lead' },
       { handle: 'ios', role: 'developer', title: 'iOS developer', duty: '开发 iOS 客户端' },
       { handle: 'android', role: 'developer', title: 'Android developer', duty: '开发 Android 客户端' },
-      { handle: 'desktop', role: 'developer', title: 'Desktop developer', duty: '开发 macOS 和 Windows 桌面端' },
+      { handle: 'macos', role: 'developer', title: 'macOS developer', duty: '开发 macOS 桌面端' },
+      { handle: 'windows', role: 'developer', title: 'Windows developer', duty: '开发 Windows 桌面端' },
     ]);
 
     // If an AI still emits the retired mobile-developer preset, keep the member valid as Mobile developer

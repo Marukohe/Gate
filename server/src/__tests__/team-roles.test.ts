@@ -110,13 +110,16 @@ async function runUntilQuiet(engine: TeamEngine, steps = 40) {
 }
 
 describe('team role presets', () => {
-  it('defines the 14 presets in order mapped onto the unchanged 4 workflow roles and retires mobile-developer from selectable lists', () => {
+  it('defines the 15 presets in order mapped onto the unchanged 4 workflow roles and retires mobile-developer from selectable lists', () => {
     const allowedRoles = new Set<TeamRole>(['lead', 'developer', 'reviewer', 'tester']);
-    expect(TEAM_ROLE_PRESETS).toHaveLength(14);
-    expect(new Set(TEAM_ROLE_PRESETS.map((p) => p.id)).size).toBe(14);
-    expect(TEAM_ROLE_PRESETS.some((p) => p.id === 'mobile-developer')).toBe(false);
+    expect(TEAM_ROLE_PRESETS).toHaveLength(15);
+    expect(new Set(TEAM_ROLE_PRESETS.map((p) => p.id)).size).toBe(15);
+    expect(TEAM_ROLE_PRESETS.some((p) => p.id === 'mobile-developer' || p.id === 'desktop-developer')).toBe(false);
     expect(HIRE_GUIDE).not.toContain('mobile-developer');
-    expect(HIRE_GUIDE).toContain('ios-developer, android-developer, desktop-developer');
+    expect(HIRE_GUIDE).not.toContain('desktop-developer');
+    expect(HIRE_GUIDE).toContain('ios-developer, android-developer, macos-developer, windows-developer');
+    expect(HIRE_GUIDE).toContain('Only hire windows-developer when');
+    expect(HIRE_GUIDE).toContain('default to macos-developer');
 
     const byTitle = new Map(TEAM_ROLE_PRESETS.map((p) => [p.title, p]));
     expect([...byTitle.keys()]).toEqual([
@@ -126,7 +129,8 @@ describe('team role presets', () => {
       'Backend developer',
       'iOS developer',
       'Android developer',
-      'Desktop developer',
+      'macOS developer',
+      'Windows developer',
       'UX designer',
       'Marketing',
       'Technical writer',
@@ -149,7 +153,8 @@ describe('team role presets', () => {
     expect(byTitle.get('Reviewer')!.role).toBe('reviewer');
     expect(byTitle.get('Tester')!.role).toBe('tester');
     for (const title of [
-      'Developer', 'Frontend developer', 'Backend developer', 'iOS developer', 'Android developer', 'Desktop developer',
+      'Developer', 'Frontend developer', 'Backend developer',
+      'iOS developer', 'Android developer', 'macOS developer', 'Windows developer',
       'UX designer', 'Marketing', 'Technical writer', 'Researcher', 'Release engineer',
     ]) {
       expect(byTitle.get(title)!.role).toBe('developer');
@@ -167,10 +172,17 @@ describe('team role presets', () => {
     expect(android.duty).toMatch(/Kotlin/i);
     expect(android.duty).toMatch(/emulator|device/i);
 
-    const desktop = byTitle.get('Desktop developer')!;
-    expect(desktop).toMatchObject({ id: 'desktop-developer', group: 'Engineering', handle: 'desktop', role: 'developer' });
-    expect(desktop.duty).toMatch(/macOS/i);
-    expect(desktop.duty).toMatch(/Windows/i);
+    const macos = byTitle.get('macOS developer')!;
+    expect(macos).toMatchObject({ id: 'macos-developer', group: 'Engineering', handle: 'macos', role: 'developer' });
+    expect(macos.duty).toMatch(/macOS/i);
+    expect(macos.duty).toMatch(/Swift|AppKit/i);
+    expect(macos.duty).toMatch(/Mac/i);
+
+    const windows = byTitle.get('Windows developer')!;
+    expect(windows).toMatchObject({ id: 'windows-developer', group: 'Engineering', handle: 'windows', role: 'developer' });
+    expect(windows.duty).toMatch(/Windows/i);
+    expect(windows.duty).toMatch(/C#|WinUI|WPF/i);
+    expect(windows.duty).toMatch(/Windows machine/i);
 
     const marketing = byTitle.get('Marketing')!;
     expect(marketing.duty).toMatch(/website/i);
@@ -186,7 +198,9 @@ describe('team role presets', () => {
 
     expect(findRolePreset('ios-developer')?.title).toBe('iOS developer');
     expect(findRolePreset('android-developer')?.title).toBe('Android developer');
-    expect(findRolePreset('desktop-developer')?.title).toBe('Desktop developer');
+    expect(findRolePreset('macos-developer')?.title).toBe('macOS developer');
+    expect(findRolePreset('windows-developer')?.title).toBe('Windows developer');
+    expect(findRolePreset('desktop-developer')).toBeUndefined();
     expect(findRolePreset('ux-designer')?.title).toBe('UX designer');
     expect(findRolePreset('UX Designer')?.id).toBe('ux-designer');
     expect(findRolePreset('ux_designer')?.id).toBe('ux-designer');
@@ -215,8 +229,11 @@ describe('team role presets', () => {
     expect(resolveHire({ preset: 'android-developer' }, members, members, lead)).toMatchObject({
       handle: 'android', role: 'developer', title: 'Android developer', permanent: true,
     });
-    expect(resolveHire({ preset: 'desktop-developer' }, members, members, lead)).toMatchObject({
-      handle: 'desktop', role: 'developer', title: 'Desktop developer', permanent: true,
+    expect(resolveHire({ preset: 'macos-developer' }, members, members, lead)).toMatchObject({
+      handle: 'macos', role: 'developer', title: 'macOS developer', permanent: true,
+    });
+    expect(resolveHire({ preset: 'windows-developer' }, members, members, lead)).toMatchObject({
+      handle: 'windows', role: 'developer', title: 'Windows developer', permanent: true,
     });
     expect(resolveHire({ preset: 'mobile-developer' }, members, members, lead)).toMatchObject({
       handle: 'mobile',
@@ -394,11 +411,11 @@ describe('team roles HTTP API and persistence', () => {
       role: 'developer', title: 'Mobile developer', duty: legacyDuty,
     });
 
-    // Presets returned by the API omit mobile-developer and list the 3 new platform roles in order.
+    // Presets returned by the API omit mobile-developer and list the 4 new platform roles in order.
     const rolesBody = await (await fetch(`${origin}/teams/roles`)).json() as { roles: TeamRolePreset[] };
-    expect(rolesBody.roles.some((r) => r.id === 'mobile-developer')).toBe(false);
-    expect(rolesBody.roles.slice(2, 7).map((r) => r.id)).toEqual([
-      'frontend-developer', 'backend-developer', 'ios-developer', 'android-developer', 'desktop-developer',
+    expect(rolesBody.roles.some((r) => r.id === 'mobile-developer' || r.id === 'desktop-developer')).toBe(false);
+    expect(rolesBody.roles.slice(2, 8).map((r) => r.id)).toEqual([
+      'frontend-developer', 'backend-developer', 'ios-developer', 'android-developer', 'macos-developer', 'windows-developer',
     ]);
   });
 
@@ -488,6 +505,9 @@ describe('team roles in prompts, hire, and workflow', () => {
     });
     expect(leadPrompt.prompt).toContain('You are @lead, the Lead of this team. Duty: Coordinate work.');
     expect(leadPrompt.prompt).toContain('"preset":"ux-designer|marketing|reviewer|tester|..."');
+    expect(leadPrompt.prompt).toContain('ios-developer, android-developer, macos-developer, windows-developer');
+    expect(leadPrompt.prompt).toContain('Only hire windows-developer when');
+    expect(leadPrompt.prompt).toContain('default to macos-developer');
 
     store.updateMember(maya.id, { title: 'Product designer' });
     const updatedMembers = store.members(team.id);

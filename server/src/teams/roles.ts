@@ -59,13 +59,22 @@ export const TEAM_ROLE_PRESETS: readonly TeamRolePreset[] = [
     description: 'Focuses on Android UI in Kotlin/Compose, client integration, and emulator or device checks.',
   },
   {
-    id: 'desktop-developer',
+    id: 'macos-developer',
     group: 'Engineering',
-    title: 'Desktop developer',
+    title: 'macOS developer',
     role: 'developer',
-    handle: 'desktop',
-    duty: 'Build macOS and Windows desktop apps with Swift, C#/.NET, Electron, or Tauri, system integration, and verification on macOS or Windows machines',
-    description: 'Focuses on macOS and Windows desktop UI, system integration, and native platform checks.',
+    handle: 'macos',
+    duty: 'Build macOS apps with Swift/SwiftUI or AppKit, system integration, and verification on a Mac',
+    description: 'Focuses on native macOS UI, system integration, and verification on a Mac.',
+  },
+  {
+    id: 'windows-developer',
+    group: 'Engineering',
+    title: 'Windows developer',
+    role: 'developer',
+    handle: 'windows',
+    duty: 'Build Windows desktop apps with C#/.NET, WinUI, WPF, or C++, system integration, and verification on a Windows machine',
+    description: 'Focuses on Windows desktop UI, native system integration, and verification on Windows.',
   },
   {
     id: 'ux-designer',
@@ -149,7 +158,7 @@ export const LEGACY_ROLE_PRESETS: readonly TeamRolePreset[] = [
 const hireablePresets = TEAM_ROLE_PRESETS.filter((preset) => preset.role !== 'lead').map((preset) => preset.id).join(', ');
 
 export const HIRE_GUIDE =
-  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"..."} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
+  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"..."} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Only hire windows-developer when the user's request or project explicitly targets Windows; if a desktop app does not specify a platform, default to macos-developer and state macOS in the duty. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
 
 export function ensureMemberTitleColumn(db: GateSqlite) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('team_members') WHERE name = 'title'").get()) {
