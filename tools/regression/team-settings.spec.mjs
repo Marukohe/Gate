@@ -7,7 +7,7 @@ async function setup(page, gate, width = 1440) {
   const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1);
   const { id } = store.createTeam('Harbor', 'Ship', [['Mira', 'lead'], ['Kai', 'developer'], ['Rae', 'reviewer']]
     .map(([handle, role]) => ({ handle, role, duty: `Duty of ${handle}`, serverId, cwd: '/repo' })));
-  store.updateTeam(id, { paused: true, handbook: 'Use cents' });
+  store.updateTeam(id, { paused: true, handbook: '- Use cents' });
   await gate.open(page);
   await page.setViewportSize({ width, height: 844 });
   await page.goto(`${gate.origin}/#team/${id}`);
@@ -141,4 +141,103 @@ test('deleting a team is at the end of General and asks first', async ({ page, g
   await button(form, 'Delete team').click();
   await expect(form).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Harbor/ })).toHaveCount(0);
+});
+
+/** Holds the next request of this kind until it is released or answered with an error. */
+function hold(gate, method) {
+  let go;
+  const released = new Promise((resolve) => { go = resolve; });
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method !== method || !/^\/teams\/[^/]+$/.test(req.path)) return next();
+    gate.native.beforeApi = undefined;
+    const error = await released;
+    return error ? res.status(500).json({ error }) : next();
+  };
+  return go;
+}
+
+for (const width of [1440, 390]) test(`settings opened again while they are being saved lose nothing at ${width}px`, async ({ page, gate }) => {
+  const { id, store, puts, form } = await setup(page, gate, width);
+  const goal = form.getByRole('textbox', { name: 'Goal', exact: true });
+  await teamTool(page, 'Team settings');
+  await teamName(form).fill('Port');
+  let release = hold(gate, 'PUT');
+  await button(form, 'Save team').click();
+  await expect(button(form, 'Saving…')).toBeDisabled();
+  await button(page, 'Back to the chat').click();
+  await teamTool(page, 'Team settings');
+  // What is on its way stays visible, and nothing can be written that the answer would take away.
+  await expect(teamName(form)).toHaveValue('Port');
+  await expect(goal).toBeDisabled();
+  await expect(button(form, 'Saving…')).toBeDisabled();
+  await expect(button(form, 'Cancel')).toBeDisabled();
+  release();
+  await expect(form).toHaveCount(0);
+  await expect.poll(() => store.team(id).name).toBe('Port');
+  await teamTool(page, 'Team settings');
+  await expect(teamName(form)).toHaveValue('Port');
+  await expect(form.getByText('Unsaved changes')).toHaveCount(0);
+
+  // Without the settings on screen the end of a save changes nothing there, and new changes are kept.
+  await goal.fill('New goal');
+  release = hold(gate, 'PUT');
+  await button(form, 'Save team').click();
+  await button(page, 'Back to the chat').click();
+  release();
+  await expect.poll(() => store.team(id).goal).toBe('New goal');
+  await expect(async () => {
+    await teamTool(page, 'Team settings');
+    await expect(goal).toBeEnabled({ timeout: 500 });
+  }).toPass();
+  await expect(goal).toHaveValue('New goal');
+  await goal.fill('Unsaved new goal');
+  await page.waitForTimeout(500);
+  await expect(goal).toHaveValue('Unsaved new goal');
+  await expect(form.getByText('Unsaved changes')).toBeVisible();
+
+  // A failure is told to whoever opens the settings next, with the changes still there.
+  release = hold(gate, 'PUT');
+  await button(form, 'Save team').click();
+  await button(page, 'Back to the chat').click();
+  release('The disk is full.');
+  await expect(async () => {
+    await teamTool(page, 'Team settings');
+    await expect(form.getByRole('alert')).toHaveText('The disk is full.', { timeout: 500 });
+  }).toPass();
+  await expect(goal).toHaveValue('Unsaved new goal');
+  await expect(goal).toBeEnabled();
+  await button(form, 'Save team').click();
+  await expect(form).toHaveCount(0);
+  expect(store.team(id)).toMatchObject({ name: 'Port', goal: 'Unsaved new goal' });
+  expect(puts).toEqual([{ name: 'Port' }, { goal: 'New goal' }, { goal: 'Unsaved new goal' }, { goal: 'Unsaved new goal' }]);
+});
+
+test('a team that is deleted in the background does not close another page', async ({ page, gate }) => {
+  const { form } = await setup(page, gate);
+  await teamTool(page, 'Team settings');
+  const release = hold(gate, 'DELETE');
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(form, 'Delete team').click();
+  await button(page, 'New team').click();
+  await page.getByLabel('What does this team do?').fill('Another team');
+  release();
+  await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Harbor/ })).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await expect(page.getByLabel('What does this team do?')).toHaveValue('Another team');
+});
+
+test('changes to the settings stay while the handbook is open beside the chat', async ({ page, gate }) => {
+  const { form } = await setup(page, gate);
+  await teamTool(page, 'Team settings');
+  await teamName(form).fill('Port');
+  await expect(button(form, 'Open handbook')).toContainText('1 entry');
+  await button(form, 'Open handbook').click();
+  await expect(form).toHaveCount(0);
+  const panel = page.getByRole('complementary', { name: 'Handbook' });
+  await expect(panel).toBeFocused();
+  await expect(panel).toContainText('Use cents');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await teamTool(page, 'Team settings');
+  await expect(teamName(form)).toHaveValue('Port');
 });
