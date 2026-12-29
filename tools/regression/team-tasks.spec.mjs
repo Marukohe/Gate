@@ -3,9 +3,13 @@ import { test } from './gate.mjs';
 import { teamTool } from './team-tools.mjs';
 
 const DAY = 86_400_000;
+// The list groups finished tasks by the days of the browser's time zone. Data and page share one fixed moment there,
+// because eight tasks in steps of eight hours cover a day more when the tests run before 8 o'clock.
+const NOW = Date.parse('2026-06-10T12:00:00Z');
+test.use({ timezoneId: 'UTC' });
 // A paused team, so that nothing starts. Times come from here, everything else through the real routes.
 async function setup(page, gate, { finished = 40, open = 4, messages = 6, width = 1440, height = 900, timed = true } = {}) {
-  const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1), now = Date.now();
+  const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1), now = NOW;
   const { id } = store.createTeam('Harbor', 'Ship', [['Mira', 'lead'], ['Kai', 'developer'], ['Rae', 'reviewer'], ['Uma', 'developer']]
     .map(([handle, role]) => ({ handle, role, duty: '', serverId, cwd: '/repo' })));
   store.updateTeam(id, { paused: true });
@@ -33,10 +37,13 @@ async function setup(page, gate, { finished = 40, open = 4, messages = 6, width 
     if (req.method === 'GET' && req.path.endsWith(`/teams/${id}`)) {
       const json = res.json.bind(res);
       res.json = (body) => json({ ...body, ...(activity.length && body.activity && { activity }),
+        ...(body.messages && { messages: body.messages.map((message) => ({ ...message, createdAt: now })) }),
         ...(body.tasks && { tasks: body.tasks.map((task) => ({ ...task, createdAt: times.get(task.number) ?? now, ...(task.finishedAt && { finishedAt: times.get(task.number) }) })) }) });
     }
     next();
   };
+  // Only the date stands still. Timers run as usual.
+  if (timed) await page.clock.setFixedTime(now);
   await page.addInitScript(() => localStorage.setItem('gate-team-members', 'closed'));
   await gate.open(page);
   await page.request.put(`${gate.origin}/api/preferences/simple-mode`, { headers: { Origin: gate.origin }, data: { enabled: true } });
@@ -55,7 +62,7 @@ const input = (page) => page.getByRole('textbox', { name: 'Message the team' });
 
 test('the list of tasks groups, finds and chooses tasks beside the chat', async ({ page, gate }) => {
   const { store, tasks, mira, uma, activity, changed } = await setup(page, gate);
-  activity.push({ memberId: uma.id, taskId: tasks[1].task.id, itemId: tasks[1].items[1].id, state: 'running', doing: 'editing', startedAt: Date.now() });
+  activity.push({ memberId: uma.id, taskId: tasks[1].task.id, itemId: tasks[1].items[1].id, state: 'running', doing: 'editing', startedAt: NOW });
   store.addMessage({ teamId: tasks[0].task.teamId, taskId: tasks[0].task.id, from: mira.id, kind: 'question', text: 'Keep the old rule?', payload: { open: true, options: ['Yes', 'No'] } });
   await changed();
   await expect(button(page, 'Tasks')).toHaveAccessibleName('Tasks, 4 open');
@@ -65,7 +72,7 @@ test('the list of tasks groups, finds and chooses tasks beside the chat', async 
   await expect(button(page, 'Tasks')).toHaveAttribute('aria-expanded', 'true');
 
   // What waits for the user comes first, then the open tasks, then the finished ones by day.
-  await expect(panel.getByRole('heading')).toHaveText(['Tasks', 'Needs you1', 'In progress3', 'Finished40', 'Yesterday', /^\w+ \d+$/, /^\w+ \d+$/]);
+  await expect(panel.getByRole('heading')).toHaveText(['Tasks', 'Needs you1', 'In progress3', 'Finished40', 'Yesterday', 'Jun 8', 'Jun 7']);
   const waiting = panel.getByRole('region', { name: 'Needs you' });
   await expect(waiting.getByRole('button')).toHaveCount(1);
   await expect(waiting).toContainText('Waiting for your answer · 1 of 3 done');
@@ -174,7 +181,7 @@ for (const width of [390, 700, 1440]) test(`Members comes before Tasks, which st
   const before = await place(), left = async () => (await button(page, 'Members').boundingBox()).x, first = await left();
   expect(first).toBeLessThan(before[0]);
   for (const who of [[kai], [kai, uma, mira], []]) {
-    activity.splice(0, Infinity, ...who.map(({ id }) => ({ memberId: id, taskId: tasks[0].task.id, state: 'running', doing: 'editing', startedAt: Date.now() })));
+    activity.splice(0, Infinity, ...who.map(({ id }) => ({ memberId: id, taskId: tasks[0].task.id, state: 'running', doing: 'editing', startedAt: NOW })));
     // An empty list leaves the answer of the server alone, and nobody works there.
     await changed();
     await expect(button(page, 'Members')).toHaveAccessibleName(who.length ? `Members, ${who.length} working` : 'Members');
