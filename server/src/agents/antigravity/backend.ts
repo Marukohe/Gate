@@ -2,7 +2,8 @@ import { AcpBackend } from '../acp/backend.js';
 import type { AcpConnector, AcpRpc } from '../acp/connection.js';
 import type { Item } from '../../types.js';
 import { agy, connectAgy } from './connection.js';
-import { UsageError } from '../usage-account.js';
+import { UsageError, usageAccount } from '../usage-account.js';
+import { readAgyEmail } from './account.js';
 import { accountUsage } from './usage.js';
 
 const USER_REQUEST_RE = /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>/;
@@ -91,12 +92,18 @@ export class AgyService extends AcpBackend {
 
   async accountUsage(serverId: string) {
     const rpc = await this.agentConnection(serverId);
+    const email = async () => rpc.openTerminal && (await readAgyEmail(rpc.openTerminal)).email;
+    // The limits do not say whose they are. Trust the login only if it was the same before and after.
+    const login = await email();
     let raw: string;
     try {
       raw = await rpc.runTool(['--print', '/usage', '--output-format', 'json', '--print-timeout', '12s'], 15_000);
     } catch {
       throw new UsageError('Could not read account limits from the remote Antigravity CLI.');
     }
-    return { buckets: accountUsage(raw) };
+    const buckets = accountUsage(raw);
+    const key = login?.toLowerCase();
+    if (!login || !key || (await email())?.toLowerCase() !== key) return { buckets };
+    return { buckets, account: usageAccount(agy.id, [key], login) };
   }
 }

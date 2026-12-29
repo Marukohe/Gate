@@ -203,13 +203,20 @@ separate. A label is for display only. It uses the email when available, then a 
 | Codex | `account/read` returns a top-level `userId` and `account.email`. Pair the user ID with `accountId` from `account/rateLimits/read`. Skip identification if the user changes during the read. |
 | Claude Code | Read `get_usage` and `initialize` control responses in one non-persistent CLI process. Require both lowercase `account.email` and `account.organization`. |
 | Qoder CLI | Pair `getUsageInfo().userId` with `accountInfo().organization` when present on the same idle query. Omit identity if the two user IDs disagree. |
-| Antigravity | Structured `/usage` reports limits without an account. |
+| Antigravity | Structured `/usage` reports limits without an account, so read the lowercase top-level `email` that `agy` passes to a custom status line. Omit identity unless it is the same before and after the limits. |
 | OpenCode and Pi | No account quota support. |
 
 The key is the lowercase SHA-256 hex digest of a UTF-8 JSON array of the tool ID followed by the
-trimmed identity fields in the order above. Preserve case except for Claude email. Never derive identity
+trimmed identity fields in the order above. Preserve case except for Claude and Antigravity emails. Never derive identity
 from credentials, machine names, plans or similar limits. Treat both the digest and label as private.
 Keep them out of monitor snapshots, session details, events, logs, errors and notifications.
+
+For the Antigravity email, the account Gate starts `agy --no-server` in a terminal with a status line set through
+`--settings`, which applies to that process only. It runs in an empty temporary directory that only the user can read,
+gets no input, and is stopped as soon as the email arrives, for at most five seconds. It therefore starts no conversation
+and leaves the user's settings and trusted directories alone. The process and directory are removed afterwards, also if
+Gate stops meanwhile. An older `agy`, a missing login or a timeout leaves the limits without an account. This needs a
+terminal, which Gate opens only when it runs under Bun, as the deployed account Gates do.
 
 ## Native session state
 
