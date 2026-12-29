@@ -22,6 +22,8 @@ async function team(page, gate, name = 'Quiet chat') {
     // Writing to the store sends no event. A change to the team does.
     refresh: async () => expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true),
     open: async () => {
+      // Writing straight to the store emits no WebSocket team event, and an empty team list does not poll.
+      await page.reload();
       await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: new RegExp('^' + name) }).click();
       await expect(chat(page)).toBeVisible();
     } };
@@ -153,8 +155,6 @@ test('simple mode shows what concerns the user, folds the rest into lines and hi
     unknown: say('mira', 'message', 'Placeholder'),
     report: say('mira', 'report', 'Refunds now take one minute.', { to: 'user', payload: { evidence: ['Checked one'], unverified: ['Old browsers'] } }),
   };
-  // The initial empty team list may have loaded before we seeded the store.
-  await refresh();
   await open();
   await expect(chat(page).locator('article')).toHaveCount(Object.keys(said).length);
   await expectMode(page, 'false');
@@ -424,7 +424,6 @@ test('long logs and long runs of work fold, and several workers share one line',
       return new Response(JSON.stringify({ ...await response.json(), activity: activity.slice(0, Number(localStorage.getItem('busy') ?? 4)) }), { headers: { 'content-type': 'application/json' } });
     };
   }, { activity, id });
-  await page.reload();
   await open();
   const code = chat(page).locator('summary', { hasText: 'Log, 12 lines' });
   await expect(code).toBeVisible();
@@ -475,6 +474,8 @@ test('the faces of working members keep their distance, listed and on one line',
     next();
   };
   const work = async (count) => { shown = count; expect((await page.request.put(`${gate.origin}/api/teams/${id}`, { headers: { Origin: gate.origin }, data: { paused: true } })).ok()).toBe(true); };
+  // As in open() above.
+  await page.reload();
   await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Busy/ }).click();
   const folded = page.getByRole('button', { name: '6 working', exact: true }), list = page.getByRole('list', { name: 'Working now' });
   // Every circle, with its ring when it has one.
@@ -660,6 +661,8 @@ test('user message bubbles fit short text on the right and wrap long words witho
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
+    // The members open or close beside the chat just after the resize and move the column between two measurements.
+    await expect(page.getByRole('complementary', { name: 'Members' })).toHaveCount(width === 1440 ? 1 : 0);
     const a = await measure(directedShort);
     const b = await measure(consecutiveShort);
     const c = await measure(withImage);
