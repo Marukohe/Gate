@@ -105,9 +105,16 @@ keep other project workflows out.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
   Needs you, in the sidebar and in the conversation header, also counts each team with open questions once and lists it.
-  Take teams from the team store that TeamList refreshes while mounted, even when hidden. Running counts sessions only.
+  Take teams from the team store that TeamList refreshes while mounted, even when hidden. Count a working team once.
+  Exclude sessions marked `teamId` from standalone lists, pins, search, status counts and transition notices.
+  Preserve the full monitor snapshot for direct session access from teams.
   The header reads team details when its list opens and previews only a question that this read confirms as open, never one from cached older pages.
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
+  `groupServers` and `otherSessions` leave team sessions out. Read `connection.sessions` where every session matters, such as directory
+  suggestions and update checks. Pins stay saved and return with the session. `busyTeams` lists the teams for Running in the sidebar and
+  the header. An older Gate sends no `teamId`; its sessions stay listed and count themselves, not their team.
+  A member's session opens from its team, selects the team in the sidebar and has a button back to it in the header. A session missing
+  from the monitor takes its team from the history entry.
 - App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.
   A native asynchronous Codex question also needs attention while work continues, until the next user message. Both respect visibility preferences and known connection state;
   transition notices use only known native status, exclude the current thread, and do not open additional conversations.

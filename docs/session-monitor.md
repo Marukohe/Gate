@@ -120,8 +120,8 @@ Searching names, paths, or previews reveals matching sessions without changing t
 Click Running or Needs you to filter this same panel by native session state. Matches expand automatically under
 their server and repository, and search further narrows them. The selected filter stays highlighted; click it again
 to restore all sessions. Summary counts stay global to the visible snapshot, respecting directory filters and archives.
-Needs you also covers agent teams: a team with open questions counts once and stays in the filtered list, while other
-teams are hidden. Team backlog items noted via `later` do not count as Needs you; the list button at the top of the team shows how many are open. Running counts sessions only.
+Running lists a working team once. Needs you lists a team with open questions once. Team backlog items noted via
+`later` do not count as Needs you. The list button at the top of the team shows how many are open.
 Status changes update the results automatically. Switching conversations keeps the quick filter; reloading resets it.
 
 A conversation uses a single compact header: sidebar/attention navigation, session title/status dot, and session counts.
@@ -131,9 +131,11 @@ Renaming an ACP session saves a Gate display name on the owning Gate while actio
 session ID. Use **Use original name** to return to the title reported by the tool. Codex renames its native thread.
 After an attention jump the back arrow returns to the original conversation; the forward arrow opens the next pending one.
 Neither conversation details nor return navigation adds a second toolbar above the messages.
+In a team member's conversation the sidebar selects the team, and the back arrow, with the team's name in wide windows,
+returns to it. This also works after a reload.
 
 The header shows other sessions that need attention (waiting or native session error), and all
-running sessions, including the current one, marked Current in the running list. Click a count for names, servers, and
+running sessions and teams. The current session is included and marked Current in the running list. Click a count for names, servers, and
 native waiting reasons, then choose a conversation. Needs you lists teams with open questions first, with the number of
 questions and the start of the newest unanswered one; choosing a team opens it. The same shared
 monitor snapshot respects directory filters and Gate archives. This does not subscribe to or resume other threads.

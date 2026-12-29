@@ -5,12 +5,13 @@ export interface AttentionSession extends SessionTarget { serverName: string; to
 export const needsAttention = (session: Session) => session.state !== 'unknown' &&
   (session.state === 'waiting' || session.state === 'error' || !!session.attentionReason);
 const sessionsBySnapshot = new WeakMap<MonitorServer[], AttentionSession[]>();
+/** Sessions of team members are left out: their team speaks for them. */
 export function otherSessions(servers: MonitorServer[] | null, current: SessionTarget | null): AttentionSession[] {
   if (!servers) return [];
   let items = sessionsBySnapshot.get(servers);
   if (!items) {
     items = groupServers(servers).flatMap(group => group.connections.filter(server => server.state === 'connected')
-      .flatMap(server => server.sessions.map(session => ({
+      .flatMap(server => server.sessions.filter(session => !session.teamId).map(session => ({
         serverId: server.id, threadId: session.id, serverName: serverLabel(group), toolName: toolName(server), session,
       }))));
     sessionsBySnapshot.set(servers, items);

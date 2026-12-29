@@ -15,7 +15,10 @@ export interface ServerSession extends Session { connectionId: string; toolName:
 export interface ServerGroup {
   key: string; name: string; host: string; port: number;
   gatewayName?: string;
-  accounts: MonitorServer[]; connections: MonitorServer[]; sessions: ServerSession[];
+  accounts: MonitorServer[]; connections: MonitorServer[];
+  /** Without the sessions of team members, which open from their team. */
+  sessions: ServerSession[];
+  hasTeamSessions: boolean;
 }
 export const serverLabel = (group: ServerGroup) => group.gatewayName ? `${group.name} · ${group.gatewayName}` : group.name;
 // The monitor replaces snapshots atomically. Sidebar, attention and search can share one grouping per snapshot.
@@ -28,11 +31,13 @@ export function groupServers(connections: MonitorServer[]): ServerGroup[] {
   for (const connection of [...connections].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))) {
     const key = serverKey(connection);
     if (!groups.has(key)) groups.set(key, { key, name: connection.name, host: connection.host, port: connection.port ?? 22,
-      gatewayName: connection.gatewayName, accounts: [], connections: [], sessions: [] });
+      gatewayName: connection.gatewayName, accounts: [], connections: [], sessions: [], hasTeamSessions: false });
     const group = groups.get(key)!;
     if (connection.tool === 'ssh') { group.accounts.push(connection); continue; }
     group.connections.push(connection);
-    group.sessions.push(...connection.sessions.map((session) => ({ ...session, connectionId: connection.id,
+    const own = connection.sessions.filter((session) => !session.teamId);
+    if (own.length < connection.sessions.length) group.hasTeamSessions = true;
+    group.sessions.push(...own.map((session) => ({ ...session, connectionId: connection.id,
       toolName: toolName(connection), toolNote: connection.statusNote, username: connection.username,
       state: connection.state === 'connected' ? session.state : 'unknown' as const })));
   }

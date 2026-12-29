@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { ArrowUpCircle, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, ChevronRight, Ellipsis, Filter, Folder, FolderOpen, Pin, Plus, Server as ServerIcon, Settings2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Menu, MenuContent, MenuItem, MenuTrigger, MenuSeparator } from '@/components/ui/menu';
+import { useBusyTeams } from '@/hooks/use-busy-teams';
 import { useInitialWait } from '@/hooks/use-initial-wait';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { sessionKey } from '@/stores/session-view-store';
@@ -22,7 +23,7 @@ export type MonitorFilter = 'running' | 'waiting' | null;
 
 function sameServerGroup(a: ServerGroup, b: ServerGroup) {
   if (a === b) return true;
-  if (a.key !== b.key || a.name !== b.name || a.host !== b.host || a.port !== b.port || a.gatewayName !== b.gatewayName) return false;
+  if (a.key !== b.key || a.name !== b.name || a.host !== b.host || a.port !== b.port || a.gatewayName !== b.gatewayName || a.hasTeamSessions !== b.hasTeamSessions) return false;
   if (a.accounts.length !== b.accounts.length || a.connections.length !== b.connections.length || a.sessions.length !== b.sessions.length) return false;
   for (let i = 0; i < a.accounts.length; i++) {
     const x = a.accounts[i], y = b.accounts[i];
@@ -79,6 +80,7 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
   );
   // A team counts once, however many questions it has.
   const waitingTeams = useTeamStore((state) => state.teams?.filter((team) => team.needsUser).length ?? 0);
+  const runningTeams = useBusyTeams().length;
   const groups = useMemo(() => groupServers(servers ?? []), [servers]);
   const duplicateNames = useMemo(() => {
     const seen = new Set<string>();
@@ -108,7 +110,7 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
     sessions: server.sessions.filter((session) => !error && (statusFilter === 'waiting' ? needsAttention(session) : session.state === statusFilter)),
   })).filter((server) => server.sessions.length || server.connections.some((connection) => connection.error)) : groups, [filtering, groups, error, statusFilter]);
   const filtered = useMemo(() => activeServerKey ? statusFiltered.filter((server) => server.key === activeServerKey) : statusFiltered, [activeServerKey, statusFiltered]);
-  const onlyTeamsWait = statusFilter === 'waiting' && waitingTeams > 0 && !statusFiltered.length;
+  const onlyTeamsMatch = !statusFiltered.length && (statusFilter === 'waiting' ? waitingTeams : statusFilter === 'running' ? runningTeams : 0) > 0;
   const currentKey = current ? sessionKey(current.serverId, current.threadId) : null;
   const collapsedSet = useMemo(() => collapsedServers.length ? new Set(collapsedServers) : null, [collapsedServers]);
   const allCollapsed = groups.length > 0 && groups.every((server) => collapsedSet?.has(server.key));
@@ -137,7 +139,7 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
       <div role="group" aria-label="Session summary" className="status-filters">
         {([
           { label: 'Needs you', count: waitingCount + waitingTeams, tone: 'waiting' },
-          { label: 'Running', count: runningCount, tone: 'running' },
+          { label: 'Running', count: runningCount + runningTeams, tone: 'running' },
         ] as const).map(({ label, count, tone }) => {
           const known = !error && !!servers;
           return <button key={label} type="button" className="status-filter" aria-label={label} data-active={known && count > 0 || undefined}
@@ -196,7 +198,7 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
         selectedKey={serverSelected} toolUpdates={toolUpdates} onToggleCollapse={handleToggleCollapse} onFilter={setFilterServer}
         onInstall={setInstallAccount} onOpen={openSession} onNew={onNew} onEditServer={onEditServer} />;
     })}
-    {servers && !error && filtering && !filtered.length && !onlyTeamsWait && <div role="status" className="py-12 text-center text-sm text-muted-foreground">
+    {servers && !error && filtering && !filtered.length && !onlyTeamsMatch && <div role="status" className="py-12 text-center text-sm text-muted-foreground">
       <p>{statusFilter === 'running'
         ? (activeServer ? `No sessions are running on ${activeServer.name}.` : 'No sessions are running.')
         : (activeServer ? `No sessions need your attention on ${activeServer.name}.` : 'No sessions need your attention.')}</p>
@@ -325,7 +327,7 @@ const ServerSection = memo(function ServerSection({
           <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
         </Button>)}
       {!server.connections.length && !installable.length && !problem.down && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
-      {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="sidebar-note text-muted-foreground">{filtering ? 'No matching sessions.' : filtered ? 'No visible sessions.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
+      {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="sidebar-note text-muted-foreground">{filtering ? 'No matching sessions.' : filtered ? 'No visible sessions.' : server.hasTeamSessions ? 'Only team sessions here. They open from their team.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
       {server.connections.some((c) => c.hasMore) && <p className="sidebar-note text-muted-foreground">Showing the most recent sessions.</p>}
       {filtered && !filtering && <button type="button" className="sidebar-row hidden-note" onClick={() => onFilter(server.key)}>
         <span className="glyph-slot"><Filter aria-hidden="true" /></span>Some sessions are hidden by filters</button>}

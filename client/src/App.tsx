@@ -34,6 +34,7 @@ import {
 } from '@/lib/notifications';
 import { groupServers, serverLabel } from '@/lib/server-groups';
 import { fitSidebarWidths, sidebarLimits, type SidebarWidths } from '@/lib/sidebar-widths';
+import { findSession } from '@/lib/team-sessions';
 import { emptyDraft, emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
 import { askSideQuestion } from '@/lib/side-chat';
 import { pendingMessage } from '@/lib/session';
@@ -132,8 +133,13 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       sideChatCount: entry.sideChat.length,
     };
   }));
-  const cwd = useMemo(() => nativeCwd || snapshot?.find((server) => server.id === selected?.serverId)
-    ?.sessions.find((session) => session.id === selected?.threadId)?.cwd, [nativeCwd, snapshot, selected]);
+  const listed = useMemo(() => findSession(snapshot, selected), [snapshot, selected]);
+  const cwd = nativeCwd || listed?.cwd;
+  // Filters and limits can leave a session out of the monitor. Then the page it was opened from tells its team.
+  const sessionTeam = useTeamStore((state) => {
+    const id = selected && (listed ? listed.teamId : selected.fromTeam);
+    return id ? state.teams?.find((team) => team.id === id) : undefined;
+  });
   const gateways = useMonitorStore((state) => state.gateways);
   const simpleMode = useMonitorStore(state => state.simpleMode);
   const savingSimpleMode = useMonitorStore(state => state.savingSimpleMode);
@@ -148,7 +154,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     return otherSessions(snapshot, selected).filter(({ session }) => needsAttention(session));
   }, [monitorError, returnTo, snapshot, selected]);
   const returnName = useMemo(() => returnTo
-    ? snapshot?.find((server) => server.id === returnTo.serverId)?.sessions.find((session) => session.id === returnTo.threadId)?.name ?? 'original session'
+    ? findSession(snapshot, returnTo)?.name ?? 'original session'
     : 'original session', [returnTo, snapshot]);
   useEffect(() => {
     const poll = () => { if (!document.hidden) void useMonitorStore.getState().refresh(); };
@@ -223,6 +229,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     history.pushState(null, '', `#team/${encodeURIComponent(id)}`);
     setView({ team: id }); setMobileOpen(false); setWorkspacePane(null); setTerminalKey(null); setReturnTo(null); setError('');
   }, []);
+  const openMember = (serverId: string, threadId: string) => {
+    openFromSidebar(serverId, threadId);
+    if (!teamId) return;
+    history.replaceState({ fromTeam: teamId }, '');
+    setView({ serverId, threadId, fromTeam: teamId });
+  };
   const startConversationRef = useRef<(key: string, directory?: string) => void>(() => {});
   startConversationRef.current = (key: string, directory?: string) => {
     const group = groups.find((group) => group.key === key);
@@ -364,7 +376,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             aria-expanded={true} onClick={closeSidebar}><PanelLeftClose /></Button>
         </div>
       </div>
-      <SessionMonitor teams={<TeamList current={teamId} waitingOnly={monitorFilter === 'waiting'} onOpen={openTeam} />} current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
+      <SessionMonitor teams={<TeamList current={teamId} selected={teamId ?? sessionTeam?.id ?? null} filter={monitorFilter} onOpen={openTeam} />} current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={editServer}
         onAddServer={add} />
@@ -473,7 +485,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <AppHeader current={selected} onOpen={attentionOpen} onOpenTeam={openTeam} onShowSidebar={showSidebar} sidebarOpen={!!sidebarOpen}
         tools={tools} draftServer={teamName ?? (draftGroup && serverLabel(draftGroup))} team={teamId && teamId !== 'new' ? teamName : undefined} creatingTeam={teamId === 'new'}
         sessionTitleRef={setSessionTitleTarget}
-        back={canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
+        back={sessionTeam ? { label: `Return to ${sessionTeam.name}`, text: sessionTeam.name, run: () => openTeam(sessionTeam.id) } : canReturn && returnTo ? { label: `Return to ${returnName}`, run: () => { open(returnTo.serverId, returnTo.threadId); setReturnTo(null); } } : undefined}
         next={canReturn && pending[0] ? { count: pending.length, run: () => open(pending[0].serverId, pending[0].threadId) } : undefined} />
       <div className="min-h-0 flex-1">
         {selected ? <SessionView key={`${selected.serverId}:${selected.threadId}`} {...selected} initialError={error} visible={!mobile || (!sidebarOpen && !rightSidebarOpen)}
@@ -483,7 +495,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           onFork={() => forkConversation(selected.serverId, selected.threadId)}
           onContinue={(directory) => continueConversation(selected.serverId, selected.threadId, directory)} />
           : teamId ? teamId === 'new' ? <Suspense fallback={null}><NewTeam onCreated={openTeam} /></Suspense>
-            : <TeamPage key={teamId} id={teamId} visible={!mobile || !sidebarOpen} headerTarget={sessionTitleTarget} onSearch={tools.onSearch} onOpenSession={openFromSidebar} onClosed={() => {
+            : <TeamPage key={teamId} id={teamId} visible={!mobile || !sidebarOpen} headerTarget={sessionTitleTarget} onSearch={tools.onSearch} onOpenSession={openMember} onClosed={() => {
               history.replaceState(null, '', location.pathname + location.search); setView(null); setMobileOpen(true);
             }} />
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}

@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { api } from '@/lib/api';
 import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
+import { findSession } from '@/lib/team-sessions';
 import { previousScheduledRun } from '@shared/schedule-timing';
 import type { ScheduleSettings, ScheduledPrompt } from '@shared/types';
 
@@ -84,8 +85,9 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   const editing = !!editor;
   const owners = new Map(groups.flatMap(group => group.connections.map(connection =>
     [connection.id, `${serverLabel(group)} · ${connectionLabel(connection, group.connections)}`] as const)));
-  const sessions = groups.flatMap(group => group.sessions);
-  const sessionName = (serverId: string, sessionId: string) => sessions.find(session => session.connectionId === serverId && session.id === sessionId)?.name;
+  // Schedules of team sessions keep their names too.
+  const connections = groups.flatMap(group => group.connections);
+  const sessionName = (serverId: string, sessionId: string) => findSession(connections, { serverId, threadId: sessionId })?.name;
 
   useEffect(() => {
     if (editing) return;
