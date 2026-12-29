@@ -105,3 +105,19 @@ test('a long chat loads each picture once, whatever its size', async ({ page, ga
   // The drawing is never part of the page.
   expect(await log.evaluate((element) => element.innerHTML.includes('data:image/svg'))).toBe(false);
 });
+
+test('members with the same role share the picture and differ by the ground, in the chat and in the team picture', async ({ page, gate }) => {
+  const team = await crew(page, gate, [['Ann', 'lead'], ...Array.from({ length: 9 }, (_, index) => [`M${index}`, 'developer', 'Backend developer'])]);
+  for (const name of Object.keys(team.members)) team.say(name, `This is ${name}.`);
+  await gate.open(page); await team.open();
+  const look = (locator) => locator.evaluateAll((all) => all.map((element) => { const style = getComputedStyle(element); return [style.backgroundImage, style.backgroundColor]; }));
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator('html')).toHaveClass(colorScheme === 'dark' ? /dark/ : /^(?!.*dark)/);
+    const faces = await look(chat(page).locator('article .team-avatar'));
+    expect(faces).toHaveLength(10);
+    expect(new Set(faces.slice(1).map(([image]) => image)).size).toBe(1);
+    expect(new Set(faces.map(([, ground]) => ground)).size).toBe(10);
+    expect(await look(page.getByRole('navigation', { name: 'Teams' }).locator('.team-disc > .team-avatar'))).toEqual(faces.slice(0, 4));
+  }
+});

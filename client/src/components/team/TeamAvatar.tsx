@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { useTeamStore } from '@/stores/team-store';
 import type { TeamSummary } from '@shared/types';
 import { figureOf, figureUrl } from './figures';
-import { hueOf, initialOf } from './mentions';
+import { groundOf, hueOf, initialOf } from './mentions';
 
 type Faces = NonNullable<TeamSummary['members']>;
 // Centre and diameter of each face on a 40px disc, by number of members, clockwise from the lead. About as large as they
@@ -27,7 +27,7 @@ export function TeamAvatar({ members, tone }: { members: Faces; tone?: 'waiting'
         const [x, y, size] = layouts[faces.length - 1][index], figure = figureOf(member, roles), url = figureUrl(figure);
         return <span key={member.id} className="team-avatar" data-figure={url && figure} style={{ '--team-hue': hueOf(member.order), left: rem(x - size / 2), top: rem(y - size / 2),
           width: rem(size), height: rem(size), fontSize: rem(Math.max(9, size * 0.54)),
-          ...(url && { backgroundImage: `url("${url}")` }) } as CSSProperties}>{!url && initialOf(member)}</span>;
+          ...(url && { ...groundOf(member.order), backgroundImage: `url("${url}")` }) } as CSSProperties}>{!url && initialOf(member)}</span>;
       })}
     </span>
     {tone && <span className={`monitor-dot monitor-${tone}`} />}
