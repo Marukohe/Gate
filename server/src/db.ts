@@ -85,7 +85,7 @@ export function createDb(file: string) {
   let nextScheduleAt: number | null | undefined;
   const invalidateSchedules = () => { nextScheduleAt = undefined; };
   const todos = createTodoStore(db);
-  const teams = createTeamStore(db);
+  const teams = createTeamStore(db, () => monitorRev++);
   let simpleModeCache: boolean | undefined;
   let pinsCache: string[] | undefined;
   let accountsCache: Pick<Server, 'id' | 'name' | 'host' | 'port' | 'username' | 'createdAt'>[] | undefined;

@@ -311,6 +311,77 @@ describe('team alerts', () => {
     expect(sent[3].body.aps).toMatchObject({ event: 'end', 'content-state': { totalCount: 0, items: [] } });
   });
 
+  it('shows each working or waiting team once, including questions with no running members', async () => {
+    f = fixture([{ ...phone, pushToStartToken: 'start', notifyAttention: false }]);
+    const { store, team, lead, dev, sessions, sent, ask, task } = f;
+    const push = f.boot();
+    const tick = () => push['evaluate']();
+    const work = task();
+    const turn = (memberId: string, sessionId: string) => {
+      store.saveSession(memberId, { serverId: 'remote', cwd: '/test', sessionId, told: {} });
+      const d = store.addDelivery({ teamId: team.id, taskId: work.id, memberId, purpose: 'work', event: 'test' });
+      store.updateDelivery(d.id, { status: 'running', serverId: 'remote', sessionId, startedAt: 100 });
+      sessions.push({ id: sessionId, name: sessionId, cwd: '/test', state: 'running', updatedAt: 5, preview: '', canInput: true });
+      return d.id;
+    };
+    await tick();
+    const a = turn(lead.id, 'first'), b = turn(dev.id, 'second');
+    await tick();
+    const row = { teamId: team.id, name: team.name, members: 2, serverId: 'remote', threadId: 'first', status: 'running' };
+    expect(sent[0].body.aps).toMatchObject({ event: 'start', 'content-state': {
+      runningCount: 1, attentionCount: 0, totalCount: 1, items: [row],
+    } });
+    push['devices'].get(phone.deviceId)!.liveActivityToken = 'live';
+    const question = ask(work.id);
+    sessions.push({ ...sessions[0], id: 'plain' });
+    await tick();
+    expect(sent[1].body.aps).toMatchObject({ event: 'update', 'content-state': {
+      runningCount: 1, attentionCount: 1, totalCount: 2, items: [{ ...row, status: 'waiting' }, { threadId: 'plain' }],
+    } });
+    store.updateDelivery(a, { status: 'done' });
+    store.updateDelivery(b, { status: 'done' });
+    const other = store.createTeam('Other', 'Goal', [{ handle: 'lead', role: 'lead', duty: '', serverId: 'remote', cwd: '/test' }]);
+    const second = store.members(other.id)[0];
+    store.saveSession(second.id, { serverId: 'remote', cwd: '/test', sessionId: 'third', told: {} });
+    const d = store.addDelivery({ teamId: other.id, taskId: store.createTask(other.id, 'Task', 5).id, memberId: second.id,
+      purpose: 'lead', event: 'test' });
+    store.updateDelivery(d.id, { status: 'sending' });
+    await tick();
+    expect(sent[2].body.aps).toMatchObject({ event: 'update', 'content-state': {
+      runningCount: 2, attentionCount: 1, totalCount: 3,
+      items: [{ ...row, status: 'waiting', members: 0 }, { teamId: other.id, members: 1 }, { threadId: 'plain' }],
+    } });
+    store.updateMessage(question.id, { payload: { open: false } });
+    store.updateDelivery(d.id, { status: 'done' });
+    await tick();
+    expect(sent[3].body.aps).toMatchObject({ event: 'update', 'content-state': {
+      runningCount: 1, attentionCount: 0, totalCount: 1, items: [{ threadId: 'plain' }],
+    } });
+    await tick();
+    expect(sent).toHaveLength(4);
+  });
+
+  it('resumes ordinary alerts on release of an adopted session even if its task is still open', async () => {
+    f = fixture();
+    const { store, team, dev, sessions, sent } = f;
+    const push = f.boot();
+    const session: Session = { id: 'mine', name: 'Private', cwd: dev.cwd, state: 'running', updatedAt: 2, preview: '', canInput: true };
+    sessions.push(session);
+    store.saveSession(dev.id, { serverId: dev.serverId, cwd: dev.cwd, sessionId: session.id, told: { adopted: true } });
+    const d = store.addDelivery({ teamId: team.id, taskId: f.task().id, memberId: dev.id, purpose: 'work', event: 'test' });
+    store.updateDelivery(d.id, { status: 'done', serverId: dev.serverId, sessionId: session.id });
+    await push['evaluate']();
+    session.state = 'idle';
+    await push['evaluate']();
+    expect(sent).toHaveLength(0);
+    store.forgetSession(dev.id);
+    session.state = 'running';
+    await push['evaluate']();
+    session.state = 'idle';
+    await push['evaluate']();
+    expect(sent.map(s => s.body.threadId)).toEqual(['mine']);
+  });
+
   it('keeps Live Activities and ordinary alerts but silences member sessions even between tasks', async () => {
     f = fixture([{ ...phone, pushToStartToken: 'start' }]);
     const { store, team, dev, lead, sessions, sent } = f;

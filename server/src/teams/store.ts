@@ -7,6 +7,7 @@ import { isDirectTeamMessage, ROUTINE_SYSTEM_TEXT } from '../team-visibility.js'
 import type { Team, FullTeamItem as TeamItem, TeamMember, TeamMemberInput, TeamMessage, TeamMessageImage, TeamMessagePayload, TeamSummary, TeamTask, TeamWorkspace } from '../types.js';
 import { ensureMemberTitleColumn } from './roles.js';
 import { createBacklogStore } from './backlog.js';
+import { createSessionOwners } from './session-owners.js';
 
 // What a delivery asks the member to do. It decides which replies are accepted.
 export type DeliveryPurpose = 'lead' | 'work' | 'review' | 'accept' | 'chat' | 'report';
@@ -153,7 +154,7 @@ export function checkScope(workspaces: TeamWorkspace[], endpoint?: string) {
   ].filter(Boolean).join('\n\n');
 }
 
-export function createTeamStore(db: GateSqlite) {
+export function createTeamStore(db: GateSqlite, onSessionsChanged = () => {}) {
   db.exec(`CREATE TABLE IF NOT EXISTS teams (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, handbook TEXT NOT NULL DEFAULT '',
     paused INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL
@@ -191,6 +192,7 @@ export function createTeamStore(db: GateSqlite) {
     serverId TEXT, sessionId TEXT, createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS team_messages_timeline ON team_messages(teamId, id);
+  CREATE INDEX IF NOT EXISTS team_questions ON team_messages(teamId, createdAt) WHERE kind = 'question';
   CREATE TABLE IF NOT EXISTS team_deliveries (
     id TEXT PRIMARY KEY, teamId TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, taskId TEXT NOT NULL, itemId TEXT,
     memberId TEXT NOT NULL, purpose TEXT NOT NULL, event TEXT NOT NULL, replyTo INTEGER,
@@ -405,6 +407,7 @@ export function createTeamStore(db: GateSqlite) {
     else listener?.(event);
   };
   const backlog = createBacklogStore(db);
+  const owners = createSessionOwners(db, onSessionsChanged);
 
   const all = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).all(...args) as Row[]).map(map);
   const one = <T>(map: (row: Row) => T, sql: string, ...args: (string | number | null)[]) => {
@@ -468,6 +471,7 @@ export function createTeamStore(db: GateSqlite) {
         result = db.transaction(work)();
       } catch (error) {
         pendingNotices.length = 0;
+        owners.invalidate();
         throw error;
       } finally { txDepth--; }
       if (pendingNotices.length) for (const event of pendingNotices.splice(0)) listener?.(event);
@@ -486,7 +490,11 @@ export function createTeamStore(db: GateSqlite) {
       });
     },
     updateTeam: (id: string, values: Partial<Pick<Team, 'name' | 'goal' | 'handbook' | 'paused'>>) => patch('teams', id, values),
-    deleteTeam: (id: string) => run('DELETE FROM teams WHERE id = ?', id),
+    deleteTeam(id: string) {
+      const deleted = run('DELETE FROM teams WHERE id = ?', id);
+      if (deleted) owners.invalidate();
+      return deleted;
+    },
     // One projection for the whole sidebar. Keep the same row order as members(id, true).
     summaryMembers() {
       type SummaryMember = Pick<TeamMember, 'id' | 'teamId' | 'handle' | 'role' | 'duty'> & { title: string | null; removed: number; taskId: string | null };
@@ -510,7 +518,10 @@ export function createTeamStore(db: GateSqlite) {
         id, teamId, value.handle, value.role, value.title ?? null, value.duty, value.serverId, value.cwd, value.model ?? null, value.effort ?? null, taskId ?? null);
       return store.member(id)!;
     },
-    updateMember: (id: string, values: Partial<TeamMember>) => patch('team_members', id, values),
+    updateMember(id: string, values: Partial<TeamMember>) {
+      patch('team_members', id, values);
+      if ('serverId' in values || 'cwd' in values || 'removed' in values) owners.invalidate();
+    },
     tasks: (teamId: string) => all(task, 'SELECT * FROM team_tasks WHERE teamId = ? ORDER BY number', teamId),
     task: (id: string) => one(task, 'SELECT * FROM team_tasks WHERE id = ?', id),
     openTasks: () => all(task, "SELECT * FROM team_tasks WHERE phase NOT IN ('done', 'cancelled') ORDER BY createdAt"),
@@ -726,22 +737,45 @@ export function createTeamStore(db: GateSqlite) {
     delivery: (id: string) => one(delivery, 'SELECT * FROM team_deliveries WHERE id = ?', id),
     deliveries: (...statuses: Delivery['status'][]) =>
       all(delivery, `SELECT * FROM team_deliveries WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY priority DESC, rowid`, ...statuses),
-    updateDelivery: (id: string, values: Partial<Delivery>) => patch('team_deliveries', id, values),
+    updateDelivery(id: string, values: Partial<Delivery>) {
+      patch('team_deliveries', id, values);
+      if (values.sessionId) owners.rememberTurn(id);
+    },
     claim: (id: string) => run("UPDATE team_deliveries SET status = 'sending' WHERE id = ? AND status = 'queued'", id) === 1,
     session: (memberId: string) => one((row) => ({ ...row, told: json(row.told, {}) }) as unknown as MemberSession, 'SELECT * FROM team_sessions WHERE memberId = ?', memberId),
-    saveSession: (memberId: string, { serverId, cwd, sessionId, told }: MemberSession) =>
-      run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
+    sessionOwners: owners.get,
+    saveSession(memberId: string, { serverId, cwd, sessionId, told }: MemberSession) {
+      const changed = run(`INSERT INTO team_sessions (memberId, serverId, cwd, sessionId, told) VALUES (?, ?, ?, ?, ?) ON CONFLICT (memberId)
         DO UPDATE SET serverId = excluded.serverId, cwd = excluded.cwd, sessionId = excluded.sessionId, told = excluded.told`,
-      memberId, serverId, cwd, sessionId, JSON.stringify(told)),
+      memberId, serverId, cwd, sessionId, JSON.stringify(told));
+      owners.invalidate();
+      return changed;
+    },
     sessionTaken: (serverId: string, sessionId: string, memberId: string) =>
       !!one((row) => row, `SELECT 1 FROM team_sessions s JOIN team_members m ON m.id = s.memberId
         WHERE s.serverId = ? AND s.sessionId = ? AND s.memberId <> ? AND m.removed = 0`, serverId, sessionId, memberId),
-    forgetSession: (memberId: string) => run('DELETE FROM team_sessions WHERE memberId = ?', memberId),
-    // Sessions with turns for open and just finished tasks. The team reports their results, so single turns need no notice.
-    activeSessions: (includeMembers = false) => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d
-      JOIN team_tasks t ON t.id = d.taskId WHERE d.sessionId IS NOT NULL AND (t.finishedAt IS NULL OR t.finishedAt > ?)
-      ${includeMembers ? `UNION SELECT s.serverId, s.sessionId FROM team_sessions s JOIN team_members m
-        ON s.memberId = m.id AND s.serverId = m.serverId AND s.cwd = m.cwd WHERE m.removed = 0` : ''}`, Date.now() - 10 * 60_000),
+    forgetSession(memberId: string) {
+      const deleted = run('DELETE FROM team_sessions WHERE memberId = ?', memberId);
+      if (deleted) owners.invalidate();
+      return deleted;
+    },
+    // Legacy /teams clients use this short-lived list to suppress individual turn alerts.
+    activeSessions: () => all((row) => JSON.stringify([row.serverId, row.sessionId]), `SELECT DISTINCT d.serverId, d.sessionId FROM team_deliveries d
+      JOIN team_tasks t ON t.id = d.taskId WHERE d.sessionId IS NOT NULL AND (t.finishedAt IS NULL OR t.finishedAt > ?)`, Date.now() - 10 * 60_000),
+    // Same sources as /teams. A question may remain after every member has gone idle.
+    liveTeams: () => db.prepare(`WITH work AS (
+        SELECT teamId, count(DISTINCT memberId) AS members, max(startedAt) AS startedAt
+        FROM team_deliveries WHERE status IN ('sending','running') GROUP BY teamId
+      ), questions AS (
+        SELECT teamId, max(createdAt) AS askedAt FROM team_messages
+        WHERE kind = 'question' AND json_extract(payload, '$.open') GROUP BY teamId
+      )
+      SELECT t.id, t.name, coalesce(w.members, 0) AS members, q.askedAt IS NOT NULL AS waiting,
+        max(coalesce(w.startedAt, t.createdAt), coalesce(q.askedAt, 0)) AS updatedAt
+      FROM teams t LEFT JOIN work w ON w.teamId = t.id LEFT JOIN questions q ON q.teamId = t.id
+      WHERE w.teamId IS NOT NULL OR q.teamId IS NOT NULL`).all() as {
+        id: string; name: string; members: number; waiting: number; updatedAt: number;
+      }[],
   };
   return store;
 }

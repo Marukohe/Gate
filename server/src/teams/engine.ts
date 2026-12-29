@@ -677,11 +677,10 @@ export class TeamEngine {
       const watch = this.watches.get(delivery.id);
       return {
         memberId: delivery.memberId, taskId: delivery.taskId, itemId: delivery.itemId, state: running ? 'running' : 'queued',
-        note: compact
-          ? COMPACT_NOTE
-          : running
-            ? watch?.note
-            : this.waitingNote(delivery, team, activeByMember.get(delivery.memberId), queuedByMember.get(delivery.memberId) ?? [], active),
+        note: compact ? COMPACT_NOTE
+          : watch?.asked ? 'is waiting for an answer inside the session'
+          : running ? watch?.note
+          : this.waitingNote(delivery, team, activeByMember.get(delivery.memberId), queuedByMember.get(delivery.memberId) ?? [], active),
         ...(running && { doing: compact ? 'compacting' : (watch?.doing ?? 'thinking') }),
         startedAt: compact?.startedAt ?? delivery.startedAt,
         serverId: delivery.serverId ?? this.store.member(delivery.memberId)?.serverId ?? '', sessionId: compact?.sessionId ?? delivery.sessionId,
@@ -728,6 +727,7 @@ export class TeamEngine {
     const team = this.store.team(delivery.teamId)!;
     const member = this.store.member(delivery.memberId)!;
     let task = this.store.task(delivery.taskId)!;
+    let asking = false;
     try {
       const saved = this.store.session(member.id);
       // A member that moved to another tool or directory needs a new session.
@@ -746,10 +746,17 @@ export class TeamEngine {
         if (endpoint !== target) throw new Error('The assigned checker is no longer on the machine that needs checking.');
       }
       const existingState = existing ? await this.transport.read(existing.serverId, existing.sessionId) : undefined;
-      if (existingState?.busy && existing) {
+      const waitForSession = (state: TurnState) => {
+        if (!existing || !state.busy) return;
         this.busySessions.get(member.serverId)?.add(existing.sessionId);
+        // This session can already be awaiting input before a queued team turn starts.
+        asking = state.asking;
+        if (asking && !this.watches.get(delivery.id)?.asked && this.store.delivery(delivery.id)?.status === 'queued') {
+          this.sessionQuestion({ ...delivery, serverId: existing.serverId, sessionId: existing.sessionId });
+        }
         throw new Unavailable('is waiting for its session to become idle');
-      }
+      };
+      if (existingState) waitForSession(existingState);
       if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued') return;
       let told = existing?.told ?? {};
       if (existing && this.transport.compact) {
@@ -769,11 +776,7 @@ export class TeamEngine {
             this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
         if (!delivery.priority && userWaiting()) return true;
         if (compacted.ran) {
-          const postState = await this.transport.read(existing.serverId, existing.sessionId);
-          if (postState.busy) {
-            this.busySessions.get(member.serverId)?.add(existing.sessionId);
-            throw new Unavailable('is waiting for its session to become idle');
-          }
+          waitForSession(await this.transport.read(existing.serverId, existing.sessionId));
           if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued' ||
               this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
           if (!delivery.priority && userWaiting()) return true;
@@ -869,7 +872,7 @@ export class TeamEngine {
         }
         const now = Date.now();
         const backoff = (this.options.pollInterval ?? POLL_INTERVAL) * (delivery.priority ? 1 : 4);
-        this.watches.set(delivery.id, { next: now + backoff, note: error.message, changedAt: now, stamp: '' });
+        this.watches.set(delivery.id, { next: now + backoff, asked: asking, changedAt: now, stamp: '', note: error.message });
         this.publish(team.id);
       } else this.stuck(current, (error as Error).message);
     }
@@ -1135,10 +1138,14 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
         changedAt: watch.changedAt,
       });
     }
-    if (state.asking && !watch.asked) {
-      watch.asked = true;
-      this.gateNotice(delivery, `@${this.handle(delivery.memberId)} is waiting for an answer inside its session. Open the session to reply.`);
+    if (state.asking !== Boolean(watch.asked)) {
+      watch.asked = state.asking;
+      if (state.asking) this.sessionQuestion(delivery);
+      else this.publish(delivery.teamId);
     }
+  }
+  private sessionQuestion(delivery: Delivery) {
+    this.gateNotice(delivery, `@${this.handle(delivery.memberId)} is waiting for an answer inside its session. Open the session to reply.`);
   }
   private gateNotice(delivery: Delivery, text: string) {
     const task = this.store.task(delivery.taskId);

@@ -141,7 +141,9 @@ export function createTeamTransport(agents: AgentService, gateways: Gateways): T
       const path = session(sessionId) + (cursor ? `?${new URLSearchParams({ cursor })}` : '');
       const detail = (await gateways.call<SessionDetail>(id, path))?.value ?? await agents.detail(id, sessionId, cursor);
       const { state, name, cwd } = detail.session;
-      const asking = detail.requests.length > 0 || state === 'waiting';
+      // Codex can ask an asynchronous question while the turn keeps running.
+      const asking = detail.requests.length > 0 || state === 'waiting' ||
+        (state === 'running' && Boolean(detail.session.attentionReason));
       return { busy: !!detail.turnId || state === 'running' || asking, asking, turnId: detail.turnId,
         items: detail.items, nextCursor: detail.nextCursor, name, cwd, supportsImages: detail.capabilities?.images,
         usage: detail.usage, canCompact: detail.capabilities?.compact };

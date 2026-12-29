@@ -105,7 +105,9 @@ keep other project workflows out.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
   Needs you, in the sidebar and in the conversation header, also counts each team with open questions once and lists it.
-  Take teams from the team store that TeamList refreshes while mounted, even when hidden. Running counts sessions only.
+  Take teams from the team store that TeamList refreshes while mounted, even when hidden. Count a working team once.
+  Exclude sessions marked `teamId` from standalone lists, pins, search, status counts and transition notices.
+  Preserve the full monitor snapshot for direct session access from teams.
   The header reads team details when its list opens and previews only a question that this read confirms as open, never one from cached older pages.
   Keep both filters above the teams and servers they cover, so a button does not move when it hides rows.
 - App polls one shared monitor store across navigation. Header Running and Needs you include the current thread and mark it Current.
@@ -136,7 +138,11 @@ keep other project workflows out.
   later turns bring only what is new. Repeat the introduction every 20 turns, because tools compress long sessions.
   Only the lead edits handbook entries in agent replies. Persist member suggestions and return decisions on normal turns.
   APNs observes committed team questions and task completions without replay. Recheck the current decision or
-  task before sending. Suppress individual member alerts while preserving Live Activity tracking.
+  task before sending. Suppress individual member alerts. Live Activities use one row per working or waiting team,
+  with waiting taking precedence. Keep `GET /teams` running and question counts independent.
+  Apply `Session.teamId` on the parent monitor after qualifying connections. Invalidate cached monitors on binding
+  and membership changes. `team_session_origins` keeps team-created sessions inside the team after replacement or
+  departure. Adopted sessions return to ordinary lists when unbound. Deleting the team releases both kinds.
   See [Team push notifications](docs/session-monitor.md#team-push-notifications).
   Keep the user's settings text intact. Use the acknowledged session snapshot for numbered edits and prompt deltas,
   validate the complete batch against 4,000 Unicode code points (allow shrinking longer text), and record each edit

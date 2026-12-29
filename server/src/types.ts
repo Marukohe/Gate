@@ -38,6 +38,8 @@ export interface GateUpdateStatus {
 export interface Session {
   id: string; name: string; cwd: string; projectPath?: string; preview: string; updatedAt: number;
   state: SessionState; canInput: boolean;
+  /** Monitor only. Listed inside this team instead of the standalone session lists. */
+  teamId?: string;
   /** Native maintenance is busy, but does not represent a user task. */
   compacting?: boolean;
   model?: string; effort?: string; serviceTier?: string | null; attentionReason?: string;
