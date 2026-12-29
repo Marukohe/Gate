@@ -19,6 +19,64 @@ async function setup(page, gate, width = 1440) {
 }
 const button = (scope, name) => scope.getByRole('button', { name, exact: true });
 const teamName = (form) => form.getByLabel('Team name', { exact: true });
+const guarded = page => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+const book = page => page.getByRole('complementary', { name: 'Handbook' });
+const selectTeam = async (page, name) => {
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: new RegExp('^' + name) }).click();
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+};
+async function leaveTeam(page) {
+  await button(page, 'New team').click();
+  await expect(page.getByLabel('What does this team do?')).toBeVisible();
+}
+
+test('handbook drafts outlive New team, a session, another team and changing panels', async ({ page, gate }) => {
+  const store = gate.teamStore, serverId = gate.serverUrl.split('/').at(-1);
+  const other = store.createTeam('Lake', 'Test', [{ handle: 'Mira', role: 'lead', duty: '', serverId, cwd: '/repo' }]);
+  store.updateTeam(other.id, { paused: true });
+  const { puts } = await setup(page, gate);
+  const panel = book(page), draft = panel.getByRole('textbox');
+  await teamTool(page, 'Handbook');
+  await button(panel, 'Edit entry 1').click();
+  expect(await guarded(page)).toBe(false);
+  await draft.fill('Use dollars');
+  await leaveTeam(page);
+  await selectTeam(page, 'Harbor');
+  await expect(draft).toHaveValue('Use dollars');
+  expect(await guarded(page)).toBe(true);
+  await selectTeam(page, 'Lake');
+  await button(panel, 'Add entry').click();
+  await draft.fill('Test first');
+  await selectTeam(page, 'Harbor');
+  await expect(draft).toHaveAccessibleName('Entry 1');
+  await expect(draft).toHaveValue('Use dollars');
+  await draft.press('Escape');
+  await expect(draft).toHaveCount(0);
+  expect(await guarded(page)).toBe(true);
+  await button(panel, 'Edit as text').click();
+  await draft.fill('Intro\n- Raw text');
+  await page.evaluate(hash => { location.hash = hash; }, '#session/' + serverId + '/native');
+  await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+  await selectTeam(page, 'Harbor');
+  await expect(draft).toHaveAccessibleName('Handbook as text');
+  await expect(draft).toHaveValue('Intro\n- Raw text');
+  await button(panel, 'Close handbook').click();
+  await teamTool(page, 'Handbook');
+  await expect(draft).toHaveValue('Intro\n- Raw text');
+  await teamTool(page, 'Tasks');
+  await teamTool(page, 'Handbook');
+  await expect(draft).toHaveValue('Intro\n- Raw text');
+  await button(panel, 'Cancel').click();
+  await selectTeam(page, 'Lake');
+  await expect(draft).toHaveAccessibleName('New entry');
+  await expect(draft).toHaveValue('Test first');
+  await draft.fill('');
+  expect(await guarded(page)).toBe(false);
+  await leaveTeam(page);
+  await selectTeam(page, 'Lake');
+  await expect(draft).toHaveCount(0);
+  expect(puts).toEqual([]);
+});
 
 for (const width of [1440, 1024, 390]) test(`changes to the settings outlive the other part, leaving and another page at ${width}px`, async ({ page, gate }) => {
   const { puts, form } = await setup(page, gate, width);
@@ -81,6 +139,120 @@ for (const width of [1440, 1024, 390]) test(`changes to the settings outlive the
   await expect(form.getByText('Unsaved changes')).toHaveCount(0);
 });
 
+test('handbook saves after navigation match the original entry or keep the conflict and draft', async ({ page, gate }) => {
+  const { id, store, puts } = await setup(page, gate);
+  const panel = book(page), draft = panel.getByRole('textbox');
+  await teamTool(page, 'Handbook');
+  await button(panel, 'Edit entry 1').click();
+  await draft.fill('Use dollars');
+  await leaveTeam(page);
+  const inserted = '- First\n- Use cents';
+  store.updateTeam(id, { handbook: inserted });
+  await selectTeam(page, 'Harbor');
+  await expect(draft).toHaveValue('Use dollars');
+  await button(panel, 'Save').click();
+  await expect(button(panel, 'Use dollars')).toBeVisible();
+  expect(puts.map(p => p.handbookBefore)).toEqual(['- Use cents', inserted]);
+  expect(store.team(id).handbook).toBe('- First\n- Use dollars');
+  expect(await guarded(page)).toBe(false);
+
+  await button(panel, 'Edit entry 2').click();
+  await draft.fill('Use euros');
+  await leaveTeam(page);
+  const changed = '- First\n- Use pounds';
+  store.updateTeam(id, { handbook: changed });
+  await selectTeam(page, 'Harbor');
+  await button(panel, 'Save').click();
+  await expect(panel.getByRole('alert')).toContainText('Nothing was saved');
+  await leaveTeam(page);
+  await selectTeam(page, 'Harbor');
+  await expect(draft).toHaveValue('Use euros');
+  await button(panel, 'Edit latest text alongside draft').click();
+  await leaveTeam(page);
+  expect(await guarded(page)).toBe(true);
+  await selectTeam(page, 'Harbor');
+  await expect(draft).toHaveValue(changed);
+  await expect(panel.getByText('Use euros', { exact: true })).toBeVisible();
+  expect(store.team(id).handbook).toBe(changed);
+  await button(panel, 'Cancel').click();
+  expect(await guarded(page)).toBe(false);
+});
+
+test('handbook saves stay locked across navigation and failures keep the draft', async ({ page, gate }) => {
+  const { id, store, puts } = await setup(page, gate);
+  const original = Array.from({ length: 35 }, (_, i) => '- Rule ' + i).join('\n');
+  store.updateTeam(id, { handbook: original });
+  await page.reload();
+  const panel = book(page), draft = panel.getByRole('textbox');
+  await teamTool(page, 'Handbook');
+  await button(panel, 'Add entry').click();
+  await draft.fill('Keep receipts');
+  const fail = hold(gate, 'PUT');
+  await button(panel, 'Save').click();
+  await leaveTeam(page);
+  expect(await guarded(page)).toBe(true);
+  fail('Could not write');
+  await selectTeam(page, 'Harbor');
+  await expect(panel.getByRole('alert')).toHaveText('Could not write');
+  await expect(draft).toHaveValue('Keep receipts');
+  const finish = hold(gate, 'PUT');
+  await button(panel, 'Save').click();
+  await leaveTeam(page);
+  await selectTeam(page, 'Harbor');
+  await expect(button(panel, 'Saving…')).toBeDisabled();
+  await expect(button(panel, 'Cancel')).toBeDisabled();
+  await expect(draft).toBeDisabled();
+  await expect(draft).toBeInViewport();
+  await leaveTeam(page);
+  finish();
+  await expect.poll(() => guarded(page)).toBe(false);
+  await selectTeam(page, 'Harbor');
+  await expect(draft).toHaveCount(0);
+  await expect(button(panel, 'Keep receipts')).toBeVisible();
+  expect(store.team(id).handbook).toBe(original + '\n- Keep receipts');
+  expect(puts).toHaveLength(2);
+});
+
+test('confirming a reload away from the handbook drops the in-memory draft', async ({ page, gate }) => {
+  await setup(page, gate);
+  await teamTool(page, 'Handbook');
+  const panel = book(page);
+  await button(panel, 'Edit entry 1').click();
+  await panel.getByRole('textbox').fill('Never sent');
+  await leaveTeam(page);
+  expect(await guarded(page)).toBe(true);
+  const dialogs = [];
+  page.on('dialog', dialog => { dialogs.push(dialog.type()); return dialog.accept(); });
+  await page.reload();
+  expect(dialogs).toEqual(['beforeunload']);
+  await selectTeam(page, 'Harbor');
+  await expect(button(panel, 'Use cents')).toBeVisible();
+  await expect(panel.getByRole('textbox')).toHaveCount(0);
+  expect(await guarded(page)).toBe(false);
+});
+
+test('handbook and settings share the unload warning until both are clean or the team is deleted', async ({ page, gate }) => {
+  const { form } = await setup(page, gate);
+  await teamTool(page, 'Handbook');
+  const panel = book(page);
+  await button(panel, 'Edit as text').click();
+  await panel.getByRole('textbox').fill('Draft');
+  await teamTool(page, 'Team settings');
+  await teamName(form).fill('Port');
+  await button(form, 'Open handbook').click();
+  await button(panel, 'Cancel').click();
+  expect(await guarded(page)).toBe(true);
+  await button(panel, 'Add entry').click();
+  await panel.getByRole('textbox').fill('Another');
+  await teamTool(page, 'Team settings');
+  await teamName(form).fill('Harbor');
+  expect(await guarded(page)).toBe(true);
+  page.once('dialog', dialog => dialog.accept());
+  await button(form, 'Delete team').click();
+  await expect(form).toHaveCount(0);
+  expect(await guarded(page)).toBe(false);
+});
+
 test('Cancel asks before it throws changes away, and closing the tab does too', async ({ page, gate }) => {
   const { puts, form } = await setup(page, gate);
   await teamTool(page, 'Team settings');
@@ -95,19 +267,18 @@ test('Cancel asks before it throws changes away, and closing the tab does too', 
   await button(form, 'Cancel').click();
   expect(said).toEqual([['confirm', 'Discard your changes to Harbor?']]);
   await expect(teamName(form)).toHaveValue('Port');
-  const guarded = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
-  expect(await guarded()).toBe(true);
+  expect(await guarded(page)).toBe(true);
   // Taking a change back leaves nothing to save.
   await teamName(form).fill('Harbor');
   await expect(form.getByText('Unsaved changes')).toHaveCount(0);
-  expect(await guarded()).toBe(false);
+  expect(await guarded(page)).toBe(false);
   await teamName(form).fill('Port');
   accept = true;
   await button(form, 'Cancel').click();
   await expect(form).toHaveCount(0);
   await teamTool(page, 'Team settings');
   await expect(teamName(form)).toHaveValue('Harbor');
-  expect(await guarded()).toBe(false);
+  expect(await guarded(page)).toBe(false);
   expect(puts).toEqual([]);
 });
 
