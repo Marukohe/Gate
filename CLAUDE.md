@@ -268,7 +268,10 @@ keep other project workflows out.
   re-verifying sessions, member directories, and task state inside the lock with a bounded query timeout before removal.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the
   user when their own checkout changed during a member's work. Skip the warning for a HEAD change only when the
-  branch and porcelain status are unchanged and the worktree's HEAD reflog proves a chain of fast-forward merges.
+  branch and porcelain status are unchanged and the worktree's HEAD reflog proves a chain of merges: plain fast-forwards, or
+  merge commits (also after a conflict) and fast-forwards given a message whose merged commit descends from the recorded base on
+  this team's own task branch in that repository, for a task in `reporting` or finished with a report. Check the commits, never
+  just the branch name in the log. The content of uncommitted files must be unchanged too (size and time for untracked files).
   Members must not log in to other machines. Every machine with changes gets its own final
   check by somebody who did not build it, and the report lists what was not verified.
   Team instructions ask the user before publishing, pushing, merging or deleting. They are not enforced; say so in user docs.

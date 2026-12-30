@@ -28,7 +28,7 @@ import { SessionGit } from '../session-git.js';
 import { projectPathsCommand, quote, runShell, shellCommand } from '../ssh.js';
 import { IntegrationGit } from '../teams/integration.js';
 import { withWorktreeContainerLock } from '../worktree-container.js';
-import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput, TeamSummary } from '../types.js';
+import type { GitWorktree, GitWorktrees, Item, MonitorServer, Session, Team, TeamMemberInput, TeamSummary, TeamTask } from '../types.js';
 
 const server = (id: string, tool: string, extra: Partial<MonitorServer> = {}): MonitorServer =>
   ({ id, name: 'Linux', host: 'h', port: 22, username: 'u', state: 'connected', sessions: [], hasFilters: false, hasMore: false, tool, toolName: tool, ...extra });
@@ -561,7 +561,8 @@ describe('team engine', () => {
       ['commit', true],
       ['reset', true],
       ['switch at the same commit', true],
-      ['non-fast-forward merge', true],
+      ['fast-forward of another branch with a message', true],
+      ['merge commit of another branch', true],
       ['commit, reset and fast-forward', true],
       ['missing reflog', true],
       ['failed reflog read', true],
@@ -591,7 +592,8 @@ describe('team engine', () => {
         case 'commit': file(repo, 'extra', 'unexpected'); break;
         case 'reset': git(repo, 'reset', '--hard', 'other'); break;
         case 'switch at the same commit': git(repo, 'checkout', '-b', 'different'); break;
-        case 'non-fast-forward merge': git(repo, 'merge', '--no-ff', '-m', 'Merge other', 'other'); break;
+        case 'fast-forward of another branch with a message': git(repo, 'merge', '-m', 'Merge other', 'other'); break;
+        case 'merge commit of another branch': git(repo, 'merge', '--no-ff', '-m', 'Merge other', 'other'); break;
         default:
           if (change === 'commit, reset and fast-forward') {
             file(repo, 'extra', 'unexpected');
@@ -613,6 +615,149 @@ describe('team engine', () => {
       await settle(subject);
       expect(task().phase).toBe('done');
       expect(store.taskMessages(task().id).filter(m => m.text.startsWith('Your own checkout '))).toHaveLength(warn ? 1 : 0);
+    });
+
+    // Gate runs its script through /bin/sh. The login shell only matters for the quoting.
+    it.each(([
+      ['a finished task', false],
+      ['a task being reported', false],
+      ['several finished tasks and a fast-forward', false],
+      ['a resolved conflict', false],
+      ['a custom message', false],
+      ['a finished task into a linked worktree', false],
+      ['a fast-forward with a message', false],
+      ['a fast-forward with a message before the final check', true],
+      ['a finished task beside unchanged drafts', false],
+      ['a finished task and a changed draft', true],
+      ['a plain fast-forward and a changed staged draft', true],
+      ['a finished task and a changed new file', true],
+      ['a plain fast-forward and a changed draft', true],
+      ['a task branch moved to an unrelated commit', true],
+      ['an earlier commit of the task branch', false],
+      ['a commit between two merges', true],
+      ['an amended merge', true],
+      ['a merge and a reset', true],
+      ['a merge and a rebase', true],
+      ['a merge and new edits', true],
+      ['a squashed task', true],
+      ['a task before its final check', true],
+      ['a stopped task', true],
+      ['a stopped task that an older version marked done', true],
+      ['another branch under the name of a finished task', true],
+      ['a branch named like a task', true],
+      ['a finished task and another branch', true],
+      ['a finished task and another branch in one merge', true],
+      ['a branch that a finished task started from', true],
+      ['a task of another team', true],
+      ['a task of another repository', true],
+      ['a task on another machine', true],
+      ['a deleted task branch', true],
+      ['a failed check of the merge', true],
+    ] as const).filter(([change]) => shell === 'sh' || change === 'a finished task into a linked worktree'))('checks merges into the original checkout during work: %s', async (change, warn) => {
+      const main = repo;
+      const dev = store.members(team.id)[1];
+      const endpoint = JSON.stringify(['', 'h', 22, 'u']);
+      const finished = (name: string, phase: TeamTask['phase'] = 'done', { teamId = team.id, root = main, on = endpoint, serverId = dev.serverId, from = 'main', path = name } = {}) => {
+        const { id, number } = store.createTask(teamId, name, 40);
+        const branch = `team/${number}-${id.slice(0, 4)}`;
+        git(repo, 'checkout', '-b', branch, from);
+        const base = git(repo, 'rev-parse', 'HEAD');
+        file(repo, path, name);
+        file(repo, `${name}-more`, name);
+        git(repo, 'checkout', 'main');
+        store.updateTask(id, { phase, finishedAt: Date.now(), workspaces: [{ serverId, endpoint: on, root, directory: `${main}-${name}`, branch, base }] });
+        if (phase === 'done') store.addMessage({ teamId, taskId: id, from: 'gate', kind: 'report', text: 'Ready.' });
+        return { id, branch };
+      };
+      git(repo, 'checkout', '-b', 'before');
+      file(repo, 'before', 'before');
+      git(repo, 'checkout', 'main');
+      file(repo, 'later', 'later');
+      git(repo, 'branch', 'start');
+      git(repo, 'checkout', '-b', 'other');
+      file(repo, 'other', 'other');
+      git(repo, 'checkout', 'main');
+      const one = finished('one', change === 'a task being reported' ? 'reporting' : change.endsWith('before its final check') || change.endsWith('before the final check') ? 'accepting'
+        : change === 'a stopped task' ? 'cancelled' : 'done', {
+        ...(change === 'a task of another team' && { teamId: store.createTeam('Others', '',
+          [{ handle: 'solo', role: 'lead', duty: '', serverId: dev.serverId, cwd: main }]).id }),
+        ...(change === 'a task of another repository' && { root: scratch }),
+        ...(change === 'a task on another machine' && { serverId: 'elsewhere', on: JSON.stringify(['', 'elsewhere', 22, 'u']) }),
+        ...(change === 'a branch that a finished task started from' && { from: 'other' }),
+        ...(change === 'a resolved conflict' && { path: 'common' }),
+      });
+      const two = finished('two');
+      if (change === 'a stopped task that an older version marked done') {
+        store.addMessage({ teamId: team.id, taskId: one.id, from: 'gate', kind: 'system', text: 'The task was stopped.', payload: { workspaces: store.task(one.id)!.workspaces } });
+      }
+      // Tasks normally end after the user's branch moved on, which is what makes Git create a merge commit.
+      if (!change.includes('fast-forward with') && !change.startsWith('a plain')) file(repo, change === 'a resolved conflict' ? 'common' : 'moved', 'moved on');
+      if (change === 'a task branch moved to an unrelated commit') git(repo, 'branch', '-f', one.branch, 'before');
+      if (change.includes('draft') || change.includes('new file')) {
+        writeFileSync(join(repo, 'common'), 'user draft');
+        writeFileSync(join(repo, "owner's notes"), 'user draft');
+        if (change.includes('staged')) git(repo, 'add', 'common');
+      }
+      if (change === 'a finished task into a linked worktree') {
+        repo = join(scratch, "owner's checkout");
+        git(main, 'worktree', 'add', '-b', 'linked', repo);
+      }
+      for (const member of store.members(team.id)) store.updateMember(member.id, { cwd: repo });
+      const transport = new GitTransport(turn => isAccept(turn) ? approve : turn.handle === 'lead'
+        ? isReport(turn) ? report : plan(assignment('a', 'dev')) : undefined);
+      const subject = engine(transport);
+      const current = subject.say(team, 'Edit').taskId!;
+      await until(subject, () => transport.turns.some(turn => turn.handle === 'dev'));
+      file(store.itemWork(store.items(current)[0].id)!.directory, 'work', 'done');
+      const merge = (...args: string[]) => git(repo, 'merge', '--no-edit', ...args);
+      switch (change) {
+        case 'several finished tasks and a fast-forward':
+          merge(one.branch);
+          merge(two.branch);
+          git(repo, 'worktree', 'add', '-b', 'ahead', join(scratch, 'ahead'));
+          file(join(scratch, 'ahead'), 'ahead', 'ahead');
+          merge('ahead');
+          break;
+        case 'a resolved conflict':
+          expect(run(repo, `git merge ${one.branch}`).exitCode).toBe(1);
+          writeFileSync(join(repo, 'common'), 'both, with a change');
+          git(repo, 'commit', '-am', 'Merge by hand');
+          break;
+        case 'a fast-forward with a message':
+        case 'a fast-forward with a message before the final check':
+          merge('-m', 'Merge it', one.branch);
+          expect(git(repo, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', one.branch));
+          break;
+        case 'a custom message': merge('--no-ff', '-m', 'Anything: else', one.branch); break;
+        case 'an earlier commit of the task branch': merge(`${one.branch}^`); break;
+        case 'a commit between two merges': merge(one.branch); file(repo, 'extra', 'unexpected'); merge(two.branch); break;
+        case 'a squashed task': merge('--squash', one.branch); git(repo, 'commit', '-m', `Merge ${one.branch}`); break;
+        case 'another branch under the name of a finished task': merge('-m', `Merge branch '${one.branch}'`, 'other'); break;
+        case 'a branch named like a task': git(repo, 'branch', 'team/99-abcd', 'other'); merge('team/99-abcd'); break;
+        case 'a finished task and another branch': merge(one.branch); merge('other'); break;
+        case 'a finished task and another branch in one merge': merge(one.branch, 'other'); break;
+        case 'a branch that a finished task started from': merge('other'); break;
+        default: merge(one.branch);
+      }
+      if (change === 'an amended merge') git(repo, 'commit', '--amend', '-m', 'Changed');
+      if (change === 'a merge and a reset') git(repo, 'reset', '--hard', 'start');
+      if (change === 'a merge and a rebase') git(repo, 'rebase', 'other');
+      if (change.endsWith('changed draft') || change.endsWith('staged draft')) writeFileSync(join(repo, 'common'), 'user DRAFT');
+      if (change.endsWith('staged draft')) git(repo, 'add', 'common');
+      if (change.endsWith('changed new file')) writeFileSync(join(repo, "owner's notes"), 'user DRAFT');
+      if (change === 'a merge and new edits') writeFileSync(join(repo, 'common'), 'local edits');
+      if (change === 'a deleted task branch') git(repo, 'branch', '-D', one.branch);
+      if (change === 'a failed check of the merge') {
+        const shell = transport.shell.bind(transport);
+        transport.shell = async (...args) => {
+          if (args[2].includes('rev-list --first-parent')) throw new Error('Could not check the merge');
+          return shell(...args);
+        };
+      }
+      transport.finish('dev', done);
+      await settle(subject);
+      expect(store.task(current)!.phase).toBe('done');
+      expect(store.taskMessages(current).filter(m => m.text.startsWith('Your own checkout '))).toHaveLength(warn ? 1 : 0);
     });
 
     describe('automatic worktree cleanup', () => {
