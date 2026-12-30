@@ -151,9 +151,17 @@ describe('team backlog protocol & prompt formatting', () => {
     }));
     const section = formatLeadBacklog(entries);
     expect(section).toContain(`showing the ${BACKLOG_PROMPT_LIMIT} most recent of ${entries.length} total`);
-    expect(section).toContain(`#${entries.length} Item ${entries.length}`);
-    expect(section).not.toContain('- #1 Item 1\n');
-    expect(section).toContain('only the user decides whether to start them');
+    expect(section?.split('\n').slice(1)).toEqual(entries.slice(-BACKLOG_PROMPT_LIMIT).map(
+      entry => `- ${entry.title} [entry=${entry.id}]`,
+    ));
+    expect(section).not.toMatch(/#\d/);
+    expect(section).toContain('Only the user can start them');
+    expect(section).toContain('Use titles in say, report, ask_user and all user-facing text');
+    expect(section).toContain('Users cannot see entry IDs');
+    expect(section).toContain('Use them only in {"type":"later","entry":n,"text":"reason"}');
+    expect(formatLeadBacklog([])).toBeUndefined();
+    expect(formatLeadBacklog([{ ...entries[0], id: 71, title: '真机验证（任务 #8）', taskNumber: 8 }]))
+      .toContain('- 真机验证（任务 #8） [entry=71]');
 
     const { db } = tempDb();
     const team = db.teams.createTeam('Core', 'Build Gate', roster);
@@ -185,11 +193,12 @@ describe('team backlog engine integration', () => {
     const transport = new FakeTransport(({ handle, prompt }) => {
       if (phase === 'task2') {
         if (handle === 'lead' && prompt.includes('This is a new request')) {
+          const entry = Number(prompt.match(/Flaky retry timer \[entry=(\d+)\]/)?.[1]);
           return {
             say: 'Closing fixed entry and asking dev.',
             actions: [
               { type: 'plan', title: 'Quick check', understanding: 'Ask dev.' },
-              { type: 'later', entry: db.teams.backlog.open(team.id)[0].id, text: 'Already fixed in #1' },
+              { type: 'later', entry, text: 'Already fixed in #1' },
               { type: 'ask', to: ['dev'], text: 'Is it clean?' },
             ],
           };
@@ -277,8 +286,10 @@ describe('team backlog engine integration', () => {
 
     // Report turn prompt saw the open backlog entries discovered during the task.
     const reportTurn = transport.turns.find((t) => t.handle === 'lead' && t.prompt.includes('Open backlog items'));
-    expect(reportTurn?.prompt).toContain(`#${open[0].id} Flaky retry timer`);
-    expect(reportTurn?.prompt).toContain(`#${open[1].id} Unused CSS class`);
+    expect(reportTurn?.prompt).toContain(`Flaky retry timer [entry=${open[0].id}]`);
+    expect(reportTurn?.prompt).toContain(`Unused CSS class [entry=${open[1].id}]`);
+    expect(reportTurn?.prompt).toContain('Use titles in say, report, ask_user');
+    expect(transport.turns.filter(t => t.handle !== 'lead').some(t => t.prompt.includes('[entry='))).toBe(false);
 
     // Next new request on the same lasting lead session: lead sees backlog and closes entry #1; mid-task turn does not repeat backlog.
     const turnsBefore = transport.turns.length;
@@ -289,7 +300,8 @@ describe('team backlog engine integration', () => {
     const leadPrompts = transport.turns.slice(turnsBefore).filter((t) => t.handle === 'lead').map((t) => t.prompt);
     expect(leadPrompts).toHaveLength(2);
     // New request turn shows backlog.
-    expect(leadPrompts[0]).toContain(`#${open[0].id} Flaky retry timer`);
+    expect(leadPrompts[0]).toContain(`Flaky retry timer [entry=${open[0].id}]`);
+    expect(leadPrompts[0]).toContain('Use titles in say, report, ask_user');
     // Mid-task continuation turn on the same task does NOT repeat backlog.
     expect(leadPrompts[1]).not.toContain('Open backlog items');
 
