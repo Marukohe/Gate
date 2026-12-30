@@ -238,10 +238,16 @@ export class TeamEngine {
   }
 
   private async exclusive(delivery: Delivery, work: () => Promise<boolean | void>) {
+    const isRecheck = delivery.status === 'recheck';
     this.inFlight.set(delivery.id, delivery);
     let wake = false;
     try { wake = (await work()) === true; } finally { this.inFlight.delete(delivery.id); }
-    this.options.accountUpdateYield?.notifyIdle();
+    const latest = this.store.delivery(delivery.id);
+    const stillActive = latest?.status === 'sending' || latest?.status === 'running';
+    if (!isRecheck && !stillActive) {
+      const sid = latest?.serverId ?? delivery.serverId ?? this.store.member(delivery.memberId)?.serverId;
+      if (sid) this.options.accountUpdateYield?.notifyIdle(sid);
+    }
     if (wake) queueMicrotask(() => void this.tick().catch(() => {}));
   }
 
@@ -661,8 +667,14 @@ export class TeamEngine {
     }));
   }
   private cancelTask(task: TeamTask) {
+    const stoppedServers = new Set<string>();
     for (const delivery of this.store.deliveries('queued', 'sending', 'running', 'recheck')) {
-      if (delivery.taskId === task.id) this.store.updateDelivery(delivery.id, { status: 'dropped' });
+      if (delivery.taskId !== task.id) continue;
+      if (delivery.status === 'sending' || delivery.status === 'running') {
+        const sid = delivery.serverId ?? this.store.member(delivery.memberId)?.serverId;
+        if (sid) stoppedServers.add(sid);
+      }
+      this.store.updateDelivery(delivery.id, { status: 'dropped' });
     }
     for (const item of this.store.items(task.id)) if (item.status !== 'done') this.store.updateItem(item.id, { status: 'dropped' });
     for (const work of this.store.taskWork(task.id)) if (work.active) this.store.updateWork(work.id, { active: false,
@@ -676,7 +688,7 @@ export class TeamEngine {
     }
     this.closeBlocked(task.id);
     this.post(task, 'gate', 'system', 'The task was stopped. Finished work stays on its branch.', { payload: { workspaces: task.workspaces } });
-    this.options.accountUpdateYield?.notifyIdle();
+    for (const sid of stoppedServers) this.options.accountUpdateYield?.notifyIdle(sid);
   }
 
   // Gives a member a new session, for example when the native one was deleted.

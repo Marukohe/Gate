@@ -16,8 +16,8 @@ export type AccountYieldMode = 'draining' | 'updating';
 export interface AccountYieldHook {
   /** Whether a team delivery on this connection should yield for a pending account Gate update. */
   mode(serverId: string): AccountYieldMode | undefined;
-  /** Called by TeamEngine when active team work settles so a draining account can update immediately. */
-  notifyIdle(): void;
+  /** Called by TeamEngine when active team work ends on a connection so that account can recheck immediately. */
+  notifyIdle(serverId?: string): void;
 }
 
 export interface ActiveTeamWork {
@@ -72,6 +72,7 @@ type Entry = {
   updatePending?: boolean;
   pendingTargetRelease?: string;
   drainFailures?: number;
+  drainBackoffUntil?: number;
   deferredForLongTurn?: boolean;
   lastDeployErrorAt?: number;
   updateYield?: UpdateYield;
@@ -110,7 +111,7 @@ export class AccountGates {
   yieldHook(): AccountYieldHook {
     return {
       mode: (serverId) => this.yieldMode(serverId),
-      notifyIdle: () => this.notifyTeamIdle(),
+      notifyIdle: (serverId) => this.notifyTeamIdle(serverId),
     };
   }
 
@@ -172,6 +173,7 @@ export class AccountGates {
     entry.updatePending = false;
     entry.pendingTargetRelease = undefined;
     entry.drainFailures = 0;
+    entry.drainBackoffUntil = 0;
     entry.deferredForLongTurn = false;
     entry.lastDeployErrorAt = undefined;
   }
@@ -282,10 +284,16 @@ export class AccountGates {
     return { state: 'idle', busy: [] };
   }
 
-  private notifyTeamIdle() {
+  private notifyTeamIdle(serverId?: string) {
     if (this.closed) return;
     const now = Date.now();
     for (const [accountId, entry] of this.entries) {
+      if (serverId) {
+        if (!entry.serverIds?.has(serverId)) {
+          this.syncServerIds(accountId, entry);
+          if (!entry.serverIds.has(serverId)) continue;
+        }
+      }
       if (entry.recovering || this.setups.get(accountId)?.running) continue;
       if (entry.updateYield?.state === 'draining') {
         const hasWork = this.teamObserver?.hasActiveWork(entry.serverIds) ?? false;
@@ -300,18 +308,16 @@ export class AccountGates {
       if (entry.updateYield || !entry.updatePending) continue;
       if (entry.lastDeployErrorAt && now - entry.lastDeployErrorAt < this.retryIntervalMs) continue;
       const hasWork = this.teamObserver?.hasActiveWork(entry.serverIds) ?? false;
+      const inBackoff = (entry.drainBackoffUntil ?? 0) > now;
       if (!hasWork) {
         // Zero active team work: check immediately even during drain backoff (zero team wait if truly idle).
-        const inBackoff = (entry.drainFailures ?? 0) > 0 && now < entry.nextUpdate;
         void this.maybeStartDrain(accountId, entry, { onlyIfIdle: inBackoff });
         continue;
       }
-      if (entry.deferredForLongTurn && this.longTurns(entry, now).length === 0) {
-        // A long turn that previously skipped draining just ended, and remaining active work is young.
+      if (entry.deferredForLongTurn && this.longTurns(entry, now).length === 0 && !inBackoff) {
+        // A long turn that previously skipped draining just ended, backoff has already elapsed, and remaining work is young.
         entry.deferredForLongTurn = false;
-        if ((entry.drainFailures ?? 0) === 0 || now >= entry.nextUpdate) {
-          void this.maybeStartDrain(accountId, entry);
-        }
+        void this.maybeStartDrain(accountId, entry);
       }
     }
   }
@@ -374,7 +380,8 @@ export class AccountGates {
     entry.drainFailures = (entry.drainFailures ?? 0) + 1;
     entry.deferredForLongTurn = false;
     const nextRetryMs = this.nextBackoffDelay(entry);
-    entry.nextUpdate = now + nextRetryMs;
+    entry.drainBackoffUntil = now + nextRetryMs;
+    entry.nextUpdate = entry.drainBackoffUntil;
     log.info('Account Gate update yield ended', { outcome, durationMs, ...(busy.length ? { busy } : {}), nextRetryMs });
     this.setYield(accountId, entry, undefined);
   }
@@ -631,6 +638,7 @@ export class AccountGates {
         entry.lastDeployErrorAt = undefined;
         if (gate.targetRelease && entry.pendingTargetRelease && gate.targetRelease !== entry.pendingTargetRelease) {
           entry.drainFailures = 0;
+          entry.drainBackoffUntil = 0;
           entry.deferredForLongTurn = false;
         }
         if (gate.targetRelease) entry.pendingTargetRelease = gate.targetRelease;

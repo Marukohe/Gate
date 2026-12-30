@@ -1995,4 +1995,166 @@ describe('Smart account Gate update yielding (#166)', () => {
       h.cleanup();
     }
   });
+
+  it('drains immediately when a long turn finishes after a prior failed drain backoff has already elapsed', async () => {
+    const h = createHarness({ yieldTimeoutMs: 40, retryIntervalMs: 100, maxRetryIntervalMs: 400, longTurnAgeMs: 10 * 60_000 });
+    try {
+      const accId = h.accountIds[0];
+      const team = h.db.teams.createTeam('Demo', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'longDev', role: 'developer', duty: 'Long', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'shortDev', role: 'developer', duty: 'Short', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'waitDev', role: 'developer', duty: 'Wait', serverId: 'srv-a', cwd: '/repo' },
+      ]);
+      const [, longDev, shortDev, waitDev] = h.db.teams.members(team.id);
+      const task = h.db.teams.createTask(team.id, 'BackoffThenLong', 40);
+      h.db.teams.saveSession(longDev.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-long', told: {} });
+      h.db.teams.saveSession(shortDev.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-short', told: {} });
+      h.db.teams.saveSession(waitDev.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-wait', told: {} });
+      h.sessionsByServer.get('srv-a')!.set('s-wait', { id: 's-wait', state: 'idle', busy: false });
+
+      // Phase 1: short turn triggers initial drain that times out -> drainFailures = 1, drainBackoffUntil = now + 100ms.
+      const dLong = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: longDev.id, purpose: 'work', event: 'long-work' });
+      h.db.teams.updateDelivery(dLong.id, { status: 'running', serverId: 'srv-a', sessionId: 's-long', startedAt: Date.now() });
+      h.sessionsByServer.get('srv-a')!.set('s-long', { id: 's-long', state: 'running', busy: true, prompt: `${deliveryTag(dLong.id)}\nlong-work` });
+
+      const entry = h.internal.entries.get(accId)!;
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'newrel1111111111',
+      });
+      entry.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+      await waitUntil(() => !entry.updateYield);
+
+      // Phase 2: Wait for the 100ms failure backoff to expire, while longDev has now been running 15m and shortDev 1m.
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      h.db.teams.updateDelivery(dLong.id, { startedAt: Date.now() - 15 * 60_000 });
+      const dShort = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: shortDev.id, purpose: 'work', event: 'short-work' });
+      h.db.teams.updateDelivery(dShort.id, { status: 'running', serverId: 'srv-a', sessionId: 's-short', startedAt: Date.now() - 60_000 });
+      h.sessionsByServer.get('srv-a')!.set('s-short', { id: 's-short', state: 'running', busy: true, prompt: `${deliveryTag(dShort.id)}\nshort-work` });
+
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'newrel1111111111',
+      });
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'newrel1111111111', restarted: true,
+      });
+
+      // Backoff has elapsed, reconcile checks and skips draining because longDev >= 10m (routine nextUpdate pushed forward).
+      h.manager.reconcile();
+      await waitUntil(() => h.deploys.get(accId)!.mock.calls.length === 2 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+      // Keep routine nextUpdate far in the future to prove wakeup comes from longDev finishing, not nextUpdate!
+      entry.nextUpdate = Date.now() + 60_000;
+
+      // Phase 3: longDev finishes while shortDev (1m old) is still active -> MUST immediately enter draining!
+      h.finishSession('srv-a', 's-long', 'Long finished');
+      await h.engine.tick();
+      expect(h.db.teams.delivery(dLong.id)?.status).toBe('done');
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+
+      const qWait = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: waitDev.id, purpose: 'chat', event: 'wait-turn' });
+      await h.engine.tick();
+      expect(h.db.teams.delivery(qWait.id)?.status).toBe('queued');
+
+      // Once shortDev finishes, account upgrades immediately and waitDev runs once!
+      h.finishSession('srv-a', 's-short', 'Short finished');
+      await h.engine.tick();
+      await waitUntil(() => h.db.accountGates.get(accId)?.release === 'newrel1111111111' && !entry.updateYield);
+      await waitUntil(() => h.db.teams.delivery(qWait.id)?.status === 'running');
+      expect(h.sent.filter((s) => s.sessionId === 's-wait')).toHaveLength(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('does not refresh another account monitor or repeat standalone_busy logs when polls or completions occur on a different account', async () => {
+    const h = createHarness({
+      yieldTimeoutMs: 5_000,
+      retryIntervalMs: 10 * 60_000,
+      accounts: [
+        { name: 'BoxA', host: 'box-a', serverId: 'srv-a' },
+        { name: 'BoxB', host: 'box-b', serverId: 'srv-b' },
+      ],
+    });
+    const infoSpy = vi.spyOn(log, 'info');
+    try {
+      const [accA, accB] = h.accountIds;
+      const teamA = h.db.teams.createTeam('TeamA', 'CrossAccountA', [
+        { handle: 'leadA', role: 'lead', duty: 'LeadA', serverId: 'srv-a', cwd: '/repo' },
+      ]);
+      const teamB = h.db.teams.createTeam('TeamB', 'CrossAccountB', [
+        { handle: 'leadB', role: 'lead', duty: 'LeadB', serverId: 'srv-b', cwd: '/repo' },
+        { handle: 'devB', role: 'developer', duty: 'CodeB', serverId: 'srv-b', cwd: '/repo' },
+      ]);
+      const [leadA] = h.db.teams.members(teamA.id);
+      const [, devB] = h.db.teams.members(teamB.id);
+      const taskA = h.db.teams.createTask(teamA.id, 'CrossA', 40);
+      const taskB = h.db.teams.createTask(teamB.id, 'CrossB', 40);
+      h.db.teams.saveSession(leadA.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-a', told: {} });
+      h.db.teams.saveSession(devB.id, { serverId: 'srv-b', cwd: '/repo', sessionId: 's-b', told: {} });
+      h.sessionsByServer.get('srv-a')!.set('s-a', { id: 's-a', state: 'idle', busy: false });
+      h.sessionsByServer.get('srv-a')!.set('solo-user-a', { id: 'solo-user-a', state: 'running', busy: true });
+
+      const dB = h.db.teams.addDelivery({ teamId: teamB.id, taskId: taskB.id, memberId: devB.id, purpose: 'chat', event: 'long-b' });
+      h.db.teams.updateDelivery(dB.id, { status: 'running', serverId: 'srv-b', sessionId: 's-b', startedAt: Date.now() - 15 * 60_000 });
+      h.sessionsByServer.get('srv-b')!.set('s-b', { id: 's-b', state: 'running', busy: true, prompt: `${deliveryTag(dB.id)}\nlong-b` });
+
+      const entryA = h.internal.entries.get(accA)!;
+      const entryB = h.internal.entries.get(accB)!;
+      entryB.nextUpdate = Number.POSITIVE_INFINITY;
+      h.deploys.get(accA)!.mockResolvedValueOnce({
+        socket: entryA.record.socket, token: entryA.record.token, instanceId: entryA.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'newrel1111111111',
+      });
+      entryA.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => h.deploys.get(accA)!.mock.calls.length === 1 && !entryA.recovering && !entryA.checkingDrain);
+      expect(entryA.updateYield).toBeUndefined();
+
+      const refreshMock = h.gateways.refreshAccountMonitor as unknown as ReturnType<typeof vi.fn>;
+      const countAccARefreshes = () => refreshMock.mock.calls.filter(([id]) => id === accA).length;
+      const countStandaloneSkips = () => infoSpy.mock.calls.filter(([msg, meta]) =>
+        msg === 'Account Gate update yield skipped' && (meta as { reason?: string }).reason === 'standalone_busy').length;
+      const baseRefreshesA = countAccARefreshes();
+      const baseSkipsA = countStandaloneSkips();
+      expect(baseSkipsA).toBe(1);
+
+      // 6 consecutive polls on BoxB while devB is still running -> ZERO refreshes and ZERO extra logs on BoxA!
+      for (let i = 0; i < 6; i++) {
+        await h.engine.tick();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(countAccARefreshes()).toBe(baseRefreshesA);
+      expect(countStandaloneSkips()).toBe(baseSkipsA);
+
+      // Even when devB on BoxB finishes (triggering notifyIdle for srv-b), BoxA is NOT refreshed or logged!
+      h.finishSession('srv-b', 's-b', 'Done B');
+      await h.engine.tick();
+      expect(h.db.teams.delivery(dB.id)?.status).toBe('done');
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(countAccARefreshes()).toBe(baseRefreshesA);
+      expect(countStandaloneSkips()).toBe(baseSkipsA);
+
+      // Meanwhile, when real work on BoxA itself finishes and BoxA becomes truly idle, BoxA updates immediately!
+      h.sessionsByServer.get('srv-a')!.set('solo-user-a', { id: 'solo-user-a', state: 'idle', busy: false });
+      const dA = h.db.teams.addDelivery({ teamId: teamA.id, taskId: taskA.id, memberId: leadA.id, purpose: 'lead', event: 'work-a' });
+      h.db.teams.updateDelivery(dA.id, { status: 'running', serverId: 'srv-a', sessionId: 's-a', startedAt: Date.now() });
+      h.sessionsByServer.get('srv-a')!.set('s-a', { id: 's-a', state: 'running', busy: true, prompt: `${deliveryTag(dA.id)}\nwork-a` });
+      h.deploys.get(accA)!.mockResolvedValueOnce({
+        socket: entryA.record.socket, token: entryA.record.token, instanceId: entryA.record.instanceId,
+        release: 'newrel1111111111', restarted: true,
+      });
+      h.finishSession('srv-a', 's-a', 'Done A');
+      await h.engine.tick();
+      await waitUntil(() => h.db.accountGates.get(accA)?.release === 'newrel1111111111' && !entryA.updateYield);
+    } finally {
+      infoSpy.mockRestore();
+      h.cleanup();
+    }
+  });
 });
