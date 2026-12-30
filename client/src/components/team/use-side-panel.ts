@@ -27,7 +27,12 @@ export function useSidePanel(pane: number) {
   // The member to scroll to and focus, once.
   const [target, setTarget] = useState<{ id: string } | null>(null);
   const docked = pane >= 800;
-  if (docked && sheet) setSheet(null);
+  const [wasDocked, setWasDocked] = useState(docked);
+  if (docked !== wasDocked) {
+    setWasDocked(docked);
+    if (!docked && fresh && isPanel(choice)) setSheet(choice);
+    else if (docked && sheet) { setChoice(sheet); setSheet(null); }
+  }
   const name = !docked ? sheet : choice ? isPanel(choice) ? choice : null : pane >= 1000 ? 'members' : null;
   const reset = useCallback(() => { setOpened(null); setTarget(null); }, []);
   const reached = useCallback(() => setTarget(null), []);

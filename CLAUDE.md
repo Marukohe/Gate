@@ -344,7 +344,9 @@ keep other project workflows out.
   finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
   The web shows the backlog behind a neutral header button with the open count, and no button without `backlog` in the detail.
   The team page draws its name and tools into the shared header (`TeamHeading.tsx`): Members, Tasks, Backlog, Handbook, then Simple,
-  Pause, settings and search. They follow the width of the header; below 640px all but Members and Tasks move into a ⋯ menu.
+  Pause, settings and search. They follow the header's width in `em` (`@container session-heading`, inheriting root font size), so enlarging
+  the base font size collapses tools cleanly without changing the 100% layout: below `42em` (`42.65em` on touch) all but
+  Members and Tasks move into a ⋯ menu, below `18em` Tasks joins ⋯, and below `13.5em` Members joins ⋯ too (full labels show from `52.5em`).
   The buttons are aligned to the right, so a change in the number working moves only the left edge of Members.
   Tasks, members, backlog and handbook share one place on the right (`use-side-panel.ts`, `SidePanel.tsx`): one at a time, 380px wide beside
   the chat from 800px of the team page, otherwise a sheet, which fills a phone. The browser keeps the panel beside the chat, never the sheet.
