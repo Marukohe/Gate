@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { ChevronLeft, Ellipsis } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Frame, Switch } from '@/components/ui/frame';
@@ -102,6 +102,20 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   // Schedules of team sessions keep their names, but the way into such a session is its team.
   const connections = groups.flatMap(group => group.connections);
   const sessionOf = (serverId: string, threadId: string) => findSession(connections, { serverId, threadId });
+  const unavailableOwner = (schedule: ScheduledPrompt, unavailable: string[]) => {
+    if (!unavailable.length) return false;
+    const missing = new Set(unavailable);
+    const connection = connections.find((entry) => entry.id === schedule.serverId);
+    if (!connection) return true;
+    return Boolean((connection.gatewayName && missing.has(connection.gatewayName)) || missing.has(connection.name));
+  };
+  const mergeScheduleList = (prev: ScheduleList | null, next: ScheduleList): ScheduleList => {
+    if (!prev || !next.unavailable.length) return next;
+    const seen = new Set(next.schedules.map(keyOf));
+    const kept = prev.schedules.filter((row) => !seen.has(keyOf(row)) && unavailableOwner(row, next.unavailable));
+    return kept.length ? { ...next, schedules: [...next.schedules, ...kept] } : next;
+  };
+  const mergeLatest = useEffectEvent(mergeScheduleList);
 
   useEffect(() => {
     if (editing) return;
@@ -113,7 +127,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
       try {
         const data = await api<ScheduleList>('/schedules', { signal: controller.signal });
         if (controller.signal.aborted || before !== writes.current) return;
-        setList(data); setLoadError('');
+        setList((prev) => mergeLatest(prev, data)); setLoadError('');
         const now = Date.now();
         for (const { nextRunAt } of data.schedules) {
           if (nextRunAt !== null) delay = Math.min(delay, Math.max(1_000, nextRunAt - now + 500));
@@ -183,14 +197,15 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
       try {
         fresh = await api<ScheduleList>('/schedules', { cache: 'no-store' });
       } catch (readError) {
-        throw new Error(`Could not verify the latest schedule before deleting. ${(readError as Error).message}`);
+        throw new Error(`Could not verify this schedule, so nothing was deleted. ${(readError as Error).message}`);
       }
-      setList(fresh);
+      setList((prev) => mergeScheduleList(prev, fresh));
       const latest = fresh.schedules.find((row) => row.serverId === schedule.serverId && row.id === schedule.id);
       if (!latest) {
-        throw new Error(fresh.unavailable.length
-          ? 'Could not verify this schedule because its Gate is currently unavailable.'
-          : 'This schedule was already removed.');
+        if (unavailableOwner(schedule, fresh.unavailable)) {
+          throw new Error(`Could not reach ${fresh.unavailable.join(', ')} to verify this schedule, so nothing was deleted.`);
+        }
+        throw new Error('This schedule was already removed.');
       }
       if (!sameScheduleConfig(schedule, latest)) {
         throw new Error('This schedule changed while this dialog was open. Cancel and review the updated schedule before deleting.');
@@ -309,9 +324,12 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
           if (!deleting || deletingNow) return undefined;
           const key = keyOf(deleting);
           if (pending[key]) return 'Another action is already running for this schedule.';
-          if (!list) return undefined;
+          if (!list || loadError) return undefined;
           const latest = list.schedules.find((row) => row.serverId === deleting.serverId && row.id === deleting.id);
-          if (!latest) return 'This schedule was already removed.';
+          if (!latest) {
+            if (unavailableOwner(deleting, list.unavailable)) return undefined;
+            return 'This schedule was already removed.';
+          }
           if (!sameScheduleConfig(deleting, latest)) return 'This schedule changed while this dialog was open. Cancel and review the updated schedule before deleting.';
           return undefined;
         })()}

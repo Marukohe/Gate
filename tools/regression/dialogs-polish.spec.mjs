@@ -1,4 +1,8 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import express from 'express';
 import { expect } from 'playwright/test';
+import { gateAuth } from '../../server/dist/auth.js';
 import { test } from './gate.mjs';
 
 // Prevent the production PWA service worker from bypassing Playwright route stubs in WebKit.
@@ -742,4 +746,100 @@ test('pre-submit fresh verification blocks stale deletes across two tabs without
   await renewDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   expect(nativeDialogs).toEqual([]);
+});
+
+test('remote Gate disconnect during schedule Delete reports unverified without deleting and preserves schedule after reconnect', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  let remoteOffline = false;
+  let remoteDeletes = 0;
+  const remoteToken = 'remote-gate-token';
+  const remoteServerId = 'remote-srv-1';
+  const remoteSchedule = {
+    id: 'remote-sched-1',
+    serverId: remoteServerId,
+    sessionId: null,
+    lastSessionId: null,
+    prompt: 'Remote nightly backup',
+    cwd: '/srv/app',
+    time: '03:00',
+    timeZone: 'UTC',
+    weekday: null,
+    intervalSeconds: 3600,
+    nextRunAt: Date.now() + 1800_000,
+    lastRunAt: null,
+    lastStatus: null,
+    lastError: null,
+  };
+  const remoteApp = express();
+  remoteApp.use((req, _res, next) => {
+    if (remoteOffline) { req.socket.destroy(); return; }
+    next();
+  });
+  remoteApp.use('/api', gateAuth(remoteToken, 'remote-gate-instance').router, express.json());
+  remoteApp.get('/api/gate', (_req, res) => res.json({ protocol: 1, instanceId: 'remote-gate-instance' }));
+  remoteApp.get('/api/monitor', (_req, res) => res.json({
+    servers: [{
+      id: remoteServerId, name: 'Remote Box', host: 'remote.example.test', port: 22, username: 'ops',
+      tool: 'codex', toolName: 'Codex', state: 'connected', sessions: [], hasMore: false,
+    }],
+  }));
+  remoteApp.get('/api/servers', (_req, res) => res.json([]));
+  remoteApp.get('/api/schedules', (_req, res) => res.json({ schedules: [remoteSchedule], unavailable: [] }));
+  remoteApp.delete(`/api/servers/${remoteServerId}/schedules/${remoteSchedule.id}`, (_req, res) => {
+    remoteDeletes++;
+    res.sendStatus(204);
+  });
+  const remoteHttp = createServer(remoteApp);
+  remoteHttp.listen(0, '127.0.0.1');
+  await once(remoteHttp, 'listening');
+  const remoteUrl = `http://127.0.0.1:${remoteHttp.address().port}`;
+  let gatewayId;
+
+  try {
+    await gate.open(page);
+    const added = await page.request.post(`${gate.origin}/api/gateways`, {
+      data: { name: 'Remote Gate', url: remoteUrl, token: remoteToken },
+    });
+    expect(added.status(), await added.text()).toBe(201);
+    gatewayId = (await added.json()).id;
+
+    await page.getByRole('button', { name: 'Scheduled prompts', exact: true }).click();
+    const list = page.getByRole('dialog', { name: 'Scheduled prompts' });
+    await expect(list.getByText('Remote nightly backup')).toBeVisible();
+    await list.getByRole('button', { name: 'More for Remote nightly backup' }).click();
+    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+    const confirm = page.getByRole('dialog', { name: 'Delete this schedule?' });
+    await expect(confirm).toBeVisible();
+
+    // Disconnect the remote Gate before confirming deletion.
+    remoteOffline = true;
+    await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(confirm.getByRole('alert')).toHaveText('Could not reach Remote Gate to verify this schedule, so nothing was deleted.');
+    await expect(confirm.getByRole('alert')).not.toContainText('already removed');
+    await expect(confirm.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+    expect(remoteDeletes).toBe(0);
+
+    // Cancelling keeps the schedule visible in the list (not shown as deleted) alongside the unavailable notice.
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(list.getByText('Remote nightly backup')).toBeVisible();
+    await expect(list.getByText('Could not load schedules from Remote Gate.')).toBeVisible();
+
+    // Reconnect remote Gate: unavailable notice clears and schedule remains intact and enabled.
+    remoteOffline = false;
+    await expect(list.getByText('Could not load schedules from Remote Gate.')).toHaveCount(0);
+    await expect(list.getByText('Remote nightly backup')).toBeVisible();
+    await expect(list.getByRole('switch', { name: 'Remote nightly backup' })).toBeChecked();
+    const afterReconnect = await (await page.request.get(`${gate.origin}/api/schedules`)).json();
+    expect(afterReconnect.unavailable).toEqual([]);
+    expect(afterReconnect.schedules.some((item) => item.prompt === 'Remote nightly backup' && item.nextRunAt !== null)).toBe(true);
+    expect(remoteDeletes).toBe(0);
+
+    expect(nativeDialogs).toEqual([]);
+  } finally {
+    remoteOffline = false;
+    if (gatewayId) await page.request.delete(`${gate.origin}/api/gateways/${gatewayId}`).catch(() => {});
+    remoteHttp.closeAllConnections();
+    await new Promise((resolve) => remoteHttp.close(resolve));
+  }
 });
