@@ -500,7 +500,9 @@ keep other project workflows out.
   merged tool account (picking the single reading with lowest `ageMs`, hiding per-server filters and cards, refreshing
   each account with one forced read plus fallback, and never storing `account.label` in `localStorage`). See [account quota sources](docs/session-monitor.md#account-usage) for key inputs.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
-  and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` and `initialize` through
+  and their native quota windows, and show a weekly range when groups differ. Its account comes from the status line data
+  of a short-lived `agy` terminal without input (`antigravity/account.ts`), read before and after the limits. It never
+  touches the user's settings, trust list or conversations, and limits are returned without an account when it fails. Claude Code reads `get_usage` and `initialize` through
   the native CLI on its account Gate, without submitting a prompt or persisting a session. Qoder CLI reports plan
   credits through an idle SDK query and context occupancy only while a conversation is open; show an exhausted
   zero-credit plan as used up. SDK session totals come from native assistant messages when they carry usage.
