@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Frame } from '@/components/ui/frame';
 import { api, post } from '@/lib/api';
 import { endpointLabel } from '@/lib/server-groups';
 import { useMonitorStore } from '@/stores/monitor-store';
@@ -94,24 +94,21 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
     if (login && !login.connectionId) void run(login.id, 'connect');
     refresh();
   }
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className={`max-h-[90dvh] overflow-y-auto rounded-2xl ${login ? 'sm:max-w-3xl' : ''}`}>
-      <DialogHeader className="min-w-0 pr-6 text-left">
-        <DialogTitle>{login ? `Sign in · ${login.name}` : 'AI tools'}</DialogTitle>
-        <DialogDescription className="break-all">{account && endpointLabel(account.username, account.host, account.port)}
-          {account?.gatewayName && ` · ${account.gatewayName}`}{inventory && ` · ${inventory.platform}`}</DialogDescription>
-      </DialogHeader>
-      {unavailable ? <p role="alert" className="text-sm">This SSH account is unavailable.</p> : login && terminal ? <>
-        {login.hint && <p className="text-sm text-muted-foreground">{login.hint}</p>}
-        <div className="flex h-[min(55dvh,28rem)] min-w-0 overflow-hidden rounded-lg border">
+  const where = account && endpointLabel(account.username, account.host, account.port);
+  return <Frame title={login ? `Sign in to ${login.name}` : 'AI tools'} note={where} about={[where, account?.gatewayName, inventory?.platform].filter(Boolean).join(' · ')}
+    view={login ? `login:${login.id}` : 'list'} size={login ? 'lg' : 'md'} error={error} onClose={onClose}
+    actions={!login && !unavailable && <Button variant="ghost" size="icon-sm" aria-label="Check again" title="Check again" disabled={busy || !inventory && !error} onClick={refresh}><RefreshCw /></Button>}>
+      {unavailable ? <p role="alert" className="frame-error py-3">This SSH account is unavailable.</p> : login && terminal ? <>
+        {login.hint && <p className="field-help py-2">{login.hint}</p>}
+        <div className="my-2 flex h-[min(55dvh,28rem)] min-w-0 overflow-hidden rounded-md border">
           <Suspense fallback={<p role="status">Opening terminal…</p>}>
             <TerminalPane open target={terminal} onEnd={refresh} onHide={refresh} onExit={signedIn} />
           </Suspense>
         </div>
       </> : <>
-        {!inventory && !error && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        {!inventory && !error && <p role="status" className="field-help flex items-center justify-center gap-2 py-8">
           <LoaderCircle className="size-4 motion-safe:animate-spin" />Checking tools…</p>}
-        {inventory && <div className="min-w-0 divide-y rounded-xl border px-3">
+        {inventory && <ul className="gate-rows">
           {inventory.tools.filter(tool => !toolId || tool.id === toolId).map(tool => {
             const current = connection(tool);
             const job = jobs.find(item => item.id === tool.id)?.job;
@@ -120,39 +117,25 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
             const needsLogin = tool.state === 'signin' || (tool.signedIn !== true && /sign in|authenticate/i.test(current?.error ?? ''));
             const showLogin = installed && (needsLogin || tool.signedIn === false ||
               (tool.signedIn === undefined && (!tool.connectionId || current?.state === 'error')));
-            return <div key={tool.id} className="py-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 space-y-1">
-                  <div className="text-sm font-medium">{tool.name}</div>
-                  <div className="text-xs text-muted-foreground">{versionLabel(tool)}
-                    {needsLogin ? ' · Sign in required' : tool.signedIn === false ? ' · Not signed in'
-                      : current?.state === 'connecting' ? ' · Connecting…' : ''}</div>
-                </div>
-                {phase ? <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <LoaderCircle className="size-3.5 motion-safe:animate-spin" />{phase}</span>
-                  : <div className="flex flex-wrap items-center gap-2">
-                    {tool.state === 'missing' && <Button size="sm" disabled={busy} onClick={() => void run(tool.id, 'install')}>Install</Button>}
-                    {showLogin && <Button size="sm" variant={needsLogin ? 'default' : 'ghost'} disabled={busy}
-                      onClick={() => setLogin(tool)}>Sign in</Button>}
-                    {installed && !tool.connectionId && !needsLogin && <Button size="sm" disabled={busy}
-                      onClick={() => void run(tool.id, 'connect')}>Connect</Button>}
-                    {tool.latest && <Button size="sm" variant="outline" disabled={busy}
-                      onClick={() => void run(tool.id, 'update')}>Update</Button>}
-                  </div>}
+            const failure = !phase && (job?.error || !needsLogin && current?.error);
+            return <li key={tool.id} className="gate-row" data-off={tool.state === 'missing' ? '' : undefined}>
+              <div className="gate-row-main">
+                <p className="gate-row-name">{tool.name}</p>
+                <p className="gate-row-note" title={tool.state === 'missing' ? `${tool.source} · Official installer` : undefined}>{versionLabel(tool)}
+                  {needsLogin ? ' · Sign in required' : tool.signedIn === false ? ' · Not signed in' : current?.state === 'connecting' ? ' · Connecting…' : ''}</p>
+                {failure && <p role="alert" className="gate-row-note" data-bad="">{failure}</p>}
               </div>
-              {tool.state === 'missing' && <p className="mt-1 text-xs text-muted-foreground">
-                {tool.source} · Official installer</p>}
-              {(job?.error || current?.error && !needsLogin) && !phase &&
-                <p role="alert" className="mt-2 break-words text-xs text-destructive">{job?.error || current?.error}</p>}
-            </div>;
+              {phase ? <span role="status" className="field-help flex shrink-0 items-center gap-1.5"><LoaderCircle className="size-3.5 motion-safe:animate-spin" />{phase}</span>
+                : <div className="gate-row-actions">
+                  {tool.state === 'missing' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(tool.id, 'install')}>Install</Button>}
+                  {showLogin && <Button size="sm" variant="outline" disabled={busy} onClick={() => setLogin(tool)}>Sign in</Button>}
+                  {installed && !tool.connectionId && !needsLogin && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(tool.id, 'connect')}>Connect</Button>}
+                  {tool.latest && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(tool.id, 'update')}>Update</Button>}
+                </div>}
+            </li>;
           })}
-        </div>}
-        {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-        {(inventory || error) && <div className="flex items-center justify-end gap-2">
-          {busy && <span className="mr-auto text-xs text-muted-foreground">Continues in the background.</span>}
-          <Button variant="ghost" size="sm" disabled={busy} onClick={refresh}><RefreshCw />Refresh</Button>
-        </div>}
+        </ul>}
+        {busy && <p className="field-help py-2">Continues in the background.</p>}
       </>}
-    </DialogContent>
-  </Dialog>;
+  </Frame>;
 }

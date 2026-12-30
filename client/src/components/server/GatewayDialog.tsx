@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Frame } from '@/components/ui/frame';
+import { ConfirmDialog, Frame } from '@/components/ui/frame';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 import type { GatewayStatus } from '@shared/types';
@@ -12,6 +12,7 @@ export function GatewayDialog({ gateways, onClose, onSaved }: {
   const [form, setForm] = useState<GatewayStatus | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const existing = form && form !== 'new' ? form : null;
   const route = existing ? `/gateways/${existing.id}` : '/gateways';
 
@@ -27,18 +28,20 @@ export function GatewayDialog({ gateways, onClose, onSaved }: {
   }
 
   async function remove() {
-    if (!existing || !window.confirm(`Disconnect ${existing.name} from this panel?`)) return;
+    if (!existing) return;
     setBusy(true); setError('');
-    try { await api(route, { method: 'DELETE' }); onSaved(existing.id); onClose(); }
-    catch (error) { setError((error as Error).message); }
-    finally { setBusy(false); }
+    try {
+      await api(route, { method: 'DELETE' });
+      onSaved(existing.id);
+      onClose();
+    } finally { setBusy(false); }
   }
 
   return <Frame title={existing ? 'Edit Gate' : form ? 'Add Gate' : 'Gateways'} about="Other Gates shown in this panel." view={form ? 'form' : 'list'} error={error}
     size="sm" busy={busy} onClose={onClose}
     actions={!form && !!gateways.length && <Button size="sm" variant="ghost" onClick={() => setForm('new')}><Plus />Add</Button>}
     footer={form && <>
-      {existing && <Button type="button" size="sm" variant="ghost" className="foot-start danger" onClick={() => void remove()} disabled={busy}>Disconnect</Button>}
+      {existing && <Button type="button" size="sm" variant="ghost" className="foot-start danger" onClick={() => setConfirmDisconnect(true)} disabled={busy}>Disconnect</Button>}
       <Button type="button" size="sm" variant="ghost" onClick={() => { setForm(null); setError(''); }} disabled={busy}><ChevronLeft />Back</Button>
       <Button size="sm" form="gateway-form" disabled={busy}>{busy ? 'Connecting…' : existing ? 'Save' : 'Connect'}</Button>
     </>}>
@@ -57,5 +60,11 @@ export function GatewayDialog({ gateways, onClose, onSaved }: {
       : <div className="gate-none"><h3>No other Gates</h3>
         <p>Connect a Gate from another machine to see its servers and sessions here.</p>
         <Button size="sm" variant="outline" onClick={() => setForm('new')}><Plus />Add Gate</Button></div>}
+      <ConfirmDialog open={confirmDisconnect && !!existing} title={existing ? `Disconnect ${existing.name}?` : 'Disconnect Gate?'}
+        body="Its servers and sessions will no longer appear in this panel."
+        confirmLabel="Disconnect" pendingLabel="Disconnecting…"
+        staleReason={existing && !gateways.some((gateway) => gateway.id === existing.id) ? 'This Gate is no longer connected.' : undefined}
+        onClose={() => setConfirmDisconnect(false)}
+        onConfirm={remove} />
   </Frame>;
 }

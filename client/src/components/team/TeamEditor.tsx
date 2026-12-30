@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BookOpen, LoaderCircle } from 'lucide-react';
 import { Tabs } from 'radix-ui';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/frame';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { api, post } from '@/lib/api';
@@ -40,6 +41,8 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
   useEffect(() => form.current?.focus({ preventScroll: true }), []);
   const [selected, setSelected] = useState<string>();
   const [deleting, setDeleting] = useState(false), busy = deleting ? 'deleting' : saving?.busy;
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   // Whichever page is open when the save ends goes back to the chat, not the one that started it.
   const before = useRef(saving), close = useRef(onClose);
   useEffect(() => {
@@ -138,7 +141,10 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
       useSettingsDrafts.getState().drop(team.id);
       useHandbookStore.getState().setEditor(team.id);
       onDeleted();
-    } catch (deleteError) { report({ error: (deleteError as Error).message }); setDeleting(false); }
+    } catch (deleteError) {
+      setDeleting(false);
+      throw deleteError;
+    }
   };
   const renew = async (member: TeamMember) => {
     await post(`${path}/members/${encodeURIComponent(member.id)}/new-session`, {});
@@ -150,7 +156,7 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
   const locked = !!busy || saved;
   const showRefreshRecovery = saved && busy !== 'saving';
   const cancel = () => {
-    if (kept && !window.confirm(`Discard your changes to ${team.name}?`)) return;
+    if (kept) { setConfirmDiscard(true); return; }
     useSettingsDrafts.getState().drop(team.id);
     onClose(false);
   };
@@ -171,9 +177,7 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
             <BookOpen aria-hidden="true" className="size-4 shrink-0" /><span className="min-w-0 flex-1">{entryCount(splitHandbook(team.handbook).rows.length)}</span>
             <span className="text-muted-foreground">Open beside the chat</span></button></div>
         {!saved && <div className="team-delete"><p>Deletes the group chat and its tasks. Sessions and branches stay.</p>
-          <Button type="button" variant="outline" size="sm" className="text-destructive" disabled={!!busy} onClick={() => {
-            if (window.confirm(`Delete ${team.name} and its group history? Sessions and branches stay.`)) void remove();
-          }}>Delete team</Button></div>}
+          <Button type="button" variant="outline" size="sm" className="text-destructive" disabled={!!busy} onClick={() => setConfirmDelete(true)}>Delete team</Button></div>}
       </Tabs.Content>
       <Tabs.Content value="members" className="space-y-5 pt-5 outline-none">
         <MemberEditor members={members} originalMembers={initial.members} liveMembers={current} memberTurns={memberTurns} disabled={locked} onChange={(next) => edit({ members: next })}
@@ -218,5 +222,17 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
         </>}
       </div>
     </div></div>
+    <ConfirmDialog open={confirmDiscard} title="Discard changes?"
+      body={`Your unsaved changes to ${team.name} will be lost.`}
+      cancelLabel="Keep editing" confirmLabel="Discard"
+      staleReason={busy ? 'A change is already in progress.' : saved ? 'Changes have already been saved.' : undefined}
+      onClose={() => setConfirmDiscard(false)}
+      onConfirm={() => { useSettingsDrafts.getState().drop(team.id); onClose(false); }} />
+    <ConfirmDialog open={confirmDelete} title={`Delete ${team.name}?`}
+      body="This deletes the group chat and its tasks. Sessions and branches stay."
+      confirmLabel="Delete team" pendingLabel="Deleting…"
+      staleReason={!deleting && saving?.busy ? 'Wait for the current save to finish.' : undefined}
+      onClose={() => setConfirmDelete(false)}
+      onConfirm={remove} />
   </form>;
 }

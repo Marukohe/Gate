@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronLeft, Ellipsis } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Frame, Switch } from '@/components/ui/frame';
+import { ConfirmDialog, Frame, Switch } from '@/components/ui/frame';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -80,6 +80,9 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   const [problems, setProblems] = useState<Record<string, string | undefined>>({});
   const running = useRef(new Set<string>());
   const [menu, setMenu] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<ScheduledPrompt | null>(null);
+  const [deletingNow, setDeletingNow] = useState(false);
+  const menuTriggers = useRef(new Map<string, HTMLButtonElement | null>());
   // Counts what was saved here, to tell which reads began before it.
   const writes = useRef(0);
   const [revision, setRevision] = useState(0);
@@ -143,19 +146,35 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
     finally { setBusy(false); }
   }
 
-  async function change(schedule: ScheduledPrompt, action: 'on' | 'off' | 'delete') {
+  async function change(schedule: ScheduledPrompt, action: 'on' | 'off') {
     const key = keyOf(schedule);
     if (running.current.has(key)) return;
     running.current.add(key);
     setPending(rows => ({ ...rows, [key]: action }));
     setProblems(rows => ({ ...rows, [key]: undefined }));
     try {
-      const saved = action === 'delete' ? null : await send(schedulePath(schedule), 'PUT', { ...schedule, enabled: action === 'on' });
-      if (!saved) await api(schedulePath(schedule), { method: 'DELETE' });
+      const saved = await send(schedulePath(schedule), 'PUT', { ...schedule, enabled: action === 'on' });
       adopt(schedule.serverId, schedule.id, saved);
     } catch (error) { setProblems(rows => ({ ...rows, [key]: (error as Error).message })); }
     finally {
       running.current.delete(key);
+      setPending(rows => ({ ...rows, [key]: undefined }));
+    }
+  }
+
+  async function removeSchedule(schedule: ScheduledPrompt) {
+    const key = keyOf(schedule);
+    if (running.current.has(key)) throw new Error('Another action is already running for this schedule.');
+    running.current.add(key);
+    setDeletingNow(true);
+    setPending(rows => ({ ...rows, [key]: 'delete' }));
+    setProblems(rows => ({ ...rows, [key]: undefined }));
+    try {
+      await api(schedulePath(schedule), { method: 'DELETE' });
+      adopt(schedule.serverId, schedule.id, null);
+    } finally {
+      running.current.delete(key);
+      setDeletingNow(false);
       setPending(rows => ({ ...rows, [key]: undefined }));
     }
   }
@@ -246,17 +265,32 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
                 <Switch checked={enabled} aria-label={title} title={enabled ? 'Pause' : 'Resume'} aria-disabled={!!waiting}
                   onClick={() => void change(schedule, enabled ? 'off' : 'on')} />
                 <Menu open={menu === key} onOpenChange={(open) => setMenu(open && !running.current.has(key) ? key : null)}>
-                  <MenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-disabled={!!waiting} className="pointer-coarse:size-11" aria-label={`More for ${title}`} title="More"><Ellipsis /></Button></MenuTrigger>
+                  <MenuTrigger asChild><Button ref={(node) => { menuTriggers.current.set(key, node); }} size="icon-sm" variant="ghost" aria-disabled={!!waiting} className="pointer-coarse:size-11" aria-label={`More for ${title}`} title="More"><Ellipsis /></Button></MenuTrigger>
                   <MenuContent align="end">
                     {targetSession && !sessionOf(schedule.serverId, targetSession)?.teamId && <MenuItem onSelect={() => onOpenSession(schedule.serverId, targetSession)}>{schedule.sessionId ? 'Open session' : 'Open last session'}</MenuItem>}
                     <MenuItem onSelect={edit}>Edit</MenuItem>
                     <MenuSeparator />
-                    <MenuItem className="danger" onSelect={() => { if (window.confirm('Delete this schedule?')) void change(schedule, 'delete'); }}>Delete</MenuItem>
+                    <MenuItem className="danger" onSelect={() => setDeleting(schedule)}>Delete</MenuItem>
                   </MenuContent></Menu>
               </div>
             </li>;
           })}
         </ul>}
       </>}
+      <ConfirmDialog open={!!deleting} title="Delete this schedule?"
+        body={deleting ? `“${deleting.prompt.split('\n')[0]}” will stop running automatically. Past sessions stay.` : ''}
+        confirmLabel="Delete" pendingLabel="Deleting…"
+        staleReason={(() => {
+          if (!deleting || deletingNow) return undefined;
+          const key = keyOf(deleting);
+          if (pending[key]) return 'Another action is already running for this schedule.';
+          if (list && !list.schedules.some((row) => row.serverId === deleting.serverId && row.id === deleting.id)) {
+            return 'This schedule was already removed.';
+          }
+          return undefined;
+        })()}
+        returnTo={() => deleting ? menuTriggers.current.get(keyOf(deleting)) : null}
+        onClose={() => setDeleting(null)}
+        onConfirm={async () => { if (deleting) await removeSchedule(deleting); }} />
   </Frame>;
 }

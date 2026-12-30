@@ -43,9 +43,9 @@ function sameServerGroup(a: ServerGroup, b: ServerGroup) {
   return true;
 }
 
-export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, onAddServer, statusFilter, onStatusFilter }: {
+export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, onAddServer, serverError, onDismissServerError, statusFilter, onStatusFilter }: {
   onOpen: (serverId: string, sessionId: string) => void; onNew: (serverKey: string) => void; onEditServer: (id: string) => void;
-  onAddServer?: () => void;
+  onAddServer?: () => void; serverError?: string; onDismissServerError?: () => void;
   // The status filters above cover the teams too.
   teams?: ReactNode;
   current: SessionTarget | null; statusFilter: MonitorFilter; onStatusFilter: (filter: MonitorFilter) => void;
@@ -182,6 +182,10 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
       {onAddServer && <Button variant="ghost" size="icon-sm" className="sidebar-action" aria-label="Add server" title="Add server" onClick={onAddServer}><Plus /></Button>}
     </div>}
     {error && <p role="alert" className="sidebar-note text-destructive">Updates paused. {error} Retrying automatically.</p>}
+    {serverError && <div role="alert" className="sidebar-note flex items-start justify-between gap-2 text-destructive">
+      <span className="min-w-0 flex-1 break-words">{serverError}</span>
+      {onDismissServerError && <button type="button" aria-label="Dismiss error" className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={onDismissServerError}><X className="size-3.5" /></button>}
+    </div>}
     {gateways.filter((gateway) => gateway.error).map((gateway) => <p key={gateway.id} role="status"
       className="sidebar-note text-destructive">{gateway.name} · {gateway.error}</p>)}
     {!servers && !error && <p className="py-12 text-center text-sm text-muted-foreground">Connecting to your servers…</p>}

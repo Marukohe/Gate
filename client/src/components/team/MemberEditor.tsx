@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import { ToolTag } from '@/components/monitor/ToolTag';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { ConfirmDialog } from '@/components/ui/frame';
 import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Textarea } from '@/components/ui/textarea';
@@ -143,9 +144,9 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
   live: TeamMember; draftHandle?: string; disabled?: boolean; running?: boolean;
   onRenew: (member: TeamMember) => Promise<void>; emptyNote?: string; className?: string;
 }) {
+  const [confirming, setConfirming] = useState(false);
   const [renewing, setRenewing] = useState(false);
   const [renewed, setRenewed] = useState(false);
-  const [renewError, setRenewError] = useState('');
   const renewButton = useRef<HTMLButtonElement>(null);
   const renewStatus = useRef<HTMLParagraphElement>(null);
   const focusRenewStatus = useRef(false);
@@ -156,44 +157,54 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
   }, []);
   const sessionId = live.sessionId;
   useLayoutEffect(() => {
-    if (!focusRenewStatus.current || sessionId || !renewed) return;
+    if (confirming || !focusRenewStatus.current || sessionId || !renewed) return;
     focusRenewStatus.current = false;
     const active = document.activeElement;
     if (!active || active === document.body || active.getAttribute('role') === 'dialog') {
       renewStatus.current?.focus({ preventScroll: true });
     }
-  }, [renewed, sessionId]);
-  if (!sessionId && !renewed) {
+  }, [confirming, renewed, sessionId]);
+  if (!sessionId && !renewed && !confirming && !renewing) {
     return emptyNote ? <p className={`text-xs text-muted-foreground${className ? ` ${className}` : ''}`}>{emptyNote}</p> : null;
   }
+  const hasDraftRename = Boolean(draftHandle && draftHandle !== live.handle);
+  const staleReason = !confirming || renewing || renewed ? undefined
+    : !live.sessionId ? 'This member no longer has an active session.'
+      : running ? `${live.handle} is working right now. Wait until it is idle.`
+        : disabled ? 'Team settings are locked right now.' : undefined;
   const handleRenew = async () => {
     if (!live.sessionId || disabled || running || renewing) return;
-    const target = draftHandle && draftHandle !== live.handle ? `${live.handle} (draft name: ${draftHandle})` : live.handle;
-    if (!window.confirm(`Start a new session for ${target}? It no longer remembers earlier conversations. The old session stays in its tool.`)) return;
-    focusRenewStatus.current = document.activeElement === renewButton.current;
+    focusRenewStatus.current = true;
     setRenewing(true);
-    setRenewError('');
     try {
       await onRenew(live);
       if (alive.current) setRenewed(true);
     } catch (error) {
       focusRenewStatus.current = false;
-      if (alive.current) setRenewError((error as Error).message || 'Could not start a new session.');
+      throw error;
     } finally {
       if (alive.current) setRenewing(false);
     }
   };
   return <div className={`space-y-1.5${className ? ` ${className}` : ''}`}>
-    {renewError && <p role="alert" className="text-xs break-words text-destructive">{renewError}</p>}
     {sessionId ? <div className="flex flex-wrap items-center gap-2">
       <Button ref={renewButton} type="button" variant="outline" size="sm" className={renewing ? 'opacity-60' : undefined}
-        disabled={disabled || running} aria-disabled={renewing || undefined} onClick={() => void handleRenew()}>
+        disabled={disabled || running} aria-disabled={renewing || undefined} onClick={() => setConfirming(true)}>
         {renewing ? 'Starting new session…' : 'New session'}
       </Button>
       <span className="text-xs text-muted-foreground">
         {running ? 'Available when idle.' : 'Starts fresh on the next turn. The old session stays in its tool.'}
       </span>
     </div> : <p ref={renewStatus} role="status" tabIndex={-1} className="text-xs text-muted-foreground outline-none">New session ready. It starts on the next turn.</p>}
+    <ConfirmDialog open={confirming} title={`Start a new session for ${live.handle}?`}
+      body={hasDraftRename
+        ? `Your unsaved draft name is ${draftHandle}. ${live.handle} will no longer remember earlier conversations. The old session stays in its tool.`
+        : 'It will no longer remember earlier conversations. The old session stays in its tool.'}
+      confirmLabel="Start new session" pendingLabel="Starting new session…" tone="default"
+      staleReason={staleReason}
+      confirmReturnTo={() => renewStatus.current}
+      onClose={() => setConfirming(false)}
+      onConfirm={handleRenew} />
   </div>;
 }
 

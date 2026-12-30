@@ -1,0 +1,435 @@
+import { expect } from 'playwright/test';
+import { test } from './gate.mjs';
+
+// Prevent the production PWA service worker from bypassing Playwright route stubs in WebKit.
+test.use({ serviceWorkers: 'block' });
+
+function failOnNativeDialog(page) {
+  const seen = [];
+  page.on('dialog', (dialog) => {
+    seen.push(`${dialog.type()}: ${dialog.message()}`);
+    void dialog.dismiss();
+  });
+  return seen;
+}
+
+const fitsHorizontally = (locator) => locator.evaluate((element) => element.scrollWidth <= element.clientWidth + 1);
+
+async function interceptMonitor(page, transform) {
+  await page.route(/\/api\/monitor(\?.*)?$/, async (route) => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const body = await response.json();
+    const headers = { ...response.headers() };
+    delete headers.etag;
+    await route.fulfill({ status: response.status(), headers, json: transform(body) });
+  });
+}
+
+test('ConfirmDialog stacks cleanly, guards double-click and slow errors, and blocks stale Stop task without native dialogs', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  const store = gate.teamStore;
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers: { Origin: gate.origin },
+    data: {
+      name: 'Long-named Release Verification Team for Confirm Testing',
+      goal: 'Verify confirm dialogs',
+      members: [
+        { handle: 'Lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+        { handle: 'Dev', role: 'developer', duty: 'Build', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const { id } = await created.json();
+  const task = store.createTask(id, 'Check confirm guard', 1);
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Long-named Release/ }).click();
+  await page.getByRole('textbox', { name: 'Message the team' }).waitFor();
+
+  // Open task strip and open Stop task confirm dialog.
+  await page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: /^Tasks/ }).click();
+  await page.getByRole('complementary', { name: 'Tasks' }).getByRole('button', { name: /Check confirm guard/ }).click();
+  const strip = page.locator('.task-strip');
+  const stopTrigger = strip.getByRole('button', { name: 'Stop task', exact: true });
+  await stopTrigger.click();
+
+  const stopDialog = page.getByRole('dialog', { name: `Stop #${task.number}?` });
+  await expect(stopDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+
+  // Double-click during slow request sends only one POST, locks Escape, and shows error in place on failure.
+  let stopCalls = 0;
+  let releaseStop;
+  const stopHeld = new Promise((resolve) => { releaseStop = resolve; });
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'POST' && req.path === `/teams/${id}/tasks/${task.id}/stop`) {
+      stopCalls++;
+      await stopHeld;
+      return res.status(500).json({ error: 'Runner did not respond in time.' });
+    }
+    next();
+  };
+
+  await stopDialog.getByRole('button', { name: 'Stop task', exact: true }).evaluate((btn) => { btn.click(); btn.click(); });
+  await expect(stopDialog.getByRole('button', { name: 'Stopping…', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(stopDialog).toBeVisible();
+  releaseStop();
+  await expect(stopDialog.getByRole('alert')).toHaveText('Runner did not respond in time.');
+  expect(stopCalls).toBe(1);
+
+  // Stale-state guard: task finishes while confirm dialog is open -> confirm disables with explanation.
+  gate.native.beforeApi = undefined;
+  store.updateTask(task.id, { phase: 'done', finishedAt: Date.now() });
+  for (const socket of gate.sockets.clients) socket.send(JSON.stringify({ type: 'team', teamId: id }));
+  await expect(stopDialog.getByRole('alert')).toHaveText(`#${task.number} has already finished.`);
+  await expect(stopDialog.getByRole('button', { name: 'Stop task', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(stopDialog).toHaveCount(0);
+
+  // Stacked ConfirmDialog over ServerDialog: Escape closes only ConfirmDialog and keeps ServerDialog open.
+  await page.getByRole('button', { name: /^Manage Development/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit Development' }).click();
+  const serverDialog = page.getByRole('dialog', { name: 'Edit server' });
+  await expect(serverDialog).toBeVisible();
+  const removeBtn = serverDialog.getByRole('button', { name: /^Remove / });
+  await removeBtn.click();
+  const removeConfirm = page.getByRole('dialog', { name: 'Remove Development?' });
+  await expect(removeConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(removeConfirm).toHaveCount(0);
+  await expect(serverDialog).toBeVisible();
+  await expect(removeBtn).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(serverDialog).toHaveCount(0);
+
+  expect(nativeDialogs).toEqual([]);
+});
+
+test('ServerDialog preserves saved password and auto-expands collapsed Tool paths on error', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  await gate.open(page);
+
+  // 1. Add a password-authenticated server via API and expose it in monitor so Edit server can open it.
+  const created = await page.request.post(gate.origin + '/api/servers', {
+    data: {
+      name: 'Password Server',
+      host: 'pw.example.test',
+      port: 22,
+      username: 'alex',
+      authType: 'password',
+      password: 'super-secret-password',
+      tool: 'codex',
+      executablePath: 'codex',
+    },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const pwServer = await created.json();
+  expect(pwServer.hasPassword).toBe(true);
+
+  let sentPutBody;
+  let currentName = pwServer.name;
+  gate.native.beforeApi = (req, _res, next) => {
+    if (req.method === 'PUT' && req.path === `/servers/${pwServer.id}`) {
+      sentPutBody = req.body;
+      currentName = req.body.name;
+    }
+    next();
+  };
+  await interceptMonitor(page, (body) => ({
+    ...body,
+    servers: [...body.servers, { ...pwServer, name: currentName, toolName: 'Codex', state: 'connected', sessions: [], hasMore: false }],
+  }));
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: /^Manage Password Server/ })).toBeVisible();
+  await page.getByRole('button', { name: /^Manage Password Server/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit Password Server' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit server' });
+  await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('Password Server');
+  await expect(dialog.getByLabel('Password', { exact: true })).toHaveValue('');
+
+  // Leaving password blank keeps saved password intact and omits empty password from payload.
+  await dialog.getByLabel('Name', { exact: true }).fill('Password Server Renamed');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sentPutBody.password).toBeUndefined();
+  const serversAfter = await (await page.request.get(gate.origin + '/api/servers')).json();
+  const saved = serversAfter.find((entry) => entry.id === pwServer.id);
+  expect(saved?.name).toBe('Password Server Renamed');
+  expect(saved?.hasPassword).toBe(true);
+
+  // 2. On the SSH account (Development), enter a relative tool path, collapse Tool paths, and save ->
+  // server validation rejects it and ServerDialog auto-expands Tool paths with error above buttons.
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'PUT' && req.path.startsWith('/ssh/accounts/') && req.body?.executables?.codex === 'relative/codex') {
+      return res.status(400).json({ error: 'Use an absolute path for Codex.' });
+    }
+    next();
+  };
+  await page.getByRole('button', { name: /^Manage Development/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit Development' }).click();
+  await expect(dialog).toBeVisible();
+  const toolPaths = dialog.locator('details[data-fold="tool-paths"]');
+  await toolPaths.locator('summary').click();
+  await expect(toolPaths).toHaveAttribute('open', '');
+  await toolPaths.getByLabel('Codex', { exact: true }).fill('relative/codex');
+  await toolPaths.locator('summary').click();
+  await expect(toolPaths).not.toHaveAttribute('open', '');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Use an absolute path for Codex.');
+  await expect(toolPaths).toHaveAttribute('open', '');
+  expect(await fitsHorizontally(dialog)).toBe(true);
+  await page.keyboard.press('Escape');
+
+  expect(nativeDialogs).toEqual([]);
+});
+
+test('SessionFilters restores archived sessions immediately while folder edits wait for Save', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  await gate.open(page);
+  const archived = await page.request.post(gate.serverUrl + '/sessions/archived-1/archive', {
+    data: { name: 'Archived work', cwd: '/repo/deep/long/path/that/should/truncate/cleanly' },
+  });
+  expect(archived.ok(), await archived.text()).toBe(true);
+
+  await page.getByRole('button', { name: /^Manage Development/ }).click();
+  await page.getByRole('menuitem', { name: 'Filter sessions on Development' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Session filters' });
+  await expect(dialog).toBeVisible();
+
+  // Hide a directory, then restore an archived session, then Cancel:
+  // Restore must already be saved, while the hidden folder must NOT be saved.
+  await dialog.getByRole('button', { name: 'Hide /repo', exact: true }).click();
+  await dialog.getByText(/^Archived sessions\s+1$/).click();
+  await dialog.getByRole('button', { name: 'Restore Archived work', exact: true }).click();
+  await expect(dialog.getByText('No archived sessions.', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const afterCancel = await (await page.request.get(gate.serverUrl + '/visibility')).json();
+  expect(afterCancel.archivedSessions).toEqual([]);
+  expect(afterCancel.excludedDirectories).toEqual([]);
+
+  // Now hide a directory and click Save -> persisted.
+  await page.getByRole('button', { name: /^Manage Development/ }).click();
+  await page.getByRole('menuitem', { name: 'Filter sessions on Development' }).click();
+  await dialog.getByRole('button', { name: 'Hide /repo', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const afterSave = await (await page.request.get(gate.serverUrl + '/visibility')).json();
+  expect(afterSave.excludedDirectories).toEqual(['/repo']);
+
+  expect(nativeDialogs).toEqual([]);
+});
+
+test('inline errors replace all three native alerts (pins, sign out, edit server)', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  await gate.open(page);
+
+  // 1. Failed pin save shows inline error inside Pin sessions dialog and sidebar, surviving background refresh.
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'PUT' && req.path === '/preferences/pins') {
+      return res.status(500).json({ error: 'Pin storage unavailable.' });
+    }
+    next();
+  };
+  await page.getByRole('button', { name: 'Servers', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Choose pinned sessions…' }).click();
+  const pinDialog = page.getByRole('dialog', { name: 'Pin sessions' });
+  const pinCheckbox = pinDialog.getByRole('checkbox', { name: /^Review/ });
+  await pinCheckbox.click();
+  await expect(pinCheckbox).not.toBeChecked();
+  await expect(pinDialog.getByRole('alert')).toContainText('Pin storage unavailable.');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Pinned sessions' }).getByRole('alert')).toContainText('Pin storage unavailable.');
+  await page.getByRole('button', { name: 'Dismiss pin error', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Pinned sessions' }).getByRole('alert')).toHaveCount(0);
+
+  // 2. Failed Sign out shows inline error inside Settings popover.
+  await page.route(/\/api\/auth$/, async (route) => {
+    if (route.request().method() === 'DELETE') {
+      return route.fulfill({ status: 500, json: { error: 'Auth service unreachable.' } });
+    }
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await settings.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(settings.getByRole('alert')).toHaveText('Auth service unreachable.');
+  await page.keyboard.press('Escape');
+  await page.unroute(/\/api\/auth$/);
+
+  // 3. Failed Edit server shows inline dismissible error in the sidebar.
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/servers') {
+      return res.status(503).json({ error: 'Could not read server list.' });
+    }
+    next();
+  };
+  await page.reload();
+  await page.getByRole('button', { name: /^Manage Development/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit Development' }).click();
+  await expect(page.getByRole('complementary', { name: 'Sessions' }).getByRole('alert').filter({ hasText: 'Could not read server list.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss error', exact: true }).click();
+  await expect(page.getByRole('complementary', { name: 'Sessions' }).getByRole('alert').filter({ hasText: 'Could not read server list.' })).toHaveCount(0);
+
+  expect(nativeDialogs).toEqual([]);
+});
+
+test('GateUpdate updates only checked gateways, isolates row errors, and preserves reconnect progress', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  const peerState = {
+    gw1: { version: '1.5.0', latestVersion: '1.6.0', phase: 'idle', restarting: false, calls: [] },
+    gw2: { version: '1.5.0', latestVersion: '1.6.0', phase: 'idle', restarting: false, calls: [] },
+    gw3: { version: '1.5.0', latestVersion: '1.6.0', phase: 'idle', restarting: false, calls: [] },
+  };
+  await interceptMonitor(page, (body) => ({
+    ...body,
+    gateways: [
+      { id: 'gw1', name: 'Office Gate', url: 'http://127.0.0.1:9001', state: 'connected' },
+      { id: 'gw2', name: 'Lab Gate', url: 'http://127.0.0.1:9002', state: 'connected' },
+      { id: 'gw3', name: 'Unchecked Gate', url: 'http://127.0.0.1:9003', state: 'connected' },
+    ],
+  }));
+
+  await page.route(/\/api\/update$/, (route) => route.fulfill({
+    json: { version: '1.6.0', latestVersion: '1.6.0', phase: 'idle' },
+  }));
+  await page.route(/\/api\/gateways\/gw[123]\/update$/, async (route) => {
+    const match = route.request().url().match(/\/api\/gateways\/(gw[123])\/update$/);
+    if (!match) return route.continue();
+    const peer = peerState[match[1]];
+    if (route.request().method() === 'GET') {
+      if (peer.restarting) return route.fulfill({ status: 503, json: { error: 'Restarting' } });
+      return route.fulfill({ json: { version: peer.version, latestVersion: peer.latestVersion, phase: peer.phase } });
+    }
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      peer.calls.push(body.action);
+      if (match[1] === 'gw2' && body.action === 'install') {
+        return route.fulfill({ status: 500, json: { error: 'Disk full on Lab Gate.' } });
+      }
+      if (body.action === 'install') peer.phase = 'installing';
+      return route.fulfill({ status: 202, json: { accepted: true } });
+    }
+    return route.continue();
+  });
+
+  await gate.open(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Update Gate', exact: true }).last().click();
+  const dialog = page.getByRole('dialog', { name: 'Update Gate' });
+  const region = dialog.getByRole('region', { name: 'Gateway updates' });
+  await expect(region.getByText('v1.6.0 available')).toHaveCount(3);
+
+  // Select gw1 and gw2, leave gw3 unchecked.
+  await region.getByRole('checkbox', { name: 'Office Gate', exact: true }).check();
+  await region.getByRole('checkbox', { name: 'Lab Gate', exact: true }).check();
+  await region.getByRole('button', { name: 'Update 2 selected', exact: true }).click();
+
+  // gw1 installs and survives reconnect; gw2 shows isolated error; gw3 gets zero install calls.
+  await expect(region.getByText('Installing the new version…')).toBeVisible();
+  await expect(region.getByRole('alert')).toHaveText('Disk full on Lab Gate.');
+  expect(peerState.gw1.calls).toEqual(['install']);
+  expect(peerState.gw2.calls).toEqual(['install']);
+  expect(peerState.gw3.calls).toEqual([]);
+
+  peerState.gw1.restarting = true;
+  await expect(region.getByText('Waiting for Gate to reconnect…')).toBeVisible();
+  peerState.gw1.restarting = false;
+  peerState.gw1.version = '1.6.0';
+  peerState.gw1.phase = 'idle';
+  await expect(region.getByText('Up to date', { exact: true })).toBeVisible();
+  expect(await fitsHorizontally(dialog)).toBe(true);
+  await page.keyboard.press('Escape');
+
+  expect(nativeDialogs).toEqual([]);
+});
+
+test('TodoDialog and RenameSessionDialog work cleanly on Frame', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'POST' && req.path.endsWith('/sessions/native/rename')) {
+      const nextName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : 'Review';
+      gate.native.thread.name = nextName;
+      return res.json({ renamed: true });
+    }
+    next();
+  };
+  await gate.open(page);
+
+  // RenameSessionDialog: focuses Name input cleanly despite opening from Session details popover, saves cleanly.
+  await page.getByRole('button', { name: 'Session details', exact: true }).click();
+  await page.getByRole('button', { name: 'Rename session', exact: true }).click();
+  const renameDialog = page.getByRole('dialog', { name: 'Rename session' });
+  await expect(renameDialog.getByLabel('Name', { exact: true })).toBeFocused();
+  await renameDialog.getByLabel('Name', { exact: true }).fill('Custom display name');
+  await renameDialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(renameDialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Custom display name' })).toBeVisible();
+
+  // TodoDialog: status indicators, add and remove task cleanly.
+  await page.getByRole('button', { name: 'Session details', exact: true }).click();
+  await page.getByRole('button', { name: 'Todo list', exact: true }).click();
+  const todoDialog = page.getByRole('dialog', { name: 'Todo list' });
+  await todoDialog.getByLabel('Task', { exact: true }).fill('Verify flat dialog styles');
+  await todoDialog.getByRole('button', { name: 'Add task', exact: true }).click();
+  const items = todoDialog.getByRole('list', { name: 'Tasks' }).getByRole('listitem');
+  await expect(items).toHaveCount(1);
+  await expect(items.first().getByRole('img', { name: 'Queued' })).toBeVisible();
+  await items.first().getByRole('button', { name: /^Remove / }).click();
+  await expect(todoDialog.getByRole('heading', { name: 'Nothing queued' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  expect(nativeDialogs).toEqual([]);
+});
+
+test.describe('mobile 390px overflow and touch checks', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('polished dialogs and ConfirmDialog fit 390px with long names and zero overflow', async ({ page, gate }) => {
+    const nativeDialogs = failOnNativeDialog(page);
+    await gate.open(page);
+    const created = await page.request.post(gate.origin + '/api/servers', {
+      data: {
+        name: 'Very-Long-Production-Build-Server-Name-Without-Spaces-To-Test-Wrapping',
+        host: 'very-long-hostname-for-overflow-check.internal.example.com',
+        port: 2222,
+        username: 'deployment-operator',
+        authType: 'password',
+        password: 'pw',
+        tool: 'codex',
+        executablePath: 'codex',
+      },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    const longServer = await created.json();
+    await interceptMonitor(page, (body) => ({
+      ...body,
+      servers: [...body.servers, { ...longServer, toolName: 'Codex', state: 'connected', sessions: [], hasMore: false }],
+    }));
+    await page.reload();
+    await page.getByRole('button', { name: 'Open sidebar', exact: true }).tap();
+
+    // Open Edit server -> check fit -> open Remove ConfirmDialog -> check fit and 44px touch targets.
+    await page.getByRole('button', { name: /^Manage Very-Long-Production/ }).tap();
+    await page.getByRole('menuitem', { name: /^Edit Very-Long-Production/ }).tap();
+    const serverDialog = page.getByRole('dialog', { name: 'Edit server' });
+    await expect(serverDialog).toBeVisible();
+    expect(await fitsHorizontally(serverDialog)).toBe(true);
+    await serverDialog.getByRole('button', { name: 'Remove server', exact: true }).tap();
+    const confirm = page.getByRole('dialog', { name: /^Remove Very-Long-Production/ });
+    await expect(confirm).toBeVisible();
+    expect(await fitsHorizontally(confirm)).toBe(true);
+    for (const label of ['Cancel', 'Remove server']) {
+      await expect.poll(async () => (await confirm.getByRole('button', { name: label, exact: true }).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).tap();
+    await expect(confirm).toHaveCount(0);
+    await serverDialog.getByRole('button', { name: 'Cancel', exact: true }).tap();
+
+    expect(nativeDialogs).toEqual([]);
+  });
+});

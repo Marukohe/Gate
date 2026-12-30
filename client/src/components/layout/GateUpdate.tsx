@@ -1,8 +1,8 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { Download, LoaderCircle, RefreshCw } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Frame } from '@/components/ui/frame';
 import { api, post } from '@/lib/api';
 import { focusMovedOn } from '@/lib/utils';
 import { groupServers } from '@/lib/server-groups';
@@ -59,17 +59,15 @@ function peerStatus(row?: PeerUpdate) {
   const status = row?.status;
   const running = status && progress[status.phase];
   if (row?.action) return 'Sending request…';
-  if (row?.readError) return running && status.phase !== 'checking' ? 'Waiting for Gate to reconnect…' : row.readError;
+  if (row?.readError) return running && status.phase !== 'checking' ? 'Waiting for Gate to reconnect…' : 'Unavailable';
   if (status === null) return 'Web updates unavailable.';
   if (!status) return 'Reading update status…';
   const available = availableVersion(status);
-  return running ?? (available ? `Version ${available} available` : status.latestVersion ? 'Up to date' : 'Check for a release');
+  return running ?? (available ? `v${available} available` : status.latestVersion ? 'Up to date' : 'Check for a release');
 }
 
 function Version({ version }: { version: string }) {
-  return <span title="Installed version" className="inline-flex rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal text-muted-foreground">
-    v{version}
-  </span>;
+  return <span title="Installed version" className="ml-1.5 text-xs font-normal text-muted-foreground tabular-nums">v{version}</span>;
 }
 
 function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
@@ -125,40 +123,30 @@ function GatewayUpdates({ gateways }: { gateways: Gateway[] }) {
     }));
   }
 
-  return <section aria-label="Gateway updates" className="space-y-2">
-    <h3 className="text-sm font-medium">Gateways</h3>
-    <ul className="max-h-[40dvh] divide-y overflow-y-auto rounded-lg border">
+  return <section aria-label="Gateway updates">
+    <div className="frame-part"><h3>Other Gates</h3>
+      <span>{chosen.length > 0 && <Button size="sm" variant="outline" className="text-foreground" onClick={() => void perform('install', chosen)}>Update {chosen.length} selected</Button>}
+        <Button size="sm" variant="ghost" disabled={!checkTargets.length} onClick={() => void perform('check', checkTargets)}>Check</Button></span></div>
+    <ul className="gate-rows">
       {gateways.map(({ id, name }) => {
         const row = rows[id];
         const status = row?.status;
         const idle = idlePeer(row);
         const checked = selected.includes(id);
-        const error = row?.actionError || status?.error;
-        return <li key={id}>
-          <label className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 px-3 py-2.5 has-[:enabled]:cursor-pointer has-[:enabled]:hover:bg-accent/50">
-            <Checkbox className="mt-0.5" aria-label={name} disabled={!idle && !checked} checked={checked}
-              onChange={(event) => {
-                setSelected((current) => event.target.checked ? [...current, id] : current.filter((key) => key !== id));
-              }} />
-            <span className="min-w-0 break-words text-sm">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium leading-5">
-                <span>{name}</span>{status && <Version version={status.version} />}
-              </span>
-              <span className="mt-0.5 block text-xs text-muted-foreground" role="status">{peerStatus(row)}</span>
-              {error && <span className="mt-0.5 block text-xs text-destructive" role="alert">{error}</span>}
-            </span>
-          </label>
-        </li>;
+        const reconnecting = Boolean(row?.readError && status && progress[status.phase] && status.phase !== 'checking');
+        const error = row?.actionError || status?.error || (!reconnecting ? row?.readError : undefined);
+        const statusText = peerStatus(row);
+        const longStatus = Boolean(status && progress[status.phase]);
+        return <li key={id}><label className="gate-row">
+          <Checkbox aria-label={name} disabled={!idle && !checked} checked={checked}
+            onChange={(event) => { setSelected((current) => event.target.checked ? [...current, id] : current.filter((key) => key !== id)); }} />
+          <span className="gate-row-main"><span className="gate-row-name">{name}{status && <Version version={status.version} />}</span>
+            {longStatus && <span className="gate-row-note whitespace-normal!" role="status">{statusText}</span>}
+            {error && <span className="gate-row-note" data-bad="" role="alert">{error}</span>}</span>
+          {!longStatus && <span className="field-help shrink-0 text-right" role="status">{statusText}</span>}
+        </label></li>;
       })}
     </ul>
-    <div className="flex flex-wrap justify-end gap-2">
-      <Button size="sm" variant="outline" disabled={!checkTargets.length} onClick={() => void perform('check', checkTargets)}>
-        {hasSelection ? 'Check selected' : 'Check gateways'}
-      </Button>
-      <Button size="sm" disabled={!chosen.length} onClick={() => void perform('install', chosen)}>
-        Update selected{chosen.length ? ` (${chosen.length})` : ''}
-      </Button>
-    </div>
   </section>;
 }
 
@@ -277,68 +265,39 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
     });
   }
 
-  return <section aria-label="AI tool updates" className="space-y-2">
-    <div className="flex items-center justify-between gap-2">
-      <h3 className="text-sm font-medium">AI tools</h3>
-      {selectable.length > 0 && (
-        <Button size="xs" variant="ghost" onClick={() => setSelected(allSelected ? [] : selectable.map((item) => item.key))}>
-          {allSelected ? 'Clear selection' : `Select all (${selectable.length})`}
-        </Button>
-      )}
-    </div>
-    {updates.length > 0 ? <ul className="max-h-[40dvh] divide-y overflow-y-auto rounded-lg border">
+  return <section aria-label="AI tool updates">
+    <div className="frame-part"><h3>AI tools</h3>
+      <span>{chosen.length > 0 ? <Button size="sm" variant="outline" className="text-foreground" onClick={updateSelected}>Update {chosen.length} selected</Button>
+        : selectable.length > 1 && <Button size="sm" variant="ghost" onClick={() => setSelected(allSelected ? [] : selectable.map((item) => item.key))}>Select all</Button>}
+        <Button size="sm" variant="ghost" disabled={checking} onClick={() => void checkTools()}>{checking ? 'Checking…' : 'Check'}</Button></span></div>
+    {updates.length > 0 ? <ul className="gate-rows">
       {updates.map((item) => {
         const running = isToolJobActive(item.job);
         const isQueued = queued.some((entry) => entry.key === item.key);
-        const canSelect = !item.busy && !running && !isQueued && !!item.version && !!item.latest && item.latest !== item.version;
+        const newer = !!item.version && !!item.latest && item.latest !== item.version;
+        const canSelect = !item.busy && !running && !isQueued && newer;
         const checked = selected.includes(item.key);
         const error = rowErrors[item.key] || item.job?.error;
         const phase = running && item.job ? toolProgress[item.job.phase] : isQueued ? 'Queued…' : '';
-        return <li key={item.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 px-3 py-2.5">
-          <label className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 has-[:enabled]:cursor-pointer">
-            <Checkbox className="mt-0.5" aria-label={`${item.toolName} on ${item.serverName}`}
-              disabled={!canSelect && !checked} checked={checked}
-              onChange={(event) => {
-                setSelected((current) => event.target.checked ? [...current, item.key] : current.filter((key) => key !== item.key));
-              }} />
-            <span className="min-w-0 break-words text-sm">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium leading-5">
-                <span>{item.toolName}</span>
-                {item.version && item.latest && item.latest !== item.version && (
-                  <span className="inline-flex rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal text-muted-foreground">
-                    v{item.version} → v{item.latest}
-                  </span>
-                )}
-              </span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">
-                {item.serverName}{item.gatewayName ? ` · ${item.gatewayName}` : ''}
-                {phase ? <span className="ml-2 inline-flex items-center gap-1" role="status">
-                  <LoaderCircle className="size-3 motion-safe:animate-spin" />{phase}
-                </span> : item.busy ? ' · Busy (waiting for active session)'
-                  : item.skipped ? ' · Skipped' : ''}
-              </span>
-              {error && !phase && <span className="mt-0.5 block text-xs text-destructive" role="alert">{error}</span>}
+        return <li key={item.key} className="flex items-center gap-2" data-off={item.skipped ? '' : undefined}>
+          <label className="gate-row w-auto! min-w-0 flex-1">
+            <Checkbox aria-label={`${item.toolName} on ${item.serverName}`} disabled={!canSelect && !checked} checked={checked}
+              onChange={(event) => { setSelected((current) => event.target.checked ? [...current, item.key] : current.filter((key) => key !== item.key)); }} />
+            <span className="gate-row-main">
+              <span className="gate-row-name">{item.toolName}{newer && <span className="ml-1.5 text-xs font-normal text-muted-foreground tabular-nums">v{item.version} → v{item.latest}</span>}</span>
+              <span className="gate-row-note">{item.serverName}{item.gatewayName ? ` · ${item.gatewayName}` : ''}{phase ? ` · ${phase}` : item.busy ? ' · Waiting for a running session' : item.skipped ? ' · Skipped' : ''}</span>
+              {error && !phase && <span className="gate-row-note" data-bad="" role="alert">{error}</span>}
             </span>
           </label>
-          {!phase && item.version && item.latest && item.latest !== item.version && (
-            item.skipped ? <Button size="xs" variant="ghost" onClick={() => clearSkippedToolUpdate(item.key)}>Restore</Button>
-              : <Button size="xs" variant="ghost" onClick={() => {
-                setSelected((current) => current.filter((key) => key !== item.key));
-                skipToolUpdate(item.key, item.latest);
-              }}>Skip</Button>
-          )}
+          {!phase && newer && (item.skipped ? <Button size="sm" variant="ghost" className="-mr-2 px-2 text-xs text-muted-foreground" onClick={() => clearSkippedToolUpdate(item.key)}>Restore</Button>
+            : <Button size="sm" variant="ghost" className="-mr-2 px-2 text-xs text-muted-foreground" onClick={() => {
+              setSelected((current) => current.filter((key) => key !== item.key));
+              skipToolUpdate(item.key, item.latest);
+            }}>Skip</Button>)}
         </li>;
       })}
-    </ul> : <p className="rounded-lg border px-3 py-2.5 text-xs text-muted-foreground">All connected AI tools are up to date.</p>}
-    {checkError && <p role="alert" className="break-words text-xs text-destructive">{checkError}</p>}
-    <div className="flex flex-wrap justify-end gap-2">
-      <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkTools()}>
-        {checking ? <><LoaderCircle className="size-3.5 motion-safe:animate-spin" />Checking…</> : 'Check tools'}
-      </Button>
-      {updates.length > 0 && <Button size="sm" disabled={!chosen.length} onClick={updateSelected}>
-        Update selected{chosen.length ? ` (${chosen.length})` : ''}
-      </Button>}
-    </div>
+    </ul> : <p className="field-help pb-2">All connected AI tools are up to date.</p>}
+    {checkError && <p role="alert" className="frame-error text-xs">{checkError}</p>}
   </section>;
 }
 
@@ -418,47 +377,33 @@ export function GateUpdate({ gateways, open, onOpenChange, onNote, onFocusFallba
     : unskippedToolUpdates.length
       ? `Update Gate · ${unskippedToolUpdates.length} AI tool update${unskippedToolUpdates.length > 1 ? 's' : ''} available`
       : available ? `Update Gate · v${available} available` : 'Update Gate';
-  return <Dialog open={open} onOpenChange={onOpenChange}>
-    {(hasBadge || busy || installed) && <DialogTrigger asChild>
-      <Button ref={trigger} variant="ghost" size="icon-sm" className="relative" title={triggerTitle} aria-label="Update Gate">
-        <Download />
-        {hasBadge && <span aria-hidden="true" className="update-dot" />}
-      </Button>
-    </DialogTrigger>}
-    <DialogContent onCloseAutoFocus={(event) => { if (!trigger.current && !focusMovedOn(event)) { event.preventDefault(); onFocusFallback(); } }} className="max-h-[min(42rem,calc(100dvh-2rem))] min-w-0 grid-cols-1 overflow-y-auto p-4 sm:p-5">
-      <DialogHeader className="pr-6 text-left">
-        <DialogTitle>Update Gate</DialogTitle>
-        <DialogDescription className="sr-only">Installed versions and updates for Gate instances.</DialogDescription>
-      </DialogHeader>
-      <section aria-label="This Gate update" className="space-y-2 rounded-lg border px-3 py-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <h3 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
-              This Gate {status && <Version version={status.version} />}
-            </h3>
-            <p role="status" className="break-words text-xs text-muted-foreground">{installed
-              ? draftPending ? 'Update installed. Send or clear drafts to reload.' : 'Update installed.'
-              : requested && readFailed ? 'Waiting for Gate to reconnect…'
-              : readFailed ? 'Could not read update status.'
-              : status === undefined ? 'Reading update status…'
-              : status === null ? 'Web updates disabled.'
-              : message || (requested ? 'Starting update…' : available ? `Version ${available} available`
-                : status.latestVersion ? 'Up to date' : 'Check for a release')}</p>
-          </div>
-          {installed ? <Button size="sm" disabled={draftPending} onClick={() => void reloadUpdatedPage()}>Reload page</Button>
-            : status && <div className="flex shrink-0 items-center gap-1">
-              <Button size={available ? 'icon-sm' : 'sm'} variant={available ? 'ghost' : 'outline'} aria-label="Check for updates"
-                title="Check for updates" disabled={busy} onClick={() => void perform('check')}>
-                {available ? <RefreshCw /> : 'Check'}
-              </Button>
-              {available && <Button size="sm" disabled={busy} onClick={() => void perform('install')}>Update</Button>}
-            </div>}
+  const trouble = error || status?.error;
+  return <Frame open={open} onClose={() => onOpenChange(false)} title="Update Gate" about="Installed versions and updates for Gate instances."
+    onCloseAutoFocus={(event) => { if (!trigger.current && !focusMovedOn(event)) { event.preventDefault(); onFocusFallback(); } }}
+    trigger={(hasBadge || busy || installed) && <Button ref={trigger} variant="ghost" size="icon-sm" className="relative" title={triggerTitle} aria-label="Update Gate" onClick={() => onOpenChange(true)}>
+      <Download />
+      {hasBadge && <span aria-hidden="true" className="update-dot" />}
+    </Button>}>
+      <section aria-label="This Gate update" className="gate-row">
+        <div className="gate-row-main">
+          <h3 className="gate-row-name">This Gate{status && <Version version={status.version} />}</h3>
+          <p role="status" className="gate-row-note whitespace-normal!">{installed
+            ? draftPending ? 'Update installed. Send or clear drafts to reload.' : 'Update installed.'
+            : requested && readFailed ? 'Waiting for Gate to reconnect…'
+            : readFailed ? 'Could not read update status.'
+            : status === undefined ? 'Reading update status…'
+            : status === null ? 'Start this instance with the installed gate command to update it here.'
+            : message || (requested ? 'Starting update…' : available ? `Version ${available} is available`
+              : status.latestVersion ? 'Up to date' : 'Not checked yet')}</p>
+          {trouble && <p role="alert" className="gate-row-note" data-bad="">{trouble}</p>}
         </div>
-        {(error || status?.error) && <p role="alert" className="break-words text-xs text-destructive">{error || status?.error}</p>}
-        {status === null && <p className="text-xs text-muted-foreground">Start this instance with the installed <code>gate</code> command to enable web updates.</p>}
+        <div className="gate-row-actions">{installed ? <Button size="sm" className="h-7 text-xs pointer-coarse:h-9" disabled={draftPending} onClick={() => void reloadUpdatedPage()}>Reload page</Button>
+          : status && <>
+            <Button size="icon-sm" variant="ghost" aria-label="Check for updates" title="Check for updates" disabled={busy} onClick={() => void perform('check')}><RefreshCw /></Button>
+            {available && <Button size="sm" className="h-7 text-xs pointer-coarse:h-9" disabled={busy} onClick={() => void perform('install')}>Update</Button>}
+          </>}</div>
       </section>
       {!!gateways.length && <GatewayUpdates gateways={gateways} />}
       {(hasToolAccounts || toolUpdates.length > 0) && <ToolUpdatesSection updates={toolUpdates} />}
-    </DialogContent>
-  </Dialog>;
+  </Frame>;
 }

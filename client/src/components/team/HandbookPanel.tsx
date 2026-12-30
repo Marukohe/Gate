@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Pencil, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/frame';
 import { useHandbookStore } from '@/stores/handbook-store';
 import { editHandbook, editorLimit, entryCount, entryProblem, splitHandbook, type HandbookTarget } from './handbook';
 import { SidePanel, type PanelPlace } from './SidePanel';
@@ -23,6 +24,8 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
   visible: boolean; id: string; handbook: string; lead?: string;
 }) {
   const [query, setQuery] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const state = useHandbookStore(({ editors }) => editors[id]);
   const { edit, busy, error, conflict, reference } = state ?? {};
   const { setEditor, leave, save } = useHandbookStore.getState();
@@ -84,9 +87,7 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
     <div className="flex flex-wrap items-center gap-1">
       <Button type="button" size="sm" disabled={busy || !!problem || over > 0 || conflict !== undefined || proposed === source} onClick={() => void save(id)}>{busy ? 'Saving…' : 'Save'}</Button>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
-      {!text && !adding && <Button type="button" size="sm" variant="ghost" className="ml-auto text-destructive" disabled={busy || conflict !== undefined} onClick={() => {
-        if (window.confirm('Delete this handbook entry?')) void save(id, true);
-      }}>Delete</Button>}
+      {!text && !adding && <Button type="button" size="sm" variant="ghost" className="ml-auto text-destructive" disabled={busy || conflict !== undefined} onClick={() => setConfirmDelete(true)}>Delete</Button>}
     </div>
   </div>;
   const needle = query.trim().toLowerCase();
@@ -126,5 +127,21 @@ export function HandbookPanel({ visible, id, handbook, lead, ...place }: PanelPl
         </div>}
       </div>
     </div>
+    <ConfirmDialog open={confirmDelete} title="Delete this handbook entry?"
+      body="Members will no longer receive this agreement on later turns."
+      confirmLabel="Delete" pendingLabel="Deleting…"
+      staleReason={!confirmDelete || deleting ? undefined
+        : !edit || text || adding ? 'This entry is no longer open for editing.'
+          : conflict !== undefined ? 'The handbook changed. Reload the latest text before deleting.' : undefined}
+      onClose={() => setConfirmDelete(false)}
+      onConfirm={async () => {
+        setDeleting(true);
+        try {
+          const failure = await save(id, true);
+          if (failure) throw new Error(failure);
+        } finally {
+          setDeleting(false);
+        }
+      }} />
   </SidePanel>;
 }

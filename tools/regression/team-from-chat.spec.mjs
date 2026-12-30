@@ -89,8 +89,8 @@ test('a conversation starts a team, leads it and opens from its first message', 
   await page.keyboard.press('Escape');
 
   // Starting over keeps the lead.
-  page.once('dialog', (dialog) => dialog.accept());
   await button(page, 'Start over').click();
+  await page.getByRole('dialog', { name: 'Start over?' }).getByRole('button', { name: 'Start over', exact: true }).click();
   await expect(goal(page)).toHaveValue('');
   await goal(page).fill(GOAL);
   await button(page, 'Suggest a team').click();
@@ -258,8 +258,8 @@ test('a folder outside Git is never taken for a repository', async ({ page, gate
   await expect(row(page, 'Omar')).toBeVisible();
   await outside('/repo/manual');
 
-  page.once('dialog', (dialog) => dialog.accept());
   await button(page, 'Start over').click();
+  await page.getByRole('dialog', { name: 'Start over?' }).getByRole('button', { name: 'Start over', exact: true }).click();
   await goal(page).fill('Improve repo');
   await button(page, 'Suggest a team').click();
   await reviewing(page);

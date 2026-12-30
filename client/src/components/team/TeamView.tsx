@@ -4,6 +4,7 @@ import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp,
 import { GateMark } from '@/components/GateMark';
 import { Markdown } from '@/components/Markdown';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/frame';
 import { useEvents } from '@/hooks/use-events';
 import { api, post } from '@/lib/api';
 import { clipboardImages, readImages, type ImageAttachment } from '@/lib/image-attachments';
@@ -58,6 +59,8 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
   const simple = useMonitorStore((state) => state.simpleMode);
   const savingSimpleMode = useMonitorStore((state) => state.savingSimpleMode);
   const [settings, setSettings] = useState(false);
+  const [stopTarget, setStopTarget] = useState<{ id: string; number: number } | null>(null);
+  const [stoppingTask, setStoppingTask] = useState(false);
   const unsaved = useSettingsDrafts(({ drafts }) => !!drafts[id]);
   const [sending, setSending] = useState(false);
   const [attaching, setAttaching] = useState(false);
@@ -642,7 +645,7 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
       className={settings ? 'hidden' : 'team-chat flex h-full min-h-0 min-w-0 flex-1 flex-col'}>
     {task && <TaskStrip key={`task:${task.id}`} task={task} items={taskItems} progress={taskProgress(task, taskItems, openQuestions.some((question) => question.taskId === task.id))} context={context}
       onClear={() => { selectTask(); openerOf('tasks')?.focus({ preventScroll: true }); }}
-      onStop={() => { if (window.confirm(`Stop #${task.number}? Running turns are interrupted. Finished work stays on its branch.`)) void act(() => post(`${path}/tasks/${task.id}/stop`, {})); }} />}
+      onStop={() => setStopTarget({ id: task.id, number: task.number })} />}
     <NewMessageNotice key={taskId ?? ''} messages={messages} members={context.members} simple={simple} />
     <div ref={scroller} className="team-scroller min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: element }) => {
       if (settings || element.clientHeight === 0) return;
@@ -792,5 +795,26 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
       await load(id);
     }} />}
   </div>
+  <ConfirmDialog open={!!stopTarget} title={stopTarget ? `Stop #${stopTarget.number}?` : 'Stop task?'}
+    body="Running turns are interrupted. Finished work stays on its branch."
+    confirmLabel="Stop task" pendingLabel="Stopping…"
+    staleReason={(() => {
+      if (!stopTarget || stoppingTask) return undefined;
+      const liveTask = detail.tasks.find((entry) => entry.id === stopTarget.id);
+      if (!liveTask) return 'This task is no longer available.';
+      if (!isOpen(liveTask.phase)) return `#${liveTask.number} has already finished.`;
+      return undefined;
+    })()}
+    onClose={() => setStopTarget(null)}
+    onConfirm={async () => {
+      if (!stopTarget) return;
+      setStoppingTask(true);
+      try {
+        await post(`${path}/tasks/${stopTarget.id}/stop`, {});
+        await load(id);
+      } finally {
+        setStoppingTask(false);
+      }
+    }} />
   </>;
 }
