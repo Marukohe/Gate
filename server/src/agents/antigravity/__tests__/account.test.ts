@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -158,3 +159,56 @@ it('shares one read, keeps the login private and drops it with the limits after 
   } finally { service.close(); logs.forEach((log) => log.mockRestore()); }
   await vi.waitFor(cleaned, 5000);
 });
+
+// Gate in a process of its own, with the real terminal. Closing the connection and exiting is what a normal stop does.
+it.runIf('Bun' in globalThis).each([
+  ['stops before the terminal has started', 'SIGTERM', 'opening'],
+  ['stops while the login is being read', 'SIGTERM', 'reading'],
+  ['stops while agy is ending', 'SIGTERM', 'ending'],
+  ['is killed while the login is being read', 'SIGKILL', 'reading'],
+  ['is killed while agy is ending', 'SIGKILL', 'ending'],
+] as const)('leaves no login and no process behind when Gate %s', async (_name, signal, moment) => {
+  const home = mkdtempSync(join(tmpdir(), '..', 'gate-agy-home-')), tool = join(home, 'agy'), pids = join(home, 'pids');
+  const report = moment === 'ending' ? { email: EMAIL } : { email: '', note: EMAIL };
+  writeFileSync(tool, `#!/bin/sh
+case " $* " in *' --settings '*) ;; *)
+  read -r request
+  id=$(printf '%s' "$request" | sed 's/.*"id":\\([^,}]*\\).*/\\1/')
+  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}}\\n' "$id"
+  while read -r request; do :; done; exit ;;
+esac
+echo $$ >> '${pids}'
+${moment === 'ending' ? "trap 'sleep 1; exit' TERM" : ''}
+printf '%s' '${JSON.stringify(report)}' | /bin/sh "$PWD/status"
+while :; do sleep 0.1; done
+`, { mode: 0o755 });
+  writeFileSync(join(home, 'gate.ts'), `
+import { connectAcp } from ${JSON.stringify(join(import.meta.dirname, '../../acp/connection.ts'))};
+import { readAgyEmail } from ${JSON.stringify(join(import.meta.dirname, '../account.ts'))};
+const settings = { authType: 'local', host: 'localhost', port: 22, username: 'user', executablePath: ${JSON.stringify(tool)} };
+const rpc = await connectAcp(settings as never, AbortSignal.timeout(30_000), { executable: 'agy', args: ['acp'], name: 'agy' });
+process.on('SIGTERM', () => { rpc.close(); process.exit(0); });
+const read = readAgyEmail((...args) => { const opening = rpc.openTerminal!(...args); console.log('opening'); return opening; }, { timeout: 20_000, grace: 5_000 });
+console.log(await read.then(({ email }) => email ? 'ending' : 'no login'));
+setInterval(() => {}, 1000);
+`);
+  const gate = spawn(process.execPath, [join(home, 'gate.ts')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    let output = '';
+    gate.stdout.on('data', (data: Buffer) => { output += data.toString(); });
+    const files = () => readdirSync(temporary).flatMap((name) => readdirSync(join(temporary, name)));
+    if (moment === 'reading') await expect.poll(files, { timeout: 15_000 }).toContain('status.json');
+    else await expect.poll(() => output, { timeout: 15_000, interval: 5 }).toContain(moment);
+    expect(readdirSync(temporary)).toHaveLength(1);
+    const exited = new Promise((resolve) => gate.once('exit', resolve));
+    gate.kill(signal);
+    await exited;
+    // A normal stop takes the login along at once. The helper notices a killed Gate long before the time limit.
+    if (signal === 'SIGTERM') expect(files()).toEqual([]);
+    await expect.poll(() => readdirSync(temporary), { timeout: 8000 }).toEqual([]);
+    const started = existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').map(Number) : [];
+    if (moment !== 'opening') expect(started).toHaveLength(1);
+    // The group includes the helper.
+    await expect.poll(() => started.filter((pid) => alive(-pid)), { timeout: 8000 }).toEqual([]);
+  } finally { gate.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
+}, 60_000);

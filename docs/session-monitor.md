@@ -213,10 +213,12 @@ Keep them out of monitor snapshots, session details, events, logs, errors and no
 
 For the Antigravity email, the account Gate starts `agy --no-server` in a terminal with a status line set through
 `--settings`, which applies to that process only. It runs in an empty temporary directory that only the user can read,
-gets no input, and is stopped as soon as the email arrives, for at most five seconds. It therefore starts no conversation
-and leaves the user's settings and trusted directories alone. The process and directory are removed afterwards, also if
-Gate stops meanwhile. An older `agy`, a missing login or a timeout leaves the limits without an account. This needs a
-terminal, which Gate opens only when it runs under Bun, as the deployed account Gates do.
+gets no input, and is stopped as soon as the email arrives, for at most five seconds. It therefore starts no
+conversation and leaves the user's settings and trusted directories alone. The process and directory are removed
+afterwards. A normal stop of Gate meanwhile removes the directory at once. If Gate is killed, a helper beside `agy`
+notices within about a second, removes the directory and ends `agy`. An older `agy`, a missing login or a timeout
+leaves the limits without an account. This needs a terminal, which Gate opens only when it runs under Bun, as the
+deployed account Gates do.
 
 ## Native session state
 

@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +28,9 @@ async function reportedEmail(file: string) {
 export async function readAgyEmail(open: OpenTerminal, { timeout = 5_000, grace = 5_000 } = {}): Promise<{ email?: string; ended: Promise<void> }> {
   let directory: string | undefined, channel: ClientChannel | undefined, email: string | undefined;
   let closed = false, exited = Promise.resolve();
+  // Gate can shut down before the terminal has started. Afterwards the terminal's own helper covers a Gate that is killed.
+  const discard = () => { try { if (directory) rmSync(directory, { recursive: true, force: true }); } catch { /* The helper tries again. */ } };
+  process.once('exit', discard);
   try {
     directory = await mkdtemp(join(tmpdir(), 'gate-agy-')); // Mode 0700.
     const script = join(directory, 'status');
@@ -50,6 +54,7 @@ export async function readAgyEmail(open: OpenTerminal, { timeout = 5_000, grace 
       clearTimeout(kill);
     }
     if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    process.off('exit', discard);
   };
   return { email, ended: stop() };
 }
