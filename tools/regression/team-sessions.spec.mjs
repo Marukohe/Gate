@@ -1,8 +1,15 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
+import { openTeamAndReload } from './team-tools.mjs';
 
 // Requests through a service worker bypass page.route in WebKit, so the marks would disappear.
 test.use({ withClaude: true, serviceWorkers: 'block' });
+
+// The page can still poll after the last assertion. Finish any route.fetch calls
+// before the Gate fixture closes its HTTP listener.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: 'wait' });
+});
 
 const session = (id, name, cwd, state) => ({ id, name, cwd, state, preview: '', canInput: true, updatedAt: 1700000000000 });
 const members = ['Build page', 'Check page'];
@@ -197,8 +204,7 @@ for (const [name, width] of [['a wide window', 1280], ['a 390px window', 390]]) 
     expect((await page.request.put(gate.origin + '/api/preferences/simple-mode', { headers: { Origin: gate.origin }, data: { enabled: false } })).ok()).toBe(true);
     await watch(page);
     const { sidebar, row } = parts(page), back = page.getByRole('button', { name: 'Return to Atlas', exact: true });
-    await page.goto(`${gate.origin}/#team/${id}`);
-    await page.reload();
+    await openTeamAndReload(page, gate, id);
     await page.getByRole('article').filter({ hasText: 'The page is ready.' }).getByRole('button', { name: 'Open session' }).click();
     const title = page.getByRole('heading', { name: 'Build page', level: 1 });
     await expect(title).toBeVisible();
@@ -255,7 +261,11 @@ async function real(page, gate) {
   // The second tool of the fixture announces no changes, but a saved preference makes the Gate read all of them again.
   const set = async (id, state) => {
     if (id) gate.secondary.sessions.get(id).state = state;
-    await ok(page.request.put(`${gate.origin}/api/preferences/simple-mode`, { headers, data: { enabled: true } }));
+    // Two monitor polls take about six seconds, right when Node closes idle sockets.
+    // Finish this test request's connection before waiting so the next write starts fresh.
+    await ok(page.request.put(`${gate.origin}/api/preferences/simple-mode`, {
+      headers: { ...headers, Connection: 'close' }, data: { enabled: true },
+    }));
     await page.waitForResponse('**/api/monitor');
     await page.waitForResponse('**/api/monitor');
   };

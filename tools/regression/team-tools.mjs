@@ -3,6 +3,16 @@ import { expect } from 'playwright/test';
 const header = (page) => page.getByRole('group', { name: 'Team tools' });
 const more = (page) => page.getByRole('button', { name: 'More team actions', exact: true });
 
+// A hash change finishes before the team page's lazy imports. Reloading mid-import
+// can trigger Gate's own chunk recovery reload and interrupt WebKit's navigation.
+export async function openTeamAndReload(page, gate, id) {
+  const chat = page.getByRole('log', { name: 'Group messages' });
+  await page.goto(`${gate.origin}/#team/${id}`);
+  await expect(chat).toBeVisible();
+  await page.reload();
+  await expect(chat).toBeVisible();
+}
+
 /** Presses a button of the team's header. On phones most of them are entries of the ⋯ menu. */
 export async function teamTool(page, name) {
   await expect(header(page)).toBeVisible();
