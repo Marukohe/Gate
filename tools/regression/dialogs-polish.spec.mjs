@@ -843,3 +843,52 @@ test('remote Gate disconnect during schedule Delete reports unverified without d
     await new Promise((resolve) => remoteHttp.close(resolve));
   }
 });
+
+test('schedule Delete stays unverified and keeps the row when an unavailable server name does not match the renamed server', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  await gate.open(page);
+  const created = await page.request.post(gate.sessionUrl + '/schedules', {
+    data: { cwd: '/repo', prompt: 'Renamed server job', timeZone: 'UTC', weekday: null, intervalSeconds: 3600 },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+
+  let serverDisconnected = false;
+  let deleteCalls = 0;
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'DELETE' && req.path.includes('/schedules/')) deleteCalls++;
+    if (serverDisconnected && req.method === 'GET' && req.path === '/schedules') {
+      return res.json({ schedules: [], unavailable: ['Older Account Name'] });
+    }
+    next();
+  };
+
+  await page.getByRole('button', { name: 'Scheduled prompts', exact: true }).click();
+  const list = page.getByRole('dialog', { name: 'Scheduled prompts' });
+  await expect(list.getByText('Renamed server job')).toBeVisible();
+  await list.getByRole('button', { name: 'More for Renamed server job' }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete this schedule?' });
+  await expect(confirm).toBeVisible();
+
+  // Monitor shows "Development" while unavailable reports "Older Account Name" (e.g. after rename).
+  serverDisconnected = true;
+  await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(confirm.getByRole('alert')).toHaveText('Could not reach Older Account Name to verify this schedule, so nothing was deleted.');
+  await expect(confirm.getByRole('alert')).not.toContainText('already removed');
+  await expect(confirm.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+  expect(deleteCalls).toBe(0);
+
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(list.getByText('Renamed server job')).toBeVisible();
+  await expect(list.getByText('Could not load schedules from Older Account Name.')).toBeVisible();
+
+  // Once the unavailable server recovers, the schedule remains intact and enabled.
+  serverDisconnected = false;
+  await expect(list.getByText('Could not load schedules from Older Account Name.')).toHaveCount(0);
+  await expect(list.getByText('Renamed server job')).toBeVisible();
+  await expect(list.getByRole('switch', { name: 'Renamed server job' })).toBeChecked();
+  expect(deleteCalls).toBe(0);
+
+  expect(nativeDialogs).toEqual([]);
+});

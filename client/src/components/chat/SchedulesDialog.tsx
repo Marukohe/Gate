@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronLeft, Ellipsis } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Frame, Switch } from '@/components/ui/frame';
@@ -62,6 +62,12 @@ function NextRun({ at }: { at: number }) {
 }
 
 const keyOf = ({ serverId, id }: ScheduledPrompt) => JSON.stringify([serverId, id]);
+const mergeScheduleList = (prev: ScheduleList | null, next: ScheduleList): ScheduleList => {
+  if (!prev || !next.unavailable.length) return next;
+  const seen = new Set(next.schedules.map(keyOf));
+  const kept = prev.schedules.filter((row) => !seen.has(keyOf(row)));
+  return kept.length ? { ...next, schedules: [...next.schedules, ...kept] } : next;
+};
 const sameScheduleConfig = (a: ScheduledPrompt, b: ScheduledPrompt) =>
   a.prompt === b.prompt &&
   a.cwd === b.cwd &&
@@ -102,20 +108,6 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   // Schedules of team sessions keep their names, but the way into such a session is its team.
   const connections = groups.flatMap(group => group.connections);
   const sessionOf = (serverId: string, threadId: string) => findSession(connections, { serverId, threadId });
-  const unavailableOwner = (schedule: ScheduledPrompt, unavailable: string[]) => {
-    if (!unavailable.length) return false;
-    const missing = new Set(unavailable);
-    const connection = connections.find((entry) => entry.id === schedule.serverId);
-    if (!connection) return true;
-    return Boolean((connection.gatewayName && missing.has(connection.gatewayName)) || missing.has(connection.name));
-  };
-  const mergeScheduleList = (prev: ScheduleList | null, next: ScheduleList): ScheduleList => {
-    if (!prev || !next.unavailable.length) return next;
-    const seen = new Set(next.schedules.map(keyOf));
-    const kept = prev.schedules.filter((row) => !seen.has(keyOf(row)) && unavailableOwner(row, next.unavailable));
-    return kept.length ? { ...next, schedules: [...next.schedules, ...kept] } : next;
-  };
-  const mergeLatest = useEffectEvent(mergeScheduleList);
 
   useEffect(() => {
     if (editing) return;
@@ -127,7 +119,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
       try {
         const data = await api<ScheduleList>('/schedules', { signal: controller.signal });
         if (controller.signal.aborted || before !== writes.current) return;
-        setList((prev) => mergeLatest(prev, data)); setLoadError('');
+        setList((prev) => mergeScheduleList(prev, data)); setLoadError('');
         const now = Date.now();
         for (const { nextRunAt } of data.schedules) {
           if (nextRunAt !== null) delay = Math.min(delay, Math.max(1_000, nextRunAt - now + 500));
@@ -202,7 +194,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
       setList((prev) => mergeScheduleList(prev, fresh));
       const latest = fresh.schedules.find((row) => row.serverId === schedule.serverId && row.id === schedule.id);
       if (!latest) {
-        if (unavailableOwner(schedule, fresh.unavailable)) {
+        if (fresh.unavailable.length > 0) {
           throw new Error(`Could not reach ${fresh.unavailable.join(', ')} to verify this schedule, so nothing was deleted.`);
         }
         throw new Error('This schedule was already removed.');
@@ -327,7 +319,7 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
           if (!list || loadError) return undefined;
           const latest = list.schedules.find((row) => row.serverId === deleting.serverId && row.id === deleting.id);
           if (!latest) {
-            if (unavailableOwner(deleting, list.unavailable)) return undefined;
+            if (list.unavailable.length > 0) return undefined;
             return 'This schedule was already removed.';
           }
           if (!sameScheduleConfig(deleting, latest)) return 'This schedule changed while this dialog was open. Cancel and review the updated schedule before deleting.';
