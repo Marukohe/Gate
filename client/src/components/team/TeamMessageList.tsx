@@ -375,7 +375,7 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
   useEffect(() => {
     const next: number[] = [];
     if (!small) for (let step = 1; step <= PROBE_REACH && next.length < PROBE; step++) for (const index of [from - step, to + step]) {
-      if (list[index] && !learned.current.has(list[index].id) && !probe.includes(list[index].id) && !heightOf(list[index], width, simple).measured) next.push(list[index].id);
+      if (list[index] && !list[index].message?.payload.leadSession && !learned.current.has(list[index].id) && !probe.includes(list[index].id) && !heightOf(list[index], width, simple).measured) next.push(list[index].id);
     }
     if (!next.length && !probe.length) return;
     let timer: ReturnType<typeof setTimeout>;
@@ -399,7 +399,8 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
     if (row.line) return <TeamLineRow key={row.id} line={row.line} context={context} opened={openLines} onToggle={toggle} height={whole ? undefined : heightOf(row, width, simple).value} />;
     const { message } = row;
     const prevMessage = list[index - 1]?.message;
-    return whole
+    // Keep the origin link as its full button row even when scrolled away so keyboard and screen readers always find it.
+    return (whole || message.payload.leadSession)
       ? <TeamMessageRow key={row.id} message={message} previous={prevMessage?.payload.leadSession ? undefined : prevMessage} context={context} showTask={showTask} highlighted={message.id === highlightedId}
           simple={simple} alert={row.alert} routine={row.routine} />
       : <LightRow key={row.id} id={message.id} kind={message.kind} name={name(message.from)} text={message.text} height={heightOf(row, width, simple).value} />;

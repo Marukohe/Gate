@@ -471,6 +471,59 @@ test('first screen integrates the lead link cleanly across empty, first message,
   await expect(staticLine).toHaveText('Continues the original conversation');
   await expect(staticLine.locator('svg')).toHaveCount(0);
   await expect(page.locator('button.team-from')).toHaveCount(0);
+
+  // 7. In a long loaded chat (>100 messages) while scrolled at the bottom, the origin link never degrades to LightRow
+  // and stays reachable by screen readers and keyboard in both simple and full modes.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect((await page.request.delete(`${gate.origin}/api/teams/${linkedId}`, { headers })).status()).toBe(204);
+  const longLoadedId = await postTeam({
+    name: 'Long Loaded Chat',
+    goal: 'Stay reachable at bottom',
+    members: [
+      { handle: 'Lead', role: 'lead', serverId, cwd: '/repo', sessionId: 'native' },
+      { handle: 'Rae', role: 'reviewer', serverId, cwd: '/repo' },
+    ],
+  });
+  expect((await page.request.put(`${gate.origin}/api/teams/${longLoadedId}`, { headers, data: { paused: true } })).ok()).toBe(true);
+  const longLoadedLead = gate.teamStore.members(longLoadedId)[0];
+  for (let i = 1; i <= 110; i++) {
+    gate.teamStore.addMessage({
+      teamId: longLoadedId,
+      from: i % 2 ? 'user' : longLoadedLead.id,
+      kind: 'message',
+      text: `Long chat entry #${i}`,
+      payload: {},
+    });
+  }
+  await page.goto(`${gate.origin}/#team/${longLoadedId}`);
+  await expect(page.getByText('Long chat entry #110', { exact: true })).toBeVisible();
+  const longLog = page.getByRole('log', { name: 'Group messages' });
+  const verifyAtBottom = async () => {
+    // Stay scrolled at the bottom; row 0 must still be the real origin button, not a LightRow fallback.
+    expect(await page.locator('.team-scroller').evaluate((el) => el.scrollTop)).toBeGreaterThan(200);
+    await expect(longLog.locator('article').first()).not.toHaveAttribute('data-light', '');
+    const originBtn = longLog.getByRole('button', { name: 'Open the original conversation: Review', exact: true });
+    await expect(originBtn).toHaveCount(1);
+    await expect(originBtn).toHaveText('Continues “Review”');
+  };
+  await verifyAtBottom();
+  // Toggle between full and simple modes and re-verify while staying at the bottom.
+  await page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: /^Simple/ }).click();
+  await verifyAtBottom();
+  // Keyboard navigation reaches the origin button directly from the header without manually scrolling to top first.
+  const searchBtn = page.getByRole('button', { name: /Search/ }).first();
+  await searchBtn.focus();
+  let reached = false;
+  for (let step = 0; step < 12; step++) {
+    await page.keyboard.press('Tab');
+    if (await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Open the original conversation: Review')) {
+      reached = true;
+      break;
+    }
+  }
+  expect(reached).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Existing history')).toBeVisible();
 });
 
 test.describe('on a phone', () => {
