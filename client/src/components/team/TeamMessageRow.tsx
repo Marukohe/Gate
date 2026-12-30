@@ -229,7 +229,26 @@ const Commit = ({ id }: { id: string }) => <p className="mt-2 flex items-center 
 const Branch = ({ workspace: { branch, directory } }: { workspace: TeamWorkspace }) => <p className="flex min-w-0 items-start gap-1.5 py-0.5 text-xs text-muted-foreground">
   <GitBranch className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-all">{branch ? <><strong className="font-medium text-foreground">{branch}</strong> in </> : ''}{directory}</span></p>;
 
-export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, context, showTask, highlighted, simple, alert, routine }: RowProps) {
+/** Inline link to the conversation a team started from; shared by the empty welcome block and the top of the chat. */
+export function LeadSessionLink({ message, onOpenSession }: {
+  message: TeamMessage;
+  onOpenSession: (serverId: string, sessionId: string) => void;
+}) {
+  const { serverId, sessionId, sessionName } = message.payload;
+  const name = sessionName?.trim();
+  const content = name
+    ? <><span>Continues “</span><span className="team-from-name">{name}</span><span>”</span></>
+    : <span>Continues the original conversation</span>;
+  if (!serverId || !sessionId) return <p className="team-from">{content}</p>;
+  const label = name ? `Open the original conversation: ${name}` : 'Open the original conversation';
+  return <button type="button" className="team-from" aria-label={label} title={label}
+    onClick={() => onOpenSession(serverId, sessionId)}>
+    {content}<ArrowUpRight aria-hidden="true" className="size-3" />
+  </button>;
+}
+
+export const TeamMessageRow = memo(function TeamMessageRow({ message, previous: rawPrevious, context, showTask, highlighted, simple, alert, routine }: RowProps) {
+  const previous = rawPrevious?.payload.leadSession ? undefined : rawPrevious;
   const { kind, payload, from } = message;
   const sender = context.members.get(from);
   const recipient = message.to ? context.members.get(message.to) : undefined;
@@ -249,16 +268,9 @@ export const TeamMessageRow = memo(function TeamMessageRow({ message, previous, 
     ? `/api/servers/${encodeURIComponent(message.serverId)}/sessions/${encodeURIComponent(message.sessionId)}/file` : '';
 
   // The conversation this team started from, which has left the list on the side.
-  if (payload.leadSession && payload.serverId && payload.sessionId) {
-    const { serverId, sessionId, sessionName } = payload;
-    return <article className="flex min-w-0 gap-3 pt-[1.125rem]" data-kind={kind} data-message-id={message.id}>
-      <MemberAvatar member={sender} index={context.order.get(from)} size="size-7" />
-      <div className="min-w-0 flex-1 pt-0.5">
-        <h3 className="text-sm font-semibold break-words">{sender?.handle ?? 'Lead'} continues “{sessionName}”
-          <time className="ml-2 text-xs font-normal text-muted-foreground" dateTime={new Date(message.createdAt).toISOString()}>{time.format(message.createdAt)}</time></h3>
-        <p className="text-sm leading-[1.375rem]">The conversation opens from here.</p>
-        <div className="mt-2"><Button type="button" variant="outline" size="sm" className="team-open-session" onClick={() => context.onOpenSession(serverId, sessionId)}>Open session<ArrowUpRight /></Button></div>
-      </div>
+  if (payload.leadSession) {
+    return <article className="flex justify-center" data-kind={kind} data-message-id={message.id}>
+      <LeadSessionLink message={message} onOpenSession={context.onOpenSession} />
     </article>;
   }
 

@@ -1,5 +1,6 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
+import { chooseTask } from './team-tools.mjs';
 
 // A conversation starts a team and leads it. Requests, checks and the binding are Gate's own; only the tool's suggestion is replaced.
 test.use({ withClaude: true, withSuggestions: true });
@@ -107,21 +108,23 @@ test('a conversation starts a team, leads it and opens from its first message', 
   expect(gate.native.writes).toEqual([]);
 
   await expect(listed(page)).toHaveCount(0);
-  const first = page.getByRole('article').first();
-  await expect(first.getByRole('heading')).toContainText('Sam continues “Review”');
-  await expect(first).toContainText('The conversation opens from here.');
+  await expect(page.getByRole('article')).toHaveCount(0);
+  const originLink = button(page, 'Open the original conversation: Review');
+  await expect(originLink).toBeVisible();
+  await expect(originLink).toHaveText('Continues “Review”');
   await expect(page.getByText('Tell the team what you want in one message.')).toBeVisible();
-  // Both modes show it with the button.
+  // Both modes show the same inline link below the welcome text.
   await page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: /^Simple/ }).click();
-  await expect(first.getByRole('heading')).toContainText('Sam continues “Review”');
-  await button(first, 'Open session').click();
+  await expect(originLink).toBeVisible();
+  await expect(originLink).toHaveText('Continues “Review”');
+  await originLink.click();
   await expect(composer).toHaveValue('Not sent yet');
   await button(page, 'Session details').click();
   await expect(button(details(page), 'Continue in new task')).toBeVisible();
   await expect(button(details(page), 'Start a team')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await button(page, 'Return to Checkout').click();
-  await expect(first).toBeVisible();
+  await expect(originLink).toBeVisible();
 });
 
 test('a busy conversation is not interrupted and takes up the team when it is done', async ({ page, gate }) => {
@@ -303,10 +306,171 @@ test('the keyboard is enough', async ({ page, gate }) => {
   await expect(page.getByRole('heading', { name: 'Review your team' })).toBeFocused();
   await button(page, 'Create team').focus();
   await page.keyboard.press('Enter');
-  const open = button(page.getByRole('article').first(), 'Open session');
+  const open = button(page, 'Open the original conversation: Review');
   await open.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
+});
+
+test('first screen integrates the lead link cleanly across empty, first message, older pages, ordinary teams, long names, and missing sessions', async ({ page, gate }) => {
+  await gate.open(page);
+  const headers = { Origin: gate.origin };
+  const serverId = gate.serverUrl.split('/').at(-1);
+  const postTeam = async (body) => {
+    const res = await page.request.post(gate.origin + '/api/teams', { headers, data: body });
+    expect(res.status()).toBe(201);
+    return (await res.json()).id;
+  };
+
+  // 1. Ordinary team and conversation-started team align their welcome heading identically.
+  const ordinaryId = await postTeam({
+    name: 'Same Heading',
+    goal: 'Keep layout aligned',
+    members: [
+      { handle: 'Lead', role: 'lead', serverId, cwd: '/repo' },
+      { handle: 'Rae', role: 'reviewer', serverId, cwd: '/repo' },
+    ],
+  });
+  const linkedId = await postTeam({
+    name: 'Same Heading',
+    goal: 'Keep layout aligned',
+    members: [
+      { handle: 'Lead', role: 'lead', serverId, cwd: '/repo', sessionId: 'native' },
+      { handle: 'Rae', role: 'reviewer', serverId, cwd: '/repo' },
+    ],
+  });
+  // Pause linked team so sending the first message does not start an unsolicited turn.
+  expect((await page.request.put(`${gate.origin}/api/teams/${linkedId}`, { headers, data: { paused: true } })).ok()).toBe(true);
+
+  await page.goto(`${gate.origin}/#team/${ordinaryId}`);
+  const welcomeTitle = page.locator('.team-welcome p').first();
+  await expect(welcomeTitle).toHaveText('Same Heading');
+  await expect(page.locator('.team-from')).toHaveCount(0);
+  const ordinaryY = (await welcomeTitle.boundingBox()).y;
+
+  await page.goto(`${gate.origin}/#team/${linkedId}`);
+  await expect(welcomeTitle).toHaveText('Same Heading');
+  await expect(page.getByRole('article')).toHaveCount(0);
+  const linkedY = (await welcomeTitle.boundingBox()).y;
+  expect(Math.abs(linkedY - ordinaryY)).toBeLessThanOrEqual(1);
+  const link = button(page, 'Open the original conversation: Review');
+  await expect(link).toHaveText('Continues “Review”');
+  // Sidebar preview omits the leadSession record.
+  const teamRow = page.locator('.team-row', { hasText: 'Same Heading' }).last();
+  await expect(teamRow.locator('.team-said')).toHaveText('What should the team do?');
+
+  // 2. Sending the first message replaces the welcome block and pins the link at the top in both modes.
+  await chat(page).fill('Start the migration');
+  await chat(page).press('Enter');
+  await expect(page.locator('.team-welcome')).toHaveCount(0);
+  const firstArticle = page.getByRole('article').first();
+  await expect(firstArticle.locator('.team-from')).toHaveText('Continues “Review”');
+  await expect(page.getByRole('article').nth(1)).toContainText('Start the migration');
+  const fullBox = await firstArticle.locator('.team-from').boundingBox();
+  await page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: /^Simple/ }).click();
+  const simpleBox = await firstArticle.locator('.team-from').boundingBox();
+  expect(Math.abs(simpleBox.height - fullBox.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(simpleBox.y - fullBox.y)).toBeLessThanOrEqual(1);
+
+  // Filtering by a task hides the team-level origin link; clearing the filter restores it.
+  await chooseTask(page, 1);
+  await expect(page.locator('.team-from')).toHaveCount(0);
+  await chooseTask(page, null);
+  await expect(page.getByRole('article').first().locator('.team-from')).toHaveText('Continues “Review”');
+
+  // 3. With >200 messages (hasMore: true), the link does not appear until the earliest page is loaded, and scroll stays anchored.
+  const longHistoryId = gate.teamStore.createTeam('Deep History', 'Many turns', [
+    { handle: 'Lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+  ]).id;
+  const longLead = gate.teamStore.members(longHistoryId)[0];
+  gate.teamStore.addMessage({
+    teamId: longHistoryId, from: longLead.id, kind: 'system', text: 'Lead continues "Review".',
+    payload: { leadSession: true, routine: true, serverId, sessionId: 'native', sessionName: 'Review' },
+  });
+  for (let i = 1; i <= 215; i++) {
+    gate.teamStore.addMessage({
+      teamId: longHistoryId,
+      from: i % 2 ? 'user' : longLead.id,
+      kind: 'message',
+      text: `History message #${i}`,
+      payload: {},
+    });
+  }
+  await page.goto(`${gate.origin}/#team/${longHistoryId}`);
+  await expect(page.getByText('History message #215', { exact: true })).toBeVisible();
+  await page.locator('.team-scroller').evaluate((el) => { el.scrollTop = 0; });
+  await expect(button(page, 'Show earlier messages')).toBeVisible();
+  await expect(page.locator('.team-from')).toHaveCount(0);
+  const anchorMsg = page.getByText('History message #16', { exact: true });
+  await expect(anchorMsg).toBeVisible();
+  const beforeTop = (await anchorMsg.boundingBox()).y;
+  await button(page, 'Show earlier messages').click();
+  await expect(button(page, 'Show earlier messages')).toHaveCount(0);
+  const afterTop = (await anchorMsg.boundingBox()).y;
+  expect(Math.abs(afterTop - beforeTop)).toBeLessThan(45); // Only the 44px "Show earlier messages" button disappears.
+  await page.waitForTimeout(400);
+  expect(Math.abs((await anchorMsg.boundingBox()).y - afterTop)).toBeLessThan(2);
+  await page.locator('.team-scroller').evaluate((el) => { el.scrollTop = 0; });
+  await expect(page.locator('.team-from')).toHaveText('Continues “Review”');
+
+  // 4. Long name truncates only the name on one line, unnamed & missing-sessionId fallbacks work cleanly.
+  const longName = 'Refactor checkout locking, discount allocation, retry idempotency, and full load test benchmark report for Q4 release';
+  const variantsId = gate.teamStore.createTeam('Long Name Team', 'Check truncation', [
+    { handle: 'Lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+  ]).id;
+  const variantLead = gate.teamStore.members(variantsId)[0];
+  gate.teamStore.addMessage({
+    teamId: variantsId, from: variantLead.id, kind: 'system', text: 'Lead continues long conversation.',
+    payload: { leadSession: true, routine: true, serverId, sessionId: 'missing-session', sessionName: longName },
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${gate.origin}/#team/${variantsId}`);
+  const longLink = button(page, `Open the original conversation: ${longName}`);
+  await expect(longLink).toBeVisible();
+  const metrics = await longLink.evaluate((el) => {
+    const nameEl = el.querySelector('.team-from-name');
+    const svg = el.querySelector('svg');
+    const elRect = el.getBoundingClientRect();
+    const svgRect = svg.getBoundingClientRect();
+    return {
+      height: elRect.height,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      truncated: nameEl.scrollWidth > nameEl.clientWidth,
+      arrowInside: svgRect.right <= elRect.right + 1 && svgRect.width > 0,
+    };
+  });
+  expect(metrics.height).toBeLessThanOrEqual(44);
+  expect(metrics.overflowX).toBe(false);
+  expect(metrics.truncated).toBe(true);
+  expect(metrics.arrowInside).toBe(true);
+
+  // 5. Clicking a deleted/unopenable original session shows a clear error alert instead of doing nothing.
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'GET' && req.path.includes('/sessions/missing-session')) {
+      return res.status(404).json({ error: 'Original conversation not found.' });
+    }
+    next();
+  };
+  await longLink.click();
+  await expect(page.getByRole('alert')).toContainText('Original conversation not found.');
+  await button(page, 'Return to Long Name Team').click();
+  await expect(longLink).toBeVisible();
+  gate.native.beforeApi = null;
+
+  // 6. Missing sessionId renders plain text without an arrow or button.
+  const staticId = gate.teamStore.createTeam('No Session Link', 'Static fallback', [
+    { handle: 'Lead', role: 'lead', duty: '', serverId, cwd: '/repo' },
+  ]).id;
+  const staticLead = gate.teamStore.members(staticId)[0];
+  gate.teamStore.addMessage({
+    teamId: staticId, from: staticLead.id, kind: 'system', text: 'Lead continues original conversation.',
+    payload: { leadSession: true, routine: true },
+  });
+  await page.goto(`${gate.origin}/#team/${staticId}`);
+  const staticLine = page.locator('p.team-from');
+  await expect(staticLine).toHaveText('Continues the original conversation');
+  await expect(staticLine.locator('svg')).toHaveCount(0);
+  await expect(page.locator('button.team-from')).toHaveCount(0);
 });
 
 test.describe('on a phone', () => {
@@ -329,7 +493,7 @@ test.describe('on a phone', () => {
     await tall(button(page, 'Create team'));
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await button(page, 'Create team').tap();
-    const open = button(page.getByRole('article').first(), 'Open session');
+    const open = button(page, 'Open the original conversation: Review');
     await expect(open).toBeVisible();
     await tall(open);
     await open.tap();

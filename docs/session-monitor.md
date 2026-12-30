@@ -304,8 +304,11 @@ Omit `model` and `effort` to keep the conversation's settings. No prompt is sent
 
 The first message in `GET /api/teams/:id` has `kind: "system"`, the lead's member ID in `from` and a payload
 like `{"leadSession":true,"routine":true,"serverId":"peer~tool","sessionId":"native","sessionName":"Guide notes"}`.
-Show its conversation link in both modes, alongside the empty-chat hint when appropriate. Older clients can
-fold the English text as routine. It affects neither `last`, `latest`, `needsUser` nor push notifications.
+Show it as a single clickable inline line (`Continues “Guide notes” ↗`, or `Continues the original conversation` when
+unnamed; plain text without an arrow when `sessionId` is absent) in both modes: beneath the welcome hint while the
+chat has no other messages, and centered at the very top of the conversation once messages exist and no earlier pages
+remain unloaded (hidden while `hasMore` is true or when filtered by task). Older clients can fold the English text as
+routine. It affects neither `last`, `latest`, `needsUser` nor push notifications.
 
 When the first team message is queued behind existing work, the lead's `activity` entry has `state: "queued"`
 and `note: "finishes its current work first"`. A native question keeps the usual request to open the session.
