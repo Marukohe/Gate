@@ -2449,6 +2449,8 @@ try {
   await page.getByRole('button', { name: 'Stop current turn', exact: true }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await page.setViewportSize(previousSize);
+  // The sidebar of the wide layout is still there for a moment.
+  await page.getByRole('button', { name: 'Open sidebar', exact: true }).waitFor();
   await showSidebar();
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('SSH host', { exact: true }), 'Enter manually…');
