@@ -175,11 +175,11 @@ Toggle **Files**, **Git**, and **Terminal** independently in the resizable right
 
 Create recurring prompts from the calendar button beside the composer and manage them from the sidebar footer.
 
-![Scheduled prompts with live countdown progress](assets/scheduled-prompts.png)
+![Scheduled prompts with a live countdown](assets/scheduled-prompts.png)
 
 - **Flexible cadences:** interval (seconds, minutes, or hours) or daily/weekly wall-clock schedules in any IANA time zone.
 - **Session-bound or fresh runs:** continue an existing conversation (skipping busy turns) or start a fresh session on each run from a new draft.
-- **Live tracking:** countdown progress bars, last-run status, pause/resume/edit, and direct jumps to the latest session.
+- **Live tracking:** a countdown to the next run, last-run status, a switch to pause or resume, and a menu to edit, delete or open the latest session.
 
 ### Session Todo List
 

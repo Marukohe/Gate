@@ -113,6 +113,12 @@ keep other project workflows out.
   Give a changed icon in `client/public` a new file name, because installed apps keep icons by URL.
   Nothing may animate without end while work runs, which can take hours: a working member has a still blue ring that pulses twice
   in the members panel. Spinners are for short waits only.
+  New and redrawn dialogs are a `Frame` and share the parts of `components/ui/frame.tsx`.
+  A frame has one title row, a scrolling body and, where something is saved, a row of buttons with at most one black button at the right. Destructive actions are red text
+  at the left or last in a ⋯ menu. It opens as a sheet below 640px. With a mouse the first text field takes the focus, otherwise the body, never a button.
+  Lists are `.gate-row` rows between hairlines, never boxes inside the dialog. Popovers use `.gate-pop` with `.pop-row`, menus `.gate-menu`: a `--pop-line` border and no shadow.
+  A switch is dark when on, never green: `Switch` alone, or a whole row with `role="switch"` around the `.team-switch` mark. `Segments` offers two or three fixed choices.
+  Everything to touch is 44px, with a transparent margin where the drawing is smaller.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.
@@ -148,6 +154,8 @@ keep other project workflows out.
 - Scheduled prompts are opt-in intervals or daily and weekly settings on the owning Gate. A new draft schedules a fresh
   session per occurrence. A schedule created in an existing conversation targets its native ID and checks live status
   before sending. Persist the next occurrence before native writes, skip busy sessions, and never replay uncertain sends.
+  The list counts down in words, each row on its own timer. A row's switch turns at once, sends one request at a time and goes back with the reason below it when that fails.
+  Each request carries the whole schedule: until it ends the row cannot be edited, deleted or switched again. Adopt the saved schedule from the answer and drop reads that began before it.
 - Todo lists belong to existing native sessions and run on the owning Gate. Use the same idle submission guard as scheduled
   prompts. Claim tasks before sending and correlate completion with the exact native turn. Pause on a failed or uncertain
   turn until the user removes that task.

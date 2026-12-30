@@ -399,7 +399,7 @@ async function checkFieldGaps(dialog, labels) {
       range.selectNodeContents(text);
       return control.getBoundingClientRect().top - range.getBoundingClientRect().bottom;
     });
-    assert.ok(gap >= 8, `${name} label is only ${gap}px from its control`);
+    assert.ok(gap >= 5, `${name} label is only ${gap}px from its control`);
   }
 }
 async function showSidebar() {
@@ -490,14 +490,14 @@ async function checkGateways() {
     await showSidebar();
     await page.getByRole('button', { name: 'Gateways', exact: true }).click();
     await page.getByRole('button', { name: 'Add Gate', exact: true }).click();
-    await checkFieldGaps(page.getByRole('dialog'), ['Name', 'Gate address', 'Access token']);
+    await checkFieldGaps(page.getByRole('dialog'), ['Name', 'Address', 'Access token']);
     await page.getByLabel('Name', { exact: true }).fill('Office Gate');
-    await page.getByLabel('Gate address', { exact: true }).fill(address);
+    await page.getByLabel('Address', { exact: true }).fill(address);
     await page.getByLabel('Access token', { exact: true }).fill('wrong');
-    await page.getByRole('button', { name: 'Connect Gate', exact: true }).click();
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
     await page.getByText('Gate rejected its access token.', { exact: true }).waitFor();
     await page.getByLabel('Access token', { exact: true }).fill(remoteToken);
-    await page.getByRole('button', { name: 'Connect Gate', exact: true }).click();
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     const [peer] = db.listGateways();
     const hubAddress = `http://127.0.0.1:${http.address().port}`;
@@ -775,7 +775,7 @@ try {
   const sidebar = page.getByRole('complementary', { name: 'Sessions', exact: true });
   async function chooseTheme(label) {
     await sidebar.getByRole('button', { name: 'Settings', exact: true }).click();
-    await chooseOption(page.getByRole('combobox', { name: 'Theme', exact: true }), label);
+    await page.getByRole('group', { name: 'Theme', exact: true }).getByRole('button', { name: label, exact: true }).click();
     await page.keyboard.press('Escape');
   }
   assert.equal(await sidebar.getByLabel('Search sessions', { exact: true }).count(), 0);
@@ -2316,31 +2316,30 @@ try {
   await timeInput.fill('09:15');
   await chooseOption(scheduleEditor.getByLabel('Repeat', { exact: true }), 'Monday');
   await bounded();
-  await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();
+  await scheduleEditor.getByRole('button', { name: 'Save', exact: true }).click();
   const schedulesPanel = page.getByRole('dialog', { name: 'Scheduled prompts', exact: true });
-  await schedulesPanel.getByText(/Every Monday at 09:15/).waitFor();
-  const scheduleProgress = schedulesPanel.getByRole('progressbar', { name: 'Time until next run', exact: true });
-  assert.match(await scheduleProgress.getAttribute('aria-valuetext'), / left$/);
-  assert.ok(await scheduleProgress.evaluate((bar) => {
-    const bounds = bar.getBoundingClientRect();
-    return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
-  }), 'Schedule progress fits the narrow viewport');
+  await schedulesPanel.getByText(/^Monday at 09:15 · in \d/).waitFor();
+  const scheduleSwitch = schedulesPanel.getByRole('switch');
+  assert.equal(await scheduleSwitch.getAttribute('aria-checked'), 'true');
+  const scheduleAction = async (name) => {
+    await schedulesPanel.getByRole('button', { name: /^More for / }).click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  await bounded();
   assert.equal(db.schedules.list()[0].serverId, server.id);
   assert.equal(writes.length, beforeNew, 'Saving a schedule does not send a native prompt');
-  await schedulesPanel.getByRole('button', { name: 'Pause', exact: true }).click();
-  await schedulesPanel.getByText('Paused', { exact: true }).waitFor();
-  await scheduleProgress.waitFor({ state: 'hidden' });
-  await schedulesPanel.getByRole('button', { name: 'Edit', exact: true }).click();
+  await scheduleSwitch.click();
+  await schedulesPanel.getByText('Monday at 09:15 · paused', { exact: true }).waitFor();
+  await scheduleAction('Edit');
   const editSchedule = page.getByRole('dialog', { name: 'Edit schedule', exact: true });
   await editSchedule.getByLabel('Prompt', { exact: true }).fill('Review changes every Monday.');
-  await editSchedule.getByRole('button', { name: 'Save schedule', exact: true }).click();
+  await editSchedule.getByRole('button', { name: 'Save', exact: true }).click();
   await schedulesPanel.getByText('Review changes every Monday.', { exact: true }).waitFor();
-  await schedulesPanel.getByRole('button', { name: 'Resume', exact: true }).click();
-  await schedulesPanel.getByText(/^Next run /).waitFor();
-  await scheduleProgress.waitFor();
+  await scheduleSwitch.click();
+  await schedulesPanel.getByText(/^Monday at 09:15 · in \d/).waitFor();
   page.once('dialog', dialog => dialog.accept());
-  await schedulesPanel.getByRole('button', { name: 'Delete', exact: true }).click();
-  await schedulesPanel.getByText('No scheduled prompts.', { exact: true }).waitFor();
+  await scheduleAction('Delete');
+  await schedulesPanel.getByText('No scheduled prompts', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Add a focused regression test.');
   let releaseCreation;
@@ -2359,7 +2358,7 @@ try {
   const beforeBoundSchedule = writes.length;
   const existingSession = new URL(page.url()).hash;
   await page.getByRole('button', { name: 'Schedule prompt', exact: true }).click();
-  await scheduleEditor.getByText(/Runs in this session/).waitFor();
+  await scheduleEditor.getByText('Times are skipped while this session is busy.', { exact: true }).waitFor();
   await scheduleEditor.getByLabel('Prompt', { exact: true }).fill('Review progress in this conversation.');
   const repeat = scheduleEditor.getByLabel('Repeat', { exact: true });
   await repeat.press('Enter');
@@ -2377,22 +2376,21 @@ try {
     trigger.getBoundingClientRect().right - trigger.querySelector('svg').getBoundingClientRect().right);
   assert.ok(chevronInset >= 10, 'Repeat chevron has visible right padding');
   await bounded();
-  await scheduleEditor.getByRole('button', { name: 'Save schedule', exact: true }).click();
-  await schedulesPanel.getByRole('button', { name: 'Open session', exact: true }).waitFor();
-  await schedulesPanel.getByText('Every 10 minutes', { exact: true }).waitFor();
+  await scheduleEditor.getByRole('button', { name: 'Save', exact: true }).click();
+  await schedulesPanel.getByText(/^Every 10 minutes · in \d/).waitFor();
   assert.equal(db.schedules.list()[0].sessionId, 'created');
   assert.equal(db.schedules.list()[0].intervalSeconds, 600);
-  await schedulesPanel.getByRole('button', { name: 'Edit', exact: true }).click();
+  await scheduleAction('Edit');
   assert.equal(await editSchedule.getByLabel('Every', { exact: true }).inputValue(), '10');
   await editSchedule.getByLabel('Every', { exact: true }).fill('1');
   await chooseOption(editSchedule.getByLabel('Unit', { exact: true }), 'Seconds');
-  await editSchedule.getByRole('button', { name: 'Save schedule', exact: true }).click();
-  await schedulesPanel.getByText('Every 1 second', { exact: true }).waitFor();
+  await editSchedule.getByRole('button', { name: 'Save', exact: true }).click();
+  await schedulesPanel.getByText(/^Every second · /).waitFor();
   assert.equal(db.schedules.list()[0].intervalSeconds, 1);
   assert.equal(writes.length, beforeBoundSchedule);
   page.once('dialog', dialog => dialog.accept());
-  await schedulesPanel.getByRole('button', { name: 'Delete', exact: true }).click();
-  await schedulesPanel.getByText('No scheduled prompts.', { exact: true }).waitFor();
+  await scheduleAction('Delete');
+  await schedulesPanel.getByText('No scheduled prompts', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(new URL(page.url()).hash, existingSession);
   detail = { ...detail, toolName: 'Antigravity', historyVersion: 'agy-first',

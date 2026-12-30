@@ -346,11 +346,20 @@ test('scheduled prompts name a session of a team without a way into it', async (
   await set();
   await page.getByRole('button', { name: 'Scheduled prompts', exact: true }).click();
   const list = page.getByRole('dialog', { name: 'Scheduled prompts' });
-  const entry = (id) => list.getByRole('listitem').filter({ hasText: `Look at ${id}` }), open = (id) => entry(id).getByRole('button', { name: 'Open session' });
+  const entry = (id) => list.getByRole('listitem').filter({ hasText: `Look at ${id}` }), open = page.getByRole('menuitem', { name: 'Open session' });
+  const menu = (id) => entry(id).getByRole('button', { name: `More for Look at ${id}` }).click();
   await expect(entry('build')).toContainText('Build page');
-  await expect(open('build')).toHaveCount(0);
-  await expect(open('solo')).toBeVisible();
+  await menu('build');
+  await expect(page.getByRole('menuitem', { name: 'Edit' })).toBeVisible();
+  await expect(open).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await menu('solo');
+  await expect(open).toBeVisible();
+  await page.keyboard.press('Escape');
   // It is the user's own again.
   await use('next');
-  await expect(open('build')).toBeVisible({ timeout: 15_000 });
+  await expect(async () => {
+    await menu('build');
+    try { await expect(open).toBeVisible({ timeout: 500 }); } finally { await page.keyboard.press('Escape'); }
+  }).toPass({ timeout: 15_000 });
 });

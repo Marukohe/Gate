@@ -175,7 +175,7 @@ same session when it can accept a turn. A busy session skips that occurrence. Fr
 native session in the selected directory.
 The browser can be closed. Intervals start from saving or resuming, and keep their cadence when a slot is missed or the
 previous run is active. Gate skips expired occurrences and does not replay uncertain submissions.
-The sidebar calendar lists local and peer schedules. Edit the prompt or time, pause future runs, or open the latest session.
+The sidebar calendar lists local and peer schedules. Its switch pauses and resumes future runs. The ⋯ menu edits or deletes a schedule and opens the latest session.
 
 For Codex, the panel reads native threads without starting turns. Opening a conversation subscribes through `thread/resume`
 and reads paginated history. New sessions use `thread/start`; messages use `turn/start`, or `turn/steer` while a turn
