@@ -5,6 +5,12 @@ import { openTeamAndReload } from './team-tools.mjs';
 // Requests through a service worker bypass page.route in WebKit, so the marks would disappear.
 test.use({ withClaude: true, serviceWorkers: 'block' });
 
+// The page can still poll after the last assertion. Finish any route.fetch calls
+// before the Gate fixture closes its HTTP listener.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
 const session = (id, name, cwd, state) => ({ id, name, cwd, state, preview: '', canInput: true, updatedAt: 1700000000000 });
 const members = ['Build page', 'Check page'];
 

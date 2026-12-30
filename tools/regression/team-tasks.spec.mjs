@@ -1,6 +1,6 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
-import { teamTool } from './team-tools.mjs';
+import { openTeamAndReload, teamTool } from './team-tools.mjs';
 
 const DAY = 86_400_000;
 // The list groups finished tasks by the days of the browser's time zone. Data and page share one fixed moment there,
@@ -48,9 +48,7 @@ async function setup(page, gate, { finished = 40, open = 4, messages = 6, width 
   await gate.open(page);
   await page.request.put(`${gate.origin}/api/preferences/simple-mode`, { headers: { Origin: gate.origin }, data: { enabled: true } });
   await page.setViewportSize({ width, height });
-  await page.goto(`${gate.origin}/#team/${id}`);
-  await page.reload();
-  await expect(page.getByRole('log', { name: 'Group messages' })).toBeVisible();
+  await openTeamAndReload(page, gate, id);
   const url = `${gate.origin}/api/teams/${id}`, headers = { Origin: gate.origin };
   return { id, store, tasks, say, mira, kai, uma, activity, url, headers,
     changed: async () => expect((await page.request.put(url, { headers, data: { paused: true } })).ok()).toBe(true) };
