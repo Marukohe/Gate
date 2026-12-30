@@ -22,12 +22,15 @@ type SelectMenuProps = Pick<ComponentProps<typeof Select.Trigger>, 'aria-label' 
 export function SelectMenu({ value, onValueChange, options, placeholder, side = 'bottom', className, disabled, ...props }: SelectMenuProps) {
   const selected = options.find((option) => option.value === value);
   // Radix reserves the empty string for placeholders. A prefixed value keeps empty options selectable.
-  return <Select.Root value={selected ? `:${value}` : ''} disabled={disabled} onValueChange={(next) => onValueChange(next.slice(1))}>
+  return <Select.Root value={selected ? `:${value}` : ''} disabled={disabled} 
+    // Inside a form Radix reports an empty value while the chosen option is not listed yet. That is not a choice.
+    onValueChange={(next) => { if (next) onValueChange(next.slice(1)); }}>
     <Select.Trigger {...props} className={cn(
       'flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-md border bg-background px-3 text-left text-sm outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60',
       className,
     )}>
-      <span className="min-w-0 truncate"><Select.Value placeholder={placeholder ?? options[0]?.label}>{selected?.label}</Select.Value></span>
+      <span className="min-w-0 truncate">{/* Always given a text, or Radix writes the chosen option into this node itself and breaks the page once ours arrives. */}
+        <Select.Value placeholder={placeholder ?? options[0]?.label}>{selected?.label ?? ''}</Select.Value></span>
       <Select.Icon asChild><ChevronDown className="size-3.5 shrink-0 text-muted-foreground" /></Select.Icon>
     </Select.Trigger>
     <Select.Portal>

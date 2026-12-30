@@ -63,9 +63,9 @@ export function MentionInput({ ref, value, onChange, members, order, disabled, p
   const { names } = recipients(value, members);
   return <div className="relative min-w-0 flex-1" onBlur={() => setOpen(false)}>
     {options.length > 0 && <div id={listId} role="listbox" aria-label="Mention a member"
-      className="absolute bottom-full left-0 z-20 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
+      className="absolute bottom-full left-0 z-20 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-lg border border-(--pop-line) bg-popover p-1 text-popover-foreground">
       {options.map(({ name, member, detail }, index) => <div key={name} id={`${listId}-${index}`} ref={index === selected ? activeOption : undefined}
-        role="option" aria-selected={index === selected} aria-label={name} className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 aria-selected:bg-accent"
+        role="option" aria-selected={index === selected} aria-label={name} className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-[6px] px-2 py-1.5 aria-selected:bg-accent"
         // Keep the focus, and the keyboard on phones, in the message.
         onMouseDown={(event) => event.preventDefault()} onMouseMove={() => setActive(index)} onClick={() => pick(name)}>
         {member ? <MemberAvatar member={member} index={order.get(member.id)} size="size-7" />

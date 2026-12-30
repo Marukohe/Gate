@@ -1,0 +1,237 @@
+import { expect } from 'playwright/test';
+import { test } from './gate.mjs';
+
+const models = [
+  { id: 'compact', model: 'compact', displayName: 'Compact', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }] },
+  { id: 'large', model: 'large', displayName: 'Large model', defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }, { reasoningEffort: 'high', description: 'Thorough' }],
+    serviceTiers: [{ id: 'fast', name: 'Fast', description: 'Increased usage' }] },
+];
+
+test('a chosen model survives a slow model list after returning to the conversation', async ({ page, gate }) => {
+  gate.native.models = models;
+  await gate.open(page);
+  const model = page.getByLabel('Model', { exact: true });
+  await model.click();
+  await page.getByRole('option', { name: 'Large model' }).click();
+  await expect(model).toHaveText('Large model');
+  const conversation = page.url();
+  await page.evaluate(() => { location.hash = 'sessions'; });
+  await expect(page.getByLabel('Message', { exact: true })).toHaveCount(0);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  gate.native.beforeApi = async (req, _res, next) => { if (req.path.endsWith('/models')) await held; next(); };
+  await page.evaluate(url => { location.href = url; }, conversation);
+  await expect(page.getByLabel('Message', { exact: true })).toBeEnabled();
+  release();
+  await expect(model).toHaveText('Large model');
+  await page.getByLabel('Message', { exact: true }).fill('Go');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => gate.native.writes[0]?.params.model).toBe('large');
+});
+
+const composer = page => page.getByLabel('Message', { exact: true });
+const chat = page => page.getByRole('region', { name: 'Conversation', exact: true });
+const settings = page => page.getByRole('button', { name: /^Model settings/ });
+const card = page => page.locator('.chat-question');
+let nextId = 100;
+
+// A real tool asks through Gate. Only a Gate that knows it reports whether several options may be chosen.
+async function ask(page, gate, questions, multiple) {
+  gate.native.multiple = multiple;
+  await gate.open(page);
+  await expect.poll(() => gate.sockets.clients.size).toBeGreaterThan(0);
+  const id = nextId++;
+  gate.native.peer.emit('event', { id, method: 'item/tool/requestUserInput', params: { threadId: 'native', turnId: 'active-turn',
+    questions: questions.map(({ options = [], ...question }) => ({ ...question, options: options.map(label => ({ label })) })) } });
+  await expect(card(page)).toBeVisible();
+  return id;
+}
+const target = { id: 'env', question: 'Deploy target?', options: ['staging', 'prod'] };
+const answered = (id, answers) => [{ id, result: { answers: Object.fromEntries(Object.entries(answers).map(([key, value]) => [key, { answers: [value] }])) } }];
+
+test('one single-choice question is answered by its option, once', async ({ page, gate }) => {
+  const id = await ask(page, gate, [target], false);
+  let posts = 0;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.path.includes('/requests/')) { posts++; await held; }
+    return next();
+  };
+  await page.getByLabel('Deploy target?').fill('Keep this');
+  await card(page).getByRole('button', { name: 'staging' }).evaluate(node => { node.click(); node.click(); });
+  await expect(card(page).getByRole('button', { name: 'prod' })).toBeDisabled();
+  await expect(card(page).getByRole('button', { name: 'Send' })).toBeDisabled();
+  release();
+  await expect.poll(() => gate.native.replies).toEqual(answered(id, { env: 'staging' }));
+  await page.waitForTimeout(200);
+  expect(posts).toBe(1);
+  await expect(card(page).getByRole('button', { name: 'prod' })).toBeDisabled();
+});
+
+test('an answer that fails keeps what was written and can be sent again', async ({ page, gate }) => {
+  const id = await ask(page, gate, [target], false);
+  let fail = true;
+  gate.native.beforeApi = (req, res, next) => req.path.includes('/requests/') && fail ? res.status(500).json({ error: 'Tool is busy' }) : next();
+  await page.getByLabel('Deploy target?').fill('canary');
+  await card(page).getByRole('button', { name: 'prod' }).click();
+  await expect(card(page).getByRole('alert')).toHaveText('Tool is busy');
+  await expect(page.getByLabel('Deploy target?')).toHaveValue('canary');
+  fail = false;
+  await card(page).getByRole('button', { name: 'Send' }).click();
+  await expect.poll(() => gate.native.replies).toEqual(answered(id, { env: 'canary' }));
+});
+
+test('an accepted answer stays locked while the conversation cannot be read again', async ({ page, gate }) => {
+  await ask(page, gate, [target], false);
+  let posts = 0;
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.path.includes('/requests/')) { posts++; return next(); }
+    if (posts && req.path.endsWith('/sessions/native')) return res.status(502).json({ error: 'Gate is restarting' });
+    return next();
+  };
+  await card(page).getByRole('button', { name: 'staging' }).click();
+  await expect(page.getByText('Gate is restarting')).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'prod' })).toBeDisabled();
+  expect(posts).toBe(1);
+});
+
+test('options wait for Send when several may be chosen', async ({ page, gate }) => {
+  const id = await ask(page, gate, [target], true);
+  const send = card(page).getByRole('button', { name: 'Send' });
+  await expect(send).toBeDisabled();
+  await card(page).getByRole('button', { name: 'prod' }).click();
+  await card(page).getByRole('button', { name: 'staging' }).click();
+  await expect(card(page).getByRole('button', { name: 'prod' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByLabel('Deploy target?').fill('canary');
+  await page.waitForTimeout(150);
+  expect(gate.native.replies).toEqual([]);
+  await send.click();
+  await expect.poll(() => gate.native.replies).toEqual(answered(id, { env: 'staging, prod, canary' }));
+});
+
+test('an older Gate does not say whether several may be chosen, so options wait for Send', async ({ page, gate }) => {
+  const id = await ask(page, gate, [target]);
+  await card(page).getByRole('button', { name: 'prod' }).click();
+  await expect(page.getByLabel('Deploy target?')).toHaveValue('prod');
+  await page.waitForTimeout(150);
+  expect(gate.native.replies).toEqual([]);
+  await card(page).getByRole('button', { name: 'Send' }).click();
+  await expect.poll(() => gate.native.replies).toEqual(answered(id, { env: 'prod' }));
+});
+
+test('several questions are sent together, with Send in view on a phone and secrets hidden', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const more = Array.from({ length: 4 }, (_, i) => ({ id: 'q' + i, question: `Question ${i} with a longer explanation of what is meant?`, options: ['The first way', 'The second way'] }));
+  const id = await ask(page, gate, [...more, { id: 'key', question: 'API key?', isSecret: true }], false);
+  const send = card(page).getByRole('button', { name: 'Send answers' });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect(composer(page)).toBeInViewport({ ratio: 1 });
+  await expect(page.getByLabel('API key?')).toHaveAttribute('type', 'password');
+  for (let i = 0; i < 4; i++) await card(page).getByRole('button', { name: 'The second way' }).nth(i).click();
+  await expect(send).toBeDisabled();
+  expect(gate.native.replies).toEqual([]);
+  await page.getByLabel('API key?').fill('secret');
+  await send.click();
+  await expect.poll(() => gate.native.replies).toEqual(answered(id, { q0: 'The second way', q1: 'The second way', q2: 'The second way', q3: 'The second way', key: 'secret' }));
+});
+
+async function longHistory(page, gate) {
+  gate.native.models = models;
+  await gate.open(page);
+  await expect.poll(() => gate.sockets.clients.size).toBe(1);
+  for (let i = 0; i < 40; i++) for (const socket of gate.sockets.clients) {
+    socket.send(JSON.stringify({ type: 'item', threadId: 'native', item: { id: 'text-' + i, kind: 'assistant', text: 'Paragraph ' + i } }));
+  }
+  await expect(chat(page).locator('[data-message-id="text-39"]')).toBeInViewport();
+}
+
+for (const width of [1280, 390]) test(`a growing composer and its settings leave the message being read in place at ${width}px`, async ({ page, gate }) => {
+  await page.setViewportSize({ width, height: 800 });
+  await longHistory(page, gate);
+  const place = id => chat(page).locator(`[data-message-id="${id}"]`).evaluate(node => node.getBoundingClientRect().top);
+  await chat(page).evaluate(node => { node.scrollTop = 400; });
+  await page.waitForTimeout(100);
+  const top = await place('text-12');
+  const mutations = await chat(page).evaluateHandle(node => {
+    const seen = [];
+    new MutationObserver(list => seen.push(...list)).observe(node, { subtree: true, childList: true, characterData: true, attributes: true });
+    return seen;
+  });
+  await composer(page).pressSequentially('one two three', { delay: 5 });
+  for (let i = 0; i < 5; i++) await composer(page).press('Shift+Enter');
+  expect(await mutations.evaluate(list => list.length), 'Typing leaves the messages alone').toBe(0);
+  expect(await place('text-12')).toBe(top);
+  if (width === 390) {
+    await settings(page).click();
+    await expect(page.getByRole('dialog', { name: 'Model settings' })).toBeFocused();
+    expect(await place('text-12')).toBe(top);
+    await page.keyboard.press('Escape');
+    await expect(settings(page)).toBeFocused();
+  }
+  await composer(page).fill('!');
+  expect(await place('text-12')).toBe(top);
+  await composer(page).fill('');
+  expect(await place('text-12')).toBe(top);
+});
+
+test('settings gather in one button below 480px, also beside the right sidebar, and close when the button goes', async ({ page, gate }) => {
+  gate.native.models = models;
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await gate.open(page);
+  const model = page.getByLabel('Model', { exact: true });
+  await expect(model).toBeVisible();
+  await expect(settings(page)).toBeHidden();
+  const box = page.locator('.chat-compose');
+  for (const [inner, narrow] of [[480, false], [478, true]]) {
+    await box.evaluate((node, inner) => { node.parentElement.parentElement.style.width = inner + 2 + 'px'; }, inner);
+    await expect(settings(page)).toBeVisible({ visible: narrow });
+    await expect(model).toBeVisible({ visible: !narrow });
+  }
+  await box.evaluate(node => { node.parentElement.parentElement.style.width = ''; });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settings(page).click();
+  const panel = page.getByRole('dialog', { name: 'Model settings' });
+  await panel.getByLabel('Model', { exact: true }).click();
+  await page.getByRole('option', { name: 'Large model' }).click();
+  await expect(panel.getByLabel('Inference speed')).toHaveText('Standard');
+  await panel.getByLabel('Reasoning effort').click();
+  await page.getByRole('option', { name: 'High' }).click();
+  await expect(settings(page)).toHaveText('Large model');
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await expect(panel).toBeHidden();
+  await composer(page).fill('Go');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => gate.native.writes[0]?.params).toMatchObject({ model: 'large', effort: 'high' });
+});
+
+for (const [width, scale] of [[1280, 200], [390, 100], [390, 200], [320, 200]]) test.describe(`${width}px at ${scale}% text`, () => {
+  test.use({ hasTouch: width < 400, isMobile: width < 400, viewport: { width, height: 844 } });
+  test('the composer neither overlaps nor leaves the screen', async ({ page, gate, browserName }) => {
+    gate.native.models = models;
+    gate.native.thread.model = 'large';
+    await page.addInitScript(scale => { document.documentElement.style.fontSize = scale + '%'; }, scale);
+    await gate.open(page);
+    await expect(width < 400 ? settings(page) : page.locator('.compose-bar')).toBeVisible();
+    await composer(page).fill('Go');
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await expect(page.getByRole('button', { name: 'Stop current turn' })).toBeVisible();
+    const boxes = await page.locator('.chat-compose').evaluate(form => [form.querySelector('textarea'), ...form.querySelectorAll('button')]
+      .filter(node => node.getClientRects().length).map(node => { const { left, right, top, bottom } = node.getBoundingClientRect(); return { name: node.ariaLabel, left, right, top, bottom }; }));
+    for (const [i, a] of boxes.entries()) {
+      expect(a.left, a.name).toBeGreaterThanOrEqual(0);
+      expect(a.right, a.name).toBeLessThanOrEqual(width);
+      expect(a.bottom, a.name).toBeLessThanOrEqual(844);
+      for (const b of boxes.slice(i + 1)) expect(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5, `${a.name} / ${b.name}`).toBe(true);
+    }
+    if (width < 400 && scale === 100) {
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), browserName).toBe(true);
+      // The attachment button is drawn at 36px and answers 4px around it.
+      for (const { name, top, bottom } of boxes) expect(bottom - top, name).toBeGreaterThanOrEqual(name === 'Attach files' ? 36 : 44);
+      await settings(page).tap();
+      const rows = page.getByRole('dialog', { name: 'Model settings' }).getByRole('combobox');
+      for (const row of await rows.all()) expect((await row.boundingBox()).height).toBeGreaterThanOrEqual(44);
+      expect(await composer(page).evaluate(node => getComputedStyle(node).fontSize)).toBe('16px');
+    }
+  });
+});

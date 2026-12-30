@@ -209,43 +209,41 @@ export const SessionAttention = memo(function SessionAttention({ current, onOpen
             {kind === 'waiting' ? <CircleAlert className="size-3.5 @lg/session-heading:hidden" aria-hidden="true" /> : <Activity className="size-3.5 @lg/session-heading:hidden" aria-hidden="true" />}
             <span className="sr-only @lg/session-heading:not-sr-only">{label}</span><span className="min-w-[2ch] text-left tabular-nums">{error || !servers ? '—' : items.length + groups.length}</span>
           </button></Popover.Trigger>
-          <Popover.Portal><Popover.Content align="end" sideOffset={12} collisionPadding={16}
-            aria-label={listLabel} className="z-50 w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg outline-none">
-            <div className="flex items-center justify-between px-2 py-2"><h2 className="text-sm font-semibold">{label}</h2>
-              <Popover.Close aria-label="Close session list" className="rounded p-1 hover:bg-accent"><X className="size-4" /></Popover.Close></div>
+          <Popover.Portal><Popover.Content align="end" sideOffset={8} collisionPadding={16}
+            onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus({ preventScroll: true }); }}
+            aria-label={listLabel} className="gate-pop w-[min(22rem,calc(100vw-2rem))] p-1.5">
+            <h2 className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground">{label}</h2>
             {error ? <p role="status" className="break-words p-2 text-xs text-destructive">Updates paused. {error}</p>
               : <div className="max-h-[50dvh] overflow-y-auto">
-              {groups.length > 0 && <h3 className="px-2 pt-1 text-xs font-medium text-muted-foreground">Teams</h3>}
               {groups.map((team) => <button key={team.id} type="button" onClick={() => { setPanel(null); onOpenTeam(team.id); }}
-                className="block w-full rounded-lg px-2 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+                className="block w-full rounded-md px-2 py-2 text-left enabled:hover:bg-(--row-hover) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                 <span className="flex items-center gap-2 text-sm font-medium"><span className="min-w-0 flex-1 truncate">{team.name}</span>
                   <span className="shrink-0 text-xs font-normal text-muted-foreground">{kind === 'waiting' ? `${team.needsUser} question${team.needsUser === 1 ? '' : 's'}` : `${team.running} working`}</span></span>
-                <span className="mt-1 block truncate text-xs text-muted-foreground">{kind === 'waiting' ? teamQuestion(team) || 'Waiting for your answer' : `${team.activeTasks} open task${team.activeTasks === 1 ? '' : 's'}`}</span>
+                <span className="mt-0.5 block truncate text-xs text-muted-foreground">{kind === 'waiting' ? teamQuestion(team) || 'Waiting for your answer' : `${team.activeTasks} open task${team.activeTasks === 1 ? '' : 's'}`}</span>
               </button>)}
-              {groups.length > 0 && items.length > 0 && <h3 className="px-2 pt-2 text-xs font-medium text-muted-foreground">Sessions</h3>}
               {items.map((item) => <button key={sessionKey(item.serverId, item.threadId)}
                 type="button" onClick={() => open(item)} disabled={item.serverId === current.serverId && item.threadId === current.threadId}
-                className="block w-full rounded-lg px-2 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+                className="block w-full rounded-md px-2 py-2 text-left enabled:hover:bg-(--row-hover) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                 <span className="flex items-center gap-2 text-sm font-medium"><span className="min-w-0 flex-1 truncate">{item.session.name}</span>
                   <ToolTag name={item.toolName} />
                   {item.serverId === current.serverId && item.threadId === current.threadId && <span className="text-xs font-normal text-muted-foreground">Current</span>}</span>
-                <span className="mt-1 block truncate text-xs text-muted-foreground">{item.serverName} · {item.session.attentionReason || (kind === 'waiting' ? item.session.state === 'error' ? 'Session error' : 'Waiting for you' : 'Running')}</span>
+                <span className="mt-0.5 block truncate text-xs text-muted-foreground">{item.serverName} · {item.session.attentionReason || (kind === 'waiting' ? item.session.state === 'error' ? 'Session error' : 'Waiting for you' : 'Running')}</span>
               </button>)}
               {!items.length && !groups.length && <p className="p-2 text-sm text-muted-foreground">{kind === 'waiting' ? 'Nothing needs you.' : 'Nothing is running.'}</p>}
             </div>}
-            {anyDisconnected && <p className="border-t px-2 py-2 text-xs text-muted-foreground">Some tools are unavailable; their session status is unknown.</p>}
+            {anyDisconnected && <p className="mx-2 mt-1 border-t border-(--hairline) py-2 text-xs text-muted-foreground">Some tools are unavailable; their session status is unknown.</p>}
           </Popover.Content></Popover.Portal>
         </Popover.Root>;
       })}
     </div>
     {notice && <div role="status" aria-live="polite" style={noticeAt ?? undefined}
-      className={`fixed z-40 rounded-xl border bg-card p-3 text-card-foreground shadow-lg ${noticeAt ? '' : 'right-4 top-20 w-[calc(100%-2rem)] max-w-sm'}`}>
+      className={`gate-pop fixed z-40! py-2.5 pr-2 pl-3 ${noticeAt ? '' : 'right-4 top-20 w-[calc(100%-2rem)] max-w-sm'}`}>
       <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><div className="flex min-w-0 items-center gap-2">
         {notice.kind === 'completed' && <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />}
         <p className="truncate text-sm font-semibold">{notice.session.name}</p><ToolTag name={notice.toolName} /></div>
-        <p className="mt-1 break-words text-xs text-muted-foreground">{notice.serverName} · {notice.message}</p></div>
-        <button type="button" aria-label="Dismiss session notice" className="rounded p-1 hover:bg-accent" onClick={() => setNotices((old) => old.filter((item) => item !== notice))}><X className="size-4" /></button></div>
-      <button type="button" className="mt-2 text-xs font-semibold underline" onClick={() => open(notice)}>View session</button>
+        <p className="mt-0.5 break-words text-xs text-muted-foreground">{notice.serverName} · {notice.message}</p></div>
+        <button type="button" aria-label="Dismiss session notice" className="relative rounded p-1 after:absolute after:-inset-2.5 hover:bg-accent" onClick={() => setNotices((old) => old.filter((item) => item !== notice))}><X className="size-4" /></button></div>
+      <button type="button" className="relative mt-1.5 rounded-sm text-xs font-medium underline-offset-2 after:absolute after:-inset-x-2 after:-inset-y-1.5 hover:underline" onClick={() => open(notice)}>Open session</button>
     </div>}
   </>;
 });

@@ -150,6 +150,13 @@ keep other project workflows out.
   stay with the conversation; sidebar/return/next attention navigation shares the same row; mobile status buttons use icons
   and counts. Choose the theme in sidebar Settings.
   Use the shared themed select menu for choice lists. Composer controls fit their selected labels.
+  The composer of a conversation and of a new conversation is one frame (`.chat-compose`): the text above, one row of tools below
+  (attach, settings, then schedule, stop and send at the end). Below 480px of its own width `ComposerSettings` gathers model,
+  reasoning, speed and usage in one button. Its size stays the same while a conversation, models or usage load. Only what keeps a message
+  from being sent, or the models from loading, takes a line below it. The team composer is separate.
+- A question with one single-choice question is answered by clicking an option, but only when the tool says so with
+  `multiple: false`. Without the field (older Gate), with several choices or several questions, options wait for Send. One answer is sent
+  at a time, a failure keeps the text, and an accepted answer stays locked until a newer read still lists the request.
 - Tools own sessions, history, approvals, and execution. Gate stores connection/tool settings and display preferences.
 - Scheduled prompts are opt-in intervals or daily and weekly settings on the owning Gate. A new draft schedules a fresh
   session per occurrence. A schedule created in an existing conversation targets its native ID and checks live status

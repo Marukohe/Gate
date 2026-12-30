@@ -113,8 +113,8 @@ test('Codex auto-approves permission requests and arbitrates interactive questio
   native.peer.emit('event', { id: 43, method: 'item/tool/requestUserInput', params: {
     threadId: 'native', turnId: 'active-turn', questions: [{ id: 'env', question: 'Deploy target?', options: [{ label: 'staging' }, { label: 'prod' }] }],
   } });
-  const submitOne = page.getByRole('button', { name: 'Send answer' });
-  const submitTwo = other.getByRole('button', { name: 'Send answer' });
+  const submitOne = page.getByRole('button', { name: 'Send', exact: true });
+  const submitTwo = other.getByRole('button', { name: 'Send', exact: true });
   await expect(submitOne).toBeVisible();
   await expect(submitTwo).toBeVisible();
   await page.getByLabel('Deploy target?').fill('staging');

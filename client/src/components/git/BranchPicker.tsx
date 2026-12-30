@@ -45,13 +45,13 @@ export function BranchPicker({ serverId, cwd, busy, onChange }: {
   }}>
     <Popover.Trigger asChild>
       <Button type="button" size="sm" variant="outline" aria-label="Branches and worktrees" title={name}
-        disabled={busy} className="min-w-0 max-w-[32%] shrink px-2 font-normal">
-        <GitBranch /><span className="truncate">{name}</span><ChevronDown className="hidden sm:block" />
+        disabled={busy} className="min-w-0 shrink px-2 font-normal">
+        <GitBranch /><span className="truncate">{name}</span><ChevronDown />
       </Button>
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={12} aria-label="Branches and worktrees"
-        className="z-50 max-h-[var(--radix-popover-content-available-height)] w-[min(23rem,calc(100vw-1.5rem))] space-y-2 overflow-y-auto rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg">
+        className="gate-pop w-[min(23rem,calc(100vw-1.5rem))] space-y-2 p-1.5">
         {loading ? <p role="status" className="p-2 text-sm">Checking worktrees…</p>
           : !value ? <p role="alert" className="break-words p-2 text-sm">{error ?? 'Outside a Git working tree.'}</p>
           : mode ? <>
@@ -65,10 +65,10 @@ export function BranchPicker({ serverId, cwd, busy, onChange }: {
               <Button size="sm" variant="ghost" disabled={!canCreate} onClick={() => setMode('worktree')}><FolderPlus />New worktree</Button>
             </div>
             {!canCreate && <p className="px-2 text-xs text-muted-foreground">A starting commit is required.</p>}
-            <div className="border-t pt-1">
+            <div className="border-t border-(--hairline) pt-1">
               {value.worktrees.filter(tree => !tree.bare && !tree.prunable).map(tree =>
                 <button key={tree.path} type="button" disabled={tree === current} onClick={() => select(tree.path)}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left enabled:hover:bg-accent disabled:bg-muted">
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left pointer-coarse:min-h-11 enabled:hover:bg-accent disabled:bg-muted">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{tree.branch ?? `Detached ${tree.head?.slice(0, 8)}`}</span>
                     <span className="block truncate text-xs text-muted-foreground" title={tree.path}>{tree.path}</span>

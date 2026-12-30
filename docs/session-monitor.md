@@ -188,16 +188,17 @@ button remains a manual fallback and lets you retry failed pages without losing 
 Upward scrolling pauses bottom-follow, including small movements near the bottom. Scroll back down near the bottom
 to resume following output. Programmatic history positioning and periodic refreshes do not re-enable following.
 
-Model and reasoning effort pickers above the message input read the connected server's native catalog. Effort options
+Model and reasoning effort pickers below the message text read the connected server's native catalog. Effort options
 follow the selected model; changing models resets the draft effort to that model's default. Codex settings take effect
 when the next new turn's message is sent and become native session defaults. ACP tools report effort choices only for
 the active model, so choosing an ACP model switches the native session immediately and then offers that model's efforts;
 a refused switch keeps the current model and shows the tool's reason. Current values are read back from the tool.
 During a running turn both pickers are disabled, since steering cannot change these settings.
+When the input is narrower than 480px, one button with the model's name opens model, reasoning, speed and usage.
 A failed catalog request can be retried without disabling chat.
 ## Account usage
 
-The Usage button beside reasoning effort displays the remaining seven-day quota when reported. Antigravity's button
+The Usage button beside reasoning effort (in the settings of a narrow input) displays the remaining seven-day quota when reported. Antigravity's button
 shows the range across model groups, with each group's seven-day and five-hour windows and reset times in the popover.
 Gate reads Antigravity account quotas through the CLI's structured `/usage` command over the owning SSH connection.
 Gate shows the latest context and cumulative session token counts when the session reports them.
@@ -241,7 +242,8 @@ Connection failures retain the last list with unknown status. Reconnection reloa
 A saved thread can be resumed on this backend; Gate cannot attach to a separate `--no-daemon` process.
 
 Approvals and supported questions are shared across Gate browser clients. Only provider-offered decisions are accepted,
-and answers are sent once. Antigravity runs with `--dangerously-skip-permissions` and auto-selects offered allow choices
+and answers are sent once. For one question with a single choice, clicking an option sends it. When several options or
+questions can be answered, choose first and then press **Send**. Antigravity runs with `--dangerously-skip-permissions` and auto-selects offered allow choices
 if an ACP permission request still arrives. Claude Code auto-selects the one-time allow choice, so no rule is saved to `.claude/settings.local.json`;
 plan approvals still appear in Gate. OpenCode presents its native allow or reject choices in Gate. Codex requests
 clear on native confirmation.

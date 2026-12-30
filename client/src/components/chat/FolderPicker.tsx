@@ -22,7 +22,7 @@ export function FolderPicker({ serverId, path, recent, disabled, onSelect }: {
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={12} aria-label="Choose folder"
-        className="z-50 w-[min(23rem,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-md border bg-popover p-3 text-popover-foreground outline-none">
+        className="gate-pop w-[min(23rem,calc(100vw-1.5rem))] p-3">
         <FolderMenu key={serverId} {...{ serverId, path, recent }} onSelect={(path) => { onSelect(path); setOpen(false); }} />
       </Popover.Content>
     </Popover.Portal>
