@@ -998,19 +998,54 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     if (!before.branch?.startsWith('refs/heads/') || !before.status || before.status === 'unknown' ||
         !Number.isSafeInteger(before.logSize) || !Number.isSafeInteger(after.logSize) || after.logSize <= before.logSize) return true;
 
-    // Only suppress a notice for a complete chain of fast-forward merges in this worktree's HEAD log.
+    // Only suppress a notice for a complete chain of merges in this worktree's HEAD log.
     const script = `cd ${quote(after.root)} && log=$(git rev-parse --git-path logs/HEAD) &&
 [ -f "$log" ] && tail -c +${before.logSize + 1} "$log"`;
     const result = await this.transport.shell(delivery.serverId!, delivery.sessionId!, `exec /bin/sh -c ${quote(script)}`);
     if (result.exitCode !== 0 || result.truncated || result.timedOut || result.error ||
         !result.stdout.endsWith('\n') || Buffer.byteLength(result.stdout) !== after.logSize - before.logSize) return true;
     let head = before.head;
+    const merges: { before: string; after: string }[] = [];
     for (const line of result.stdout.slice(0, -1).split('\n')) {
-      const entry = /^([0-9a-f]+) ([0-9a-f]+) [^\t]+\tmerge .+: Fast-forward$/.exec(line);
+      // Git also logs a merge that the user finished by hand, after a conflict, as "commit (merge)".
+      const entry = /^([0-9a-f]+) ([0-9a-f]+) [^\t]+\t(?:merge [^:]+: (.*)|commit \(merge\): .*)$/.exec(line);
       if (!entry || entry[1] !== head) return true;
       head = entry[2];
+      if (!/^Fast-forward(?: \(no commit created; -m option ignored\))?$/.test(entry[3] ?? '')) merges.push({ before: entry[1], after: head });
     }
-    return head !== after.head;
+    return head !== after.head || (merges.length > 0 && !await this.mergedTasks(delivery, after.root, merges));
+  }
+
+  // Whether every merge commit brought in a checked result of this team. The log and the branch names alone prove nothing:
+  // the merged commit must lie on the task branch that Gate made in this repository, after the point where it started.
+  private async mergedTasks(delivery: Delivery, root: string, merges: { before: string; after: string }[]) {
+    const git = async (script: string) => {
+      const result = await this.transport.shell(delivery.serverId!, delivery.sessionId!,
+        `exec /bin/sh -c ${quote(`cd ${quote(root)} || exit 1\nexport GIT_NO_REPLACE_OBJECTS=1\n${script}`)}`);
+      if (result.exitCode !== 0 || result.truncated || result.timedOut || result.error) throw new Error('Could not check the merges.');
+      return result.stdout.split('\n').filter(Boolean);
+    };
+    const refs = new Set(await git(`git for-each-ref --format='%(refname)' ${merges.map(({ after }) => `--contains=${after}^2`).join(' ')} refs/heads/team/`));
+    const candidates = this.store.tasks(delivery.teamId).filter((task) => this.passed(task)).flatMap(({ workspaces }) => workspaces)
+      .filter(({ serverId, branch, base }) => branch && base && refs.has(`refs/heads/${branch}`) && this.sameMachine(serverId, delivery.serverId!));
+    if (!candidates.length) return false;
+    // A linked worktree of the same repository shares its branches.
+    const lines = await git(`shared() { (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir)" && pwd -P); }
+here=$(shared .) || exit 1
+from() {
+  [ "$(shared "$1")" = "$here" ] && git rev-list --first-parent "refs/heads/$2" "^$3" | grep -Fqx "$source"
+}
+${merges.map((merge) => `source=$(git rev-parse --verify '${merge.after}^2') || exit 1
+[ "$(git rev-list --parents -n 1 ${merge.after})" = "${merge.after} ${merge.before} $source" ] || exit 1
+${candidates.map(({ root, branch, base }) => `from ${quote(root)} ${quote(branch!)} ${quote(base!)}`).join(' || ')} || exit 1`).join('\n')}
+echo checked`);
+    return lines.at(-1) === 'checked';
+  }
+
+  // Older versions marked a stopped task done after a follow-up question. Only a report shows that it was finished.
+  private passed({ id, phase }: TeamTask) {
+    return phase === 'reporting' || (phase === 'done' && this.store.taskMessages(id).findLast((message) =>
+      message.kind === 'report' || (message.from === 'gate' && message.kind === 'system' && message.payload.workspaces))?.kind === 'report');
   }
 
   // Reviewers do not log in to other machines, so Gate brings them the change.
