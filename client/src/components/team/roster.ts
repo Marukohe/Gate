@@ -5,7 +5,7 @@ import { roleNames } from './labels';
 /** A row of the member editor. `keep` marks what the user changed or added, which new suggestions leave alone. */
 export type MemberDraft = ProposedMember & {
   key: string;
-  /** The user wrote the duty, so a new role must not replace it. */
+  /** The user wrote the duty, so a new role must not replace it. Only for a Gate without `presetDuty`, like `offer`. */
   ownDuty?: boolean;
   /** The preset's duty, offered instead of the user's own. */
   offer?: string;
@@ -37,21 +37,38 @@ export function freeHandle(base: string, members: { handle: string }[]) {
   return handle;
 }
 
-export function memberProblem(member: TeamMemberInput, members: TeamMemberInput[], cwd = member.cwd) {
+/** The preset a member's role names, matched as the Gate does it. A role in the user's own words has none. */
+export function presetOf({ role, title }: Pick<TeamMemberInput, 'role' | 'title'>, presets: TeamRolePreset[]) {
+  const name = title?.trim().toLowerCase();
+  return name ? [...presets, ...retiredRoles].find((entry) => entry.role === role && entry.title.toLowerCase() === name) : presets.find(({ id }) => id === role);
+}
+/** What a member's duty adds to its preset. Older teams have a copy of the preset there, which is hidden but never changed. */
+export const addedDuty = (member: Pick<TeamMemberInput, 'role' | 'title' | 'duty'>, presets: TeamRolePreset[]) =>
+  member.duty.trim() === presetOf(member, presets)?.duty ? '' : member.duty;
+/** Only a preset can do without a duty. A member that was saved without one may stay so until it is changed. */
+export function lacksDuty(member: MemberDraft, presets: TeamRolePreset[], saved?: TeamMemberInput[]) {
+  if (member.duty.trim() || presetOf(member, presets)) return false;
+  const before = member.id && saved?.find(({ id }) => id === member.id);
+  return !before || JSON.stringify(toInput(member)) !== JSON.stringify(toInput({ ...before, key: '' }));
+}
+
+export function memberProblem(member: TeamMemberInput, members: TeamMemberInput[], cwd = member.cwd, noDuty = false) {
   const handle = member.handle.trim().toLowerCase();
   if (!handle) return 'Needs a name';
   if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(handle)) return 'Use letters, numbers, dashes and underscores in the name';
   if (['user', 'gate'].includes(handle)) return 'This name is reserved';
   if (members.some((other) => other !== member && other.handle.trim().toLowerCase() === handle)) return 'Another member has this name';
+  if (noDuty) return 'Needs a duty';
   if (!member.serverId) return 'Needs a tool';
   if (!cwd.trim()) return 'Needs a working directory';
   if (!cwd.trim().startsWith('/')) return 'Use a full path for the working directory';
 }
 
-/** Gives a member another role. A team has one lead, so the previous one becomes a developer. */
-export function changeRole(members: MemberDraft[], key: string, choice: RoleChoice, presets: TeamRolePreset[]) {
+/** Gives a member another role. A team has one lead, so the previous one becomes a developer. With `presetDuty` the duty stays, except for a copy of a preset. */
+export function changeRole(members: MemberDraft[], key: string, choice: RoleChoice, presets: TeamRolePreset[], presetDuty = false) {
   const known = new Set([...presets, ...retiredRoles].map(({ duty }) => duty));
   const take = (member: MemberDraft, next: RoleChoice): MemberDraft => {
+    if (presetDuty) return { ...member, keep: true, role: next.role, title: next.title ?? '', duty: next.custom ? next.duty : known.has(member.duty.trim()) ? '' : member.duty };
     const own = !next.custom && member.ownDuty && !!member.duty.trim() && !known.has(member.duty);
     return { ...member, keep: true, role: next.role, title: next.title ?? '', ...(own
       ? { offer: next.duty && next.duty !== member.duty ? next.duty : undefined }

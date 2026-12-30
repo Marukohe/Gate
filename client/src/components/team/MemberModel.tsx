@@ -100,7 +100,7 @@ export function MemberModelFields({ member, sessionId, savedModel, savedEffort, 
       <SelectMenu aria-label="Reasoning effort" disabled={disabled} value={member.effort ?? ''} options={[{ value: '', label: automatic }, ...effortOptions]}
         onValueChange={(effort) => onChange({ effort: effort || undefined })} />
     </label>}
-    {!given && <div className="min-w-0 sm:col-span-2">
+    {!given && (hasSession || member.model || member.effort) && <div className="min-w-0 sm:col-span-2">
       <SessionSettingsSummary hasSession={hasSession} hasOverrides={!!(member.model || member.effort)}
         savedModel={savedModel} savedEffort={savedEffort} settings={settings} models={models} />
     </div>}

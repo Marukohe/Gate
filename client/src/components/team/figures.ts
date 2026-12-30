@@ -6,7 +6,7 @@ const files = import.meta.glob<string>('../../assets/members/*.svg', { eager: tr
 const figures = new Map(Object.entries(files).map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1, -'.svg'.length), url]));
 
 /** Presets that Gate no longer offers. Members who have one keep its robot, and its duty still counts as a preset's, not as their own. */
-export const retiredRoles = [{ id: 'mobile-developer', title: 'Mobile developer', duty: 'Build native mobile interfaces, client networking, and simulator or device checks' }];
+export const retiredRoles = [{ id: 'mobile-developer', title: 'Mobile developer', role: 'developer', duty: 'Build native mobile interfaces, client networking, and simulator or device checks' }];
 
 export type FigureMember = Pick<TeamMember, 'handle' | 'role' | 'title'>;
 /** The preset whose robot stands for a member: the one its title names, otherwise that of its part in the team. */
