@@ -154,7 +154,10 @@ keep other project workflows out.
   (`PUT /teams/:id/members/:member/session`, or the lead's `sessionId` in `POST /teams` when `GET /teams` advertises
   `leadSession: true`). Read the conversation before creation. Check current and retained ownership again in the
   transaction creating the team, its members, the adopted session and the routine `payload.leadSession` link.
-  Show that link in both modes but omit it from sidebar previews, questions and push notifications.
+  Show that link as a single muted inline line (`Continues “<name>” ↗`) in both modes—below the welcome text when the
+  chat is empty (keeping the same welcome layout as ordinary teams), and centered at the top of the conversation once
+  messages exist and all history is loaded (omitted while `hasMore` is true or filtered by task)—and omit it from
+  sidebar previews, questions and push notifications.
   Keep the conversation's name and native settings unless explicitly changed. Wait for its current work to finish
   before sending the first team turn. Leave schedules and todos in place. See [Team sessions](docs/session-monitor.md#team-sessions).
   On the web **Start a team** in the session details opens `#team/new/<server>/<session>` (`LeadTeam` in `NewTeam.tsx`). `leadDraft` keeps

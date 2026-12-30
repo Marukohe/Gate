@@ -40,7 +40,7 @@ function estimate(row: Row, width: number, simple: boolean) {
   const notes = (entries: string[] = []) => entries.length ? 28 + entries.reduce((sum, entry) => sum + 4 + linesOf(entry, perNote) * 20, 0) : 0;
   // The bubble around the user's own words has a margin of its own.
   const extra = (from === 'user' ? 16 : 0) + (payload.images?.length ? 170 : 0) + (kind === 'question' && !payload.open ? 34 : 0);
-  if (payload.leadSession) return 62 + (window.matchMedia('(pointer: coarse)').matches ? 44 : 32);
+  if (payload.leadSession) return window.matchMedia('(pointer: coarse)').matches ? 44 : 28;
   if (simple) return (row.alert ? 42 : 44) + linesOf(text, perLine) * (row.alert ? 22 : 24) + extra
     + (payload.items?.length || payload.evidence?.length || payload.unverified?.length || payload.reasons?.length ? 30 : 0);
   if (kind === 'system' || kind === 'handoff') return 12 + linesOf(text, perLine * (kind === 'system' ? 1.25 : 1.07)) * 20;
@@ -375,7 +375,7 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
   useEffect(() => {
     const next: number[] = [];
     if (!small) for (let step = 1; step <= PROBE_REACH && next.length < PROBE; step++) for (const index of [from - step, to + step]) {
-      if (list[index] && !learned.current.has(list[index].id) && !probe.includes(list[index].id) && !heightOf(list[index], width, simple).measured) next.push(list[index].id);
+      if (list[index] && !list[index].message?.payload.leadSession && !learned.current.has(list[index].id) && !probe.includes(list[index].id) && !heightOf(list[index], width, simple).measured) next.push(list[index].id);
     }
     if (!next.length && !probe.length) return;
     let timer: ReturnType<typeof setTimeout>;
@@ -398,8 +398,10 @@ export const TeamMessageList = memo(function TeamMessageList({ rows: arranged, s
     const whole = (index >= from && index <= to) || complete.has(row.id);
     if (row.line) return <TeamLineRow key={row.id} line={row.line} context={context} opened={openLines} onToggle={toggle} height={whole ? undefined : heightOf(row, width, simple).value} />;
     const { message } = row;
-    return whole
-      ? <TeamMessageRow key={row.id} message={message} previous={list[index - 1]?.message} context={context} showTask={showTask} highlighted={message.id === highlightedId}
+    const prevMessage = list[index - 1]?.message;
+    // Keep the origin link as its full button row even when scrolled away so keyboard and screen readers always find it.
+    return (whole || message.payload.leadSession)
+      ? <TeamMessageRow key={row.id} message={message} previous={prevMessage?.payload.leadSession ? undefined : prevMessage} context={context} showTask={showTask} highlighted={message.id === highlightedId}
           simple={simple} alert={row.alert} routine={row.routine} />
       : <LightRow key={row.id} id={message.id} kind={message.kind} name={name(message.from)} text={message.text} height={heightOf(row, width, simple).value} />;
   })}</div>;
