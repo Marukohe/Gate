@@ -11,7 +11,7 @@ import { teamRoutes } from '../routes/teams.js';
 import { openSqlite, type GateSqlite } from '../sqlite.js';
 import { TeamEngine } from '../teams/engine.js';
 import { buildPrompt, parseReply } from '../teams/protocol.js';
-import { findRolePreset, HIRE_GUIDE, resolveHire, ROLE_TITLE_MAX, TEAM_ROLE_PRESETS } from '../teams/roles.js';
+import { findRolePreset, HIRE_GUIDE, memberRolePreset, memberRosterDuty, memberSelfDuty, resolveHire, ROLE_TITLE_MAX, TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import { createTeamStore, type TeamStore } from '../teams/store.js';
 import type { TeamTransport } from '../teams/transport.js';
 import type { GitWorktree, GitWorktrees, Item, MonitorServer, TeamDetail, TeamMember, TeamMemberInput, TeamRole, TeamRolePreset, TeamSummary } from '../types.js';
@@ -215,7 +215,6 @@ describe('team role presets', () => {
     const lead: TeamMember = { id: 'm1', teamId: 't1', handle: 'lead', role: 'lead', title: 'Lead', duty: 'Lead', serverId: 'claude', cwd: '/repo', paused: false };
     const dev: TeamMember = { id: 'm2', teamId: 't1', handle: 'dev', role: 'developer', duty: 'Code', serverId: 'codex', cwd: '/repo', paused: false };
     const members = [lead, dev];
-    const developerPreset = TEAM_ROLE_PRESETS.find((preset) => preset.id === 'developer')!;
 
     expect(resolveHire({ preset: 'ios-developer', title: 'iOS 开发' }, members, members, lead)).toMatchObject({
       handle: 'ios', role: 'developer', title: 'iOS developer', permanent: true,
@@ -233,8 +232,21 @@ describe('team role presets', () => {
       handle: 'developer',
       role: 'developer',
       title: 'Developer',
-      duty: developerPreset.duty,
+      duty: '',
       permanent: true,
+    });
+    expect(resolveHire({ preset: 'ux-designer', duty: TEAM_ROLE_PRESETS.find((p) => p.id === 'ux-designer')!.duty }, members, members, lead)).toMatchObject({
+      handle: 'designer',
+      role: 'developer',
+      title: 'UX designer',
+      duty: '',
+      permanent: true,
+    });
+    expect(resolveHire({ role: 'tester' }, members, members, lead)).toMatchObject({
+      handle: 'tester',
+      role: 'tester',
+      duty: '',
+      permanent: false,
     });
     expect(resolveHire({ preset: 'mobile-developer', title: 'Flutter engineer', duty: 'Build cross-platform app' }, members, members, lead)).toMatchObject({
       handle: 'developer',
@@ -306,7 +318,8 @@ describe('team roles HTTP API and persistence', () => {
 
     const listRes = await fetch(`${origin}/teams`);
     expect(listRes.status).toBe(200);
-    const listBody = await listRes.json() as { teams: TeamSummary[]; roles: TeamRolePreset[] };
+    const listBody = await listRes.json() as { teams: TeamSummary[]; roles: TeamRolePreset[]; presetDuty?: boolean };
+    expect(listBody.presetDuty).toBe(true);
     expect(listBody.roles).toEqual(TEAM_ROLE_PRESETS);
     const summary = listBody.teams.find((t) => t.id === created.id)!;
     expect(summary.members).toEqual([
@@ -387,6 +400,48 @@ describe('team roles HTTP API and persistence', () => {
     expect(clearPut.status).toBe(200);
     const detail = await (await fetch(`${origin}/teams/${created.id}`)).json() as TeamDetail;
     expect(detail.members.every((m) => !('title' in m))).toBe(true);
+  });
+
+  it('accepts empty duties for new clients and full preset duties for legacy clients without mutating stored duties', async () => {
+    const uxPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'ux-designer')!;
+    const devPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'developer')!;
+    const createRes = await jsonReq('POST', '/teams', {
+      name: 'ClientCompat',
+      goal: 'Support both new and old clients',
+      members: [
+        { handle: 'lead', role: 'lead', title: 'Lead', duty: '', serverId: 'claude', cwd: '/repo' },
+        { handle: 'designer', role: 'developer', title: 'UX designer', duty: uxPreset.duty, serverId: 'claude', cwd: '/repo' },
+        { handle: 'legacy-dev', role: 'developer', duty: devPreset.duty, serverId: 'codex', cwd: '/repo' },
+      ],
+    });
+    expect(createRes.status).toBe(201);
+    const created = await createRes.json() as { id: string };
+
+    const detail = await (await fetch(`${origin}/teams/${created.id}`)).json() as TeamDetail;
+    expect(detail.members.map((m) => ({ handle: m.handle, title: m.title, duty: m.duty }))).toEqual([
+      { handle: 'lead', title: 'Lead', duty: '' },
+      { handle: 'designer', title: 'UX designer', duty: uxPreset.duty },
+      { handle: 'legacy-dev', title: undefined, duty: devPreset.duty },
+    ]);
+
+    const listBody = await (await fetch(`${origin}/teams`)).json() as { teams: TeamSummary[]; presetDuty?: boolean };
+    expect(listBody.presetDuty).toBe(true);
+    const summary = listBody.teams.find((t) => t.id === created.id)!;
+    expect(summary.members![0]).toEqual({ id: detail.members[0].id, handle: 'lead', role: 'lead', title: 'Lead', order: 0 });
+    expect('duty' in summary.members![0]).toBe(false);
+    expect(summary.members![1].duty).toBe(uxPreset.duty);
+
+    // Legacy client PUTs full duty text; new client PUTs empty duty. Both persist as sent.
+    const putRes = await jsonReq('PUT', `/teams/${created.id}`, {
+      members: [
+        { id: detail.members[0].id, handle: 'lead', role: 'lead', title: 'Lead', duty: '', serverId: 'claude', cwd: '/repo' },
+        { id: detail.members[1].id, handle: 'designer', role: 'developer', title: 'UX designer', duty: '', serverId: 'claude', cwd: '/repo' },
+        { id: detail.members[2].id, handle: 'legacy-dev', role: 'developer', duty: devPreset.duty, serverId: 'codex', cwd: '/repo' },
+      ],
+    });
+    expect(putRes.status).toBe(200);
+    const updated = await (await fetch(`${origin}/teams/${created.id}`)).json() as TeamDetail;
+    expect(updated.members.map((m) => m.duty)).toEqual(['', '', devPreset.duty]);
   });
 
   it('keeps existing Mobile developer members and legacy client submissions valid without altering stored data', async () => {
@@ -499,7 +554,11 @@ describe('team roles in prompts, hire, and workflow', () => {
       team, task, member: maya, members, items: [], doubts: [], delivery, directory: '/repo', branch: null,
       told: {}, settings: '', messages: [], taskMessages: [], taskNumber: () => task.number, machine: () => 'server', otherTasks: [],
     });
-    expect(designerPrompt.prompt).toContain('You are @maya, the UX designer (developer) of this team. Duty: Design flows and mockups.');
+    const uxPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'ux-designer')!;
+    const leadPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'lead')!;
+    expect(designerPrompt.prompt).toContain(
+      `You are @maya, the UX designer (developer) of this team. Role duty: ${uxPreset.duty}. Duty (takes precedence if they conflict): Design flows and mockups.`,
+    );
     expect(designerPrompt.prompt).toContain('- @lead (Lead, server:/repo): Coordinate work');
     expect(designerPrompt.prompt).toContain('- @maya (UX designer, developer, server:/repo): Design flows and mockups');
     expect(designerPrompt.prompt).toContain('- @sam (Marketing, developer, server:/repo): Build promo website');
@@ -511,7 +570,9 @@ describe('team roles in prompts, hire, and workflow', () => {
       team, task, member: lead, members, items: [], doubts: [], delivery: leadDelivery, directory: '/repo', branch: null,
       told: {}, settings: '', messages: [], taskMessages: [], taskNumber: () => task.number, machine: () => 'server', otherTasks: [],
     });
-    expect(leadPrompt.prompt).toContain('You are @lead, the Lead of this team. Duty: Coordinate work.');
+    expect(leadPrompt.prompt).toContain(
+      `You are @lead, the Lead of this team. Role duty: ${leadPreset.duty}. Duty (takes precedence if they conflict): Coordinate work.`,
+    );
     expect(leadPrompt.prompt).toContain('"preset":"ux-designer|marketing|reviewer|tester|..."');
     expect(leadPrompt.prompt).toContain('ios-developer, android-developer, macos-developer, windows-developer');
     expect(leadPrompt.prompt).toContain('never hire a platform the user skips, defers, or excludes');
@@ -822,5 +883,181 @@ describe('team roles in prompts, hire, and workflow', () => {
     const sysTexts = store.messages(team.id, 100).filter((m) => m.kind === 'system').map((m) => m.text);
     expect(sysTexts.some((t) => t.includes('@marketing-3 joined the team as Marketing (proposed as @marketing): Product site'))).toBe(true);
     expect(leadPrompts.some((p) => p.includes('joined as @marketing-3 because @marketing was already taken'))).toBe(true);
+  });
+
+  it('combines preset duty and custom Duty cleanly across preset, empty, identical, custom, untitled, retired, temporary, and legacy cases', async () => {
+    const uxPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'ux-designer')!;
+    const marketingPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'marketing')!;
+    const devPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'developer')!;
+    const revPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'reviewer')!;
+    const leadPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'lead')!;
+    const legacyMobileDuty = 'Build native mobile interfaces, client networking, and simulator or device checks';
+
+    const team = store.createTeam('Gate', 'Build Gate', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: '', serverId: 'claude', cwd: '/repo' },
+      { handle: 'maya', role: 'developer', title: 'UX designer', duty: 'Only produce mockups; never edit product code', serverId: 'claude', cwd: '/repo' },
+      { handle: 'promo', role: 'developer', title: 'Marketing', duty: '', serverId: 'claude', cwd: '/repo' },
+      { handle: 'same', role: 'developer', title: 'UX designer', duty: `${uxPreset.duty}.`, serverId: 'claude', cwd: '/repo' },
+      { handle: 'custom', role: 'developer', title: 'Product designer', duty: 'Own visual system', serverId: 'codex', cwd: '/repo' },
+      { handle: 'plain', role: 'developer', duty: 'Own server API', serverId: 'codex', cwd: '/repo' },
+      { handle: 'plain-empty', role: 'reviewer', duty: '', serverId: 'codex', cwd: '/repo' },
+      { handle: 'rev-custom', role: 'reviewer', title: 'Developer', duty: 'Audit diffs only', serverId: 'codex', cwd: '/repo' },
+      { handle: 'mobile', role: 'developer', title: 'Mobile developer', duty: legacyMobileDuty, serverId: 'codex', cwd: '/repo' },
+    ]);
+    const task = store.createTask(team.id, 'Verify role duties', 40);
+    const tempRev = store.addMember(team.id, {
+      handle: 'helper', role: 'reviewer', title: 'Reviewer', duty: '', serverId: 'codex', cwd: '/repo',
+    }, task.id);
+
+    const members = store.members(team.id);
+    const byHandle = (handle: string) => members.find((m) => m.handle === handle)!;
+    const introFor = (member: TeamMember, told: Partial<{ turns: number; team: string; rosterIds: (string | null)[] }> = {}) => {
+      const delivery = store.addDelivery({ teamId: team.id, taskId: task.id, memberId: member.id, purpose: 'work', event: 'Check' });
+      return buildPrompt({
+        handbook: store.handbook.inbox(member, delivery),
+        team, task, member, members, items: [], doubts: [], delivery, directory: '/repo', branch: null,
+        told, settings: '', messages: [], taskMessages: [], taskNumber: () => task.number, machine: () => 'server', otherTasks: [],
+      });
+    };
+
+    // 1. Preset + supplemental Duty: preset first, then Duty with conflict precedence.
+    const mayaIntro = introFor(byHandle('maya')).prompt;
+    expect(mayaIntro).toContain(
+      `You are @maya, the UX designer (developer) of this team. Role duty: ${uxPreset.duty}. Duty (takes precedence if they conflict): Only produce mockups; never edit product code.`,
+    );
+    expect(mayaIntro.indexOf(uxPreset.duty)).toBeLessThan(mayaIntro.indexOf('Only produce mockups'));
+
+    // 2. Preset + empty Duty: preset duty only, no Duty override clause.
+    const promoIntro = introFor(byHandle('promo')).prompt;
+    expect(promoIntro).toContain(`You are @promo, the Marketing (developer) of this team. Role duty: ${marketingPreset.duty}.`);
+    expect(promoIntro).not.toContain('takes precedence');
+
+    // 3. Preset + Duty identical to preset text (even with trailing period): no repetition in self-intro.
+    const sameIntro = introFor(byHandle('same')).prompt;
+    const sameSelfLine = sameIntro.split('\n\n')[1];
+    expect(sameSelfLine).toBe(`You are @same, the UX designer (developer) of this team. Role duty: ${uxPreset.duty}.`);
+    expect(sameSelfLine).not.toContain('takes precedence');
+    expect(sameSelfLine.split(uxPreset.duty)).toHaveLength(2);
+
+    // 4. Custom role name (and reviewer titled "Developer"): no preset, only Duty.
+    const customIntro = introFor(byHandle('custom')).prompt;
+    expect(customIntro).toContain('You are @custom, the Product designer (developer) of this team. Duty: Own visual system.');
+    expect(customIntro).not.toContain('Role duty:');
+    expect(customIntro).not.toContain(devPreset.duty);
+
+    const revCustomIntro = introFor(byHandle('rev-custom')).prompt;
+    expect(revCustomIntro).toContain('You are @rev-custom, the Developer (reviewer) of this team. Duty: Audit diffs only.');
+    expect(revCustomIntro).not.toContain('Role duty:');
+    expect(revCustomIntro).not.toContain(devPreset.duty);
+    expect(memberRolePreset(byHandle('rev-custom'))).toBeUndefined();
+
+    // 5. No title: falls back to workflow role preset (both with and without Duty).
+    const plainIntro = introFor(byHandle('plain')).prompt;
+    expect(plainIntro).toContain(
+      `You are @plain, the developer of this team. Role duty: ${devPreset.duty}. Duty (takes precedence if they conflict): Own server API.`,
+    );
+    const plainEmptyIntro = introFor(byHandle('plain-empty')).prompt;
+    expect(plainEmptyIntro).toContain(`You are @plain-empty, the reviewer of this team. Role duty: ${revPreset.duty}.`);
+    expect(plainEmptyIntro).not.toContain('takes precedence');
+
+    // 6. Retired Mobile developer keeps legacy duty without duplicating it.
+    const mobileIntro = introFor(byHandle('mobile')).prompt;
+    expect(mobileIntro).toContain(`You are @mobile, the Mobile developer (developer) of this team. Role duty: ${legacyMobileDuty}.`);
+    expect(mobileIntro).not.toContain('takes precedence');
+    expect(memberSelfDuty({ role: 'developer', title: 'Mobile developer', duty: '' })).toBe(`Role duty: ${legacyMobileDuty}.`);
+    expect(memberRosterDuty({ role: 'developer', title: 'Mobile developer', duty: '' })).toContain('native mobile UI');
+
+    // 7. Temporary member with empty Duty gets Reviewer preset in self-intro and one-line summary in roster.
+    const tempIntro = introFor(tempRev).prompt;
+    expect(tempIntro).toContain(`You are @helper, the Reviewer of this team. Role duty: ${revPreset.duty}.`);
+    expect(tempIntro).not.toContain('takes precedence');
+
+    // 8. Roster shown to others: Duty when non-empty (not both!), preset one-line description when empty.
+    const leadIntro = introFor(byHandle('lead')).prompt;
+    expect(leadIntro).toContain(`You are @lead, the Lead of this team. Role duty: ${leadPreset.duty}.`);
+    expect(leadIntro).toContain(`- @lead (Lead, server:/repo): ${leadPreset.description}`);
+    expect(leadIntro).toContain('- @maya (UX designer, developer, server:/repo): Only produce mockups; never edit product code');
+    expect(leadIntro).not.toContain(`- @maya (UX designer, developer, server:/repo): ${uxPreset.duty}`);
+    expect(leadIntro).toContain(`- @promo (Marketing, developer, server:/repo): ${marketingPreset.description}`);
+    expect(leadIntro).toContain(`- @same (UX designer, developer, server:/repo): ${uxPreset.duty}.`);
+    expect(leadIntro).toContain('- @custom (Product designer, developer, server:/repo): Own visual system');
+    expect(leadIntro).toContain('- @plain (developer, server:/repo): Own server API');
+    expect(leadIntro).toContain(`- @plain-empty (reviewer, server:/repo): ${revPreset.description}`);
+    expect(leadIntro).toContain(`- @helper (Reviewer, server:/repo): ${revPreset.description}`);
+
+    // 9. Existing active session upgraded without DB migration gets no spurious re-introduction until normal reintro.
+    const legacyRoster = members.map((entry) => [
+      entry.handle,
+      entry.title ? (entry.title.toLowerCase() === entry.role ? entry.title : `${entry.title}, ${entry.role}`) : entry.role,
+      entry.duty,
+      entry.serverId,
+      entry.cwd,
+    ]);
+    const maya = byHandle('maya');
+    const preUpgradeTold = {
+      turns: 5,
+      team: JSON.stringify([team.name, team.goal, maya.duty, legacyRoster]),
+      rosterIds: members.map((entry) => entry.id),
+    };
+    const nextRegularTurn = introFor(maya, preUpgradeTold);
+    expect(nextRegularTurn.prompt).not.toContain('Role duty:');
+    expect(nextRegularTurn.prompt).not.toContain('Member changes:');
+    expect(nextRegularTurn.prompt).not.toContain('You are @maya');
+    const nextNormalReintro = introFor(maya, { ...preUpgradeTold, turns: 20 });
+    expect(nextNormalReintro.prompt).toContain(`Role duty: ${uxPreset.duty}.`);
+    expect(nextNormalReintro.prompt).toContain('Duty (takes precedence if they conflict): Only produce mockups; never edit product code.');
+  });
+
+  it('hires temporary and permanent members without copying preset duty text and shows preset description in chat notices', async () => {
+    const revPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'reviewer')!;
+    const marketingPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'marketing')!;
+    const team = store.createTeam('HireDuty', 'Ship release', [
+      { handle: 'lead', role: 'lead', title: 'Lead', duty: '', serverId: 'claude', cwd: '/repo' },
+      { handle: 'dev', role: 'developer', title: 'Developer', duty: 'Own core', serverId: 'claude', cwd: '/repo' },
+    ]);
+
+    let step = 0;
+    const promptsByHandle = new Map<string, string[]>();
+    const transport = new FakeTransport((turn) => {
+      promptsByHandle.set(turn.handle, [...(promptsByHandle.get(turn.handle) ?? []), turn.prompt]);
+      if (turn.handle === 'lead') {
+        step++;
+        if (step === 1) {
+          return {
+            say: 'Adding helpers.',
+            actions: [
+              { type: 'plan', title: 'Release', understanding: 'Prepare release' },
+              { type: 'hire', preset: 'reviewer' },
+              { type: 'hire', preset: 'marketing', duty: marketingPreset.duty },
+            ],
+          };
+        }
+        return { say: 'Done.', actions: [{ type: 'finish' }] };
+      }
+      return { say: 'Ready.', actions: [] };
+    });
+
+    const engine = new TeamEngine(store, transport, () => {}, { pollInterval: 0, settleTime: 0 });
+    engine.say(team, 'Prepare the release');
+    await runUntilQuiet(engine);
+
+    const reviewer = store.members(team.id).find((m) => m.handle === 'reviewer')!;
+    expect(reviewer).toMatchObject({ role: 'reviewer', title: 'Reviewer', duty: '' });
+    expect(reviewer.taskId).toBeTruthy();
+
+    const marketingQ = store.openQuestions(team.id).find((q) => q.payload.hire?.handle === 'marketing')!;
+    expect(marketingQ.payload.hire).toMatchObject({ role: 'developer', title: 'Marketing', duty: '' });
+    expect(marketingQ.text).toContain(`@marketing (Marketing): ${marketingPreset.description}`);
+
+    const joinTexts = store.messages(team.id, 50).filter((m) => m.kind === 'system').map((m) => m.text);
+    expect(joinTexts.some((t) => t.includes(`@reviewer joined for this task as Reviewer: ${revPreset.description}`))).toBe(true);
+
+    engine.answer(marketingQ.id, 'Approve');
+    await runUntilQuiet(engine);
+
+    const marketing = store.members(team.id).find((m) => m.handle === 'marketing')!;
+    expect(marketing).toMatchObject({ role: 'developer', title: 'Marketing', duty: '' });
+    const leadFollowUp = promptsByHandle.get('lead')!.at(-1)!;
+    expect(leadFollowUp).toContain(`- Added @marketing (Marketing, developer, Linux:/repo): ${marketingPreset.description}`);
   });
 });
