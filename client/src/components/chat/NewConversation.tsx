@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ArrowUp, CalendarClock, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { GateMark } from '@/components/GateMark';
 import { AiTools } from '@/components/server/AiTools';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
-import { connectionLabel, type ServerGroup } from '@/lib/server-groups';
+import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
 import { useServerStore } from '@/stores/server-store';
 import type { ConversationDraft } from '@/stores/session-view-store';
 import { absoluteDirectory, readFolders } from '@/lib/folders';
@@ -99,44 +100,51 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
   return <main className="flex h-full min-h-0 flex-col" aria-label="New conversation">
     {draft.sending ? <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl px-4 py-4 sm:px-6"><MessageBubble item={draft.sending.item} /></div>
-    </div> : <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-center">
-      <h1 className="text-xl font-semibold tracking-tight">New conversation</h1>
+    </div> : <div className="page-none min-h-0 flex-1">
+      <GateMark variant="full" />
+      <h1>New conversation</h1>
+      <p>{serverLabel(group)}</p>
     </div>}
-    <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
-      <div className="mx-auto max-w-3xl space-y-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <FolderPicker key={serverId} serverId={serverId} path={directory} recent={recent.filter((path) => path !== directory).slice(0, 12)}
-            disabled={!connected || busy} onSelect={(directory) => onChange({ directory, error: undefined })} />
-          {connected && absoluteDirectory(directory) && <BranchPicker key={JSON.stringify([serverId, directory])}
-            serverId={serverId} cwd={directory} busy={busy} onChange={onChange} />}
-          <SelectMenu aria-label="Tool" value={serverId} placeholder="Choose tool" disabled={busy} side="top"
-            className="h-8 w-auto min-w-0 max-w-[55%] shrink px-2.5"
-            onValueChange={value => {
-              const option = setupOptions.find(item => item.value === value);
-              if (option) setSetup(option);
-              else onChange({ serverId: value, error: undefined });
-            }}
-            options={[...tools, ...setupOptions]} />
-          {setup && <AiTools accountId={setup.accountId} toolId={setup.toolId} owners={setup.owners} onClose={() => setSetup(undefined)}
-            onSelect={id => {
-              onChange({ serverId: id, directory: directory || undefined, error: undefined });
-              setSetup(undefined);
-            }} />}
-        </div>
-        {draft.error && <p role="alert" className="break-words text-sm text-destructive">{draft.error}</p>}
-        {!connected && <p role="status" className="text-xs text-muted-foreground">Choose a connected tool.</p>}
-        <form className="flex items-end gap-2" onSubmit={(event) => {
+    <div className="bg-background px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+      <div className="mx-auto max-w-3xl space-y-2">
+        {draft.error && <p role="alert" className="frame-error">{draft.error}</p>}
+        {!connected && <p role="status" className="field-help">Choose a connected tool.</p>}
+        <form className="chat-compose" onSubmit={(event) => {
+          // React also passes on submits from the folder and branch popovers, which are drawn elsewhere but belong to this form.
+          if (event.target !== event.currentTarget) return;
           event.preventDefault();
           if (canSend) onSend(serverId, directory, draft.text);
         }}>
-          <MessageInput autoFocus value={draft.text} disabled={busy}
+          <MessageInput autoFocus className="chat-text" value={draft.text} disabled={busy}
             onChange={(event) => onChange({ serverId, text: event.target.value, error: undefined })} />
-          {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
-            disabled={!canSend || draft.text.trimStart().startsWith('!')} onClick={() => onSchedule(serverId, directory, draft.text)}><CalendarClock /></Button>}
-          <Button type="submit" size="icon-lg" aria-label="Send message" aria-busy={busy} disabled={!canSend}>
-            {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}
-          </Button>
+          <div className="compose-bar">
+            <div className="compose-new">
+              <SelectMenu aria-label="Tool" value={serverId} placeholder="Choose tool" disabled={busy} side="top"
+                onValueChange={value => {
+                  const option = setupOptions.find(item => item.value === value);
+                  if (option) setSetup(option);
+                  else onChange({ serverId: value, error: undefined });
+                }}
+                options={[...tools, ...setupOptions]} />
+              <FolderPicker key={serverId} serverId={serverId} path={directory} recent={recent.filter((path) => path !== directory).slice(0, 12)}
+                disabled={!connected || busy} onSelect={(directory) => onChange({ directory, error: undefined })} />
+              {connected && absoluteDirectory(directory) && <BranchPicker key={JSON.stringify([serverId, directory])}
+                serverId={serverId} cwd={directory} busy={busy} onChange={onChange} />}
+            </div>
+            <span className="compose-end">
+              {supportsSchedules && <Button type="button" variant="ghost" size="icon-sm" aria-label="Schedule prompt" title="Schedule prompt"
+                disabled={!canSend || draft.text.trimStart().startsWith('!')} onClick={() => onSchedule(serverId, directory, draft.text)}><CalendarClock /></Button>}
+              <Button type="submit" size="icon-sm" aria-label="Send message" aria-busy={busy} disabled={!canSend}>
+                {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}
+              </Button>
+            </span>
+          </div>
         </form>
+        {setup && <AiTools accountId={setup.accountId} toolId={setup.toolId} owners={setup.owners} onClose={() => setSetup(undefined)}
+          onSelect={id => {
+            onChange({ serverId: id, directory: directory || undefined, error: undefined });
+            setSetup(undefined);
+          }} />}
       </div>
     </div>
   </main>;

@@ -893,7 +893,7 @@ try {
   assert.match(await headerRunning.innerText(), /Running\s*3/, 'Running count includes the current running conversation');
   await headerRunning.click();
   assert.equal(await page.getByRole('button', { name: /^Validate migrations Codex Current/ }).isDisabled(), true);
-  await page.getByRole('button', { name: 'Close session list', exact: true }).click();
+  await page.keyboard.press('Escape');
   await showSidebar();
   await page.getByRole('button', { name: /^Validate migrations Running/ }).waitFor();
   assert.equal(await runningCard.getAttribute('aria-pressed'), 'true', 'Returning from chat must keep the status filter');
@@ -1936,7 +1936,7 @@ try {
       available: input.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight) };
   });
   assert.ok(placeholder.width <= placeholder.available,
-    `The placeholder needs ${placeholder.width}px beside all four composer actions and has ${placeholder.available}px`);
+    `The placeholder needs ${placeholder.width}px above the composer actions and has ${placeholder.available}px`);
   await page.getByRole('button', { name: 'Stop current turn' }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await page.reload();
@@ -1948,16 +1948,26 @@ try {
   const reasoning = page.getByLabel('Reasoning effort', { exact: true });
   const usageButton = page.getByRole('button', { name: 'Usage', exact: true });
   const previousSize = page.viewportSize();
-  await page.getByText('7d 63% left', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Usage"]')?.textContent === '7d 63% left');
   assert.ok(usageReads.includes(server.id), 'The weekly limit loads before opening Usage');
-  for (const width of [1365, 390, 320]) {
+  for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: previousSize.height });
-    await usageButton.waitFor();
-    await reasoning.waitFor();
-    const [effortBox, usageBox] = await Promise.all([reasoning.boundingBox(), usageButton.boundingBox()]);
-    assert.ok(usageBox && effortBox && usageBox.x >= effortBox.x + effortBox.width && usageBox.y === effortBox.y);
-    assert.ok(usageBox.x + usageBox.width < width);
+    const settings = page.getByRole('button', { name: /^Model settings/ });
+    await settings.waitFor();
+    assert.equal(await reasoning.isVisible() || await usageButton.isVisible(), false, 'A narrow composer has one button for its settings');
+    await settings.click();
+    const panel = page.getByRole('dialog', { name: 'Model settings', exact: true });
+    const boxes = await Promise.all([panel.getByLabel('Model', { exact: true }), panel.getByLabel('Reasoning effort', { exact: true }),
+      panel.getByRole('button', { name: 'Usage', exact: true })].map(control => control.boundingBox()));
+    assert.ok(boxes.every(box => box && box.x >= 0 && box.x + box.width < width));
+    assert.ok(boxes[0].y < boxes[1].y && boxes[1].y < boxes[2].y, 'Each setting has a row of its own');
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
   }
+  await page.setViewportSize({ width: 1365, height: previousSize.height });
+  await usageButton.waitFor();
+  const [effortBox, usageBox] = await Promise.all([reasoning.boundingBox(), usageButton.boundingBox()]);
+  assert.ok(usageBox.x >= effortBox.x + effortBox.width && usageBox.y === effortBox.y);
   assert.equal(await usageButton.innerText(), '7d 63% left');
   await usageButton.click();
   const usagePanel = page.getByRole('dialog', { name: 'Usage', exact: true });
@@ -1990,18 +2000,13 @@ try {
   assert.ok(await controlWidth(modelPicker) < modelWidth, 'A short selected model shrinks its control');
   const tuning = page.getByRole('button', { name: 'Reasoning settings', exact: true });
   const tuningPanel = page.getByRole('dialog', { name: 'Reasoning settings', exact: true });
-  await page.setViewportSize({ width: 320, height: previousSize.height });
   const row = await tuning.boundingBox();
-  for (const control of [modelPicker, tuning, usageButton]) {
-    const box = await control.boundingBox();
-    assert.ok(box && box.x >= 0 && box.x + box.width <= 320 && box.y === row.y);
-  }
+  for (const control of [modelPicker, usageButton]) assert.equal((await control.boundingBox()).y, row.y);
   await tuning.click();
   assert.equal(await speedPicker.textContent(), 'Standard');
   await speedPicker.click();
   await page.getByRole('option', { name: /Fast/ }).getByText('Increased usage').click();
   assert.equal(await speedPicker.textContent(), 'Fast');
-  await page.setViewportSize(previousSize);
   assert.equal(await reasoning.textContent(), 'Default: low', 'Changing models resets the effort draft');
   await reasoning.click();
   await selectList.getByRole('option', { name: 'Medium', exact: true }).waitFor();
@@ -2149,17 +2154,17 @@ try {
   await viewport.evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
   assert.equal(await page.getByRole('button', { name: 'Dismiss session notice' }).count(), 0, 'Existing pending work must not toast on entry');
   sessions[1].state = 'waiting'; sessions[1].attentionReason = 'Waiting for approval';
-  await page.getByRole('button', { name: 'View session', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Open session', exact: true }).waitFor();
   assert.match(await page.getByRole('status').innerText(), /website/);
   {
     const trigger = await page.getByRole('button', { name: 'Sessions and teams needing you', exact: true }).boundingBox();
-    const notice = await page.getByRole('status').filter({ has: page.getByRole('button', { name: 'View session', exact: true }) }).boundingBox();
+    const notice = await page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Open session', exact: true }) }).boundingBox();
     assert.ok(trigger && notice && notice.y >= trigger.y + trigger.height && notice.y - trigger.y - trigger.height <= 12,
       'Session notices must open directly below Needs you');
     assert.ok(notice.x <= trigger.x + trigger.width && notice.x + notice.width >= trigger.x, 'Session notices must line up with Needs you');
   }
   await bounded(); await shot('attention-notice-mobile');
-  await page.getByRole('button', { name: 'View session', exact: true }).click();
+  await page.getByRole('button', { name: 'Open session', exact: true }).click();
   await page.getByRole('heading', { name: 'website', exact: true }).waitFor();
   await page.getByLabel('Message', { exact: true }).fill('Separate website draft');
   await page.getByRole('button', { name: /^Return to 修复登录/ }).click();
@@ -2177,6 +2182,8 @@ try {
   await page.getByRole('button', { name: /website Codex Development · Waiting for approval/ }).waitFor();
   delete sessions[2].attentionReason; sessions[2].state = 'idle';
   for (const width of [1365, 390, 320]) { await page.setViewportSize({ width, height: 844 }); await bounded(); }
+  // The pickers have places of their own from 480px.
+  await page.setViewportSize({ width: 1365, height: 844 });
   await shot('attention-list-mobile');
   await page.getByRole('button', { name: /website Codex Development · Waiting for approval/ }).click();
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Separate website draft');
@@ -2185,20 +2192,20 @@ try {
   await page.getByRole('button', { name: /^Return to 修复登录/ }).click();
   await page.getByRole('heading', { name: '修复登录 · Gate', exact: true }).waitFor();
   await page.waitForResponse(response => response.url().endsWith('/api/monitor'));
-  assert.equal(await page.getByRole('button', { name: 'View session', exact: true }).count(), 0, 'Polling must not repeat alerts');
+  assert.equal(await page.getByRole('button', { name: 'Open session', exact: true }).count(), 0, 'Polling must not repeat alerts');
   monitor.servers[0].state = 'error';
   await attentionButton.click();
   await page.getByText('Some tools are unavailable; their session status is unknown.', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Close session list' }).click();
+  await page.keyboard.press('Escape');
   monitor.servers[0].state = 'connected';
   await page.waitForResponse(response => response.url().endsWith('/api/monitor'));
-  assert.equal(await page.getByRole('button', { name: 'View session', exact: true }).count(), 0, 'Reconnection must not repeat alerts');
+  assert.equal(await page.getByRole('button', { name: 'Open session', exact: true }).count(), 0, 'Reconnection must not repeat alerts');
   sessions[1].state = 'error'; sessions[1].attentionReason = 'Session error';
-  await page.getByRole('button', { name: 'View session', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Open session', exact: true }).waitFor();
   assert.match(await page.getByRole('status').innerText(), /Session error/);
   await page.getByRole('button', { name: 'Dismiss session notice', exact: true }).click();
   await page.waitForResponse(response => response.url().endsWith('/api/monitor'));
-  assert.equal(await page.getByRole('button', { name: 'View session', exact: true }).count(), 0, 'Dismissed pending work must not toast again');
+  assert.equal(await page.getByRole('button', { name: 'Open session', exact: true }).count(), 0, 'Dismissed pending work must not toast again');
   sessions[1].state = 'running'; delete sessions[1].attentionReason;
   await page.getByLabel('Message', { exact: true }).fill('');
   await chooseOption(reasoning, 'Default: medium');
@@ -2245,9 +2252,10 @@ try {
   detail.requests = [{ id: 'question', threadId: 'gate', kind: 'question', title: 'Codex needs your answer', detail: '', choices: [],
     questions: [{ id: 'scope', text: 'Which repository?', options: ['Current'], secret: false }], answering: false }]; emit();
   await page.getByLabel('Which repository?').fill('Current');
-  await page.getByRole('button', { name: 'Send answer' }).click();
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
   await page.getByLabel('Which repository?').waitFor({ state: 'hidden' });
   assert.deepEqual(writes.at(-1).answers, { scope: 'Current' });
+  await page.setViewportSize(previousSize);
   await bounded(); await shot('chat-mobile');
   const beforeReconnect = writes.length;
   await page.getByRole('button', { name: 'Session details', exact: true }).click();
@@ -2390,6 +2398,7 @@ try {
     usage: { contextTokens: 13236, contextWindow: 1048576 } };
   await page.reload();
   await page.getByRole('button', { name: 'Stop current turn', exact: true }).waitFor();
+  await page.setViewportSize({ width: 1365, height: previousSize.height });
   await page.getByRole('button', { name: 'Usage', exact: true }).click();
   const agyUsage = page.getByRole('dialog', { name: 'Usage', exact: true });
   await agyUsage.getByText(/13.236 \/ 1.048.576 tokens/).waitFor();
@@ -2426,12 +2435,14 @@ try {
   assert.equal(await acpEffort.textContent(), 'Current: xhigh', 'The switched model reports its own current effort');
   await acpEffort.click();
   await page.getByRole('option', { name: 'Low', exact: true }).click();
-  assert.equal(await page.getByText('Applies to your next message', { exact: true }).count(), 1);
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   assert.equal(writes.at(-1).model, undefined, 'A switched ACP model is not resent with input');
   assert.equal(writes.at(-1).effort, 'low');
   await page.getByRole('button', { name: 'Stop current turn', exact: true }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
+  await page.setViewportSize(previousSize);
+  // The sidebar of the wide layout is still there for a moment.
+  await page.getByRole('button', { name: 'Open sidebar', exact: true }).waitFor();
   await showSidebar();
   await page.getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('Machine', { exact: true }), 'Enter manually…');
@@ -2773,6 +2784,8 @@ try {
   await page.getByText('Create with the selected agent', { exact: true }).waitFor();
   assert.equal(createdOn.at(-1), agy.id);
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), '');
+  const narrowSettings = page.getByRole('button', { name: /^Model settings/ });
+  if (page.viewportSize().width < 480) await narrowSettings.click();
   const weeklyRange = page.getByRole('button', { name: 'Usage', exact: true }).filter({ hasText: '7d 40–75% left' });
   await weeklyRange.click();
   assert.ok(usageReads.includes(agy.id), 'Read Antigravity quotas from the selected Antigravity connection');
@@ -2781,6 +2794,8 @@ try {
     await groupedQuota.getByText(label, { exact: true }).waitFor();
   }
   await page.keyboard.press('Escape');
+  await groupedQuota.waitFor({ state: 'hidden' });
+  if (await page.getByRole('dialog', { name: 'Model settings', exact: true }).isVisible()) await page.keyboard.press('Escape');
   await showSidebar();
   agyMonitor.state = 'error'; agyMonitor.error = 'Fixture tool disconnected';
   await page.getByText('Antigravity · Fixture tool disconnected', { exact: true }).waitFor();

@@ -155,6 +155,13 @@ export const test = base.extend({
       port: 0, authType: 'local', tool: 'claude', sshAccountId: account.id }) : undefined;
     const native = new NativeSession();
     const backend = new CodexService(async () => native.connect());
+    const readDetail = backend.detail.bind(backend);
+    // Codex questions take one option. `native.multiple` marks them as those of another tool, and null as those of an older Gate.
+    backend.detail = async (...args) => {
+      const detail = await readDetail(...args);
+      return native.multiple === undefined ? detail : { ...detail, requests: detail.requests.map(request => ({ ...request,
+        questions: request.questions.map(question => ({ ...question, multiple: native.multiple ?? undefined })) })) };
+    };
     const adapters = [{ ...codexAdapter, createBackend: () => backend }];
     const secondary = { place: claudeOn, sessions: new Map(), models: new Map(), modelRequests: [], detailReads: [], beforeDetail: new Map() };
     if (claude) adapters.push({ ...claudeAdapter, createBackend: () => idleBackend(claudeAdapter.tool, secondary) });

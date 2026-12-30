@@ -454,7 +454,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const request: Request = questions
         ? { id: requestId, threadId: id, turnId: cache?.turnId ?? undefined, method: toolName, kind: 'question', title: `${this.flavor.tool.name} needs your answer`,
           detail: '', choices: [], answering: false,
-          questions: questions.map((question, index) => ({ id: String(index), text: String(question?.question ?? ''), secret: false,
+          questions: questions.map((question, index) => ({ id: String(index), text: String(question?.question ?? ''), secret: false, multiple: question?.multiSelect === true,
             options: Array.isArray(question?.options) ? question.options.map((option: any) => String(option?.label ?? option)) : [] })) }
         : { id: requestId, threadId: id, turnId: cache?.turnId ?? undefined, method: toolName, kind: 'approval',
           title: String(options?.title || `Allow ${toolName}?`).slice(0, 200), detail: JSON.stringify(input, null, 2).slice(0, 32_000),

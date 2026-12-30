@@ -235,3 +235,5 @@
 - Do not make an inline grid or flex box the first thing in a list item. A screenshot from macOS matches the bullet's line
   being laid out inside it, which pushes its content away; no browser on Linux shows this. Position small marks absolutely with a fixed line height, as in `.team-at`.
 - Give neighbouring React elements different keys. Two siblings keyed with the same task ID left the closed one on the page.
+- Inside a form, Radix Select reports an empty value while the chosen option is not in the list yet. Ignore it, or a slow list drops the choice and can break the page.
+- An init script in Playwright runs before `document.documentElement` exists. Wait for the root to set the text size, and assert the computed size.

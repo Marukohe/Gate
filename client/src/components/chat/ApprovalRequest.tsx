@@ -1,33 +1,88 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
+import { CircleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { Request } from '@shared/types';
+import type { Question, Request } from '@shared/types';
+
+const answerOf = (question: Question, text: Record<string, string>, chosen: Record<string, string[]>) =>
+  [...question.options.filter((option) => chosen[question.id]?.includes(option)), text[question.id]?.trim() ? text[question.id] : ''].filter(Boolean).join(', ');
 
 export function ApprovalRequest({ request, onAnswer }: { request: Request; onAnswer: (value: object) => Promise<void> }) {
+  const fieldId = useId();
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  // An accepted answer stays locked until a newer read says that this request still waits.
+  const [accepted, setAccepted] = useState<Request>();
   const [error, setError] = useState('');
-  async function answer(value: object) {
-    setBusy(true); setError('');
-    try { await onAnswer(value); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  const [text, setText] = useState<Record<string, string>>({});
+  const [chosen, setChosen] = useState<Record<string, string[]>>({});
+  const [sending, setSending] = useState<string>();
+  const waiting = busy || request.answering || accepted === request;
+  const { questions } = request;
+  const only = questions.length === 1 ? questions[0] : undefined;
+  // Only a Gate that reports this knows that one option is the whole answer. Older ones leave it out.
+  const direct = only?.multiple === false;
+  const complete = questions.every((question) => answerOf(question, text, chosen));
+
+  async function answer(value: object, option?: string) {
+    if (running.current || waiting) return;
+    running.current = true;
+    setBusy(true); setError(''); setSending(option);
+    try { await onAnswer(value); setAccepted(request); }
+    catch (e) { setError((e as Error).message); }
+    finally { running.current = false; setBusy(false); setSending(undefined); }
   }
   function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); void answer({ answers: Object.fromEntries(new FormData(event.currentTarget)) });
+    event.preventDefault();
+    if (complete) void answer({ answers: Object.fromEntries(questions.map((question) => [question.id, answerOf(question, text, chosen)])) });
   }
-  return <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
-    <p className="text-sm font-medium">{request.title}</p>
-    {request.kind === 'question' ? <form onSubmit={submit} className="mt-3 space-y-4">
-      {request.questions.map((q) => <label key={q.id} className="form-field">{q.text}
-        {q.options.length > 0 && <span className="text-xs text-muted-foreground">{q.options.join(' · ')}</span>}
-        <Input name={q.id} aria-label={q.text} type={q.secret ? 'password' : 'text'} required disabled={busy || request.answering} />
-      </label>)}
-      <Button size="sm" disabled={busy || request.answering}>Send answer</Button>
+  function choose(question: Question, option: string) {
+    if (direct) { void answer({ answers: { [question.id]: option } }, option); return; }
+    if (question.multiple) {
+      setChosen((current) => {
+        const previous = current[question.id] ?? [];
+        return { ...current, [question.id]: previous.includes(option) ? previous.filter((item) => item !== option) : [...previous, option] };
+      });
+    } else setText((current) => ({ ...current, [question.id]: option }));
+  }
+  const isChosen = (question: Question, option: string) => question.multiple ? !!chosen[question.id]?.includes(option)
+    : direct ? sending === option : text[question.id] === option;
+
+  const asks = request.kind === 'question';
+  // Most tools already say "needs your answer" in the title.
+  const heading = asks ? 'Needs your answer' : 'Needs your decision';
+  const send = <Button size="sm" disabled={waiting || !complete}>{only ? 'Send' : 'Send answers'}</Button>;
+  return <section aria-label={request.title || heading} className="chat-question">
+    <p className="chat-question-top"><CircleAlert aria-hidden="true" />
+      {asks && /needs your (answer|input)$/i.test(request.title) ? request.title
+        : <>{heading}{request.title && <span>· {request.title}</span>}</>}</p>
+    {asks ? <form onSubmit={submit}>
+      {questions.map((question, index) => {
+        const id = `${fieldId}-${index}`;
+        return <div key={question.id} className="chat-question-item">
+          <label htmlFor={id}>{question.text}</label>
+          {question.multiple && <p className="field-help">Choose one or more.</p>}
+          {question.options.length > 0 && <div role="group" aria-label="Suggested answers" className="chat-question-options">
+            {question.options.map((option) => <Button key={option} type="button" size="sm" variant="outline" disabled={waiting}
+              aria-pressed={direct ? undefined : isChosen(question, option)} data-chosen={isChosen(question, option) || undefined}
+              onClick={() => choose(question, option)}>{option}</Button>)}
+          </div>}
+          <div className="flex gap-1.5">
+            <Input id={id} type={question.secret ? 'password' : 'text'} autoComplete="off" disabled={waiting}
+              placeholder={question.options.length ? 'Something else' : 'Your answer'} value={text[question.id] ?? ''}
+              onChange={(event) => setText((current) => ({ ...current, [question.id]: event.target.value }))} />
+            {only && send}
+          </div>
+        </div>;
+      })}
+      {!only && <div className="chat-question-send">{send}</div>}
     </form> : <>
-      <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">{request.detail}</pre>
-      <div className="mt-3 flex flex-wrap gap-2">{request.choices.map((choice) => <Button key={choice} size="sm"
-        variant={choice === 'accept' ? 'default' : 'outline'} disabled={busy || request.answering} onClick={() => void answer({ decision: choice })}>
+      <pre>{request.detail}</pre>
+      <div className="chat-question-options">{request.choices.map((choice) => <Button key={choice} size="sm"
+        variant={choice === 'accept' ? 'default' : 'outline'} disabled={waiting} onClick={() => void answer({ decision: choice })}>
         {request.choiceLabels?.[choice] ?? (choice === 'accept' ? 'Allow once' : choice === 'decline' ? 'Decline' : 'Cancel')}</Button>)}</div>
     </>}
-    {request.answering && <p className="mt-2 text-xs text-muted-foreground">Waiting for the agent to confirm…</p>}
-    {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
-  </div>;
+    {request.answering && <p className="field-help mt-2">Waiting for the agent to confirm…</p>}
+    {error && <p role="alert" className="frame-error mt-2">{error}</p>}
+  </section>;
 }

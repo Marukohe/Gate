@@ -110,7 +110,8 @@ for (const width of [1440, 390]) {
       await delay(400);
       await route.fulfill({ json: { buckets: [{ id: 'codex', windows: [{ usedPercent: 37, durationMinutes: 10080 }] }] } });
     });
-    await recordPositions(page, ['header h1', '[data-message-id="previous"]', 'textarea', '[aria-label="Model"]', 'button[aria-label="Usage"]']);
+    await recordPositions(page, ['header h1', '[data-message-id="previous"]', 'textarea', '.compose-attach', 'button[type="submit"]',
+      ...width === 390 ? ['[aria-label^="Model settings"]'] : ['[aria-label="Model"]', 'button[aria-label="Usage"]']]);
     await page.addInitScript(() => {
       const frame = () => {
         if (document.querySelector('[data-message-id="tool"]')?.getClientRects().length) window.toolVisible = true;
@@ -121,9 +122,9 @@ for (const width of [1440, 390]) {
     await page.reload();
     await expect(page.getByText('Existing history', { exact: true })).toBeVisible();
     await expect(page.locator(`[data-simple-mode=${simpleMode}]`)).toBeVisible();
-    await expect(page.getByLabel('Model', { exact: true })).toHaveText('Full model name');
+    await expect(width === 390 ? page.getByRole('button', { name: /^Model settings/ }) : page.getByLabel('Model', { exact: true })).toHaveText('Full model name');
     await expect(page.getByLabel('Schedule prompt', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('Usage', { exact: true })).toHaveText('7d 63% left');
+    await expect(page.locator('button[aria-label="Usage"]')).toHaveText('7d 63% left');
     await expectStable(page);
     expect(await page.evaluate(() => !!window.toolVisible)).toBe(!simpleMode);
   });

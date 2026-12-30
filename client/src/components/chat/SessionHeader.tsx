@@ -11,6 +11,8 @@ import { useMonitorStore } from '@/stores/monitor-store';
 import { useTeamStore } from '@/stores/team-store';
 import type { SessionDetail } from '@shared/types';
 
+const action = 'h-8 w-full justify-start gap-2.5 px-2 text-[13px] font-normal pointer-coarse:h-11 pointer-coarse:text-[15px]';
+
 interface SessionHeaderProps {
   target: HTMLElement | null;
   open: boolean;
@@ -52,21 +54,22 @@ export const SessionHeader = memo(function SessionHeader({
     </div>
     <Popover.Portal><Popover.Content align="start" sideOffset={10} collisionPadding={16} aria-label="Session details"
       onCloseAutoFocus={(event) => { if (focusMovedOn(event)) event.preventDefault(); }}
-      className="z-50 w-[min(24rem,calc(100vw-2rem))] space-y-3 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
-      <div className="flex items-start gap-2">
-        <p className="min-w-0 flex-1 break-words text-sm font-semibold">{detail?.session.name ?? 'Session'}</p>
+      className="gate-pop w-[min(21rem,calc(100vw-2rem))] p-1.5">
+      <div className="flex items-start gap-2 pt-1 pl-2">
+        <p className="min-w-0 flex-1 py-0.5 text-sm font-semibold break-words">{detail?.session.name ?? 'Session'}</p>
         {!inTeam && <SessionPinButton sessionKey={sessionKeyValue} disabled={!detail} />}
       </div>
-      <dl className="space-y-2 text-xs">
-        <div><dt className="text-muted-foreground">Server</dt><dd className="mt-1 break-words">{serverName}</dd></div>
-        <div><dt className="text-muted-foreground">Working directory</dt><dd className="mt-1 break-all">{detail?.session.cwd || 'Loading…'}</dd></div>
-        <div><dt className="text-muted-foreground">Status</dt><dd className="mt-1">{offline ? 'Reconnecting…' : detail ? labels[detail.session.state] : 'Loading…'}</dd></div>
+      <dl className="pop-facts px-2 pt-1 pb-2.5">
+        <dt>Status</dt><dd>{offline ? 'Reconnecting…' : labels[detail.session.state]}</dd>
+        {detail.toolName && <><dt>Tool</dt><dd>{detail.toolName}</dd></>}
+        <dt>Server</dt><dd>{serverName}</dd>
+        <dt>Folder</dt><dd>{detail.session.cwd}</dd>
       </dl>
-      {detail?.toolName && <p className="text-xs text-muted-foreground">{detail.toolName}</p>}
-      {detail?.statusNote && <p className="text-xs text-muted-foreground">{detail.statusNote}</p>}
-      <div className="-mx-4 -mb-2 flex flex-col gap-0.5 border-t px-2 pt-2">
+      {detail.statusNote && <p className="field-help px-2 pb-2.5">{detail.statusNote}</p>}
+      <div className="pop-line mt-0!" />
+      <div className="flex flex-col">
         {capabilities?.fork && <Button variant="ghost" size="sm"
-          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          className={action}
           disabled={!detail || offline || !!detail.turnId || !!handoff.busy}
           title={detail?.turnId ? 'Fork after this turn finishes' : 'Copy this native conversation into a new session'}
           onClick={onFork}>
@@ -74,7 +77,7 @@ export const SessionHeader = memo(function SessionHeader({
           <span>Fork</span>
         </Button>}
         <Button variant="ghost" size="sm"
-          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          className={action}
           disabled={!detail || offline || !!handoff.busy}
           title="Start a new task with an editable excerpt of this conversation"
           onClick={onContinue}>
@@ -83,7 +86,7 @@ export const SessionHeader = memo(function SessionHeader({
         </Button>
         {onStartTeam && !inTeam && !offline && detail.session.canInput && canLead !== undefined && <>
           <Button variant="ghost" size="sm"
-            className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+            className={action}
             disabled={!canLead || !!handoff.busy} aria-describedby={canLead ? undefined : 'start-team-blocked'}
             title="This conversation leads a new team and keeps what it knows"
             onClick={onStartTeam}>
@@ -94,13 +97,13 @@ export const SessionHeader = memo(function SessionHeader({
         </>}
         {handoff.error && <p role="alert" className="break-words px-2 py-1 text-xs text-destructive">{handoff.error}</p>}
         {capabilities?.todos && <Button variant="ghost" size="sm"
-          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          className={action}
           onClick={onOpenTodos}>
           <ListTodo className="size-4 text-muted-foreground" />
           <span>Todo list</span>
         </Button>}
         {canRename && <Button variant="ghost" size="sm"
-          className="h-8 w-full justify-start gap-2.5 px-2 font-normal"
+          className={action}
           aria-label="Rename session" disabled={!detail || offline || savingName}
           onClick={onOpenRename}>
           <Pencil className="size-4 text-muted-foreground" />

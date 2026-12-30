@@ -48,6 +48,8 @@ export function describeRequest(message: RpcMessage): Request {
         id: String(q.id), text: String(q.question),
         options: Array.isArray(q.options) ? q.options.map((o) => String(o.label)) : [],
         secret: !!q.isSecret,
+        // Codex offers mutually exclusive options.
+        multiple: false,
       })),
     };
   }
@@ -101,6 +103,8 @@ export function describeRequest(message: RpcMessage): Request {
           .filter(Boolean).join(' — '),
         options: elicitationOptions(prop),
         secret: false,
+        // A list takes several values, but the form is answered with one.
+        ...(prop.type !== 'array' && { multiple: false }),
       })),
     };
   }

@@ -32,15 +32,15 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
 
   return <Popover.Root>
     <Popover.Trigger asChild>
-      <Button variant="outline" size="xs" className="h-7 min-w-[5.625rem] shrink-0 font-normal tabular-nums transition-colors" aria-label="Usage"
+      <Button type="button" variant="ghost" size="xs" className="compose-usage" aria-label="Usage"
         title={weekly ? `Weekly quota: ${weekly}` : 'Usage'}>
         {weekly ? `7d ${weekly}` : <><Gauge />Usage</>}
       </Button>
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Usage"
-        className="z-50 max-h-[min(26rem,calc(100dvh-2rem))] w-[min(20rem,calc(100vw-1.5rem))] space-y-3 overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
-        <h2 className="text-sm font-semibold">Usage</h2>
+        className="gate-pop max-h-[min(26rem,var(--radix-popover-content-available-height))] w-[min(18rem,calc(100vw-1.5rem))] space-y-2.5 p-3.5">
+        <h2 className="text-xs font-semibold">This conversation</h2>
         {usage && (usage.contextTokens !== undefined || usage.totalTokens !== undefined || usage.contextPercent !== undefined) ? <dl className="space-y-2 text-xs">
           {usage.contextTokens !== undefined ? <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Context</dt>
             <dd className="tabular-nums">{tokens.format(usage.contextTokens)}
@@ -50,7 +50,7 @@ export function UsagePopover({ serverId, usage }: { serverId: string; usage?: Se
           {usage.totalTokens !== undefined && <div className="flex flex-wrap justify-between gap-1"><dt className="text-muted-foreground">Session total</dt>
             <dd className="tabular-nums">{tokens.format(usage.totalTokens)} tokens</dd></div>}
         </dl> : <p className="text-xs text-muted-foreground">Waiting for session usage.</p>}
-        <section className="space-y-2 border-t pt-3">
+        <section className="space-y-2 border-t border-(--hairline) pt-2.5">
           <h3 className="text-xs font-semibold">Account limits</h3>
           {error ? <p role="status" className="break-words text-xs text-muted-foreground">{error}</p>
             : buckets === null ? <p role="status" className="text-xs text-muted-foreground">Loading account limits…</p>

@@ -1,8 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { Popover } from 'radix-ui';
-import { ArrowUp, CalendarClock, FileText, LoaderCircle, MessageCircleQuestion, Paperclip, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, FileText, LoaderCircle, MessageCircleQuestion, Paperclip, Square, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { api, ApiError, post, readSnapshot, type Snapshot } from '@/lib/api';
@@ -14,6 +13,7 @@ import { ConversationItems } from './ConversationItems';
 import { simpleRowCount, simpleTurns } from './simple-turns';
 import type { UpdateControls } from './SimpleTurnRows';
 import { FolderPicker } from './FolderPicker';
+import { ComposerSettings } from './ComposerSettings';
 import { SessionMessageInput } from './MessageInput';
 import { RenameSessionDialog } from './RenameSessionDialog';
 import { SessionHeader } from './SessionHeader';
@@ -873,12 +873,30 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     return () => cancelAnimationFrame(frame);
   }, [shouldPrefill, visible, offline, loadingOlder, historyError, restoringAnchor, older]);
   const effortPicker = capabilities?.effort !== false && <SelectMenu aria-label="Reasoning effort" value={detail?.turnId ? '' : selectedEffort} side="top"
-    className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setEffort}
+    onValueChange={setEffort}
     disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !efforts.length}
     title={detail?.turnId ? 'Change reasoning effort after this turn finishes' : 'Reasoning effort for your next message'}
     options={[{ value: '', label: defaultEffort ? `${draftModel ? 'Default' : 'Current'}: ${defaultEffort}` : 'Model default' },
       ...efforts.map(({ id, description }) => ({ value: id, title: description,
         label: id === 'xhigh' ? 'Extra high' : id.charAt(0).toUpperCase() + id.slice(1) }))]} />;
+  const currentModel = models.find((option) => option.id === detail?.session.model)?.name || detail?.session.model || 'Current model';
+  const modelPicker = capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top" onValueChange={setModel}
+    disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
+    title={detail?.turnId ? 'Change model after this turn finishes' : switchesModel ? 'Switch the session model' : 'Model for your next message'}
+    options={[{ value: '', label: currentModel }, ...models
+      .filter((option) => option.id !== detail?.session.model)
+      .map((option) => ({ value: option.id, label: option.name }))]} />;
+  const speedPicker = speedOptions.length > 0 && <SelectMenu aria-label="Inference speed" value={displayedTier} side="top"
+    onValueChange={(serviceTier) => update(key, { serviceTier })}
+    disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError}
+    title={detail?.turnId ? 'Change inference speed after this turn finishes' : 'Inference speed for your next message'}
+    placeholder={displayedTier} options={speedOptions} />;
+  // Only what keeps a message from being sent, or the models from being chosen, takes a line of its own.
+  const composerNote = isShell || isSide || directoryError ? null
+    : modelsReady && modelError ? <span role="status">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
+    : detail?.session.compacting ? 'Wait for context compaction to finish.'
+    : runningInputBlocked ? supportsSideQuestion ? 'Wait for this turn to finish, stop it, or type /btw for a side question.' : 'Wait for this turn to finish, or stop it to send another message.'
+    : null;
   const handleFork = useCallback(() => void startHandoff('fork', onFork), [startHandoff, onFork]);
   const handleContinue = useCallback(() => void startHandoff('continue', () => onContinue(latestDetail.current!.session.cwd)), [startHandoff, onContinue]);
   const handleOpenTodos = useCallback(() => { setShowDetails(false); setShowTodos(true); }, []);
@@ -950,10 +968,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         </div>}
       {detail && !visibleCount && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
     </div></div></div>
-    <div className="border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"><div className="mx-auto max-w-3xl space-y-3">
-      {detail?.requests.map((request) => <ApprovalRequest key={request.id} request={request} onAnswer={async (value) => {
+    <div className={`bg-background px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 ${detail?.requests.length ? 'chat-asking' : ''}`}><div className="mx-auto max-w-3xl space-y-2">
+      {!!detail?.requests.length && <div className="chat-questions">{detail.requests.map((request) => <ApprovalRequest key={request.id} request={request} onAnswer={async (value) => {
         try { await post(`${base}/requests/${encodeURIComponent(request.id)}`, value); } finally { await refresh(); }
-      }} />)}
+      }} />)}</div>}
       {bannerError && <div role="alert" className="flex items-start gap-2 text-sm text-destructive"><p className="min-w-0 flex-1 break-words">{bannerError}</p>
         <button className="shrink-0 text-xs underline" onClick={() => { setError(''); setRefreshError(''); }}>Dismiss</button></div>}
       {directoryError && <div className="space-y-2">
@@ -962,57 +980,17 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           onSelect={cwd => void recoverSession(cwd)} />
       </div>}
       {detail && !detail.session.canInput && <p className="text-sm text-muted-foreground">Continue this child session through its parent conversation.</p>}
-      {directoryError ? null : isShell ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><Terminal className="size-3.5 shrink-0" />
-        <span className="truncate" title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
-        : isSide ? <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"><MessageCircleQuestion className="size-3.5 shrink-0" />
-          <span className="truncate">Side question (/btw) · Uses session context without interrupting or changing history</span></p>
-        : <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <div className={`flex min-w-0 max-w-full items-center gap-2 ${!detail || waitForModels ? 'invisible' : ''}`}>
-          {capabilities?.models !== false && <SelectMenu aria-label="Model" value={draftModel} side="top"
-            className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={setModel}
-            disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError || !models.length}
-            title={detail?.turnId ? 'Change model after this turn finishes' : switchesModel ? 'Switch the session model' : 'Model for your next message'}
-            options={[{ value: '', label: models.find((option) => option.id === detail?.session.model)?.name || detail?.session.model || 'Current model' }, ...models
-              .filter((option) => option.id !== detail?.session.model)
-              .map((option) => ({ value: option.id, label: option.name }))]} />}
-          {speedOptions.length ? <Popover.Root>
-            <Popover.Trigger asChild>
-              <Button variant="outline" size="xs" aria-label="Reasoning settings" className="h-7 shrink-0 font-normal">
-                <SlidersHorizontal aria-hidden="true" /><span className="hidden sm:inline">Reasoning</span>
-              </Button>
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Content aria-label="Reasoning settings" side="top" align="center" sideOffset={8} collisionPadding={12}
-                className="z-50 w-52 space-y-3 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg">
-                <label className="block space-y-1 text-xs"><span>Reasoning effort</span>{effortPicker}</label>
-                <label className="block space-y-1 text-xs"><span>Inference speed</span>
-                  <SelectMenu aria-label="Inference speed" value={displayedTier} side="top"
-                    className="h-7 w-auto max-w-full px-2 text-xs" onValueChange={(serviceTier) => update(key, { serviceTier })}
-                    disabled={busy || offline || !detail?.session.canInput || !!detail?.turnId || loadingModels || !!modelError}
-                    title={detail?.turnId ? 'Change inference speed after this turn finishes' : 'Inference speed for your next message'}
-                    placeholder={displayedTier} options={speedOptions} />
-                </label>
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover.Root> : effortPicker}
-          {capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />}
-        </div>
-        {modelsReady && modelError ? <span role="status" className="min-w-0 break-words">Models unavailable. {modelError} <button type="button" className="underline" onClick={() => setModelRevision((value) => value + 1)}>Retry models</button></span>
-          : detail?.session.compacting ? <span>Wait for context compaction to finish.</span>
-          : runningInputBlocked ? <span>{supportsSideQuestion ? 'Wait for this turn to finish, stop it, or type /btw for a side question.' : 'Wait for this turn to finish, or stop it to send another message.'}</span>
-            : detail?.turnId ? <span>Change settings between turns</span> : model || selectedEffort || speedOverride ? <span>Applies to your next message</span> : null}
-      </div>}
       <form onSubmit={send} className={`space-y-2 ${!detail && !bannerError ? 'invisible' : ''}`}
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
         onDrop={(event) => { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
         {hasAttachments && <div aria-label="Attachments" className="flex items-center gap-2 overflow-x-auto py-1">
-          {images.map((image) => <div key={image.id} className="relative shrink-0 rounded-lg border bg-muted/30 p-1" title={image.name}>
+          {images.map((image) => <div key={image.id} className="relative shrink-0 rounded-lg border bg-background p-1" title={image.name}>
             <img src={image.url} alt={image.name} className="size-16 rounded object-contain" />
             <button type="button" aria-label={`Remove ${image.name}`} disabled={busy}
               onClick={() => update(key, { images: images.filter((entry) => entry.id !== image.id) })}
-              className="absolute right-0 top-0 rounded-full border bg-background p-0.5 shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3.5" /></button>
+              className="absolute right-0 top-0 rounded-full border bg-background p-0.5 after:absolute after:-inset-1 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:-inset-3.5"><X className="size-3.5" /></button>
           </div>)}
-          {attachedFiles.map((entry) => <div key={entry.id} className="flex max-w-52 shrink-0 items-center gap-2 rounded-lg border bg-muted/30 px-2.5 py-2 text-xs" title={entry.name}>
+          {attachedFiles.map((entry) => <div key={entry.id} className="flex max-w-52 shrink-0 items-center gap-2 rounded-lg border bg-background px-2.5 py-2 text-xs" title={entry.name}>
             <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium">{entry.name}</p>
@@ -1020,28 +998,37 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
             </div>
             <button type="button" aria-label={`Remove ${entry.name}`} disabled={busy}
               onClick={() => update(key, { attachedFiles: attachedFiles.filter((item) => item.id !== entry.id) })}
-              className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3.5" /></button>
+              className="relative shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground after:absolute after:-inset-1 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:-inset-3.5"><X className="size-3.5" /></button>
           </div>)}
         </div>}
         {isShell && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before running a shell command.</p>}
         {isSide && hasAttachments && <p role="status" className="text-xs text-muted-foreground">Remove attachments before asking a side question.</p>}
         {/* Revalidating a cached session briefly disables input. Don't animate that change on every switch. */}
-        <div className="flex items-end gap-2 max-[359px]:gap-1.5 [&>button]:transition-colors">
-        <input ref={fileInput} type="file" aria-label="Attachment files" multiple hidden
-          onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-        <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"
-          disabled={busy || offline || !detail?.session.canInput || isShell || isSide} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
-        <SessionMessageInput viewKey={key} ref={messageInput} disabled={busy || !detail?.session.canInput || offline} />
-        {/* Keep the slot even if an older server declines after typing begins. */}
-        {!supportsSchedules && <span aria-hidden="true" className="size-10 shrink-0" />}
-        {supportsSchedules && <Button type="button" variant="outline" size="icon-lg" aria-label="Schedule prompt" title="Schedule prompt"
-          disabled={busy || offline || !detail?.session.canInput || isShell || isSide || hasAttachments} onClick={() => {
-            if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });
-          }}><CalendarClock /></Button>}
-        {!isShell && !isSide && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-lg" variant="outline" aria-label="Stop current turn" disabled={busy || offline} onClick={() => void stop()}><Square className="size-4" /></Button>}
-        <Button type="submit" size="icon-lg" aria-label={isShell ? 'Run shell command' : isSide ? 'Ask side question' : detail?.turnId ? 'Send update' : 'Send message'}
-          disabled={offline || !detail?.session.canInput || (isSide ? hasAttachments || sideChatDisabled || sideChatAsking : busy || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments))}>{isShell ? <Terminal /> : isSide ? <MessageCircleQuestion /> : <ArrowUp />}</Button>
+        <div className="chat-compose">
+          <SessionMessageInput viewKey={key} ref={messageInput} className="chat-text" disabled={busy || !detail?.session.canInput || offline} />
+          <div className="compose-bar">
+            <input ref={fileInput} type="file" aria-label="Attachment files" multiple hidden
+              onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+            <Button type="button" size="icon-sm" variant="ghost" className="compose-attach" aria-label="Attach files" title="Attach files or images (or paste / drop)"
+              disabled={busy || offline || !detail?.session.canInput || isShell || isSide} onClick={() => fileInput.current?.click()}><Paperclip /></Button>
+            {isShell ? <p className="compose-mode"><Terminal aria-hidden="true" /><span title={detail?.session.cwd}>Shell · {detail?.session.cwd}</span></p>
+              : isSide ? <p className="compose-mode"><MessageCircleQuestion aria-hidden="true" /><span title="Uses session context without interrupting or changing history">Side question · does not interrupt or change this conversation</span></p>
+              : <ComposerSettings ready={!!detail && !waitForModels} model={modelPicker} effort={effortPicker} speed={speedPicker}
+                name={capabilities?.models === false ? 'Settings' : draftModel && selectedModel?.name || currentModel}
+                usage={capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />} />}
+            <span className="compose-end">
+              {/* Nothing stands before this button, so an older server without schedules moves nothing. */}
+              {supportsSchedules && <Button type="button" variant="ghost" size="icon-sm" aria-label="Schedule prompt" title="Schedule prompt"
+                disabled={busy || offline || !detail?.session.canInput || isShell || isSide || hasAttachments} onClick={() => {
+                  if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });
+                }}><CalendarClock /></Button>}
+              {!isShell && !isSide && detail?.turnId && capabilities?.interrupt !== false && <Button type="button" size="icon-sm" variant="ghost" aria-label="Stop current turn" title="Stop" disabled={busy || offline} onClick={() => void stop()}><Square /></Button>}
+              <Button type="submit" size="icon-sm" aria-label={isShell ? 'Run shell command' : isSide ? 'Ask side question' : detail?.turnId ? 'Send update' : 'Send message'}
+                disabled={offline || !detail?.session.canInput || (isSide ? hasAttachments || sideChatDisabled || sideChatAsking : busy || (isShell ? !hasInput || hasAttachments : runningInputBlocked || !hasInput && !hasAttachments))}>{isShell ? <Terminal /> : isSide ? <MessageCircleQuestion /> : <ArrowUp />}</Button>
+            </span>
+          </div>
         </div>
+        {composerNote && <p className="compose-note">{composerNote}</p>}
       </form>
     </div></div>
     {showTodos && <Suspense fallback={null}><TodoDialog path={`${base}/todos`} uploadPath={`${base}/files/upload`} supportsImages={capabilities?.images !== false} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} /></Suspense>}
