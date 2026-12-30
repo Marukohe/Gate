@@ -892,7 +892,8 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       expect(readFileSync(join(root, 'release'), 'utf8').trim()).toBe(newRel);
 
       // Queued turn q2 now executes ONCE on the NEW release!
-      await waitUntil(() => existsSync(join(accountData, 'sent.log')), 5_000);
+      // The child writes sent.log before the parent receives the acknowledgement.
+      await waitUntil(() => existsSync(join(accountData, 'sent.log')) && db.teams.delivery(q2.id)?.status === 'running', 5_000);
       const sentLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string; len: number });
       expect(sentLines.map(({ release, sid }) => ({ release, sid }))).toEqual([{ release: newRel, sid: 'team-s2' }]);
       expect(sentLines[0].len).toBeGreaterThan(0);
@@ -1499,7 +1500,8 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
 
       releaseFail();
       await waitUntil(() => !manager.yieldMode('tool-1') && manager.status(acc3.id)?.state === 'error', 5_000);
-      await waitUntil(() => readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').length === 3, 5_000);
+      await waitUntil(() => db.teams.delivery(qAfterFail.id)?.status === 'running' &&
+        readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').length === 3, 5_000);
       expect(db.teams.delivery(qAfterFail.id)?.status).toBe('running');
       const finalLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string });
       expect({ release: finalLines[2].release, sid: finalLines[2].sid }).toEqual({ release: newRel, sid: 'team-s2' });
