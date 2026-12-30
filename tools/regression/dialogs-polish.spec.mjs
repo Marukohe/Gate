@@ -600,3 +600,146 @@ test('ConfirmDialog blocks stale member session rebind, blocks stale schedule ed
 
   expect(nativeDialogs).toEqual([]);
 });
+
+test('pre-submit fresh verification blocks stale deletes across two tabs without waiting for polling and blocks stale session resets when detail reads lag', async ({ page, other, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  const store = gate.teamStore;
+  const serverId = gate.serverUrl.split('/').at(-1);
+
+  // --- Part 1: Two-tab schedule edit vs immediate Delete (no poll wait) + verification failure ---
+  await gate.open(page);
+  await gate.open(other);
+  const schedRes = await page.request.post(gate.sessionUrl + '/schedules', {
+    data: { cwd: '/repo', prompt: 'Tab A original prompt', timeZone: 'UTC', weekday: null, intervalSeconds: 3600 },
+  });
+  expect(schedRes.status(), await schedRes.text()).toBe(201);
+
+  // Tab A opens Delete confirm dialog.
+  await page.getByRole('button', { name: 'Scheduled prompts', exact: true }).click();
+  const listA = page.getByRole('dialog', { name: 'Scheduled prompts' });
+  await expect(listA.getByText('Tab A original prompt')).toBeVisible();
+  await listA.getByRole('button', { name: 'More for Tab A original prompt' }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  const confirmA = page.getByRole('dialog', { name: 'Delete this schedule?' });
+  await expect(confirmA).toBeVisible();
+
+  // Tab B edits and saves the same schedule.
+  await other.getByRole('button', { name: 'Scheduled prompts', exact: true }).click();
+  const listB = other.getByRole('dialog', { name: 'Scheduled prompts' });
+  await expect(listB.getByText('Tab A original prompt')).toBeVisible();
+  await listB.getByRole('button', { name: 'More for Tab A original prompt' }).click();
+  await other.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const editB = other.getByRole('dialog', { name: 'Edit schedule' });
+  await editB.getByLabel('Prompt', { exact: true }).fill('Tab B updated prompt');
+  await editB.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(listB.getByText('Tab B updated prompt')).toBeVisible();
+
+  // Immediately confirm Delete in Tab A BEFORE Tab A's 5s poll ticks.
+  let scheduleDeleteCalls = 0;
+  let failScheduleRead = false;
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'DELETE' && req.path.includes('/schedules/')) scheduleDeleteCalls++;
+    if (failScheduleRead && req.method === 'GET' && req.path === '/schedules') {
+      return res.status(503).json({ error: 'Schedule store offline.' });
+    }
+    next();
+  };
+  await expect(confirmA.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+  await confirmA.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(confirmA.getByRole('alert')).toContainText('changed while this dialog was open');
+  expect(scheduleDeleteCalls).toBe(0);
+  await confirmA.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirmA).toHaveCount(0);
+  await expect(listA.getByText('Tab B updated prompt')).toBeVisible();
+
+  // Verification read failure must also prevent DELETE.
+  await listA.getByRole('button', { name: 'More for Tab B updated prompt' }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await expect(confirmA).toBeVisible();
+  failScheduleRead = true;
+  await confirmA.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(confirmA.getByRole('alert')).toContainText('Schedule store offline.');
+  expect(scheduleDeleteCalls).toBe(0);
+  failScheduleRead = false;
+  await confirmA.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('Escape');
+  const afterSched = await (await page.request.get(gate.origin + '/api/schedules')).json();
+  expect(afterSched.schedules.map((item) => item.prompt)).toEqual(['Tab B updated prompt']);
+
+  // --- Part 2: Member New session with delayed background team detail GET + real PUT rebind ---
+  gate.native.beforeApi = undefined;
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers: { Origin: gate.origin },
+    data: {
+      name: 'LagCheck',
+      goal: 'Verify fresh session checks',
+      members: [
+        { handle: 'Lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+        { handle: 'Kai', role: 'developer', duty: 'Code', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const { id } = await created.json();
+  const kai = store.members(id).find((m) => m.handle === 'Kai');
+  store.saveSession(kai.id, { serverId, cwd: '/repo', sessionId: 'session-before-rebind', told: {} });
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^LagCheck/ }).click();
+  await page.getByRole('textbox', { name: 'Message the team' }).waitFor();
+  await page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: 'Team settings', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Team settings' });
+  await form.getByRole('tab', { name: /^Members/ }).click();
+  await form.locator('.team-roster-row').filter({ hasText: 'Kai' }).click();
+  const kaiGroup = page.getByRole('group', { name: 'Member Kai', exact: true });
+  await kaiGroup.getByRole('button', { name: 'New session', exact: true }).click();
+  const renewDialog = page.getByRole('dialog', { name: 'Start a new session for Kai?' });
+  await expect(renewDialog).toBeVisible();
+
+  // Hold background team detail GETs triggered by the WebSocket event so cached UI still believes
+  // Kai is on session-before-rebind when Start new session is clicked; then allow renew()'s own fresh GET.
+  let newSessionCalls = 0;
+  let releaseDelayedGet;
+  const delayedGet = new Promise((resolve) => { releaseDelayedGet = resolve; });
+  let allowFreshTeamRead = false;
+  let failFreshTeamRead = false;
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'POST' && req.path === `/teams/${id}/members/${kai.id}/new-session`) newSessionCalls++;
+    if (req.method === 'GET' && req.path === `/teams/${id}`) {
+      if (failFreshTeamRead) return res.status(503).json({ error: 'Team service unavailable.' });
+      if (!allowFreshTeamRead) await delayedGet;
+    }
+    next();
+  };
+
+  const rebind = await page.request.put(`${gate.origin}/api/teams/${id}/members/${kai.id}/session`, {
+    headers: { Origin: gate.origin },
+    data: { serverId, sessionId: 'native' },
+  });
+  expect(rebind.ok(), await rebind.text()).toBe(true);
+  await page.waitForTimeout(150);
+
+  // Confirm button is still enabled because the background GET is held;
+  // pre-submit fresh verification must catch the rebind and refuse to send new-session.
+  await expect(renewDialog.getByRole('button', { name: 'Start new session', exact: true })).toBeEnabled();
+  allowFreshTeamRead = true;
+  await renewDialog.getByRole('button', { name: 'Start new session', exact: true }).click();
+  await expect(renewDialog.getByRole('alert')).toContainText('session changed');
+  expect(newSessionCalls).toBe(0);
+  expect(store.session(kai.id)?.sessionId).toBe('native');
+  releaseDelayedGet();
+  await renewDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(renewDialog).toHaveCount(0);
+
+  // Fresh read failure must also block new-session and keep Kai bound to 'native'.
+  await kaiGroup.getByRole('button', { name: 'New session', exact: true }).click();
+  await expect(renewDialog).toBeVisible();
+  failFreshTeamRead = true;
+  await renewDialog.getByRole('button', { name: 'Start new session', exact: true }).click();
+  await expect(renewDialog.getByRole('alert')).toContainText('Team service unavailable.');
+  expect(newSessionCalls).toBe(0);
+  expect(store.session(kai.id)?.sessionId).toBe('native');
+  failFreshTeamRead = false;
+  await renewDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  expect(nativeDialogs).toEqual([]);
+});

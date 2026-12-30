@@ -179,6 +179,22 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
     setPending(rows => ({ ...rows, [key]: 'delete' }));
     setProblems(rows => ({ ...rows, [key]: undefined }));
     try {
+      let fresh: ScheduleList;
+      try {
+        fresh = await api<ScheduleList>('/schedules', { cache: 'no-store' });
+      } catch (readError) {
+        throw new Error(`Could not verify the latest schedule before deleting. ${(readError as Error).message}`);
+      }
+      setList(fresh);
+      const latest = fresh.schedules.find((row) => row.serverId === schedule.serverId && row.id === schedule.id);
+      if (!latest) {
+        throw new Error(fresh.unavailable.length
+          ? 'Could not verify this schedule because its Gate is currently unavailable.'
+          : 'This schedule was already removed.');
+      }
+      if (!sameScheduleConfig(schedule, latest)) {
+        throw new Error('This schedule changed while this dialog was open. Cancel and review the updated schedule before deleting.');
+      }
       await api(schedulePath(schedule), { method: 'DELETE' });
       adopt(schedule.serverId, schedule.id, null);
     } finally {
@@ -303,10 +319,6 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
         onClose={() => setDeleting(null)}
         onConfirm={async () => {
           if (!deleting) return;
-          const latest = list?.schedules.find((row) => row.serverId === deleting.serverId && row.id === deleting.id);
-          if (list && (!latest || !sameScheduleConfig(deleting, latest))) {
-            throw new Error(latest ? 'This schedule changed while this dialog was open.' : 'This schedule was already removed.');
-          }
           await removeSchedule(deleting);
         }} />
   </Frame>;

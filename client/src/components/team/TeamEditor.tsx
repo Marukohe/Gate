@@ -13,7 +13,7 @@ import type { Team, TeamDetail, TeamMember, TeamMemberInput, TeamTask } from '@s
 import { entryCount, splitHandbook } from './handbook';
 import { isOpen, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
-import { MemberEditor, MemberRenewAction } from './MemberEditor';
+import { MemberEditor, MemberRenewAction, type RenewSessionTarget } from './MemberEditor';
 import type { MemberTurnState } from './MemberModel';
 import { memberProblem, toInput } from './roster';
 
@@ -146,7 +146,26 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
       throw deleteError;
     }
   };
-  const renew = async (member: TeamMember) => {
+  const renew = async (member: TeamMember, expected: RenewSessionTarget) => {
+    let latest: TeamDetail;
+    try {
+      latest = await api<TeamDetail>(path, { cache: 'no-store' });
+    } catch (readError) {
+      throw new Error(`Could not verify ${member.handle}’s current session before starting a new one. ${(readError as Error).message}`);
+    }
+    const currentMember = latest.members.find((entry) => entry.id === expected.memberId && !entry.removed);
+    if (!currentMember || !currentMember.sessionId) {
+      void useTeamStore.getState().reload(team.id);
+      throw new Error('This member no longer has an active session.');
+    }
+    if (currentMember.serverId !== expected.serverId || currentMember.sessionId !== expected.sessionId) {
+      void useTeamStore.getState().reload(team.id);
+      throw new Error(`${currentMember.handle}’s session changed while this dialog was open. Cancel and confirm again if you still want a new session.`);
+    }
+    if (latest.activity.some((entry) => entry.memberId === expected.memberId && entry.state === 'running')) {
+      void useTeamStore.getState().reload(team.id);
+      throw new Error(`${currentMember.handle} is working right now. Wait until it is idle.`);
+    }
     await post(`${path}/members/${encodeURIComponent(member.id)}/new-session`, {});
     await useTeamStore.getState().reload(team.id);
   };

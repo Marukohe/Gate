@@ -18,6 +18,8 @@ import { MemberModelFields, type MemberTurnState } from './MemberModel';
 import { basicRoles, changeRole, draftRow, freeHandle, MAX_MEMBERS, type MemberDraft, type RoleChoice } from './roster';
 import { RolePicker } from './RolePicker';
 
+export type RenewSessionTarget = { memberId: string; serverId: string; sessionId: string };
+
 interface EditorProps {
   members: MemberDraft[]; onChange: (members: MemberDraft[]) => void; disabled?: boolean;
   selected?: string; onSelect: (key: string) => void;
@@ -29,7 +31,7 @@ interface EditorProps {
   onTool?: (member: MemberDraft, serverId: string) => Partial<MemberDraft>;
   // An existing team also has saved and running settings.
   originalMembers?: TeamMemberInput[]; liveMembers?: TeamMember[]; memberTurns?: Map<string, MemberTurnState>;
-  onRenew?: (member: TeamMember) => Promise<void>;
+  onRenew?: (member: TeamMember, expected: RenewSessionTarget) => Promise<void>;
   /** A new team can start from a conversation. That is its lead, so the role, tool and directory are fixed. */
   conversation?: LeadConversation;
 }
@@ -142,9 +144,9 @@ export function MemberEditor(props: EditorProps) {
 
 export function MemberRenewAction({ live, draftHandle, disabled, running, onRenew, emptyNote, className }: {
   live: TeamMember; draftHandle?: string; disabled?: boolean; running?: boolean;
-  onRenew: (member: TeamMember) => Promise<void>; emptyNote?: string; className?: string;
+  onRenew: (member: TeamMember, expected: RenewSessionTarget) => Promise<void>; emptyNote?: string; className?: string;
 }) {
-  const [confirmTarget, setConfirmTarget] = useState<{ memberId: string; serverId: string; sessionId: string } | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<RenewSessionTarget | null>(null);
   const confirming = !!confirmTarget;
   const [renewing, setRenewing] = useState(false);
   const [renewed, setRenewed] = useState(false);
@@ -187,7 +189,7 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
     focusRenewStatus.current = true;
     setRenewing(true);
     try {
-      await onRenew(live);
+      await onRenew(live, confirmTarget);
       if (alive.current) setRenewed(true);
     } catch (error) {
       focusRenewStatus.current = false;
