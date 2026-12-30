@@ -154,6 +154,7 @@ keep other project workflows out.
   (attach, settings, then schedule, stop and send at the end). Below 480px of its own width `ComposerSettings` gathers model,
   reasoning, speed and usage in one button. Its size stays the same while a conversation, models or usage load. Only what keeps a message
   from being sent, or the models from loading, takes a line below it. The team composer is separate.
+  Forms in its popovers reach its `onSubmit` through React although they are drawn in a portal, so it only answers its own submit.
 - A question with one single-choice question is answered by clicking an option, but only when the tool says so with
   `multiple: false`. SDK tools report `multiSelect`, joined by ", " in the answer; Codex questions and form fields take one value, and list fields leave it out.
   ACP and Pi choices are approvals, one click already. Without the field (older Gate), with several choices or several questions, options wait for Send. One answer is sent

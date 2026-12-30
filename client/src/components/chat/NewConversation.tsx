@@ -110,6 +110,8 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
         {draft.error && <p role="alert" className="frame-error">{draft.error}</p>}
         {!connected && <p role="status" className="field-help">Choose a connected tool.</p>}
         <form className="chat-compose" onSubmit={(event) => {
+          // React also passes on submits from the folder and branch popovers, which are drawn elsewhere but belong to this form.
+          if (event.target !== event.currentTarget) return;
           event.preventDefault();
           if (canSend) onSend(serverId, directory, draft.text);
         }}>

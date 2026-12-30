@@ -235,3 +235,64 @@ for (const [width, scale] of [[1280, 200], [390, 100], [390, 200], [320, 200]]) 
     }
   });
 });
+
+test('choosing a folder or a branch never sends the message being written', async ({ page, gate }) => {
+  const sent = [], branches = [], made = [];
+  const tree = (path, branch) => ({ path, branch, head: 'a'.repeat(40), bare: false, locked: false, prunable: false });
+  gate.native.beforeApi = (req, res, next) => {
+    if (req.method === 'POST' && req.path.endsWith('/sessions')) { sent.push(req.body); return res.status(201).json({ session: { id: 'native' }, turnId: 't' }); }
+    if (req.path.endsWith('/folders')) {
+      if (req.method === 'GET') return res.json({ path: req.query.path === '.' ? '/repo' : req.query.path, folders: [], truncated: false });
+      made.push(req.body);
+      return res.json({ path: `${req.body.parent}/${req.body.name}`, name: req.body.name });
+    }
+    if (req.path.endsWith('/git/worktrees')) return res.json({ root: '/repo', worktrees: [tree('/repo', 'main')], truncated: false });
+    if (req.path.endsWith('/git/branches')) { branches.push(req.body); return res.json({}); }
+    return next();
+  };
+  await gate.open(page);
+  await page.getByRole('button', { name: /^New session on / }).click();
+  const main = page.getByRole('main', { name: 'New conversation' }), message = main.getByLabel('Message', { exact: true });
+  const folder = page.getByRole('dialog', { name: 'Choose folder' }), path = folder.getByLabel('Folder path');
+  const draft = 'half written thought';
+  // A request would leave at once. Give one that should not exist time to show.
+  const kept = async () => { await page.waitForTimeout(150); expect(sent).toEqual([]); await expect(message).toHaveValue(draft); };
+  await message.fill(draft);
+  await main.getByRole('button', { name: 'Working directory' }).click();
+  await path.fill('/repo');
+  await folder.getByRole('button', { name: 'Use folder' }).click();
+  await expect(main.getByRole('button', { name: 'Send message' })).toBeEnabled();
+
+  await main.getByRole('button', { name: 'Working directory' }).click();
+  await path.fill('/repo/a');
+  await folder.getByRole('button', { name: 'Go', exact: true }).click();
+  await kept();
+  await path.fill('/repo/b');
+  await path.press('Enter');
+  await kept();
+  await folder.getByRole('button', { name: 'New folder' }).click();
+  await folder.getByLabel('New folder name').fill('c');
+  await folder.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(path).toHaveValue('/repo/b/c');
+  expect(made).toEqual([{ parent: '/repo/b', name: 'c' }]);
+  await kept();
+  await page.keyboard.press('Escape');
+
+  for (const [kind, submit, directory] of [['New branch', 'Create and switch'], ['New worktree', 'Create worktree', '/repo-topic']]) {
+    await main.getByRole('button', { name: 'Branches and worktrees' }).click();
+    const picker = page.getByRole('dialog', { name: 'Branches and worktrees' });
+    await picker.getByRole('button', { name: kind }).click();
+    await picker.getByLabel('New branch').fill('topic');
+    await picker.getByRole('button', { name: submit }).click();
+    await expect.poll(() => branches.at(-1)?.mode).toBe(directory ? 'worktree' : 'branch');
+    expect(branches.at(-1).directory).toBe(directory);
+    await expect(picker).toHaveCount(0);
+    await kept();
+  }
+  expect(branches).toHaveLength(2);
+
+  // The message itself is still sent once, in the chosen directory.
+  await message.press('Enter');
+  await expect.poll(() => sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ cwd: '/repo-topic', prompt: draft });
+});
