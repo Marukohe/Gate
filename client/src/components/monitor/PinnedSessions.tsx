@@ -1,9 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
+import { Frame } from '@/components/ui/frame';
 import type { SessionTarget } from '@/lib/attention';
 import { serverLabel, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { sessionKey } from '@/stores/session-view-store';
@@ -27,6 +26,7 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, choosing
 }) {
   const pinned = useMonitorStore((state) => state.pinnedSessions);
   const pinError = useMonitorStore((state) => state.pinError);
+  const clearPinError = useMonitorStore((state) => state.clearPinError);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const rows = useUIStore((state) => state.pinnedRows);
@@ -40,18 +40,15 @@ export function PinnedSessions({ groups, visibleGroups, current, stale, choosing
   const leave = useCallback(() => { if (several) trigger.current?.focus(); else onFocusFallback(); }, [several, onFocusFallback]);
 
   return <section aria-label="Pinned sessions" className="sidebar-section" data-empty={!shortcuts.length || undefined}>
-    <Dialog open={choosing} onOpenChange={onChoosing}>
       {shortcuts.length > 0 && <div className="sidebar-section-header"><h2>Pinned</h2>
-        <DialogTrigger asChild><Button ref={trigger} variant="ghost" size="icon-sm" className="sidebar-action" aria-label="Choose pinned sessions" title="Choose pinned sessions"><Plus /></Button></DialogTrigger></div>}
-      <DialogContent className="grid-cols-1 overflow-hidden p-4 sm:p-6">
-        <DialogHeader className="pr-5">
-          <DialogTitle>Pin sessions</DialogTitle>
-          <DialogDescription className="sr-only">Choose which sessions appear at the top of the sidebar.</DialogDescription>
-        </DialogHeader>
-        <PinChoices groups={groups} pinned={pinned} />
-      </DialogContent>
-    </Dialog>
-    {pinError && <p role="alert" className="sidebar-note text-destructive">{pinError}</p>}
+        <Button ref={trigger} onClick={() => onChoosing(true)} variant="ghost" size="icon-sm" className="sidebar-action" aria-label="Choose pinned sessions" title="Choose pinned sessions"><Plus /></Button></div>}
+    {choosing && <Frame title="Pin sessions" note={pinned.length ? `${pinned.length} pinned` : undefined} about="Choose which sessions appear at the top of the sidebar." error={pinError || undefined} onClose={() => onChoosing(false)}>
+      <PinChoices groups={groups} pinned={pinned} />
+    </Frame>}
+    {pinError && <div role="alert" className="sidebar-note flex items-start justify-between gap-2 text-destructive">
+      <span className="min-w-0 flex-1 break-words">{pinError}</span>
+      <button type="button" aria-label="Dismiss pin error" className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={clearPinError}><X className="size-3.5" /></button>
+    </div>}
     {shortcuts.length > 0 && <div className="sidebar-box">
       <ul ref={list} id="pinned-shortcuts" aria-label="Pinned shortcuts" style={{ '--pinned-rows': rows } as React.CSSProperties}
         className="pinned-shortcuts overflow-y-auto overscroll-contain">
@@ -74,19 +71,17 @@ function PinChoices({ groups, pinned }: { groups: ServerGroup[]; pinned: string[
   const choices = sessionChoices(groups).filter(({ session, source }) =>
     `${session.name} ${session.cwd} ${source} ${session.toolName}`.toLowerCase().includes(search));
   return <>
-    <Input aria-label="Search sessions to pin" placeholder="Find a session…" value={query} onChange={(event) => setQuery(event.target.value)} />
-    <ul className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto rounded-lg border">
+    <div className="gate-find"><Search aria-hidden="true" /><input aria-label="Search sessions to pin" placeholder="Find a session" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+    <ul className="gate-rows min-h-[min(40dvh,20rem)]">
       {choices.map(({ key, session, source }) => <li key={key}>
-        <label className="flex min-h-11 cursor-pointer items-center gap-2.5 px-2.5 py-1.5 hover:bg-accent">
-          <Checkbox className="mt-0.5 self-start" checked={pinned.includes(key)} disabled={saving} onChange={() => void togglePin(key)} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm">{session.name}</span>
-            <span className="block truncate text-xs text-muted-foreground" title={session.cwd}>{source} · {session.cwd}</span>
-          </span>
+        <label className="gate-row">
+          <Checkbox checked={pinned.includes(key)} disabled={saving} onChange={() => void togglePin(key)} />
+          <span className="gate-row-main"><span className="gate-row-name">{session.name}</span>
+            <span className="gate-row-note" title={session.cwd}>{source} · {session.cwd}</span></span>
           <ToolTag name={session.toolName} />
         </label>
       </li>)}
-      {!choices.length && <li className="p-3 text-sm text-muted-foreground">No matching sessions.</li>}
+      {!choices.length && <li className="field-help py-8 text-center">No matching sessions.</li>}
     </ul>
   </>;
 }

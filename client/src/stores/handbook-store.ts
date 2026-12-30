@@ -19,7 +19,7 @@ export const useHandbookStore = create<{
   editors: Record<string, Editor | undefined>;
   setEditor: (id: string, editor?: Editor) => void;
   leave: (id: string) => void;
-  save: (id: string, remove?: boolean) => Promise<void>;
+  save: (id: string, remove?: boolean) => Promise<string | undefined>;
 }>((set, get) => {
   const setEditor = (id: string, editor?: Editor) => {
     const editors = { ...get().editors };
@@ -36,7 +36,7 @@ export const useHandbookStore = create<{
     },
     async save(id, remove = false) {
       const editor = get().editors[id];
-      if (!editor?.edit || editor.busy || editor.conflict !== undefined) return;
+      if (!editor?.edit || editor.busy || editor.conflict !== undefined) return 'This entry can no longer be changed.';
       // Match by object identity. A late response must never replace a newer
       // editor or resurrect one that was dropped when the team was deleted.
       const saving = { ...editor, busy: true, error: undefined };
@@ -47,11 +47,12 @@ export const useHandbookStore = create<{
         if (result) {
           setEditor(id, { ...saving, busy: false, conflict: result.conflict });
           void useTeamStore.getState().load(id);
-          return;
+          return 'The handbook changed. Nothing was saved. Your draft is still here.';
         }
       } catch (failure) {
-        if (get().editors[id] === saving) setEditor(id, { ...editor, error: (failure as Error).message || 'Could not save the handbook.' });
-        return;
+        const message = (failure as Error).message || 'Could not save the handbook.';
+        if (get().editors[id] === saving) setEditor(id, { ...editor, error: message });
+        return message;
       }
 
       const refreshing = { busy: true };
@@ -62,6 +63,7 @@ export const useHandbookStore = create<{
       } catch {
         if (get().editors[id] === refreshing) setEditor(id, { error: 'Saved, but could not refresh the handbook. Reopen it to check the latest text.' });
       }
+      return undefined;
     },
   };
 });

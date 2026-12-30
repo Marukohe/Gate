@@ -22,6 +22,7 @@ export const useMonitorStore = create<{
   simpleMode: boolean; modeReady: boolean; hasRememberedMode: boolean; savingSimpleMode: boolean;
   saveSimpleMode: (enabled: boolean) => Promise<void>;
   pinnedSessions: string[]; savingPins: boolean; pinError: string;
+  clearPinError: () => void;
   // Without `pinned` the current state is reversed. A menu passes what its label says, which may already be the case.
   toggleSessionPin: (key: string, pinned?: boolean) => Promise<void>;
   refresh: () => Promise<void>; reset: () => void;
@@ -30,6 +31,7 @@ export const useMonitorStore = create<{
   let snapshot: Snapshot<Monitor> | undefined;
   let sharedPins = false;
   let pinRevision = 0;
+  let pinSaveError = false;
   const initialMode = readPreference(lastMode);
   let modeKnown = false;
   let modeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -43,6 +45,7 @@ export const useMonitorStore = create<{
     servers: null, gateways: [], error: '', marksTeamSessions: false, simpleMode: initialMode !== 'false', modeReady: false,
     hasRememberedMode: initialMode === 'true' || initialMode === 'false', savingSimpleMode: false,
     pinnedSessions: [], savingPins: false, pinError: '',
+    clearPinError: () => { pinSaveError = false; set({ pinError: '' }); },
     toggleSessionPin: async (key, pinned = !get().pinnedSessions.includes(key)) => {
       const { servers, pinnedSessions, savingPins } = get();
       if (!servers || savingPins || pinnedSessions.includes(key) === pinned) return;
@@ -52,14 +55,15 @@ export const useMonitorStore = create<{
         return;
       }
       const revision = ++pinRevision;
+      pinSaveError = false;
       set({ savingPins: true, pinError: '', pinnedSessions: pinned ? [key, ...pinnedSessions] : pinnedSessions.filter(item => item !== key) });
       try {
         const saved = await api<Pins>('/preferences/pins', { method: 'PUT', body: JSON.stringify({ key, pinned }) });
         if (pinRevision === revision) set({ pinnedSessions: saved.pinnedSessions });
       } catch (error) {
         if (pinRevision === revision) {
-          set({ pinnedSessions });
-          window.alert(`Could not save pinned sessions. ${(error as Error).message}`);
+          pinSaveError = true;
+          set({ pinnedSessions, pinError: `Could not save pinned sessions. ${(error as Error).message}` });
         }
       } finally {
         if (pinRevision === revision) {
@@ -109,7 +113,7 @@ export const useMonitorStore = create<{
           const applyPins = revision === pinRevision && !get().savingPins;
           snapshot = applyPins && !(sharedPins && keys.length) ? next : undefined;
           set({ servers, gateways: gateways ?? [], marksTeamSessions: teamSessions === true, ...learnMode(simpleMode ?? false), error: '',
-            ...(applyPins ? { pinnedSessions: pins ?? keys, pinError } : {}) });
+            ...(applyPins ? { pinnedSessions: pins ?? keys, ...(pinError ? { pinError } : !pinSaveError ? { pinError: '' } : {}) } : {}) });
         })
         .catch((error: Error) => { if (pending === request) set({ error: error.name === 'TimeoutError' ? 'Gate did not answer in time.' : error.message, modeReady: true }); })
         .finally(() => { if (pending === request) pending = undefined; });
@@ -121,6 +125,7 @@ export const useMonitorStore = create<{
       snapshot = undefined;
       pinRevision++;
       sharedPins = false;
+      pinSaveError = false;
       clearTimeout(modeTimer);
       modeTimer = undefined;
       set({ servers: null, gateways: [], error: '', marksTeamSessions: false, modeReady: modeKnown, pinnedSessions: [], savingPins: false, pinError: '' });

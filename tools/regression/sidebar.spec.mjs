@@ -539,7 +539,7 @@ test('Settings opens the Gate update while the header only shows it when there i
   latestVersion = '1.1.0';
   await entry.click();
   const updates = page.getByRole('dialog', { name: 'Update Gate', exact: true });
-  await expect(updates.getByText('Version 1.1.0 available')).toBeVisible();
+  await expect(updates.getByText('Version 1.1.0 is available')).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(updates).toHaveCount(0);

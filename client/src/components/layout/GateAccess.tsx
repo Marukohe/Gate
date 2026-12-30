@@ -62,9 +62,9 @@ export function GateAccess() {
     finally { setBusy(false); }
   }
 
-  if (state === 'open') return <App onSignOut={() => {
-    void api('/auth', { method: 'DELETE' }).then(() => location.reload())
-      .catch((error: Error) => window.alert(error.message));
+  if (state === 'open') return <App onSignOut={async () => {
+    await api('/auth', { method: 'DELETE' });
+    location.reload();
   }} />;
   const tokenField = <>
     <label className="form-field">Access token

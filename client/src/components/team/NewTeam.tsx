@@ -5,6 +5,7 @@ import { ToolTag } from '@/components/monitor/ToolTag';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { ConfirmDialog } from '@/components/ui/frame';
 import { Input } from '@/components/ui/input';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Textarea } from '@/components/ui/textarea';
@@ -186,6 +187,7 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
   const working = useWorking(lead);
   const hasTool = useMonitorStore((state) => suggestionTools(state.servers).length > 0);
   const [goalOpen, setGoalOpen] = useState(!goal.trim()), [selected, setSelected] = useState<string>();
+  const [confirmReset, setConfirmReset] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null), goalInput = useRef<HTMLTextAreaElement>(null);
   // The button that led here is gone.
   useLayoutEffect(() => { if (!document.activeElement || document.activeElement === document.body) heading.current?.focus({ preventScroll: true }); }, []);
@@ -211,7 +213,7 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
   }}>
     <div className="min-h-0 flex-1 overflow-y-auto"><div className="team-form-column space-y-5 pt-6 pb-10">
       <div className="team-section"><h1 ref={heading} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none">Review your team</h1>
-        <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={busy === 'creating'} onClick={() => { if (window.confirm(lead ? 'Start over? The goal and the other members are discarded.' : 'Start over? This draft is discarded.')) reset(); }}>Start over</Button></div>
+        <Button type="button" variant="ghost" size="sm" className="-mr-2.5 text-muted-foreground" disabled={busy === 'creating'} onClick={() => setConfirmReset(true)}>Start over</Button></div>
       {matched && !job && !failure && <NoAi title="Gate matched repository names only" />}
       {goalOpen ? <div className="space-y-2"><label className="form-field">Goal<Textarea ref={goalInput} rows={3} maxLength={4000} value={goal} disabled={locked} placeholder="What does this team do?" onChange={(event) => edit({ goal: event.target.value })} /></label>
         {goal.trim() !== askedGoal.trim() && askedGoal && <p className="text-xs text-muted-foreground">The members were suggested for the earlier goal. Suggest again if they no longer fit.</p>}</div>
@@ -234,6 +236,12 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
         {job ? 'Waiting for the suggestion' : missing || `${count(members.length, 'member')}${repositories ? ` · ${count(repositories, 'repository', 'repositories')}` : ''}`}</p>
         <Button size="sm" disabled={locked || !!missing} aria-describedby="team-missing">{busy === 'creating' && <LoaderCircle className="motion-safe:animate-spin" />}Create team</Button></div>
     </div></div>
+    <ConfirmDialog open={confirmReset} title="Start over?"
+      body={lead ? 'The goal and the other members are discarded.' : 'This draft is discarded.'}
+      cancelLabel="Keep editing" confirmLabel="Start over"
+      staleReason={busy === 'creating' ? 'This team is already being created.' : undefined}
+      onClose={() => setConfirmReset(false)}
+      onConfirm={() => reset()} />
   </form>;
 }
 

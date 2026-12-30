@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { SessionPinButton } from '@/components/monitor/SessionPinButton';
 import { labels } from '@/lib/session';
 import { findSession, updateFirst } from '@/lib/team-sessions';
+import { focusMovedOn } from '@/lib/utils';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useTeamStore } from '@/stores/team-store';
 import type { SessionDetail } from '@shared/types';
@@ -50,6 +51,7 @@ export const SessionHeader = memo(function SessionHeader({
         className="absolute inset-0 rounded-md hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring" /></Popover.Trigger>
     </div>
     <Popover.Portal><Popover.Content align="start" sideOffset={10} collisionPadding={16} aria-label="Session details"
+      onCloseAutoFocus={(event) => { if (focusMovedOn(event)) event.preventDefault(); }}
       className="z-50 w-[min(24rem,calc(100vw-2rem))] space-y-3 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
       <div className="flex items-start gap-2">
         <p className="min-w-0 flex-1 break-words text-sm font-semibold">{detail?.session.name ?? 'Session'}</p>
