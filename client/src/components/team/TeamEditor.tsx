@@ -8,9 +8,9 @@ import { api, post } from '@/lib/api';
 import { useHandbookStore } from '@/stores/handbook-store';
 import { editableMembers, settingsDraft, useSettingsDrafts, type SettingsDraft, type SettingsSave } from '@/stores/team-settings-store';
 import { useTeamStore } from '@/stores/team-store';
-import type { Team, TeamDetail, TeamMember, TeamMemberInput } from '@shared/types';
+import type { Team, TeamDetail, TeamMember, TeamMemberInput, TeamTask } from '@shared/types';
 import { entryCount, splitHandbook } from './handbook';
-import { roleLabel } from './labels';
+import { isOpen, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberEditor, MemberRenewAction } from './MemberEditor';
 import type { MemberTurnState } from './MemberModel';
@@ -19,8 +19,8 @@ import { memberProblem, toInput } from './roster';
 const connectionFields = ['serverId', 'cwd', 'model', 'effort'] as const;
 const memberFields = ['handle', 'role', 'title', 'duty', ...connectionFields] as const;
 
-export function TeamSettings({ team, members: current, memberTurns, onClose, onHandbook, onDeleted }: {
-  team: Team; members: TeamMember[]; memberTurns?: Map<string, MemberTurnState>; onClose: (refreshed?: boolean) => void; onHandbook: () => void; onDeleted: () => void;
+export function TeamSettings({ team, members: current, tasks, memberTurns, onClose, onHandbook, onDeleted }: {
+  team: Team; members: TeamMember[]; tasks: TeamTask[]; memberTurns?: Map<string, MemberTurnState>; onClose: (refreshed?: boolean) => void; onHandbook: () => void; onDeleted: () => void;
 }) {
   const kept = useSettingsDrafts(({ drafts }) => drafts[team.id]);
   // The page can be left and opened again while a request runs, so what became of it is kept with the draft. Until it ends
@@ -144,7 +144,9 @@ export function TeamSettings({ team, members: current, memberTurns, onClose, onH
     await post(`${path}/members/${encodeURIComponent(member.id)}/new-session`, {});
     await useTeamStore.getState().reload(team.id);
   };
-  const temporaryMembers = current.filter(({ taskId, removed }) => taskId && !removed);
+  // Gate keeps these members after their task has ended, for its history and in case it is reopened. An unknown task counts as open.
+  const ended = new Set(tasks.filter(({ phase }) => !isOpen(phase)).map(({ id }) => id));
+  const temporaryMembers = current.filter(({ taskId, removed }) => taskId && !removed && !ended.has(taskId));
   const locked = !!busy || saved;
   const showRefreshRecovery = saved && busy !== 'saving';
   const cancel = () => {

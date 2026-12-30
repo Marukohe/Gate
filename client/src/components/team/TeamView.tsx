@@ -626,7 +626,7 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
         onPanel={togglePanel} onSettings={openSettings} onSearch={onSearch}
         onSimple={() => { setError(''); void useMonitorStore.getState().saveSimpleMode(!simple).catch((failure: Error) => setError(failure.message)); }}
         onPause={() => void act(() => api(path, { method: 'PUT', body: JSON.stringify({ paused: !team.paused }) }))} /></>}</div>, headerTarget)}
-    {settings && <TeamSettings team={detail.team} members={detail.members} memberTurns={memberTurns} onClose={closeSettings}
+    {settings && <TeamSettings team={detail.team} members={detail.members} tasks={detail.tasks} memberTurns={memberTurns} onClose={closeSettings}
       onHandbook={() => { setSettings(false); panel.open('handbook'); }}
       onDeleted={() => { void useTeamStore.getState().refresh(); if (mounted.current) onClosed(); }} />}
     <div ref={wrapper} className={settings ? 'hidden' : 'flex h-full min-h-0'}>
