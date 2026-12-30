@@ -752,7 +752,8 @@ claudeTest('team settings and member popovers refresh current session settings o
   sessions.set('developer', { ...sessions.get('developer'), model: 'session-only-model', effort: 'low' });
   try {
     const form = await openTeamSettings(page, 'Current settings');
-    await expect((await member(form, 'tester')).getByText("Starts with the tool's own settings", { exact: true })).toBeVisible();
+    // Without a session or a choice there is nothing to report.
+    await expect((await member(form, 'tester')).getByText(/^(Starts with|Current model|Reasoning effort:)/)).toHaveCount(0);
     await expect((await member(form, 'lead')).getByText('Current model: Studio', { exact: true })).toBeVisible();
     await expect((await member(form, 'lead')).getByText('Reasoning effort: medium', { exact: true })).toBeVisible();
     // Only the member on show is read.

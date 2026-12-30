@@ -322,7 +322,10 @@ keep other project workflows out.
   capability in a temporary directory, with every tool disabled. Archive the session in Gate before submitting.
   Never reuse an ordinary coding turn or replay an uncertain send. Resolve model output against visible candidates.
   Jobs expire after five minutes, stop after 60 seconds, and never restart. Keep POST /teams/proposal rule-only for
-  legacy clients and repository selection changes. Preserve edited members and leave unmatched directories blank.
+  legacy clients and repository selection changes. Use the selected preset's title for each suggested member,
+  including simple suggestions. Keep only project-specific focus in duty and reason (allowing empty duty when
+  the preset alone suffices, and never copying preset duty text). Preserve edited members and leave unmatched
+  directories blank.
   See docs/team-suggestions.md for the request and response fields.
   The new-team draft lives in `new-team-store.ts` (browser memory) and survives navigation. A start, cancel or reset invalidates
   earlier answers, so repeated clicks run once. A failed suggestion offers retry, another capable tool or setting up by hand.
@@ -343,7 +346,11 @@ keep other project workflows out.
   never inline in rows. Members with the same role differ only by the ground, so keep it on the member's colour, the same in the chat and in
   team pictures. `groundOf` lists the ten grounds, neighbouring hues alternating in lightness; the iOS app has the same values. `@` tags keep letters, and Gate keeps its own white cat. A new preset needs a file with an outline of its own.
   A preset that is no longer offered moves to `retiredRoles`, so its members keep the robot and their duty still counts as a preset's.
-  Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
+  With `presetDuty` the Duty field is one frame: the preset's role name and duty, read-only, above what the user adds, which may stay empty.
+  Another role changes only the upper part. A duty that copies the current preset shows as empty (`addedDuty`), and it is saved unchanged unless
+  it is edited or the role changes. An own role has no upper part and needs a duty, except a saved member that did not change (`lacksDuty`).
+  Match presets like `memberRolePreset` on the server. Put no explanations between fields; placeholders say optional or required.
+  Without `presetDuty` (older Gate) the preset fills the field, a role change replaces it and keeps a duty the user wrote. Show `title` before the workflow role everywhere.
   Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
   Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
   Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.
@@ -359,7 +366,9 @@ keep other project workflows out.
   `team_backlog` (`server/src/teams/backlog.ts`) without waking anyone, affecting task completion, or counting as Needs you
   (deduplicated per team against open titles; required work stays in the task and unverified checks stay in `unverified`).
   The lead sees open backlog entries (capped to the 10 most recent with total count) on new-request and report turns and may
-  close done or duplicate entries with `{"type":"later","entry":n,"text":"reason"}`, never start them. `GET /teams`
+  close done or duplicate entries with `{"type":"later","entry":n,"text":"reason"}`, never start them.
+  Reserve backlog IDs for the lead's `later.entry` field. Refer to items by title in user-facing text.
+  The number shown beside a backlog item identifies the task where it was noticed. `GET /teams`
   advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
   `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
   finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
@@ -381,15 +390,21 @@ keep other project workflows out.
   `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
   panel closes. One request per entry at a time; a failure restores the row with the reason.
   Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
-  `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]` and exposes
-  the 15 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
-  four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store specialized or custom display names in optional
-  `TeamMember.title` (up to 40 chars, upgraded on old databases with `ALTER TABLE team_members ADD COLUMN title TEXT`
-  without modifying existing rows). `PUT /teams/:id` preserves existing `title` when omitted by older clients and clears
-  it when sent as `""` or `null`. Member introductions and the lead's roster include `title` and `duty`, and the lead's
-  `hire` action accepts a preset ID or custom `title` (plus legacy `role` syntax) while keeping user approval for
-  permanent and developer-backed hires. Avatar colors use the
-  zero-based position in the full roster, including former and temporary members. The optional `last` summary
+  `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]`,
+  advertises `presetDuty: true`, and exposes the 15 built-in role presets (`server/src/teams/roles.ts`, also served at
+  `GET /teams/roles`). Keep `TeamRole` at the four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store
+  specialized or custom display names in optional `TeamMember.title` (up to 40 chars, upgraded on old databases with
+  `ALTER TABLE team_members ADD COLUMN title TEXT` without modifying existing rows). `PUT /teams/:id` preserves
+  existing `title` when omitted by older clients and clears it when sent as `""` or `null`. Match a member's preset
+  by `title` (plus retired `Mobile developer`) when its workflow role matches, or by workflow `role` when `title` is
+  absent; custom titles have no preset. Member introductions include the matched preset duty first and then any
+  different custom `duty` (stating that `duty` wins on conflict, omitting repetition when empty or identical to the
+  preset) without changing stored `duty` rows or triggering extra re-introductions for active sessions. The roster
+  shown to other members uses `duty` when non-empty and falls back to the preset's one-line `description`. The lead's
+  `hire` action uses the preset's title when a preset is selected, accepts a custom `title` with a workflow `role`
+  alone, and leaves `duty` empty instead of copying preset text when no project-specific focus is given. Keep user
+  approval for permanent and developer-backed hires. Avatar colors use the zero-based
+  position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
   Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.
   Shared Simple-mode placement rules live in `server/src/team-visibility.ts` (`@shared/team-visibility`).

@@ -1,15 +1,18 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { MessageInput } from '@/components/chat/MessageInput';
+import { useTeamStore } from '@/stores/team-store';
 import type { TeamMember } from '@shared/types';
 import { roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { everyone, hueOf, recipients } from './mentions';
+import { addedDuty } from './roster';
 
 export function MentionInput({ ref, value, onChange, members, order, disabled, placeholder }: {
   ref: RefObject<HTMLTextAreaElement | null>; value: string; onChange: (text: string) => void; members: TeamMember[]; order: Map<string, number>;
   disabled?: boolean; placeholder: string;
 }) {
   const listId = useId();
+  const presets = useTeamStore((state) => state.presetDuty ? state.roles : undefined);
   const [caret, setCaret] = useState(value.length);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -38,7 +41,7 @@ export function MentionInput({ ref, value, onChange, members, order, disabled, p
   };
   const options = !mention ? [] : [
     ...members.filter((member) => rank(member) >= 0 && !(leading && targets.includes(member))).sort((a, b) => rank(a) - rank(b))
-      .map((member) => ({ name: member.handle, member, detail: [roleLabel(member), member.duty].filter(Boolean).join(' · ') })),
+      .map((member) => ({ name: member.handle, member, detail: [roleLabel(member), presets ? addedDuty(member, presets) : member.duty].filter(Boolean).join(' · ') })),
     ...everyone.filter((name) => name.startsWith(typed)).slice(0, 1).filter(() => leading && !targets.length && members.length > 1)
       .map((name) => ({ name, member: undefined, detail: 'All available members' })),
   ];

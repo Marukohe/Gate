@@ -429,6 +429,15 @@ New sessions, periodic introductions and a visible Claude compaction summary aft
 restore the full team profile, handbook and current request. When work resumes, Gate also restores the complete
 assignment and prerequisite results. Reintroducing the team does not create a new native session.
 
+`GET /api/teams` advertises `presetDuty: true` when Gate automatically includes a member's matched role preset
+duty in their own introduction (matched by `title`—including retired `Mobile developer`—when the workflow role
+matches, or by workflow `role` when `title` is absent; custom role titles have no preset). When a member also has
+a different custom `duty`, Gate sends the preset first and states that `duty` takes precedence if they conflict;
+when `duty` is empty or matches the preset text, Gate sends only the preset. The roster shown to other members
+uses `duty` when non-empty and otherwise falls back to the preset's one-line `description`. Clients seeing
+`presetDuty: true` may leave `duty` empty or supplemental instead of copying preset text, while older clients
+that submit full duties continue to work without changing existing database rows or triggering extra introductions.
+
 ## Team push notifications
 
 Gate sends Apple push alerts for new decisions from the lead (including approval of a permanent member),

@@ -116,8 +116,8 @@ const createDraft = (conversation?: LeadConversation) => create<NewTeamState>((s
   const leadRow = () => {
     const { lead, members } = get(), row = members.find(({ role }) => role === 'lead');
     if (!lead || row) return row;
-    const preset = useTeamStore.getState().roles?.find(({ role }) => role === 'lead');
-    return draftRow({ handle: 'Lead', role: 'lead', title: preset?.title ?? '', duty: preset?.duty ?? '', serverId: lead.serverId, cwd: lead.cwd, keep: true });
+    const { roles, presetDuty } = useTeamStore.getState(), preset = roles?.find(({ role }) => role === 'lead');
+    return draftRow({ handle: 'Lead', role: 'lead', title: preset?.title ?? '', duty: (!presetDuty && preset?.duty) || '', serverId: lead.serverId, cwd: lead.cwd, keep: true });
   };
   const others = (members: MemberDraft[]) => get().lead ? members.filter(({ role }) => role !== 'lead') : members;
   const keptOf = (members: MemberDraft[]) => others(members).filter(({ keep }) => keep);
