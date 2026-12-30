@@ -778,7 +778,7 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
             </>}
             <MentionInput ref={input} value={text} disabled={sending} members={mentionable} order={context.order}
               placeholder={task ? `Write in #${task.number}` : 'Tell the team what you want'} onChange={(next) => { collapseForMobileInput(); setDraft(id, { text: next }); }} />
-            <Button type="submit" size="icon" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || attaching || !canSend}>
+            <Button type="submit" size="icon" className="team-send" aria-label={targets.length ? `Send to ${targets.map(({ handle }) => handle).join(', ')}` : 'Send to the team'} disabled={sending || attaching || !canSend}>
               {sending ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}</Button>
           </div>
         </form>
