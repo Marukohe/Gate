@@ -1540,15 +1540,23 @@ section + section[aria-label] > .frame-part { border-top: 1px solid var(--hairli
   .frame-part [data-slot="button"]::after { content: ''; position: absolute; inset: -0.3125rem 0; }
   .filter-rows > li { min-height: 2.75rem; font-size: 0.875rem; }
   .filter-rows [data-slot="button"] { height: 2.75rem; }
-  .chat-compose.compose-line > [data-slot="button"] { width: 2.25rem; height: 2.25rem; margin: 0.25rem; }
-  .chat-compose.compose-line > textarea.chat-text { min-height: 2.75rem; padding-block: 0.6875rem; }
+  .chat-compose.compose-line > [data-slot="button"] { position: relative; min-width: 0; width: 2.25rem; height: 2.25rem; margin: 0.25rem; }
+  .chat-compose.compose-line > [data-slot="button"]::after { content: ''; position: absolute; inset: -0.25rem; }
+  .chat-compose.compose-line > textarea.chat-text { min-height: 2.75rem; padding-block: 0.6875rem; font-size: 1rem; }
   ol.gate-rows > li > [data-size="icon-xs"] { width: 2.75rem; height: 2.75rem; margin: -0.75rem -0.75rem -0.75rem 0; }
   .gate-switch { width: 2.75rem; height: 2.75rem; }
   .gate-switch > .team-switch { scale: 1.2; }
   .gate-segments > button { height: 2.125rem; padding-inline: 0.75rem; font-size: 0.8125rem; }
-  .gate-segments > button::after { content: ''; position: absolute; inset: -0.3125rem 0; }
+  .gate-segments > button::after { content: ''; position: absolute; inset: -0.375rem 0; }
   .pop-row { min-height: 2.75rem; font-size: 0.9375rem; }
   .file-sidebar-header [data-slot="button"] { height: 2.75rem; min-width: 2.75rem; }
+  .file-sidebar > :not(.chat-compose) :is([data-size="icon-sm"], .file-action) { width: 2.75rem; height: 2.75rem; min-width: 2.75rem; }
+  .file-sidebar [data-slot="input"], .file-sidebar [data-slot="input"].font-mono { height: 2.75rem; font-size: 1rem; }
+  .file-entry { min-height: 2.75rem; font-size: 0.875rem; }
+  :is(.file-sidebar, .terminal-sidebar) > :not(.file-sidebar-header):not(.chat-compose) [data-slot="button"][data-size="sm"] { position: relative; min-height: 2.25rem; }
+  :is(.file-sidebar, .terminal-sidebar) > :not(.file-sidebar-header):not(.chat-compose) [data-slot="button"][data-size="sm"]::after { content: ''; position: absolute; inset: -0.3125rem 0; }
   .panel-tabs.team-tabs > button { height: 2.75rem; }
   .gate-login .form-field [data-slot="input"], .gate-expired .form-field [data-slot="input"] { height: 2.75rem; font-size: 1rem; }
+  :is(.page-none, .gate-none) > [data-slot="button"] { position: relative; }
+  :is(.page-none, .gate-none) > [data-slot="button"]::after { content: ''; position: absolute; inset: -0.4375rem 0; }
 }

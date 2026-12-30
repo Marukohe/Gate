@@ -209,6 +209,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const focusAfterPaste = useRef(false);
   const lastScrollTop = useRef(0);
+  const lastViewportWidth = useRef(0);
   const renderedMode = useRef(simpleMode);
   const lastScrollAnchor = useRef<ScrollAnchor | undefined>(saved.scrollAnchor);
   const [restoringAnchor, setRestoringAnchor] = useState<PendingAnchorRestore | null>(() => {
@@ -289,10 +290,38 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   useEffect(() => {
     update(key, { sideChatAvailable: supportsSideQuestion, sideChatDisabled });
   }, [key, sideChatDisabled, supportsSideQuestion, update]);
+  const syncViewportWidth = useCallback((node: HTMLElement | null) => {
+    if (!node || !node.clientWidth || !node.clientHeight) return;
+    const width = node.clientWidth;
+    const previous = lastViewportWidth.current;
+    lastViewportWidth.current = width;
+    if (!previous || width === previous || pendingRestore.current) return;
+    if (follow.current) {
+      node.scrollTop = node.scrollHeight;
+      lastScrollTop.current = node.scrollTop;
+      return;
+    }
+    const anchor = lastScrollAnchor.current;
+    if (!anchor) return;
+    const anchorEl = findMessageElement(node, anchor.itemId);
+    if (!anchorEl) return;
+    const edge = node.getBoundingClientRect().top;
+    const offset = anchor.offset <= -anchorEl.getBoundingClientRect().height ? 0 : anchor.offset;
+    const delta = anchorEl.getBoundingClientRect().top - (edge + offset);
+    if (Math.abs(delta) >= 0.5) node.scrollTop += delta;
+    lastScrollTop.current = node.scrollTop;
+  }, []);
   useLayoutEffect(() => {
     const node = viewport.current;
     const cached = useSessionViewStore.getState().views[key];
-    if (node && cached && !pendingRestore.current) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
+    if (node && cached && !pendingRestore.current) {
+      node.scrollTop = cached.scrollTop;
+      lastScrollTop.current = node.scrollTop;
+      if (!follow.current && !lastScrollAnchor.current) {
+        lastScrollAnchor.current = captureScrollAnchor(node, latestDetail.current?.historyVersion);
+      }
+    }
+    if (node?.clientWidth) lastViewportWidth.current = node.clientWidth;
     return () => update(key, {
       detail: latestDetail.current,
       scrollTop: pendingRestore.current?.scrollTop ?? lastScrollTop.current,
@@ -304,8 +333,18 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [key, update]);
   useLayoutEffect(() => {
     // A mobile sidebar hides the pane without unmounting it. Hidden elements report scrollTop = 0.
-    if (visible && viewport.current) viewport.current.scrollTop = lastScrollTop.current;
-  }, [visible]);
+    if (visible && viewport.current) {
+      viewport.current.scrollTop = lastScrollTop.current;
+      syncViewportWidth(viewport.current);
+    }
+  }, [visible, syncViewportWidth]);
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { syncViewportWidth(node); });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [syncViewportWidth]);
   const alive = useRef(true);
   const revision = useRef(0);
   const refreshing = useRef(false);
@@ -845,6 +884,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     }} onScroll={() => {
       const node = viewport.current;
       if (!node || !visible || !node.clientHeight) return;
+      // Width changes (e.g. opening a right panel) reflow messages; restore the anchor instead of treating reflow as user scroll.
+      if (lastViewportWidth.current && node.clientWidth !== lastViewportWidth.current) {
+        syncViewportWidth(node);
+        return;
+      }
       // Ignore scroll events from our own positioning; they must not turn follow back on.
       if (Math.abs(node.scrollTop - lastScrollTop.current) < 1) return;
       if (pendingRestore.current) {
