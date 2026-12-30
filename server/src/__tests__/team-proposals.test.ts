@@ -6,6 +6,7 @@ import { teamRoutes } from '../routes/teams.js';
 import { TeamEngine } from '../teams/engine.js';
 import { ProposalJobs } from '../teams/proposal-jobs.js';
 import { proposeTeam } from '../teams/propose.js';
+import { TEAM_ROLE_PRESETS } from '../teams/roles.js';
 import { createTeamTransport, type TeamTransport } from '../teams/transport.js';
 import type { AgentService } from '../agents/service.js';
 import { Gateways } from '../gateways.js';
@@ -50,7 +51,8 @@ describe('team suggestions', () => {
     expect(prompt).toContain('never pick a platform the user says to skip, defer, or exclude');
     expect(prompt).toContain('Only pick windows-developer when Windows is explicitly requested');
     expect(prompt).toContain('pick macos-developer and state macOS in the duty');
-    expect(prompt).toContain("Use each platform's matching preset instead of renaming developer with a custom title");
+    expect(prompt).toContain("Use each platform's matching preset");
+    expect(prompt).not.toContain('title');
     expect(prompt).toContain('keep duties and reasons consistent with the chosen platform');
     const payload = JSON.parse(prompt.split('\n').at(-1)!);
     expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('mobile-developer');
@@ -113,12 +115,26 @@ describe('team suggestions', () => {
       { ...member('tester'), project: 'repo_2' }, member('unknown'), null] });
     expect(p.name).toBe(goal);
     expect(p.members).toHaveLength(3);
-    expect(p.members[1]).toMatchObject({ role: 'developer', title: '产品设计', handle: 'Lead-2', serverId: 'claude', cwd: '/host' });
+    expect(p.members[1]).toMatchObject({ role: 'developer', title: 'Developer', handle: 'Lead-2', serverId: 'claude', cwd: '/host' });
     expect(p.members[2]).toMatchObject({ handle: 'gate-2', title: 'Reviewer', serverId: 'codex' });
     expect(JSON.stringify(p.members)).not.toMatch(/internal|secret|"model"/);
   });
 
-  it('accepts new platform presets and treats retired mobile-developer preset id as ordinary developer without inspecting custom titles', async () => {
+  it('uses the chosen preset for every role even when the model supplies a translated title', async () => {
+    const helpers = TEAM_ROLE_PRESETS.filter(p => p.role !== 'lead');
+    const lead = TEAM_ROLE_PRESETS.find(p => p.role === 'lead')!;
+    for (let i = 0; i < helpers.length; i += 5) {
+      const presets = [lead, ...helpers.slice(i, i + 5)];
+      const members = presets.map(({ id }) => ({ ...member(id), title: 'iOS 开发' }));
+      const result = await proposal({ ...valid, members }, servers, '开发并发布 host 的多端应用');
+      expect(result.source).toBe('ai');
+      expect(result.members).toMatchObject(presets.map(({ role, title }) => ({
+        role, title, duty: '实现界面', reason: '负责界面设计',
+      })));
+    }
+  });
+
+  it('accepts platform presets and maps retired mobile-developer to the Developer preset', async () => {
     const platformReply = await proposal({
       name: '跨端客户端开发',
       projects: [{ id: 'repo_1', reason: '客户端代码' }],
@@ -152,7 +168,7 @@ describe('team suggestions', () => {
     expect(retiredIdReply.members).toMatchObject([
       { role: 'lead', title: 'Lead' },
       { handle: 'developer', role: 'developer', title: 'Developer', duty: '负责移动端实现' },
-      { handle: 'app', role: 'developer', title: 'Flutter 开发', duty: '维护跨端组件' },
+      { handle: 'app', role: 'developer', title: 'Developer', duty: '维护跨端组件' },
     ]);
   });
 
@@ -165,7 +181,7 @@ describe('team suggestions', () => {
     const request = 'API 服务端加 iOS';
     const original = jobs.start(request);
     await vi.waitFor(() => expect(original.status).toBe('done'), { interval: 1 });
-    const lead = { ...original.proposal!.members[0], keep: true, cwd: '/w/mobile' };
+    const lead = { ...original.proposal!.members[0], keep: true, title: '项目负责人', cwd: '/w/mobile' };
     expect(lead.projectKey).toBe(original.proposal!.projects[0].key); // stale after editing cwd
     const job = jobs.start(request, undefined, [lead]);
     await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
@@ -174,7 +190,7 @@ describe('team suggestions', () => {
     expect(result.members).toContainEqual(lead);
     expect(result.projects.filter(p => p.suggested)).toHaveLength(2);
     expect(result.members).toContainEqual(expect.objectContaining({
-      role: 'developer', serverId: 'codex', cwd: '/w/api', projectKey: lead.projectKey,
+      role: 'developer', title: 'Developer', serverId: 'codex', cwd: '/w/api', projectKey: lead.projectKey,
     }));
   });
 
@@ -332,7 +348,8 @@ describe('team suggestions', () => {
       const rules = await (await post({})).json() as TeamProposal;
       expect(rules.source).toBe('rules');
       const [first, second] = rules.projects;
-      const keep = { ...rules.members[1], keep: true, handle: 'Custom', cwd: '/manual', model: 'fixed', duty: '修改后' };
+      expect(rules.members.map(m => m.title)).toEqual(['Lead', 'Developer', 'Reviewer', 'Tester']);
+      const keep = { ...rules.members[1], keep: true, title: '自定义角色', handle: 'Custom', cwd: '/manual', model: 'fixed', duty: '修改后' };
       const members = [rules.members[0], keep, ...rules.members.slice(2)];
       const adjusted = await (await post({ previousProjects: [first.key], projects: [second.key], members })).json() as TeamProposal;
       expect(adjusted.members).toContainEqual(keep);
@@ -355,7 +372,7 @@ describe('team suggestions', () => {
       expect(result.source).toBe('ai');
       expect(result.members.filter(m => m.role === 'lead')).toEqual([lead]);
       expect(result.members.length).toBeGreaterThan(1);
-      expect(JSON.stringify(suggest.mock.calls)).not.toMatch(/private-thread|hidden transcript/);
+      expect(JSON.stringify(suggest.mock.calls)).not.toMatch(/private-thread|hidden transcript|自定义角色/);
       expect(db.teams.teams()).toEqual([]);
     } finally {
       http.close();

@@ -217,7 +217,7 @@ describe('team role presets', () => {
     const members = [lead, dev];
     const developerPreset = TEAM_ROLE_PRESETS.find((preset) => preset.id === 'developer')!;
 
-    expect(resolveHire({ preset: 'ios-developer' }, members, members, lead)).toMatchObject({
+    expect(resolveHire({ preset: 'ios-developer', title: 'iOS 开发' }, members, members, lead)).toMatchObject({
       handle: 'ios', role: 'developer', title: 'iOS developer', permanent: true,
     });
     expect(resolveHire({ preset: 'android-developer' }, members, members, lead)).toMatchObject({
@@ -239,7 +239,7 @@ describe('team role presets', () => {
     expect(resolveHire({ preset: 'mobile-developer', title: 'Flutter engineer', duty: 'Build cross-platform app' }, members, members, lead)).toMatchObject({
       handle: 'developer',
       role: 'developer',
-      title: 'Flutter engineer',
+      title: 'Developer',
       duty: 'Build cross-platform app',
       permanent: true,
     });
@@ -579,7 +579,7 @@ describe('team roles in prompts, hire, and workflow', () => {
     expect(tester?.taskId).toBeTruthy();
     expect(activeAfterTurn1.filter((m) => m.role === 'lead')).toHaveLength(1);
 
-    // Marketing, UX designer (with custom title), and legacy developer all require user approval as permanent hires.
+    // The preset takes precedence over a model-supplied title, including in the approval prompt.
     const questions = store.openQuestions(team.id);
     expect(questions).toHaveLength(3);
     const marketingQ = questions.find((q) => q.payload.hire?.handle === 'marketing')!;
@@ -587,8 +587,8 @@ describe('team roles in prompts, hire, and workflow', () => {
     const legacyDevQ = questions.find((q) => q.payload.hire?.handle === 'developer')!;
     expect(marketingQ.text).toContain('@marketing (Marketing)');
     expect(marketingQ.payload.hire).toMatchObject({ role: 'developer', title: 'Marketing' });
-    expect(designerQ.text).toContain('@designer (Brand designer)');
-    expect(designerQ.payload.hire).toMatchObject({ role: 'developer', title: 'Brand designer' });
+    expect(designerQ.text).toContain('@designer (UX designer)');
+    expect(designerQ.payload.hire).toMatchObject({ role: 'developer', title: 'UX designer', duty: 'Create visual layout' });
     expect(legacyDevQ.text).toContain('@developer (developer)');
     expect(legacyDevQ.payload.hire).toMatchObject({ role: 'developer' });
     expect(legacyDevQ.payload.hire?.title).toBeUndefined();
@@ -604,13 +604,13 @@ describe('team roles in prompts, hire, and workflow', () => {
     const designer = membersAfterApproval.find((m) => m.handle === 'designer');
     expect(marketing).toMatchObject({ role: 'developer', title: 'Marketing' });
     expect(marketing?.taskId).toBeUndefined();
-    expect(designer).toMatchObject({ role: 'developer', title: 'Brand designer' });
+    expect(designer).toMatchObject({ role: 'developer', title: 'UX designer', duty: 'Create visual layout' });
     expect(designer?.taskId).toBeUndefined();
     expect(membersAfterApproval.find((m) => m.handle === 'developer')).toBeUndefined();
 
     const sysMessages = store.messages(team.id, 100).filter((m) => m.kind === 'system').map((m) => m.text);
     expect(sysMessages.some((t) => t.includes('@marketing joined the team as Marketing'))).toBe(true);
-    expect(sysMessages.some((t) => t.includes('@designer joined the team as Brand designer'))).toBe(true);
+    expect(sysMessages.some((t) => t.includes('@designer joined the team as UX designer'))).toBe(true);
     expect(sysMessages.some((t) => t.includes('@reviewer joined for this task as Reviewer'))).toBe(true);
     expect(sysMessages.some((t) => t.includes('@tester joined for this task as tester'))).toBe(true);
   });

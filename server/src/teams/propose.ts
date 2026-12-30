@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
-import type { MonitorServer, ProposedMember, TeamProject, TeamProposal } from '../types.js';
-import { uniqueHandle } from './roles.js';
+import type { MonitorServer, ProposedMember, TeamProject, TeamProposal, TeamRole } from '../types.js';
+import { findRolePreset, uniqueHandle } from './roles.js';
 import { endpointOf } from './transport.js';
 
 // Tools that report structured replies most reliably come first when nothing else decides.
@@ -61,8 +61,12 @@ export function covers(project: TeamProject, member: ProposedMember) {
   return member.cwd === project.path && project.tools.some(tool => tool.serverId === member.serverId);
 }
 
+function workflowPreset(role: TeamRole) {
+  return { role, title: findRolePreset(role)!.title };
+}
+
 export function developer(project: TeamProject, zh: boolean, members: ProposedMember[]): ProposedMember {
-  return { handle: memberHandle(handleFrom(project.name), members), role: 'developer',
+  return { handle: memberHandle(handleFrom(project.name), members), ...workflowPreset('developer'),
     duty: zh ? `开发 ${project.name}` : `Develop ${project.name}`,
     reason: zh ? '负责所选仓库的开发工作。' : 'Covers the selected repository.',
     serverId: project.tools[0].serverId, cwd: project.path, projectKey: project.key };
@@ -83,15 +87,15 @@ export function proposeTeam(servers: MonitorServer[], goal: string, selected?: s
   const main = tools[0];
   const other = tools.find(t => t.tool !== main?.tool) ?? main;
   const base = { serverId: main?.serverId ?? '', cwd: home?.path ?? '', ...(home && { projectKey: home.key }) };
-  const members: ProposedMember[] = [{ ...base, handle: 'lead', role: 'lead',
+  const members: ProposedMember[] = [{ ...base, handle: 'lead', ...workflowPreset('lead'),
     duty: zh ? '理解目标、分工并汇报结果' : 'Plan, assign and report', reason: zh ? '协调团队。' : 'Coordinates the team.' }];
-  if (!home) members.push({ ...base, handle: 'developer', role: 'developer', duty: zh ? '执行任务' : 'Carry out the work',
+  if (!home) members.push({ ...base, handle: 'developer', ...workflowPreset('developer'), duty: zh ? '执行任务' : 'Carry out the work',
     reason: zh ? '负责具体工作。' : 'Handles implementation.' });
   for (const project of chosen) members.push(developer(project, zh, members));
   if (home) {
-    members.push({ ...base, handle: memberHandle('reviewer', members), role: 'reviewer', serverId: other.serverId,
+    members.push({ ...base, handle: memberHandle('reviewer', members), ...workflowPreset('reviewer'), serverId: other.serverId,
       duty: zh ? '独立审查改动' : 'Review changes', reason: zh ? '独立检查结果。' : 'Checks changes independently.' });
-    members.push({ ...base, handle: memberHandle('tester', members), role: 'tester',
+    members.push({ ...base, handle: memberHandle('tester', members), ...workflowPreset('tester'),
       duty: zh ? '根据用户要求测试结果' : 'Test against the request', reason: zh ? '核对用户要求。' : 'Verifies requirements.' });
   }
   return { name: goalName(goal), source: 'rules', members, projects, ...(!home && { reason: noProject(goal) }) };

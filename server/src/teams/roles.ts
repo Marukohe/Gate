@@ -144,7 +144,7 @@ export const TEAM_ROLE_PRESETS: readonly TeamRolePreset[] = [
 const hireablePresets = TEAM_ROLE_PRESETS.filter((preset) => preset.role !== 'lead').map((preset) => preset.id).join(', ');
 
 export const HIRE_GUIDE =
-  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"..."} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Pick only platforms the user asks to build; never hire a platform the user skips, defers, or excludes. Only hire windows-developer when Windows is explicitly requested; for an unspecified desktop app, hire macos-developer and state macOS in the duty. Use each platform's matching preset instead of renaming developer with a custom title, and keep duties consistent with the chosen platform. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
+  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"..."} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Pick only platforms the user asks to build; never hire a platform the user skips, defers, or excludes. Only hire windows-developer when Windows is explicitly requested; for an unspecified desktop app, hire macos-developer and state macOS in the duty. Use each platform's matching preset instead of renaming developer, and keep duties consistent with the chosen platform. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
 
 export function ensureMemberTitleColumn(db: GateSqlite) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('team_members') WHERE name = 'title'").get()) {
@@ -230,7 +230,7 @@ export function resolveHire(
   const baseHandle = preset ? preset.handle : role;
   const handle = uniqueHandle(baseHandle, [...allMembers.map((entry) => entry.handle), ...reservedHandles]);
   const customTitle = action.title?.replace(/[\0\r\n]+/g, ' ').trim().slice(0, ROLE_TITLE_MAX) || undefined;
-  const title = customTitle ?? preset?.title;
+  const title = preset?.title ?? customTitle;
   const duty = action.duty?.trim().slice(0, 500) || preset?.duty || role;
   const permanent = Boolean(action.permanent) || role === 'developer';
   return { handle, role, ...(title && { title }), duty, serverId: model.serverId, cwd: model.cwd, permanent };
