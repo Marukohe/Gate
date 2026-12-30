@@ -1,6 +1,6 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
-import { settingsTab, teamTool } from './team-tools.mjs';
+import { openTeamAndReload, settingsTab, teamTool } from './team-tools.mjs';
 
 // The two parts of a team's settings, and changes that are not saved yet.
 async function setup(page, gate, width = 1440) {
@@ -10,9 +10,7 @@ async function setup(page, gate, width = 1440) {
   store.updateTeam(id, { paused: true, handbook: '- Use cents' });
   await gate.open(page);
   await page.setViewportSize({ width, height: 844 });
-  await page.goto(`${gate.origin}/#team/${id}`);
-  await page.reload();
-  await expect(page.getByRole('log', { name: 'Group messages' })).toBeVisible();
+  await openTeamAndReload(page, gate, id);
   const puts = [];
   page.on('request', (request) => { if (request.method() === 'PUT' && request.url().endsWith(`/teams/${id}`)) puts.push(request.postDataJSON()); });
   return { id, store, puts, form: page.getByRole('form', { name: 'Team settings' }) };
