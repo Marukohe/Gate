@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { AccountTeamObserver, AccountYieldHook } from '../account/manager.js';
 import type { DecodedImage } from '../images.js';
 import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTeamItem as TeamItem, TeamMember, TeamMemberProgress, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
 import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from '../agents/activity.js';
@@ -200,7 +201,7 @@ export class TeamEngine {
   private sending = 0;
 
   constructor(private readonly store: TeamStore, private readonly transport: TeamTransport, private readonly publish: (teamId: string) => void,
-    private readonly options: { pollInterval?: number; settleTime?: number; doingHoldMs?: number; compactTokens?: number } = {}) {
+    private readonly options: { pollInterval?: number; settleTime?: number; doingHoldMs?: number; compactTokens?: number; accountUpdateYield?: AccountYieldHook } = {}) {
     this.cleanup = new TeamCleanup(store, transport, publish, id =>
       [...this.inFlight.values()].some(d => d.taskId === id));
     this.compactor = new TeamCompactor(options.compactTokens);
@@ -240,6 +241,7 @@ export class TeamEngine {
     this.inFlight.set(delivery.id, delivery);
     let wake = false;
     try { wake = (await work()) === true; } finally { this.inFlight.delete(delivery.id); }
+    this.options.accountUpdateYield?.notifyIdle();
     if (wake) queueMicrotask(() => void this.tick().catch(() => {}));
   }
 
@@ -403,6 +405,7 @@ export class TeamEngine {
       }
       // Keep a member's user-triggered turns strictly in order: never let a later turn overtake a blocked earlier one.
       if (blockedUserMembers.has(delivery.memberId)) continue;
+      if (this.shouldYieldForUpdate(member.serverId, delivery)) { defer(delivery); continue; }
       if ((this.watches.get(delivery.id)?.next ?? 0) > now) { defer(delivery); continue; }
       if (this.reportHeld(delivery)) { defer(delivery); continue; }
       if (delivery.purpose === 'accept' && this.store.pendingCheckDecision(member.id)) { defer(delivery); continue; }
@@ -645,6 +648,7 @@ export class TeamEngine {
     this.publish(task.teamId);
     await this.interruptDeliveries(running);
     this.nextQuestionCheck = 0;
+    this.options.accountUpdateYield?.notifyIdle();
   }
   private interruptDeliveries(deliveries: Delivery[]) {
     return Promise.allSettled(deliveries.map(async (delivery) => {
@@ -757,14 +761,60 @@ export class TeamEngine {
     });
   }
 
+  private shouldYieldForUpdate(serverId: string, delivery: Pick<Delivery, 'priority'>) {
+    const mode = this.options.accountUpdateYield?.mode(serverId);
+    return mode === 'updating' || (mode === 'draining' && !delivery.priority);
+  }
+
+  accountUpdateObserver(): AccountTeamObserver {
+    return {
+      hasActiveWork: (serverIds) => {
+        const active = [
+          ...this.store.deliveries('sending', 'running'),
+          ...[...this.inFlight.values()].filter((d) => d.status !== 'recheck'),
+        ];
+        return active.some((d) => {
+          const sid = d.serverId ?? this.store.member(d.memberId)?.serverId;
+          return !!sid && serverIds.has(sid);
+        });
+      },
+      isCompacting: (serverId) => this.store.deliveries('queued').some((d) =>
+        !!this.compactor.activity(d.id) && (d.serverId ?? this.store.member(d.memberId)?.serverId) === serverId),
+      activeSessions: (serverIds) => {
+        const sessions = new Map<string, Set<string>>();
+        for (const d of this.store.deliveries('sending', 'running')) {
+          if (!d.serverId || !d.sessionId || !serverIds.has(d.serverId)) continue;
+          let set = sessions.get(d.serverId);
+          if (!set) { set = new Set(); sessions.set(d.serverId, set); }
+          set.add(d.sessionId);
+        }
+        return sessions;
+      },
+      onYieldChanged: (serverIds, resumed) => {
+        const affectedTeams = new Set<string>();
+        for (const d of this.store.deliveries('queued', 'sending', 'running')) {
+          const sid = d.serverId ?? this.store.member(d.memberId)?.serverId;
+          if (sid && serverIds.has(sid)) affectedTeams.add(d.teamId);
+        }
+        for (const teamId of affectedTeams) this.publish(teamId);
+        if (resumed && affectedTeams.size) queueMicrotask(() => void this.tick().catch(() => {}));
+      },
+    };
+  }
+
   private waitingNote(delivery: Delivery, team: Team | undefined, running: Delivery | undefined, memberQueue: Delivery[], active: Delivery[]) {
     const watchNote = this.watches.get(delivery.id)?.note;
-    if (!delivery.priority) return watchNote;
+    const member = this.store.member(delivery.memberId);
+    const yielding = !!member && this.shouldYieldForUpdate(member.serverId, delivery);
+    if (!delivery.priority) {
+      if (watchNote) return watchNote;
+      if (!team?.paused && !member?.paused && !running && yielding) return 'is waiting for an account Gate update';
+      return undefined;
+    }
     const ahead = memberQueue.indexOf(delivery);
     const aheadText = ahead > 0 ? `${ahead} ${ahead === 1 ? 'message' : 'messages'} ahead` : '';
     const withAhead = (reason: string) => aheadText ? `${reason} (${aheadText})` : reason;
     if (team?.paused) return aheadText ? `is paused with the team (${aheadText})` : 'is waiting because the team is paused';
-    const member = this.store.member(delivery.memberId);
     if (member?.paused) return aheadText ? `is paused (${aheadText})` : 'is paused and will read your message once resumed';
     if (running) {
       const currentTask = this.store.task(running.taskId);
@@ -773,6 +823,7 @@ export class TeamEngine {
     }
     const headWatch = watchNote ?? (memberQueue[0] ? this.watches.get(memberQueue[0].id)?.note : undefined);
     if (headWatch) return withAhead(headWatch);
+    if (yielding) return withAhead('is waiting for an account Gate update');
     const server = member ? this.serverStates.get(member.serverId) : undefined;
     if (server && server.state !== 'connected') return withAhead(this.offlineNote(server));
     if (aheadText) return `has ${aheadText}`;
@@ -847,12 +898,14 @@ export class TeamEngine {
           this.store.saveSession(member.id, { ...current, told });
         }
         if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued' ||
-            this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
+            this.store.member(member.id)?.paused || this.store.team(team.id)?.paused ||
+            this.shouldYieldForUpdate(member.serverId, delivery)) return;
         if (!delivery.priority && userWaiting()) return true;
         if (compacted.ran) {
           await waitForSession(await this.transport.read(existing.serverId, existing.sessionId));
           if (this.dropRemovedTurn(delivery) || this.store.delivery(delivery.id)?.status !== 'queued' ||
-              this.store.member(member.id)?.paused || this.store.team(team.id)?.paused) return;
+              this.store.member(member.id)?.paused || this.store.team(team.id)?.paused ||
+              this.shouldYieldForUpdate(member.serverId, delivery)) return;
           if (!delivery.priority && userWaiting()) return true;
         }
       }
@@ -893,7 +946,7 @@ export class TeamEngine {
         imageNote: imagePlan?.note, sentImages: attachedImages.length ? selectedIds : undefined, notedImages: imagePlan?.notedImages,
         taskNumber: (id) => id ? this.store.task(id)?.number : undefined, doubts: this.store.openMessages(task.id, 'doubt'), delivery, ...place, otherTasks });
       if (this.dropRemovedTurn(delivery) || this.store.member(member.id)?.paused || this.store.team(team.id)?.paused ||
-          this.reportHeld(delivery) || !this.store.claim(delivery.id)) return;
+          this.reportHeld(delivery) || this.shouldYieldForUpdate(member.serverId, delivery) || !this.store.claim(delivery.id)) return;
       // Clear the previous turn's cached progress as soon as a new turn starts so canceling
       // or failing before the first attributed poll cannot resurrect the older turn's remarks.
       this.progressCache.delete(member.id);

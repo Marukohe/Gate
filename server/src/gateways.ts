@@ -292,54 +292,78 @@ export class Gateways {
   // Peers read only local data to avoid relay loops. Account Gates serve this Gate's own connections, so they count as local.
   private scope(accountsOnly: boolean) { return [...this.links.values()].filter((link) => !accountsOnly || link.account); }
 
+  private pollLink(link: Link, maxAgeMs = 0) {
+    // Background team checks can share a recent browser or Live Activity poll.
+    if (maxAgeMs && !link.monitor && link.monitoredAt && Date.now() - link.monitoredAt < maxAgeMs) return;
+    link.monitor ??= (async () => {
+      let response: globalThis.Response;
+      try {
+        response = await fetch(link.peer.url + '/api/monitor?local=1', {
+          headers: {
+            Authorization: `Bearer ${link.peer.token}`,
+            ...(link.monitorEtag && { 'If-None-Match': link.monitorEtag }),
+          },
+          redirect: 'error', signal: AbortSignal.timeout(3_000),
+        });
+      } catch { throw new Error('Could not reach the Gate API.'); }
+      if (response.status === 304 && link.monitorEtag) {
+        await response.body?.cancel();
+        if (link.error !== undefined) { link.error = undefined; this.rev++; }
+        return;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new PeerApiError(response.status);
+      }
+      const { servers } = await response.json() as { servers: MonitorServer[] };
+      if (!Array.isArray(servers)) throw new Error('Invalid Gate monitor response.');
+      link.snapshot = servers.filter((server) => typeof server?.id === 'string' && identifier.test(server.id) && Array.isArray(server.sessions));
+      link.monitorEtag = response.headers.get('etag') ?? undefined;
+      link.error = undefined;
+      this.rev++;
+      if (link.account && link.toolInventory) {
+        const doneIds = (link.snapshot.find((server) => server.tool === 'ssh')?.installableTools ?? [])
+          .filter((tool) => tool.job?.phase === 'done' && tool.job.id)
+          .map((tool) => tool.job!.id);
+        link.doneToolJobs ??= new Set();
+        let newlyCompleted = false;
+        for (const id of doneIds) {
+          if (!link.doneToolJobs.has(id)) { link.doneToolJobs.add(id); newlyCompleted = true; }
+        }
+        if (newlyCompleted) void this.refreshLinkInventory(link).catch(() => {});
+      }
+    })().catch((error: Error) => {
+      if (link.error !== error.message) { link.error = error.message; this.rev++; }
+    })
+      .finally(() => { link.monitor = undefined; link.monitoredAt = Date.now(); });
+    return link.monitor;
+  }
+
+  accountServerIds(accountId: string): string[] {
+    const link = this.links.get(accountId);
+    if (!link?.account) return [];
+    const ids = new Set<string>();
+    for (const server of link.snapshot) if (server.tool !== 'ssh') ids.add(server.id);
+    for (const server of link.settings) if (server.tool !== 'ssh') ids.add(server.id);
+    return [...ids];
+  }
+
+  async refreshAccountMonitor(accountId: string): Promise<{ servers: MonitorServer[]; error?: string } | undefined> {
+    const link = this.links.get(accountId);
+    if (!link?.account) return undefined;
+    const requestedAt = Date.now();
+    if (link.monitor) await link.monitor;
+    if (this.links.get(accountId) !== link) return undefined;
+    if (!link.monitoredAt || link.monitoredAt < requestedAt) {
+      await this.pollLink(link, 0);
+    }
+    if (this.links.get(accountId) !== link) return undefined;
+    return { servers: link.snapshot, error: link.error };
+  }
+
   async monitor(accountsOnly = false, maxAgeMs = 0) {
     const links = this.scope(accountsOnly);
-    await Promise.all(links.map((link) => {
-      // Background team checks can share a recent browser or Live Activity poll.
-      if (maxAgeMs && !link.monitor && link.monitoredAt && Date.now() - link.monitoredAt < maxAgeMs) return;
-      link.monitor ??= (async () => {
-        let response: globalThis.Response;
-        try {
-          response = await fetch(link.peer.url + '/api/monitor?local=1', {
-            headers: {
-              Authorization: `Bearer ${link.peer.token}`,
-              ...(link.monitorEtag && { 'If-None-Match': link.monitorEtag }),
-            },
-            redirect: 'error', signal: AbortSignal.timeout(3_000),
-          });
-        } catch { throw new Error('Could not reach the Gate API.'); }
-        if (response.status === 304 && link.monitorEtag) {
-          await response.body?.cancel();
-          if (link.error !== undefined) { link.error = undefined; this.rev++; }
-          return;
-        }
-        if (!response.ok) {
-          await response.body?.cancel();
-          throw new PeerApiError(response.status);
-        }
-        const { servers } = await response.json() as { servers: MonitorServer[] };
-        if (!Array.isArray(servers)) throw new Error('Invalid Gate monitor response.');
-        link.snapshot = servers.filter((server) => typeof server?.id === 'string' && identifier.test(server.id) && Array.isArray(server.sessions));
-        link.monitorEtag = response.headers.get('etag') ?? undefined;
-        link.error = undefined;
-        this.rev++;
-        if (link.account && link.toolInventory) {
-          const doneIds = (link.snapshot.find((server) => server.tool === 'ssh')?.installableTools ?? [])
-            .filter((tool) => tool.job?.phase === 'done' && tool.job.id)
-            .map((tool) => tool.job!.id);
-          link.doneToolJobs ??= new Set();
-          let newlyCompleted = false;
-          for (const id of doneIds) {
-            if (!link.doneToolJobs.has(id)) { link.doneToolJobs.add(id); newlyCompleted = true; }
-          }
-          if (newlyCompleted) void this.refreshLinkInventory(link).catch(() => {});
-        }
-      })().catch((error: Error) => {
-        if (link.error !== error.message) { link.error = error.message; this.rev++; }
-      })
-        .finally(() => { link.monitor = undefined; link.monitoredAt = Date.now(); });
-      return link.monitor;
-    }));
+    await Promise.all(links.map((link) => this.pollLink(link, maxAgeMs)));
     const current = links.filter((link) => this.links.get(link.peer.id) === link);
     const gateways: GatewayStatus[] = current.filter((link) => !link.account).map(({ peer, error }) => ({ ...publicGateway(peer), error }));
     const servers: MonitorServer[] = current.flatMap((link) => {
