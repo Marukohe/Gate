@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DropdownMenu } from 'radix-ui';
-import { cn, focusMovedOn } from '@/lib/utils';
+import { cn, focusMovedOn, hideFocusRing } from '@/lib/utils';
 
 export function Menu(props: React.ComponentProps<typeof DropdownMenu.Root>) {
   return <DropdownMenu.Root modal={false} {...props} />;
@@ -22,14 +22,7 @@ export function MenuContent({ className, children, ...props }: React.ComponentPr
     onKeyDownCapture={() => { pointerTrigger.current = null; }}
     onCloseAutoFocus={(event) => {
       if (focusMovedOn(event)) { event.preventDefault(); return; }
-      const trigger = pointerTrigger.current;
-      if (!trigger) return;
-      const clear = () => {
-        delete trigger.dataset.pointerFocus;
-        trigger.removeEventListener('blur', clear); trigger.removeEventListener('keydown', clear);
-      };
-      trigger.dataset.pointerFocus = 'true';
-      trigger.addEventListener('blur', clear); trigger.addEventListener('keydown', clear);
+      if (pointerTrigger.current) hideFocusRing(pointerTrigger.current);
     }} {...props}><OpeningRows>{children}</OpeningRows></DropdownMenu.Content></DropdownMenu.Portal>;
 }
 export function MenuItem({ className, ...props }: React.ComponentProps<typeof DropdownMenu.Item>) {

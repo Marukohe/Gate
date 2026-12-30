@@ -892,3 +892,43 @@ test('schedule Delete stays unverified and keeps the row when an unavailable ser
 
   expect(nativeDialogs).toEqual([]);
 });
+
+for (const input of ['mouse', 'touch', 'keyboard']) test.describe(`confirmation by ${input}`, () => {
+  test.use({ hasTouch: input === 'touch', isMobile: input === 'touch', viewport: { width: input === 'touch' ? 390 : 1280, height: 844 } });
+  test('the safe button has the focus, and a focus ring only for the keyboard', async ({ page, gate }) => {
+    await gate.open(page);
+    const created = await page.request.post(gate.sessionUrl + '/schedules', {
+      data: { cwd: '/repo', prompt: 'Nightly check', timeZone: 'UTC', weekday: null, intervalSeconds: 3600 },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    const press = async (control) => {
+      if (input === 'keyboard') { await control.focus(); await page.keyboard.press('Enter'); }
+      else if (input === 'touch') await control.tap();
+      else await control.click();
+    };
+    if (input === 'touch') await press(page.getByRole('button', { name: 'Open sidebar', exact: true }));
+    await press(page.getByRole('button', { name: 'Scheduled prompts', exact: true }));
+    await press(page.getByRole('button', { name: 'More for Nightly check' }));
+    await press(page.getByRole('menuitem', { name: 'Delete', exact: true }));
+    const cancel = page.getByRole('dialog', { name: 'Delete this schedule?' }).getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeFocused();
+    await expect(cancel).toHaveCSS('outline-style', input === 'keyboard' ? 'solid' : 'none');
+    // The first key brings the ring back.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(cancel).toBeFocused();
+    await expect(cancel).toHaveCSS('outline-style', 'solid');
+    await page.keyboard.press('Escape');
+    await expect(cancel).toHaveCount(0);
+
+    // Opened by a plain button too, above another dialog.
+    if (input === 'touch') return;
+    await page.keyboard.press('Escape');
+    await press(page.getByRole('button', { name: /^Manage Development/ }));
+    await press(page.getByRole('menuitem', { name: 'Edit Development' }));
+    await press(page.getByRole('dialog', { name: 'Edit server' }).getByRole('button', { name: /^Remove / }));
+    const keep = page.getByRole('dialog', { name: 'Remove Development?' }).getByRole('button', { name: 'Cancel', exact: true });
+    await expect(keep).toBeFocused();
+    await expect(keep).toHaveCSS('outline-style', input === 'keyboard' ? 'solid' : 'none');
+  });
+});

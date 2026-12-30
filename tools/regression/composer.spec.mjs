@@ -153,6 +153,8 @@ for (const [width, height, scale, draft] of [[390, 844, 200, false], [320, 844, 
         expect(box.y).toBeGreaterThanOrEqual(0);
         expect(box.y + box.height).toBeLessThanOrEqual(height);
       };
+      // Below 16px iOS zooms in on a field, so touch screens use the size of the composer.
+      if (width < 900) for (const input of await card(page).getByRole('textbox').all()) await expect(input).toHaveCSS('font-size', scale * 0.16 + 'px');
       const tools = [page.getByRole('button', { name: /^Send (message|update)$/ }), page.getByRole('button', { name: 'Attach files' }), composer(page), card(page).getByRole('button', { name: 'Send answers' })];
       for (const tool of tools) await inside(tool);
       // Nothing but the questions and the draft has to scroll.

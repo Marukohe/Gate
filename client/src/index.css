@@ -979,6 +979,7 @@ div:has(> .team-heading) > .gate-title { display: none; }
 }
 .gate-menu-item[data-disabled] { opacity: 0.5; }
 [data-pointer-focus]:focus-visible { outline: none !important; box-shadow: none; }
+[data-key-focus]:focus { outline: 2px solid var(--ring); outline-offset: -1px; }
 .gate-menu-item[data-highlighted] { background: var(--row-hover); }
 .gate-menu-item svg { width: 0.875rem; height: 0.875rem; flex-shrink: 0; color: var(--muted-foreground); }
 .gate-menu-item small, .gate-menu-label { font-size: 0.6875rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
@@ -1626,7 +1627,7 @@ section + section[aria-label] > .frame-part { border-top: 1px solid var(--hairli
 @media (hover: hover) { .chat-question [data-variant="outline"]:hover:not(:disabled) { background: var(--row-hover); } }
 .chat-question [data-chosen] { border-color: var(--foreground); }
 .chat-question :is([data-slot="input"], form [data-variant="default"]) { height: 2.125rem; font-size: 0.8125rem; }
-.chat-question-send { position: sticky; bottom: 0; margin: 0.375rem -0.75rem -0.75rem; padding: 0.5rem 0.75rem 0.75rem; border-radius: 0 0 0.5rem 0.5rem; background: var(--ground); }
+.chat-question-send { position: sticky; bottom: 0; display: flex; justify-content: flex-end; margin: 0.75rem -0.75rem -0.75rem; padding: 0.5rem 0.75rem; border-top: 1px solid var(--border); border-radius: 0 0 0.5rem 0.5rem; background: var(--ground); }
 .chat-question > pre { max-height: 10rem; margin-top: 0.375rem; overflow: auto; font-size: 0.75rem; line-height: 1.125rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-question > pre + .chat-question-options { margin-top: 0.625rem; }
 @media (pointer: coarse) {
@@ -1639,5 +1640,5 @@ section + section[aria-label] > .frame-part { border-top: 1px solid var(--hairli
   .compose-choices :is([role="combobox"], [data-slot="button"]) { height: 2.75rem; font-size: 0.875rem; }
   .chat-question-options > [data-slot="button"] { min-height: 2.75rem; }
   .chat-question :is([data-slot="input"], form [data-variant="default"]) { height: 2.75rem; }
-  .chat-question [data-slot="input"] { font-size: 1rem; }
+  .chat-question input[data-slot="input"] { font-size: 1rem; }
 }
