@@ -301,7 +301,9 @@ keep other project workflows out.
   capability in a temporary directory, with every tool disabled. Archive the session in Gate before submitting.
   Never reuse an ordinary coding turn or replay an uncertain send. Resolve model output against visible candidates.
   Jobs expire after five minutes, stop after 60 seconds, and never restart. Keep POST /teams/proposal rule-only for
-  legacy clients and repository selection changes. Preserve edited members and leave unmatched directories blank.
+  legacy clients and repository selection changes. Use the selected preset's title for each suggested member,
+  including simple suggestions. Keep project specifics in duty and reason. Preserve edited members and leave
+  unmatched directories blank.
   See docs/team-suggestions.md for the request and response fields.
   The new-team draft lives in `new-team-store.ts` (browser memory) and survives navigation. A start, cancel or reset invalidates
   earlier answers, so repeated clicks run once. A failed suggestion offers retry, another capable tool or setting up by hand.
@@ -366,9 +368,9 @@ keep other project workflows out.
   `TeamMember.title` (up to 40 chars, upgraded on old databases with `ALTER TABLE team_members ADD COLUMN title TEXT`
   without modifying existing rows). `PUT /teams/:id` preserves existing `title` when omitted by older clients and clears
   it when sent as `""` or `null`. Member introductions and the lead's roster include `title` and `duty`, and the lead's
-  `hire` action accepts a preset ID or custom `title` (plus legacy `role` syntax) while keeping user approval for
-  permanent and developer-backed hires. Avatar colors use the
-  zero-based position in the full roster, including former and temporary members. The optional `last` summary
+  `hire` action uses the preset's title when a preset is selected and accepts a custom `title` with a workflow
+  `role` alone. Keep user approval for permanent and developer-backed hires. Avatar colors use the zero-based
+  position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
   Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.
   Shared Simple-mode placement rules live in `server/src/team-visibility.ts` (`@shared/team-visibility`).

@@ -21,7 +21,7 @@ Suggestions are drafts. Creating a team still takes a separate `POST /api/teams`
    after a restart. Let the user decide whether to try again.
 
 The tool receives the goal, role presets, up to 60 visible repository names and paths, machine names, available
-tool types and any retained members' handles, roles, titles and duties. This uses the selected tool's quota.
+tool types and any retained members' handles, workflow roles and duties. This uses the selected tool's quota.
 Gate does not send session transcripts, credentials or file contents. It uses a fresh temporary directory.
 Claude Code runs through its SDK with no built-in tools, MCP or session persistence. Codex must acknowledge an
 ephemeral thread with isolated dynamic tools and an empty tool list. Gate records the archive on the owning
@@ -34,8 +34,13 @@ Gate before the prompt and leaves native history alone. Other tool types can sti
 - `members` uses the team creation fields with optional `reason`, `projectKey` and `keep`. Gate resolves each
   generated assignment against the candidate snapshot. A new proposal has one lead and two to six people.
   If nothing fits, show the proposal's `reason` and let the user supply a working directory for each empty `cwd`.
+- Gate sets each suggested member's `title` from the chosen preset so the role picker and avatar match.
+  The model chooses a preset ID and writes project-specific details in `duty` and `reason` in the goal's language.
+  Gate ignores any extra `title` from the model. Simple suggestions use the corresponding workflow role presets.
+  When the lead hires a helper by preset, that preset also supplies the title. Hires by workflow role alone
+  can still use a custom title.
 - To retry while retaining edited rows, send those members as `keep`. Handles must be distinct. Keep at most
-  six members and leave room for one lead. Gate preserves retained settings, including manually supplied directories.
+  six members and leave room for one lead. Gate preserves retained settings, including custom titles and directories.
   When starting from a conversation, put the lead in `keep`. Gate retains exactly that lead, including any
   `sessionId`, and discards the suggested lead. Neither the conversation ID nor its contents go to the suggestion
   tool. Keep `keep: true` on this row through repository changes. Only [team creation](session-monitor.md#team-sessions)
