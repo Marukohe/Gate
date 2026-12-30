@@ -325,7 +325,11 @@ keep other project workflows out.
   never inline in rows. Members with the same role differ only by the ground, so keep it on the member's colour, the same in the chat and in
   team pictures. `groundOf` lists the ten grounds, neighbouring hues alternating in lightness; the iOS app has the same values. `@` tags keep letters, and Gate keeps its own white cat. A new preset needs a file with an outline of its own.
   A preset that is no longer offered moves to `retiredRoles`, so its members keep the robot and their duty still counts as a preset's.
-  Changing the role replaces a preset duty and keeps one the user wrote. Show `title` before the workflow role everywhere.
+  With `presetDuty` the Duty field is one frame: the preset's role name and duty, read-only, above what the user adds, which may stay empty.
+  Another role changes only the upper part. A duty that copies the current preset shows as empty (`addedDuty`), and it is saved unchanged unless
+  it is edited or the role changes. An own role has no upper part and needs a duty, except a saved member that did not change (`lacksDuty`).
+  Match presets like `memberRolePreset` on the server. Put no explanations between fields; placeholders say optional or required.
+  Without `presetDuty` (older Gate) the preset fills the field, a role change replaces it and keeps a duty the user wrote. Show `title` before the workflow role everywhere.
   Drop a failed suggestion's name matches when the goal changed. Never replace a tool the user chose; ask for a directory instead.
   Mark members the user edited with `keep`. Repository changes and Suggest again leave them alone, and the page says so beforehand.
   Team detail keeps its original JSON shape without a version header and for `?before=<messageId>` pages.

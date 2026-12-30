@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ProposedMember, TeamRolePreset } from '@shared/types';
 import { retiredRoles } from '../figures';
-import { adoptRows, changeRole, draftRow, freeHandle, memberProblem, mergeKept } from '../roster';
+import { addedDuty, adoptRows, changeRole, draftRow, freeHandle, lacksDuty, memberProblem, mergeKept, presetOf } from '../roster';
 
 const member = (handle: string, role: ProposedMember['role'] = 'developer', extra?: Partial<ProposedMember>): ProposedMember =>
   ({ handle, role, title: '', duty: '', serverId: 's', cwd: '/repo', ...extra });
@@ -23,6 +23,36 @@ describe('team roster', () => {
     const [plain, own] = changeRole(changeRole(rows, '0', choice(presets[2]), presets), '1', choice(presets[2]), presets);
     expect(plain).toMatchObject({ title: 'Marketing', duty: 'Promote', offer: undefined });
     expect(own).toMatchObject({ title: 'Marketing', duty: `${duty} My own part.`, offer: 'Promote' });
+  });
+
+  it('keeps the duty with another role where Gate adds the preset, except for a copy of one', () => {
+    const roles = (duty: string, to = choice(presets[2]) as Parameters<typeof changeRole>[2]) =>
+      changeRole([draftRow(member('a', 'developer', { duty }), { key: 'a' })], 'a', to, presets, true)[0];
+    expect(roles('Mine')).toMatchObject({ title: 'Marketing', duty: 'Mine', keep: true });
+    expect(roles('Mine').offer).toBeUndefined();
+    for (const copy of [' Build ', 'Plan', retiredRoles[0].duty]) expect(roles(copy).duty).toBe('');
+    expect(roles('Mine', { role: 'tester', title: 'Poet', duty: 'Rhyme', custom: true })).toMatchObject({ role: 'tester', title: 'Poet', duty: 'Rhyme' });
+    const rows = changeRole([draftRow(member('a', 'lead', { duty: 'Plan' }), { key: 'a' }), draftRow(member('b', 'developer', { duty: 'Mine' }), { key: 'b' })], 'b', choice(presets[0]), presets, true);
+    expect(rows.map(({ handle, role, title, duty }) => [handle, role, title, duty])).toEqual([['a', 'developer', 'Developer', ''], ['b', 'lead', 'Lead', 'Mine']]);
+  });
+
+  it('finds the preset of a member as the Gate does', () => {
+    const own = [...presets, preset('developer', 'developer', 'Build')];
+    expect(presetOf({ role: 'developer', title: ' marketing ' }, own)?.duty).toBe('Promote');
+    expect(presetOf({ role: 'developer', title: '' }, own)?.duty).toBe('Build');
+    expect(presetOf({ role: 'developer', title: 'Mobile developer' }, own)?.duty).toBe(retiredRoles[0].duty);
+    expect(presetOf({ role: 'reviewer', title: 'Marketing' }, own)).toBeUndefined();
+    expect(presetOf({ role: 'developer', title: 'Poet' }, own)).toBeUndefined();
+    expect(['Promote', ' Promote\n', 'Promote more', ''].map((duty) => addedDuty({ role: 'developer', title: 'Marketing', duty }, own))).toEqual(['', '', 'Promote more', '']);
+  });
+
+  it('asks for the duty of an own role, but not of a saved member that did not change', () => {
+    const saved = [{ ...member('a', 'developer', { title: 'Poet' }), id: '1' }], row = draftRow(saved[0], { key: '1' });
+    expect(lacksDuty(draftRow(member('a', 'developer', { title: 'Poet', duty: ' ' })), presets)).toBe(true);
+    expect(lacksDuty(draftRow(member('a', 'developer', { title: 'Marketing' })), presets)).toBe(false);
+    expect(lacksDuty(row, presets, saved)).toBe(false);
+    expect(lacksDuty({ ...row, handle: 'b' }, presets, saved)).toBe(true);
+    expect(memberProblem(row, [row], row.cwd, true)).toBe('Needs a duty');
   });
 
   it('keeps one lead', () => {
