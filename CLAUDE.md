@@ -159,6 +159,7 @@ keep other project workflows out.
   `multiple: false`. SDK tools report `multiSelect`, joined by ", " in the answer; Codex questions and form fields take one value, and list fields leave it out.
   ACP and Pi choices are approvals, one click already. Without the field (older Gate), with several choices or several questions, options wait for Send. One answer is sent
   at a time, a failure keeps the text, and an accepted answer stays locked until a newer read still lists the request.
+  While a request is open (`.chat-asking`), the questions scroll in the room the composer leaves, then the draft gets shorter, so the buttons of both stay in view.
 - Tools own sessions, history, approvals, and execution. Gate stores connection/tool settings and display preferences.
 - Scheduled prompts are opt-in intervals or daily and weekly settings on the owning Gate. A new draft schedules a fresh
   session per occurrence. A schedule created in an existing conversation targets its native ID and checks live status

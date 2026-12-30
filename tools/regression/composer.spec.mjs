@@ -120,6 +120,88 @@ test('an older Gate does not say whether several may be chosen, so options wait 
   await expect.poll(() => gate.native.replies).toEqual(answered(id, { env: 'prod' }));
 });
 
+/** Text at another size, from before the page draws. The root does not exist yet when the script starts. */
+async function textAt(page, scale) {
+  await page.addInitScript(scale => {
+    const set = () => { if (!document.documentElement) return false; document.documentElement.style.fontSize = scale + '%'; return true; };
+    if (!set()) new MutationObserver((_, observer) => { if (set()) observer.disconnect(); }).observe(document, { childList: true });
+  }, scale);
+}
+const rootSize = page => page.evaluate(() => getComputedStyle(document.documentElement).fontSize);
+const several = Array.from({ length: 4 }, (_, i) => ({ id: 'q' + i, question: `Question ${i} with a longer explanation of what is meant?`, options: ['The first way', 'The second way'] }));
+
+for (const [width, height, scale, draft] of [[390, 844, 200, false], [320, 844, 200, false], [390, 844, 200, true], [390, 700, 100, true], [390, 420, 100, false], [844, 390, 100, true]])
+  test.describe(`${width}x${height} at ${scale}%${draft ? ' with a long draft and an image' : ''}`, () => {
+    test.use({ hasTouch: width < 900, isMobile: width < 900, viewport: { width, height } });
+    test('several questions leave the buttons of the composer in view', async ({ page, gate }) => {
+      await textAt(page, scale);
+      await gate.open(page);
+      expect(await rootSize(page)).toBe(scale * 0.16 + 'px');
+      await expect.poll(() => gate.sockets.clients.size).toBeGreaterThan(0);
+      if (draft) {
+        await composer(page).fill(Array.from({ length: 9 }, (_, i) => `Line ${i}`).join('\n'));
+        await page.getByLabel('Attachment files', { exact: true }).setInputFiles({ name: 'dot.png', mimeType: 'image/png',
+          buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') });
+        await expect(page.getByRole('img', { name: 'dot.png' })).toBeVisible();
+      }
+      const id = nextId++;
+      gate.native.peer.emit('event', { id, method: 'item/tool/requestUserInput', params: { threadId: 'native', turnId: 'active-turn',
+        questions: several.map(({ options, ...question }) => ({ ...question, options: options.map(label => ({ label })) })) } });
+      await expect(card(page)).toBeVisible();
+      const inside = async locator => {
+        const box = await locator.boundingBox();
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height).toBeLessThanOrEqual(height);
+      };
+      const tools = [page.getByRole('button', { name: /^Send (message|update)$/ }), page.getByRole('button', { name: 'Attach files' }), composer(page), card(page).getByRole('button', { name: 'Send answers' })];
+      for (const tool of tools) await inside(tool);
+      // Nothing but the questions and the draft has to scroll.
+      expect(await page.locator('.chat-asking').evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+      expect((await page.locator('.chat-questions').boundingBox()).height).toBeGreaterThanOrEqual(7 * 0.16 * scale - 1);
+      for (let i = 0; i < 4; i++) await card(page).getByRole('button', { name: 'The second way' }).nth(i).click();
+      for (const tool of tools) await inside(tool);
+      await card(page).getByRole('button', { name: 'Send answers' }).click();
+      await expect.poll(() => gate.native.replies).toEqual(answered(id, Object.fromEntries(several.map(({ id }) => [id, 'The second way']))));
+      if (draft) await expect(composer(page)).toHaveValue(/^Line 0[^]*Line 8$/);
+    });
+  });
+
+test('where not even a short part of everything fits, the questions and the composer scroll as one', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await textAt(page, 200);
+  await ask(page, gate, several);
+  const send = page.getByRole('button', { name: /^Send (message|update)$/ });
+  await composer(page).fill('One\nTwo\nThree');
+  await page.locator('.chat-asking').hover();
+  // The pointer is over the questions. Past their end the rest follows.
+  await expect(async () => {
+    await page.mouse.wheel(0, 2000);
+    await page.waitForTimeout(300);
+    await expect(send).toBeInViewport({ ratio: 1, timeout: 100 });
+  }).toPass({ timeout: 10_000 });
+  await card(page).getByRole('button', { name: 'Send answers' }).scrollIntoViewIfNeeded();
+  await expect(card(page).getByRole('button', { name: 'Send answers' })).toBeInViewport({ ratio: 1 });
+});
+
+test('questions that take all the room leave the message being read in place', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await textAt(page, 200);
+  await longHistory(page, gate);
+  await composer(page).fill(Array.from({ length: 9 }, (_, i) => `Line ${i}`).join('\n'));
+  const place = () => chat(page).locator('[data-message-id="text-12"]').evaluate(node => node.getBoundingClientRect().top);
+  await chat(page).locator('[data-message-id="text-12"]').evaluate(node => node.scrollIntoView());
+  await page.waitForTimeout(200);
+  const top = await place(), id = nextId++;
+  gate.native.peer.emit('event', { id, method: 'item/tool/requestUserInput', params: { threadId: 'native', turnId: 'active-turn',
+    questions: several.map(({ options, ...question }) => ({ ...question, options: options.map(label => ({ label })) })) } });
+  await expect(card(page)).toBeVisible();
+  await page.waitForTimeout(200);
+  gate.native.peer.emit('event', { method: 'serverRequest/resolved', params: { threadId: 'native', requestId: id } });
+  await expect(card(page)).toHaveCount(0);
+  await page.waitForTimeout(200);
+  expect(Math.abs(await place() - top)).toBeLessThanOrEqual(1);
+});
+
 test('several questions are sent together, with Send in view on a phone and secrets hidden', async ({ page, gate }) => {
   await page.setViewportSize({ width: 390, height: 700 });
   const more = Array.from({ length: 4 }, (_, i) => ({ id: 'q' + i, question: `Question ${i} with a longer explanation of what is meant?`, options: ['The first way', 'The second way'] }));
@@ -210,8 +292,9 @@ for (const [width, scale] of [[1280, 200], [390, 100], [390, 200], [320, 200]]) 
   test('the composer neither overlaps nor leaves the screen', async ({ page, gate, browserName }) => {
     gate.native.models = models;
     gate.native.thread.model = 'large';
-    await page.addInitScript(scale => { document.documentElement.style.fontSize = scale + '%'; }, scale);
+    await textAt(page, scale);
     await gate.open(page);
+    expect(await rootSize(page)).toBe(scale * 0.16 + 'px');
     await expect(width < 400 ? settings(page) : page.locator('.compose-bar')).toBeVisible();
     await composer(page).fill('Go');
     await page.getByRole('button', { name: 'Send message' }).click();

@@ -1512,7 +1512,15 @@ div:has(> .team-heading) > .gate-title { display: none; }
 .compose-choices :is([role="combobox"], [data-slot="button"]) { width: auto; min-width: 0; height: 2rem; padding-inline: 0.5rem; border-color: transparent; background: transparent; color: var(--muted-foreground); font-size: 0.8125rem; font-weight: 400; }
 @media (hover: hover) { .compose-choices :is([role="combobox"], [data-slot="button"]):hover:not(:disabled) { background: var(--row-hover); color: var(--foreground); } }
 /* A question in a conversation looks like the one in the team chat. Long ones scroll, with Send in view. */
-.chat-questions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; max-height: 60dvh; overflow-y: auto; overscroll-behavior: contain; border-radius: 0.5rem; scrollbar-width: thin; }
+.chat-questions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; max-height: 60dvh; overflow-y: auto; border-radius: 0.5rem; scrollbar-width: thin; }
+/* Beside a question the composer keeps its buttons in view: first the questions give way and scroll, then the draft, and only then all of it scrolls. */
+.chat-asking { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.chat-asking, .chat-asking > div, .chat-asking > div > form, .chat-asking .chat-compose { display: flex; flex-direction: column; }
+.chat-asking > div { width: 100%; min-height: 0; }
+.chat-asking > div > *, .chat-asking > div > form > *, .chat-asking .compose-bar { flex-shrink: 0; }
+.chat-asking > div > .chat-questions { flex-shrink: 999; min-height: 7rem; }
+.chat-asking > div > form, .chat-asking > div > form > .chat-compose { flex-shrink: 1; min-height: 0; }
+.chat-asking .chat-compose > textarea.chat-text { flex: 0 1 auto; }
 .chat-question { --ground: oklch(0.975 0 0); padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--ground); }
 .dark .chat-question { --ground: oklch(0.19 0 0); }
 .chat-question-top { display: flex; align-items: center; gap: 0.375rem; color: var(--status-waiting); font-size: 0.75rem; line-height: 1.125rem; }

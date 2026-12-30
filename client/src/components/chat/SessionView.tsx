@@ -899,7 +899,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         </div>}
       {detail && !visibleCount && !detail.nextCursor && !showWorking && (simpleMode || !shellRuns.length) && <p className="py-12 text-center text-sm text-muted-foreground">Start with a message below.</p>}
     </div></div></div>
-    <div className="bg-background px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"><div className="mx-auto max-w-3xl space-y-2">
+    <div className={`bg-background px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 ${detail?.requests.length ? 'chat-asking' : ''}`}><div className="mx-auto max-w-3xl space-y-2">
       {!!detail?.requests.length && <div className="chat-questions">{detail.requests.map((request) => <ApprovalRequest key={request.id} request={request} onAnswer={async (value) => {
         try { await post(`${base}/requests/${encodeURIComponent(request.id)}`, value); } finally { await refresh(); }
       }} />)}</div>}
