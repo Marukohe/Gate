@@ -902,9 +902,9 @@ div:has(> .team-heading) > .gate-title { display: none; }
   .team-toolbar .team-tool-wide, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: inline-flex; }
   .team-toolbar .team-tool-more { display: none; }
 }
-/* Touch buttons are at least 2.75rem wide, so paused teams ("Resume") need 44em before expanding out of ⋯. */
+/* Touch buttons are at least 2.75rem wide, so paused teams ("Resume") need 42.65em before expanding out of ⋯. */
 @media (pointer: coarse) {
-  @container session-heading (width < 44em) {
+  @container session-heading (width < 42.65em) {
     .team-toolbar .team-tool-wide, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: none; }
     .team-toolbar .team-tool-more { display: inline-flex; }
   }

@@ -320,9 +320,26 @@ test.describe('touch menu at 200% zoom', () => {
     await expect(page.getByRole('dialog', { name: 'Members' })).toBeVisible();
     await page.keyboard.press('Escape');
 
-    // Touch + paused ("Resume" label) + 3 working + 12 tasks + 11 backlog + closed sidebar must not overlap at 150%/1024, 200%/1366, or 100%/700.
+    // Touch + 100% zoom + 1024px landscape tablet + open sidebar expands the full toolbar (no ⋯) cleanly both running and paused.
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
+    const openSb = page.getByRole('button', { name: 'Open sidebar', exact: true });
+    if (await openSb.isVisible()) await openSb.click();
+    const checkLandscapeTablet = async (label) => {
+      await expect(more, label).toBeHidden();
+      await expect(page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: 'Simple mode', exact: true }), label).toBeVisible();
+      await expect(page.locator('.gate-workspace .gate-header > [aria-label="Search Gate"]'), label).toBeVisible();
+      await expect.poll(async () => (await inspectHeader(page)).issues, { message: label }).toEqual([]);
+    };
+    await checkLandscapeTablet('touch 100% 1024px sidebar-open running');
+
+    // Touch + paused ("Resume" label) + 3 working + 12 tasks + 11 backlog must not overlap on landscape tablet (sidebar open)
+    // or at closed-sidebar thresholds 150%/1024, 200%/1366, and 100%/700.
     expect((await page.request.put(`${gate.origin}/api/teams/${team.id}`, { headers: { Origin: gate.origin }, data: { paused: true } })).ok()).toBe(true);
     await expect(page.getByText('The team is paused.', { exact: false })).toBeVisible();
+    await checkLandscapeTablet('touch 100% 1024px sidebar-open paused');
+    const closeSb = page.getByRole('button', { name: 'Close sidebar', exact: true });
+    if (await closeSb.isVisible()) await closeSb.click();
     for (const [zoom, width] of [[150, 1024], [200, 1366], [100, 700]]) {
       await page.setViewportSize({ width, height: 800 });
       await page.evaluate((pct) => { document.documentElement.style.fontSize = `${pct}%`; }, zoom);
