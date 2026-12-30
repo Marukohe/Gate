@@ -74,19 +74,13 @@ test('a suggested team can be reviewed, given other roles and created', async ({
   await expect(rowOf(page, 'Mina')).toContainText('The store needs pages');
   await expect(page.getByText('4 members · 2 repositories', { exact: true })).toBeVisible();
 
-  // A preset brings its duty.
+  // Another role leaves the duty alone.
   let fields = await member(page, 'Mina');
   await pickRole(page, 'Frontend developer', 'UX designer');
-  await expect(fields.getByLabel('Duty', { exact: true })).not.toHaveValue('Duty of Mina');
-  const duty = await fields.getByLabel('Duty', { exact: true }).inputValue();
-  expect(duty).toBeTruthy();
-  // A duty the user wrote stays, with the preset one click away.
+  await expect(fields.getByLabel('Duty', { exact: true })).toHaveValue('Duty of Mina');
   await fields.getByLabel('Duty', { exact: true }).fill('Draw the checkout');
   await pickRole(page, 'UX designer', 'Marketing');
   await expect(fields.getByLabel('Duty', { exact: true })).toHaveValue('Draw the checkout');
-  await button(fields, 'Use the Marketing preset').click();
-  await expect(fields.getByLabel('Duty', { exact: true })).not.toHaveValue(/Draw the checkout/);
-  await expect(fields.getByText('Your own duty stayed.')).toHaveCount(0);
 
   // A role in the user's own words.
   fields = await member(page, 'Omar');
@@ -363,7 +357,7 @@ test('a Gate without suggestions and presets still matches repositories and crea
   gate.native.beforeApi = (req, res, next) => {
     const json = res.json.bind(res);
     if (req.path.startsWith('/teams/proposals') || req.path === '/teams/roles') return void res.status(404).json({ error: 'Not found' });
-    if (req.path === '/teams' && req.method === 'GET') res.json = ({ roles: _roles, ...body }) => json(body);
+    if (req.path === '/teams' && req.method === 'GET') res.json = ({ roles: _roles, presetDuty: _presetDuty, ...body }) => json(body);
     if (req.path === '/teams/proposal') {
       // It knew neither kept members nor the source.
       delete req.body.members; delete req.body.previousProjects;

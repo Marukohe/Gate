@@ -32,8 +32,9 @@ export const BACKLOG_PROMPT_LIMIT = 10;
 export const LATER_GUIDE_MEMBER =
   'You may also add {"type":"later","title":"short title","text":"what you saw, where it is, and why it matters"} for an unrelated problem noticed along the way; never put issues required for the current task there, and keep unverified items in "unverified".';
 
+const closeAction = '{"type":"later","entry":n,"text":"reason"}';
 export const LATER_GUIDE_LEAD =
-  '- {"type":"later","title":"short title","text":"what you saw, where it is, and why it matters"} — note an unrelated problem for the user\'s backlog (never for issues required for the current task; keep unverified checks in "unverified"). Use {"type":"later","entry":n,"text":"reason"} to close a backlog entry that is already done or duplicate; only the user decides whether to start one.';
+  `- {"type":"later","title":"short title","text":"what you saw, where it is, and why it matters"} — log unrelated problems only. Keep required work in this task and unverified checks in "unverified". Only the user can start backlog items. Refer to them by title. Close done or duplicate items with ${closeAction}.`;
 
 type Row = Record<string, string | number | null>;
 
@@ -208,9 +209,9 @@ export function applyBacklogActions(
 export function formatLeadBacklog(entries: TeamBacklogEntry[] | undefined, limit = BACKLOG_PROMPT_LIMIT): string | undefined {
   if (!entries?.length) return undefined;
   const shown = entries.length > limit ? entries.slice(-limit) : entries;
-  const count = entries.length > limit ? `showing the ${shown.length} most recent of ${entries.length} total; ` : '';
-  const header = `Open backlog items (${count}only the user decides whether to start them; close already-done or duplicate entries with {"type":"later","entry":n,"text":"reason"}):`;
-  return `${header}\n${shown.map((entry) => `- #${entry.id} ${entry.title}`).join('\n')}`;
+  const count = entries.length > limit ? ` (showing the ${shown.length} most recent of ${entries.length} total)` : '';
+  const header = `Open backlog items${count}. Only the user can start them. Use titles in say, report, ask_user and all user-facing text. Users cannot see entry IDs. Use them only in ${closeAction} to close done or duplicate items.`;
+  return `${header}\n${shown.map((entry) => `- ${entry.title} [entry=${entry.id}]`).join('\n')}`;
 }
 
 export interface StartBacklogDeps {

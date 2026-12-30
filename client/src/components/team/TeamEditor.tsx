@@ -15,7 +15,7 @@ import { isOpen, roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberEditor, MemberRenewAction, type RenewSessionTarget } from './MemberEditor';
 import type { MemberTurnState } from './MemberModel';
-import { memberProblem, toInput } from './roster';
+import { basicRoles, lacksDuty, memberProblem, toInput, type MemberDraft } from './roster';
 
 const connectionFields = ['serverId', 'cwd', 'model', 'effort'] as const;
 const memberFields = ['handle', 'role', 'title', 'duty', ...connectionFields] as const;
@@ -31,6 +31,8 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
   const report = (save?: SettingsSave) => useSettingsDrafts.getState().report(team.id, save);
   const [fresh] = useState(() => settingsDraft(team, current));
   const { initial, name, goal, members } = sent ?? kept ?? fresh;
+  const presets = useTeamStore((state) => state.roles) ?? basicRoles, presetDuty = useTeamStore((state) => state.presetDuty);
+  const problemOf = (member: MemberDraft) => memberProblem(member, members, member.cwd, presetDuty && lacksDuty(member, presets, initial.members));
   const edit = (patch: Partial<Omit<SettingsDraft, 'initial'>>) => {
     const { drafts, keep } = useSettingsDrafts.getState();
     keep(team.id, { ...(drafts[team.id] ?? fresh), ...patch });
@@ -69,10 +71,10 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
   const save = async () => {
     if (!name.trim()) { missing('Give the team a name.', nameInput); return; }
     if (!goal.trim()) { missing('Say what the team is for.', goalInput); return; }
-    const unfinished = members.find((member) => memberProblem(member, members));
+    const unfinished = members.find(problemOf);
     if (unfinished) {
       setTab('members'); setSelected(unfinished.key);
-      report({ error: `${unfinished.handle || 'A member'}: ${memberProblem(unfinished, members)}` });
+      report({ error: `${unfinished.handle || 'A member'}: ${problemOf(unfinished)}` });
       return;
     }
     const draft = { initial, name, goal, members };
@@ -200,7 +202,7 @@ export function TeamSettings({ team, members: current, tasks, memberTurns, onClo
       </Tabs.Content>
       <Tabs.Content value="members" className="space-y-5 pt-5 outline-none">
         <MemberEditor members={members} originalMembers={initial.members} liveMembers={current} memberTurns={memberTurns} disabled={locked} onChange={(next) => edit({ members: next })}
-          selected={selected} onSelect={setSelected} problemOf={(member) => memberProblem(member, members)} onRenew={renew} />
+          selected={selected} onSelect={setSelected} problemOf={problemOf} onRenew={renew} />
         {temporaryMembers.length > 0 && <section aria-label="Temporary members" className="space-y-2">
           <div className="team-section"><h2>For one task</h2><span className="text-xs text-muted-foreground">Not part of the permanent roster</span></div>
           <div className="team-frame"><ul>

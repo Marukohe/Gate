@@ -272,6 +272,8 @@ export interface TeamList {
   teams: TeamSummary[]; sessions: string[]; roles?: readonly TeamRolePreset[]; images?: boolean; backlog?: boolean;
   // Without this capability older Gates ignore sessionId on creation.
   leadSession?: boolean;
+  // Gate supplies each member's matched role preset duty automatically, so clients may leave duty empty or supplemental.
+  presetDuty?: boolean;
 }
 export type TeamBacklogStatus = 'open' | 'started' | 'dismissed' | 'done';
 export interface TeamBacklogEntry {

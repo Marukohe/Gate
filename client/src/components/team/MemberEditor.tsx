@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import { ToolTag } from '@/components/monitor/ToolTag';
 import { Button } from '@/components/ui/button';
@@ -15,7 +15,7 @@ import type { TeamMember, TeamMemberInput } from '@shared/types';
 import { roleLabel } from './labels';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberModelFields, type MemberTurnState } from './MemberModel';
-import { basicRoles, changeRole, draftRow, freeHandle, MAX_MEMBERS, type MemberDraft, type RoleChoice } from './roster';
+import { addedDuty, basicRoles, changeRole, draftRow, freeHandle, lacksDuty, MAX_MEMBERS, presetOf, type MemberDraft, type RoleChoice } from './roster';
 import { RolePicker } from './RolePicker';
 
 export type RenewSessionTarget = { memberId: string; serverId: string; sessionId: string };
@@ -42,7 +42,7 @@ export function MemberEditor(props: EditorProps) {
   const servers = useMonitorStore((state) => state.servers);
   const catalogs = useTeamStore((state) => state.modelCatalogs);
   const loadModels = useTeamStore((state) => state.loadModels);
-  const presets = useTeamStore((state) => state.roles) ?? basicRoles;
+  const presets = useTeamStore((state) => state.roles) ?? basicRoles, presetDuty = useTeamStore((state) => state.presetDuty);
   const root = useRef<HTMLDivElement>(null);
   const [beside, setBeside] = useState(true), [sheet, setSheet] = useState(false);
   const [picker, setPicker] = useState<'add' | 'role' | null>(null);
@@ -88,11 +88,11 @@ export function MemberEditor(props: EditorProps) {
     row?.scrollIntoView({ block: 'nearest' });
   };
   const pick = (choice: RoleChoice) => {
-    if (picker === 'role') onChange(changeRole(members, selected.key, choice, presets));
+    if (picker === 'role') onChange(changeRole(members, selected.key, choice, presets, presetDuty));
     else {
       const base = members.at(-1);
       const added = draftRow({ handle: freeHandle(choice.custom ? choice.title!.toLowerCase() : choice.handle ?? choice.role, members), role: choice.role,
-        title: choice.title ?? '', duty: choice.duty, serverId: base?.serverId ?? '', cwd: base?.cwd ?? '', projectKey: base?.projectKey, keep: true }, { ownDuty: choice.custom });
+        title: choice.title ?? '', duty: presetDuty && !choice.custom ? '' : choice.duty, serverId: base?.serverId ?? '', cwd: base?.cwd ?? '', projectKey: base?.projectKey, keep: true }, { ownDuty: choice.custom });
       onChange([...members, added]);
       onSelect(added.key);
       focusRow.current = added.key;
@@ -116,7 +116,7 @@ export function MemberEditor(props: EditorProps) {
         {members.map((member) => {
           const server = servers?.find(({ id }) => id === member.serverId), problem = problemOf(member);
           // A new team is read through before it exists, so each row also says why the member is there.
-          const about = conversation && member.role === 'lead' ? `This conversation: ${conversation.name}` : !liveMembers && ((!member.keep && member.reason) || member.duty);
+          const about = conversation && member.role === 'lead' ? `This conversation: ${conversation.name}` : !liveMembers && ((!member.keep && member.reason) || (presetDuty ? addedDuty(member, presets) : member.duty));
           const tool = <span className="team-roster-tool">{problem ? <span className="monitor-error break-words">{problem}</span> : server ? <><ToolTag name={server.toolName ?? server.tool ?? 'Tool'} /><span className="truncate">{server.name}</span></> : 'No tool'}</span>;
           return <li key={member.key}><button type="button" data-member={member.key} className="team-roster-row" aria-current={beside && member === selected ? 'true' : undefined}
             aria-haspopup={beside ? undefined : 'dialog'} onClick={() => { onSelect(member.key); if (!beside) setSheet(true); }}>
@@ -226,6 +226,9 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
   const servers = useMonitorStore((state) => state.servers);
   const catalog = useTeamStore((state) => state.modelCatalogs[member.serverId]);
   const loadModels = useTeamStore((state) => state.loadModels);
+  const presets = useTeamStore((state) => state.roles) ?? basicRoles, presetDuty = useTeamStore((state) => state.presetDuty);
+  const preset = presetDuty ? presetOf(member, presets) : undefined, noDuty = (presetDuty && lacksDuty(member, presets, originalMembers)) || undefined;
+  const dutyId = useId(), about = useId();
   const tools = useMemo(() => (servers ?? []).filter((server) => server.tool && server.tool !== 'ssh')
     .map((server) => ({ value: server.id, label: `${server.toolName ?? server.tool} · ${server.name}`, disabled: server.state !== 'connected' })), [servers]);
   const patch = (values: Partial<MemberDraft>) => onChange(members.map((row) => row === member ? { ...row, ...values, keep: true } : row));
@@ -238,13 +241,19 @@ function MemberFields({ member, members, live, retrySession, disabled, onChange,
     <label className="form-field">Name<Input aria-label="Name" disabled={disabled} value={member.handle} maxLength={40} onChange={(event) => patch({ handle: event.target.value.replace(/\s+/g, '-') })} /></label>
     {from ? <div className="form-field"><span>Role</span><span className="flex h-9 items-center text-sm font-normal">{roleLabel(member)}</span></div>
       : <div className="form-field"><span aria-hidden="true">Role</span>
-      <Button type="button" variant="outline" disabled={disabled} aria-haspopup="dialog" aria-label={`Role: ${roleLabel(member)}`} className="w-full min-w-0 justify-between px-3 font-normal" onClick={onRole}>
+      <Button type="button" variant="outline" disabled={disabled} aria-haspopup="dialog" aria-label={`Role: ${roleLabel(member)}`} aria-describedby={preset && about} className="w-full min-w-0 justify-between px-3 font-normal" onClick={onRole}>
         <span className="truncate">{roleLabel(member)}</span><ChevronDown className="size-3.5 text-muted-foreground" /></Button></div>}
-    <div className="form-field col-span-full"><label className="contents">Duty<Textarea aria-label="Duty" rows={2} disabled={disabled} placeholder="What this member is responsible for" value={member.duty} maxLength={500}
+    {presetDuty ? <div className="form-field col-span-full"><label htmlFor={dutyId}>Duty</label>
+      <div className="team-duty" data-invalid={noDuty}>
+        {preset && <p id={about}><b>{roleLabel(member)}</b> {preset.duty}</p>}
+        <Textarea id={dutyId} aria-label="Duty" aria-describedby={preset && about} aria-invalid={noDuty} rows={2} disabled={disabled} required={!preset}
+          placeholder={`What this member does in this team (${preset ? 'optional' : 'required'})`} value={addedDuty(member, presets)} maxLength={500} onChange={(event) => patch({ duty: event.target.value })} />
+      </div></div>
+    : <div className="form-field col-span-full"><label className="contents">Duty<Textarea aria-label="Duty" rows={2} disabled={disabled} placeholder="What this member is responsible for" value={member.duty} maxLength={500}
       onChange={(event) => patch({ duty: event.target.value, ownDuty: true, offer: undefined })} /></label>
       {member.offer && <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Your own duty stayed.
         <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={() => patch({ duty: member.offer, ownDuty: false, offer: undefined })}>Use the {roleLabel(member)} preset</Button></p>}
-    </div>
+    </div>}
     {from ? <div role="group" aria-label="From the conversation" className="form-field col-span-full"><span aria-hidden="true">From the conversation</span>
       <dl className="team-fixed"><dt>Conversation</dt><dd>{from.name}</dd><dt>Tool</dt><dd>{server ? `${server.toolName ?? server.tool} · ${server.name}` : 'Not connected'}</dd><dt>Directory</dt><dd>{from.cwd}</dd></dl>
       <p className="text-xs font-normal text-muted-foreground">These follow the conversation.</p></div> : <>

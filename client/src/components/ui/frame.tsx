@@ -2,7 +2,7 @@ import * as React from 'react';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { cn, focusMovedOn } from '@/lib/utils';
+import { cn, focusByInput, focusMovedOn } from '@/lib/utils';
 
 /** Where the focus goes in a frame: to the first text field with a mouse, otherwise to the body, so no button looks chosen and no keyboard covers a sheet. */
 function focusBody(body: HTMLElement | null) {
@@ -58,7 +58,7 @@ export function Frame({ open = true, title, note, about, hasDescription, view, t
 }
 
 /**
- * Shared confirmation dialog built on Frame. Focuses the safe button on open,
+ * Shared confirmation dialog built on Frame. Focuses the safe button on open, with a focus ring only for the keyboard,
  * prevents duplicate clicks, keeps slow requests locked, shows errors in place,
  * and blocks execution if `staleReason` becomes non-empty before confirmation.
  */
@@ -130,7 +130,7 @@ export function ConfirmDialog({
     onClose={() => { if (!busy) onClose(); }}
     onOpenAutoFocus={(event) => {
       event.preventDefault();
-      cancelRef.current?.focus({ preventScroll: true });
+      if (cancelRef.current) focusByInput(cancelRef.current);
     }}
     onCloseAutoFocus={(event) => {
       if (focusMovedOn(event)) { event.preventDefault(); return; }

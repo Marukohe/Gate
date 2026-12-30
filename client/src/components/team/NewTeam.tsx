@@ -18,7 +18,7 @@ import { useTeamStore } from '@/stores/team-store';
 import type { SessionDetail } from '@shared/types';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberEditor } from './MemberEditor';
-import { machineOf, memberProblem, type MemberDraft } from './roster';
+import { basicRoles, lacksDuty, machineOf, memberProblem, type MemberDraft } from './roster';
 
 const count = (number: number, one: string, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
 
@@ -185,6 +185,7 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
   const draft = useDraft();
   const { lead, goal, askedGoal, name, projects, members, matched, job, failure, busy, notice, error, edit, suggest, directoryOf, toolChange, reset } = draft;
   const working = useWorking(lead);
+  const presets = useTeamStore((state) => state.roles) ?? basicRoles, presetDuty = useTeamStore((state) => state.presetDuty);
   const hasTool = useMonitorStore((state) => suggestionTools(state.servers).length > 0);
   const [goalOpen, setGoalOpen] = useState(!goal.trim()), [selected, setSelected] = useState<string>();
   const [confirmReset, setConfirmReset] = useState(false);
@@ -195,7 +196,7 @@ function ReviewStep({ onCreated }: { onCreated: (id: string) => void }) {
   const repositories = projects.filter(({ suggested }) => suggested).length;
   const needsDirectory = !repositories && !draft.directory.trim();
   const problemOf = (member: MemberDraft) => {
-    const problem = memberProblem(member, members, directoryOf(member));
+    const problem = memberProblem(member, members, directoryOf(member), presetDuty && lacksDuty(member, presets));
     // One missing directory is asked for once, not in every row.
     return problem === 'Needs a working directory' && needsDirectory && directoryOf({ ...member, cwd: '' }) === '' ? undefined : problem;
   };
