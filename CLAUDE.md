@@ -155,6 +155,7 @@ keep other project workflows out.
   session per occurrence. A schedule created in an existing conversation targets its native ID and checks live status
   before sending. Persist the next occurrence before native writes, skip busy sessions, and never replay uncertain sends.
   The list counts down in words, each row on its own timer. A row's switch turns at once, sends one request at a time and goes back with the reason below it when that fails.
+  Each request carries the whole schedule: until it ends the row cannot be edited, deleted or switched again. Adopt the saved schedule from the answer and drop reads that began before it.
 - Todo lists belong to existing native sessions and run on the owning Gate. Use the same idle submission guard as scheduled
   prompts. Claim tasks before sending and correlate completion with the exact native turn. Pause on a failed or uncertain
   turn until the user removes that task.

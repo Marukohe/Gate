@@ -33,7 +33,7 @@ test('a schedule is turned off with one request, however often its switch is pre
   await toggle('Run the tests').evaluate((element) => { element.click(); element.click(); });
   // The switch answers at once. It ignores more presses until the request ends and leaves the other rows alone.
   await expect(toggle('Run the tests')).not.toBeChecked();
-  await toggle('Run the tests').click();
+  await toggle('Run the tests').click({ force: true });
   await toggle('Read the logs').click();
   await expect(row('Read the logs')).toContainText('Every hour · paused');
   // A list read before the change cannot bring the old state back.
@@ -71,6 +71,115 @@ test('a schedule that cannot be changed goes back and says why', async ({ page, 
   await expect(row('Run the tests')).toContainText('paused');
   await expect(row('Run the tests').getByRole('alert')).toHaveCount(0);
   await expect(list.getByRole('listitem')).toHaveCount(2);
+});
+
+// Answers of these requests wait until release() is called, so slow networks can be played through step by step.
+function hold(gate, matches) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; }), seen = [];
+  gate.native.beforeApi = async (req, res, next) => {
+    if (matches(req)) { seen.push([req.method, req.body?.prompt, req.body?.enabled]); if (seen.length === 1) await held; }
+    next();
+  };
+  return { seen, release: () => release() };
+}
+const saved = async (page, gate) => (await (await page.request.get(gate.origin + '/api/schedules?local=1')).json()).schedules.map(({ prompt, nextRunAt }) => [prompt, nextRunAt !== null]);
+
+test('a row takes no edit and no deletion while its switch waits for an answer', async ({ page, gate }) => {
+  const { list, row, toggle } = await schedules(page, gate, [['Run the tests'], ['Read the logs']]);
+  const { seen, release } = hold(gate, (req) => ['PUT', 'DELETE'].includes(req.method));
+  const more = row('Run the tests').getByRole('button', { name: /^More for/ });
+  await toggle('Run the tests').click();
+  await expect(more).toHaveAttribute('aria-disabled', 'true');
+  await more.click({ force: true });
+  await more.press('Enter');
+  await expect(page.getByRole('menuitem')).toHaveCount(0);
+  // The dialog stays until the outcome is known.
+  await page.keyboard.press('Escape');
+  await expect(list).toBeVisible();
+  // Other rows go on.
+  await row('Read the logs').getByRole('button', { name: /^More for/ }).click();
+  await expect(page.getByRole('menuitem', { name: 'Edit' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  release();
+  await expect(more).toHaveAttribute('aria-disabled', 'false');
+  expect(seen).toEqual([['PUT', 'Run the tests', false]]);
+  // Afterwards both work, and nothing brings the old text back.
+  await more.click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit schedule' });
+  await editor.getByLabel('Prompt').fill('Run all tests');
+  await editor.getByRole('button', { name: 'Save' }).click();
+  await expect(row('Run all tests')).toContainText('paused');
+  expect(await saved(page, gate)).toEqual(expect.arrayContaining([['Run all tests', false], ['Read the logs', true]]));
+  await row('Run all tests').getByRole('button', { name: /^More for/ }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  expect(await saved(page, gate)).toEqual([['Read the logs', true]]);
+});
+
+test('a saved schedule is shown and switched as saved, however slow the next list is', async ({ page, gate }) => {
+  const { row, toggle } = await schedules(page, gate, [['Run the tests']]);
+  await row('Run the tests').getByRole('button', { name: /^More for/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit schedule' });
+  await editor.getByLabel('Prompt').fill('Run all tests');
+  await editor.getByLabel('Every').fill('3');
+  const slow = [];
+  gate.native.beforeApi = async (req, _res, next) => {
+    if (req.method === 'GET' && req.path === '/schedules' && !req.query.local) await new Promise((resolve) => slow.push(resolve));
+    next();
+  };
+  await editor.getByRole('button', { name: 'Save' }).click();
+  await expect(row('Run all tests')).toContainText(/Every 3 hours · in 2h 59m/);
+  await toggle('Run all tests').click();
+  await expect(row('Run all tests')).toContainText('Every 3 hours · paused');
+  await expect.poll(() => saved(page, gate)).toEqual([['Run all tests', false]]);
+  gate.native.beforeApi = undefined;
+  slow.forEach((resolve) => resolve());
+  await page.waitForResponse((response) => response.url().endsWith('/api/schedules'));
+  await expect(row('Run all tests')).toContainText('Every 3 hours · paused');
+});
+
+test('a list that was read before a change is dropped, also when it arrives after the answer', async ({ page, gate }) => {
+  const { toggle } = await schedules(page, gate, [['Run the tests']]);
+  // Reads the old list, then keeps the answer back.
+  let answer, reading;
+  const read = new Promise((resolve) => { reading = resolve; });
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/schedules' && !answer) {
+      const json = res.json.bind(res);
+      res.json = (body) => { answer = () => json(body); reading(); return res; };
+    }
+    next();
+  };
+  await read;
+  await toggle('Run the tests').click();
+  await expect.poll(async () => (await saved(page, gate))[0][1]).toBe(false);
+  answer();
+  await page.waitForTimeout(500);
+  await expect(toggle('Run the tests')).not.toBeChecked();
+});
+
+test('a failed save reads the list again before anything can be switched', async ({ page, gate }) => {
+  const { row, toggle } = await schedules(page, gate, [['Run the tests']]);
+  await row('Run the tests').getByRole('button', { name: /^More for/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit schedule' });
+  // Saved, but the answer is lost.
+  gate.native.beforeApi = async (req, res, next) => {
+    if (req.method === 'PUT') res.json = () => { req.socket.destroy(); return res; };
+    next();
+  };
+  await editor.getByLabel('Prompt').fill('Run all tests');
+  await editor.getByRole('button', { name: 'Save' }).click();
+  await expect(editor.getByRole('alert')).toBeVisible();
+  gate.native.beforeApi = undefined;
+  await editor.getByRole('button', { name: 'Back' }).click();
+  await toggle('Run all tests').click();
+  await expect(row('Run all tests')).toContainText('paused');
+  expect(await saved(page, gate)).toEqual([['Run all tests', false]]);
 });
 
 test('the countdown changes nothing but its own text', async ({ page, gate }) => {
@@ -208,20 +317,27 @@ test.describe('on a phone', () => {
     const response = await page.request.post(gate.sessionUrl + '/schedules', { data: { cwd: '/repo', prompt: 'A long prompt that does not fit into one line of a phone', timeZone: 'UTC', weekday: 3, time: '23:59', intervalSeconds: null } });
     expect(response.status()).toBe(201);
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
-    const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-    const large = async (locator) => { if (!coarse) return; const { width, height } = await box(locator); expect(Math.min(width, height)).toBeGreaterThanOrEqual(44); };
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+    const large = async (locator) => { const { width, height } = await box(locator); expect(Math.min(width, height)).toBeGreaterThanOrEqual(44); };
     await page.getByRole('button', { name: 'Scheduled prompts', exact: true }).tap();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('listitem')).toBeVisible();
     await expect.poll(() => dialog.evaluate((element) => { const { left, right, bottom } = element.getBoundingClientRect(); return [left, right, bottom]; })).toEqual([0, 390, 844]);
     for (const control of [dialog.getByRole('switch'), dialog.getByRole('button', { name: /^More for/ }), dialog.getByRole('button', { name: 'Close' })]) await large(control);
     await dialog.getByRole('button', { name: /^More for/ }).tap();
+    await expect(page.getByRole('menuitem')).toHaveCount(3);
+    for (const item of await page.getByRole('menuitem').all()) await large(item);
     await page.getByRole('menuitem', { name: 'Edit' }).tap();
     await expect(dialog).toHaveAccessibleName('Edit schedule');
     // No keyboard comes up by itself.
-    if (coarse) await focusedBody(page);
+    await focusedBody(page);
     await large(dialog.getByRole('button', { name: 'Save' }));
-    if (coarse) expect(await dialog.getByLabel('Prompt').evaluate((element) => getComputedStyle(element).fontSize)).toBe('16px');
+    await dialog.getByLabel('Repeat').tap();
+    await expect(page.getByRole('option')).toHaveCount(9);
+    for (const option of await page.getByRole('option').all()) await large(option);
+    await page.getByRole('option', { name: 'Interval' }).tap();
+    await expect(dialog.getByLabel('Every')).toBeVisible();
+    expect(await dialog.getByLabel('Prompt').evaluate((element) => getComputedStyle(element).fontSize)).toBe('16px');
     expect(await dialog.evaluate((element) => [...element.querySelectorAll('*')].filter((child) => child.getBoundingClientRect().right > innerWidth + 0.5).length)).toBe(0);
     await dialog.getByRole('button', { name: 'Close' }).tap();
     await page.getByRole('button', { name: 'Settings', exact: true }).tap();

@@ -924,7 +924,6 @@ div:has(> .team-heading) > .gate-title { display: none; }
 .team-menu { min-width: min(13rem, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
 .team-menu .gate-menu-item { flex-wrap: wrap; column-gap: 0.5rem; row-gap: 0.125rem; }
 .team-menu .gate-menu-item > small { margin-left: auto; font-size: 0.75rem; }
-@media (pointer: coarse) { .team-menu .gate-menu-item { min-height: 2.75rem; } }
 .team-switch { position: relative; flex-shrink: 0; width: 1.625rem; height: 1rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--foreground) 45%, transparent); }
 .team-switch::after { content: ''; position: absolute; top: 0.125rem; left: 0.125rem; width: 0.75rem; height: 0.75rem; border-radius: 50%; background: var(--background); }
 /* The same small switch everywhere. Dark means on; green stays for a check that passed. */
@@ -992,7 +991,7 @@ div:has(> .team-heading) > .gate-title { display: none; }
   @media (min-width: 640px) { .message-foot > .message-session::after { inset: -1.5rem -0.5rem -0.25rem; } }
 }
 @media (pointer: coarse) {
-  .gate-menu-item { min-height: 2.5rem; font-size: 0.875rem; }
+  .gate-menu-item { min-height: 2.75rem; font-size: 0.875rem; }
 }
 
 /* Team question dock: single vertical layout everywhere, capped at max(40%, 20rem) within available space. */
@@ -1425,6 +1424,8 @@ div:has(> .team-heading) > .gate-title { display: none; }
 .gate-row[data-off] .gate-row-name { color: var(--muted-foreground); }
 .gate-row-actions { display: flex; flex-shrink: 0; align-items: center; gap: 0.375rem; color: var(--muted-foreground); }
 .gate-row-actions > [data-variant="outline"] { position: relative; height: 1.75rem; padding-inline: 0.625rem; color: var(--foreground); font-size: 0.75rem; }
+/* Short requests end before the row looks disabled. */
+.gate-row-actions > [aria-disabled="true"]:not(.gate-switch) { opacity: 0.4; transition: opacity 0.15s 0.3s; }
 .gate-row > svg:last-child { flex-shrink: 0; width: 0.875rem; height: 0.875rem; color: var(--muted-foreground); }
 .gate-row > .gate-dot { width: 0.4375rem; height: 0.4375rem; flex-shrink: 0; border-radius: 50%; background: var(--status-passed); }
 .gate-row > .gate-dot[data-bad] { background: var(--status-error); }

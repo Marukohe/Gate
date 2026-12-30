@@ -75,9 +75,13 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // What was asked of a row and why it failed. A switch shows its new state at once and goes back when the request fails.
-  const [turning, setTurning] = useState<Record<string, boolean | undefined>>({});
+  // Each request carries the whole schedule, so a row takes nothing else until its request has ended.
+  const [pending, setPending] = useState<Record<string, 'on' | 'off' | 'delete' | undefined>>({});
   const [problems, setProblems] = useState<Record<string, string | undefined>>({});
   const running = useRef(new Set<string>());
+  const [menu, setMenu] = useState<string | null>(null);
+  // Counts what was saved here, to tell which reads began before it.
+  const writes = useRef(0);
   const [revision, setRevision] = useState(0);
   const fields = useId();
   const editing = !!editor;
@@ -93,9 +97,10 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       let delay = 5_000;
+      const before = writes.current;
       try {
         const data = await api<ScheduleList>('/schedules', { signal: controller.signal });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || before !== writes.current) return;
         setList(data); setLoadError('');
         const now = Date.now();
         for (const { nextRunAt } of data.schedules) {
@@ -113,41 +118,51 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
     return api<ScheduledPrompt>(path, { method, body: JSON.stringify(body.intervalSeconds ? { ...body, time: undefined } : body) });
   }
 
+  /** Shows what Gate answered at once, or takes a deleted row out. The next read follows. */
+  function adopt(serverId: string, id: string, saved: ScheduledPrompt | null) {
+    writes.current++;
+    // Another Gate answers with its own name for the server.
+    const entry = saved && { ...saved, serverId };
+    setList(list => list && { ...list, schedules: list.schedules.some(row => row.serverId === serverId && row.id === id)
+      ? list.schedules.flatMap(row => row.serverId !== serverId || row.id !== id ? [row] : entry ? [entry] : []) : [...list.schedules, ...entry ? [entry] : []] });
+    setRevision(value => value + 1);
+  }
+
   async function save(editor: Editor) {
     if (busy) return;
     const { interval, ...settings } = editor;
     setBusy(true); setError('');
     try {
-      await send(schedulePath(editor), editor.id ? 'PUT' : 'POST', { ...settings, intervalSeconds: interval ? Number(interval.amount) * units[interval.unit] : null });
-      setRevision(value => value + 1); setEditor(null);
-    } catch (error) { setError((error as Error).message); }
+      const saved = await send(schedulePath(editor), editor.id ? 'PUT' : 'POST', { ...settings, intervalSeconds: interval ? Number(interval.amount) * units[interval.unit] : null });
+      adopt(editor.serverId, saved.id, saved); setEditor(null);
+    } catch (error) {
+      setError((error as Error).message);
+      // It may have been saved all the same. Only a new read can tell.
+      setList(null);
+    }
     finally { setBusy(false); }
   }
 
-  /** Turns a schedule on or off, or deletes it without `enabled`. One request per row at a time. */
-  async function change(schedule: ScheduledPrompt, enabled?: boolean) {
+  async function change(schedule: ScheduledPrompt, action: 'on' | 'off' | 'delete') {
     const key = keyOf(schedule);
     if (running.current.has(key)) return;
     running.current.add(key);
-    if (enabled !== undefined) setTurning(rows => ({ ...rows, [key]: enabled }));
+    setPending(rows => ({ ...rows, [key]: action }));
     setProblems(rows => ({ ...rows, [key]: undefined }));
     try {
-      const saved = enabled === undefined ? null : await send(schedulePath(schedule), 'PUT', { ...schedule, enabled });
+      const saved = action === 'delete' ? null : await send(schedulePath(schedule), 'PUT', { ...schedule, enabled: action === 'on' });
       if (!saved) await api(schedulePath(schedule), { method: 'DELETE' });
-      setList(list => list && { ...list, schedules: list.schedules.flatMap(entry =>
-        keyOf(entry) !== key ? [entry] : saved ? [{ ...entry, nextRunAt: saved.nextRunAt }] : []) });
-      // A read that began earlier still has the old state.
-      setRevision(value => value + 1);
+      adopt(schedule.serverId, schedule.id, saved);
     } catch (error) { setProblems(rows => ({ ...rows, [key]: (error as Error).message })); }
     finally {
       running.current.delete(key);
-      setTurning(rows => ({ ...rows, [key]: undefined }));
+      setPending(rows => ({ ...rows, [key]: undefined }));
     }
   }
 
   const back = () => { if (editor?.id) { setEditor(null); setError(''); } else onClose(); };
   return <Frame title={editor ? editor.id ? 'Edit schedule' : 'Schedule prompt' : 'Scheduled prompts'}
-    note={editor && (owners.get(editor.serverId) ?? 'Tool connection')} view={editor ? 'editor' : 'list'} error={error} busy={busy} onClose={onClose}
+    note={editor && (owners.get(editor.serverId) ?? 'Tool connection')} view={editor ? 'editor' : 'list'} error={error} busy={busy || Object.values(pending).some(Boolean)} onClose={onClose}
     footer={editor && <>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={back}>{editor.id && <ChevronLeft />}{editor.id ? 'Back' : 'Cancel'}</Button>
       <Button type="submit" size="sm" form={`${fields}-form`} disabled={busy || !editor.prompt.trim()}>{busy ? 'Saving…' : 'Save'}</Button>
@@ -204,7 +219,8 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
         {!!list?.schedules.length && <ul className="gate-rows">
           {list.schedules.map((schedule) => {
             const key = keyOf(schedule), problem = problems[key];
-            const enabled = turning[key] ?? schedule.nextRunAt !== null;
+            const waiting = pending[key];
+            const enabled = waiting && waiting !== 'delete' ? waiting === 'on' : schedule.nextRunAt !== null;
             const interval = schedule.intervalSeconds ? intervalFields(schedule.intervalSeconds) : null;
             const cadence = interval ? interval.amount === '1' ? `Every ${interval.unit}` : `Every ${interval.amount} ${interval.unit}s`
               : `${schedule.weekday === null ? 'Every day' : weekdays[schedule.weekday]} at ${schedule.time}`;
@@ -227,13 +243,15 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
                 {problem && <p role="alert" className="gate-row-note" data-bad="">{problem}</p>}
               </div>
               <div className="gate-row-actions">
-                <Switch checked={enabled} aria-label={title} title={enabled ? 'Pause' : 'Resume'} onClick={() => void change(schedule, !enabled)} />
-                <Menu><MenuTrigger asChild><Button size="icon-sm" variant="ghost" className="pointer-coarse:size-11" aria-label={`More for ${title}`} title="More"><Ellipsis /></Button></MenuTrigger>
+                <Switch checked={enabled} aria-label={title} title={enabled ? 'Pause' : 'Resume'} aria-disabled={!!waiting}
+                  onClick={() => void change(schedule, enabled ? 'off' : 'on')} />
+                <Menu open={menu === key} onOpenChange={(open) => setMenu(open && !running.current.has(key) ? key : null)}>
+                  <MenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-disabled={!!waiting} className="pointer-coarse:size-11" aria-label={`More for ${title}`} title="More"><Ellipsis /></Button></MenuTrigger>
                   <MenuContent align="end">
                     {targetSession && !sessionOf(schedule.serverId, targetSession)?.teamId && <MenuItem onSelect={() => onOpenSession(schedule.serverId, targetSession)}>{schedule.sessionId ? 'Open session' : 'Open last session'}</MenuItem>}
                     <MenuItem onSelect={edit}>Edit</MenuItem>
                     <MenuSeparator />
-                    <MenuItem className="danger" onSelect={() => { if (window.confirm('Delete this schedule?')) void change(schedule); }}>Delete</MenuItem>
+                    <MenuItem className="danger" onSelect={() => { if (window.confirm('Delete this schedule?')) void change(schedule, 'delete'); }}>Delete</MenuItem>
                   </MenuContent></Menu>
               </div>
             </li>;
