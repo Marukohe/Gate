@@ -2791,7 +2791,7 @@ try {
   await page.keyboard.press('Escape');
   sshHostsUnavailable = false;
   monitor.servers = [];
-  await page.getByText('Your servers. Your sessions.', { exact: true }).waitFor();
+  await page.getByText('Servers and their sessions appear here.', { exact: true }).waitFor();
   await page.locator('.monitor-empty').getByRole('button', { name: 'Add server', exact: true }).waitFor();
   await page.locator('.monitor-empty').getByRole('button', { name: 'Add server', exact: true }).click();
   await chooseOption(page.getByLabel('Machine', { exact: true }), 'This machine (no SSH)');

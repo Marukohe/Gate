@@ -200,7 +200,7 @@ export default function TerminalPane({ target, open, onHide, onEnd, onExit }: {
 
   return <section aria-label="Session terminal" role="complementary" className="terminal-sidebar" hidden={!open}>
     <div className="file-sidebar-header">
-      <span className="shrink-0 text-sm font-medium">Terminal</span>
+      <h2 className="shrink-0 font-semibold">Terminal</h2>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={cwd} dir="rtl"><bdi dir="ltr">{cwd}</bdi></span>
       {state !== 'connecting' && <Button ref={linksButton} size="icon-sm" variant="ghost" aria-label="Terminal links" title="Terminal links"
         onClick={() => {
