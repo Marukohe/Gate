@@ -41,7 +41,16 @@ export function TeamHeading({ paused, tasks, faces, working, order, backlog, pan
       if (event.relatedTarget || (target && target.getClientRects().length > 0)) lastFocused = null;
     };
     const recoverFocus = () => {
-      if (!moreRef.current?.getClientRects().length) setMenuOpen(false);
+      if (!moreRef.current?.getClientRects().length) {
+        const hadMenuFocus = !!document.activeElement?.closest('.team-menu');
+        setMenuOpen(false);
+        if (hadMenuFocus) {
+          const fallback = [...toolbar.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.getClientRects().length > 0);
+          lastFocused = fallback ?? null;
+          fallback?.focus({ preventScroll: true });
+          return;
+        }
+      }
       if (!lastFocused || !lastFocused.isConnected || lastFocused.getClientRects().length > 0) return;
       const active = document.activeElement;
       if (active && active !== document.body && active !== lastFocused) { lastFocused = null; return; }

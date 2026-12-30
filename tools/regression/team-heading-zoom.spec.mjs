@@ -110,19 +110,32 @@ test('team heading collapses tools by rem across 100%-200% zoom and widths witho
     await expect.poll(async () => (await inspectHeader(page)).issues, { message: `${zoom}% w=${width} sb=${sidebar}` }).toEqual([]);
   }
 
-  // Paused ("Resume" label) + closed sidebar + unsaved changes at 150% and 200% must also stay clean.
+  // Paused ("Resume" label) + closed sidebar + unsaved changes across critical expansion thresholds must stay clean,
+  // and whenever Search Gate is visible its center must hit Search Gate itself (never Team settings).
   expect((await page.request.put(`${gate.origin}/api/teams/${team.id}`, { headers: { Origin: gate.origin }, data: { paused: true } })).ok()).toBe(true);
   await expect(page.getByText('The team is paused.', { exact: false })).toBeVisible();
-  for (const [zoom, width] of [[150, 1280], [200, 1280], [200, 390], [200, 320]]) {
+  for (const [zoom, width] of [
+    [125, 826], [125, 866],
+    [150, 992], [150, 1040], [150, 1280],
+    [200, 1280], [200, 1322], [200, 1386], [200, 390], [200, 320],
+  ]) {
     await page.setViewportSize({ width, height: 800 });
     await page.evaluate((pct) => { document.documentElement.style.fontSize = `${pct}%`; }, zoom);
     if (width >= 768) await toggleSidebar(false);
     await expect.poll(async () => (await inspectHeader(page)).issues, { message: `paused ${zoom}% w=${width}` }).toEqual([]);
+    const searchHit = await page.evaluate(() => {
+      const btn = document.querySelector('.gate-workspace .gate-header > [aria-label="Search Gate"]');
+      if (!btn || !btn.getClientRects().length) return 'hidden';
+      const r = btn.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return hit === btn || btn.contains(hit) ? 'hit' : `blocked:${hit?.getAttribute?.('aria-label') || hit?.tagName}`;
+    });
+    expect(['hidden', 'hit'], `paused ${zoom}% w=${width} search hit`).toContain(searchHit);
   }
   expect((await page.request.put(`${gate.origin}/api/teams/${team.id}`, { headers: { Origin: gate.origin }, data: { paused: false } })).ok()).toBe(true);
   await expect(page.getByText('The team is paused.', { exact: false })).toHaveCount(0);
 
-  // At 200% on 390px and 320px, both Members and Tasks collapse into the ⋯ menu, which is reachable by keyboard and fits on screen.
+  // At 200% on 320px, both Members and Tasks collapse into ⋯; menu and all its items/badges must fit without horizontal overflow.
   await page.setViewportSize({ width: 320, height: 700 });
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   const more = page.getByRole('button', { name: 'More team actions', exact: true });
@@ -131,9 +144,22 @@ test('team heading collapses tools by rem across 100%-200% zoom and widths witho
   await page.keyboard.press('Enter');
   const menu = page.getByRole('menu');
   await expect(menu).toBeVisible();
-  const menuRect = await menu.boundingBox();
-  expect(menuRect.x).toBeGreaterThanOrEqual(0);
-  expect(menuRect.x + menuRect.width).toBeLessThanOrEqual(321);
+  const menuMetrics = await menu.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const clipped = [...el.querySelectorAll('[role="menuitem"], [role="menuitem"] small')]
+      .filter((node) => node.getBoundingClientRect().right > r.right + 1)
+      .map((node) => node.textContent?.trim());
+    return {
+      left: r.left,
+      right: r.right,
+      overflowX: el.scrollWidth - el.clientWidth,
+      clipped,
+    };
+  });
+  expect(menuMetrics.left).toBeGreaterThanOrEqual(0);
+  expect(menuMetrics.right).toBeLessThanOrEqual(321);
+  expect(menuMetrics.overflowX).toBeLessThanOrEqual(1);
+  expect(menuMetrics.clipped).toEqual([]);
   await expect(menu.getByRole('menuitem', { name: /^Members/ })).toContainText('3 working');
   await expect(menu.getByRole('menuitem', { name: /^Tasks/ })).toContainText('12');
   await expect(menu.getByRole('menuitem', { name: /^Backlog/ })).toContainText('11');
@@ -163,6 +189,40 @@ test('team heading collapses tools by rem across 100%-200% zoom and widths witho
   await backlogPanel.getByRole('button', { name: 'Close backlog', exact: true }).click();
   await expect(backlogPanel).toHaveCount(0);
   await expect(more).toBeFocused();
+
+  // Shrinking across the 800px docked threshold (1280 -> 768) keeps an explicitly opened panel alive as a sheet with focus inside,
+  // and widening back (768 -> 1280) carries it back to a docked panel with focus inside.
+  await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
+  await expect(backlogBtn).toBeVisible();
+  await backlogBtn.click();
+  await expect(backlogPanel).toBeVisible();
+  await page.setViewportSize({ width: 768, height: 800 });
+  const backlogSheet = page.getByRole('dialog', { name: 'Backlog' });
+  await expect(backlogSheet).toBeVisible();
+  expect(await backlogSheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(backlogPanel).toBeVisible();
+  expect(await backlogPanel.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.setViewportSize({ width: 768, height: 800 });
+  await expect(backlogSheet).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(backlogSheet).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  // Opening ⋯ by keyboard at 200% zoom and moving focus into a menuitem, then returning to 100% zoom,
+  // must close the menu and move focus to a visible toolbar button instead of dropping to body.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await toggleSidebar(true);
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await expect(more).toBeVisible();
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  expect(await page.evaluate(() => !!document.activeElement?.closest('.team-menu'))).toBe(true);
+  await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: /^Members/ })).toBeFocused();
 
   // Toggling across the 40em (640px content-box) breakpoint at 100% zoom must always keep ⋯, Simple, and Search Gate in sync
   // (guards against Chromium's nested-container rem invalidation bug).

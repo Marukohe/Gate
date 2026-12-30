@@ -898,7 +898,7 @@ div:has(> .team-heading) > .gate-title { display: none; }
 .team-toolbar .team-tool-wide, .team-tool-full, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: none; }
 /* Use em (resolved against .gate-header's root-inherited font size) so container queries follow base text zoom
    without hitting Blink's stale-invalidation bug on rem-unit named container queries. */
-@container session-heading (min-width: 40em) {
+@container session-heading (min-width: 42em) {
   .team-toolbar .team-tool-wide, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: inline-flex; }
   .team-toolbar .team-tool-more { display: none; }
 }
@@ -919,7 +919,8 @@ div:has(> .team-heading) > .gate-title { display: none; }
   .team-toolbar .team-tool-members { display: none; }
 }
 @media (pointer: coarse) { .team-tool { min-width: 2.75rem; } .team-tool::after { content: ''; position: absolute; inset: -0.375rem 0; } }
-.team-menu { min-width: min(13rem, calc(100vw - 1.5rem)); }
+.team-menu { min-width: min(13rem, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
+.team-menu .gate-menu-item { flex-wrap: wrap; column-gap: 0.5rem; row-gap: 0.125rem; }
 .team-menu .gate-menu-item > small { margin-left: auto; font-size: 0.75rem; }
 @media (pointer: coarse) { .team-menu .gate-menu-item { min-height: 2.75rem; } }
 .team-switch { position: relative; width: 1.625rem; height: 1rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--foreground) 45%, transparent); }
