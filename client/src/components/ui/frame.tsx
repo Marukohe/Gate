@@ -107,7 +107,7 @@ export function ConfirmDialog({
     setBusy(false);
     inFlight.current = false;
     closedByConfirm.current = false;
-  }, [open, title]);
+  }, [open]);
 
   async function run() {
     if (inFlight.current || busy || staleReason) return;

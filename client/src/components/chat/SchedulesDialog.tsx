@@ -62,6 +62,15 @@ function NextRun({ at }: { at: number }) {
 }
 
 const keyOf = ({ serverId, id }: ScheduledPrompt) => JSON.stringify([serverId, id]);
+const sameScheduleConfig = (a: ScheduledPrompt, b: ScheduledPrompt) =>
+  a.prompt === b.prompt &&
+  a.cwd === b.cwd &&
+  a.time === b.time &&
+  a.timeZone === b.timeZone &&
+  a.weekday === b.weekday &&
+  a.intervalSeconds === b.intervalSeconds &&
+  a.sessionId === b.sessionId &&
+  (a.nextRunAt !== null) === (b.nextRunAt !== null);
 
 export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
   initial: ScheduleTarget | null; groups: ServerGroup[]; onClose: () => void;
@@ -284,13 +293,21 @@ export function SchedulesDialog({ initial, groups, onClose, onOpenSession }: {
           if (!deleting || deletingNow) return undefined;
           const key = keyOf(deleting);
           if (pending[key]) return 'Another action is already running for this schedule.';
-          if (list && !list.schedules.some((row) => row.serverId === deleting.serverId && row.id === deleting.id)) {
-            return 'This schedule was already removed.';
-          }
+          if (!list) return undefined;
+          const latest = list.schedules.find((row) => row.serverId === deleting.serverId && row.id === deleting.id);
+          if (!latest) return 'This schedule was already removed.';
+          if (!sameScheduleConfig(deleting, latest)) return 'This schedule changed while this dialog was open. Cancel and review the updated schedule before deleting.';
           return undefined;
         })()}
         returnTo={() => deleting ? menuTriggers.current.get(keyOf(deleting)) : null}
         onClose={() => setDeleting(null)}
-        onConfirm={async () => { if (deleting) await removeSchedule(deleting); }} />
+        onConfirm={async () => {
+          if (!deleting) return;
+          const latest = list?.schedules.find((row) => row.serverId === deleting.serverId && row.id === deleting.id);
+          if (list && (!latest || !sameScheduleConfig(deleting, latest))) {
+            throw new Error(latest ? 'This schedule changed while this dialog was open.' : 'This schedule was already removed.');
+          }
+          await removeSchedule(deleting);
+        }} />
   </Frame>;
 }

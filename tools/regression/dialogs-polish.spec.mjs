@@ -432,4 +432,171 @@ test.describe('mobile 390px overflow and touch checks', () => {
 
     expect(nativeDialogs).toEqual([]);
   });
+
+  test('GateUpdate keeps installing tool progress visible on 390px and gives This Gate Update a 44px touch hit target', async ({ page, gate }) => {
+    const nativeDialogs = failOnNativeDialog(page);
+    await page.route(/\/api\/update$/, (route) => route.fulfill({
+      json: { version: '1.10.8', latestVersion: '1.11.0', phase: 'idle' },
+    }));
+    await interceptMonitor(page, (body) => ({
+      ...body,
+      servers: body.servers.map((entry) => entry.tool === 'ssh' ? {
+        ...entry,
+        name: 'Very-Long-Production-Studio-Build-Cluster-Server-Name-East-Region-01',
+        installableTools: [{
+          id: 'codex',
+          name: 'Codex',
+          state: 'installed',
+          version: '0.42.0',
+          latest: '0.43.1',
+          signedIn: true,
+          source: 'npm',
+          job: { id: 'job-1', action: 'update', phase: 'installing', startedAt: Date.now() },
+        }],
+      } : entry),
+    }));
+
+    await gate.open(page);
+    await page.getByRole('button', { name: 'Open sidebar', exact: true }).tap();
+    await page.getByRole('button', { name: 'Update Gate', exact: true }).tap();
+    const dialog = page.getByRole('dialog', { name: 'Update Gate' });
+    await expect(dialog).toBeVisible();
+    expect(await fitsHorizontally(dialog)).toBe(true);
+
+    // Tool installing progress must remain completely visible and untruncated on 390px.
+    const toolStatus = dialog.getByRole('region', { name: 'AI tool updates' }).getByRole('status').filter({ hasText: 'Installing…' });
+    await expect(toolStatus).toBeVisible();
+    expect(await toolStatus.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth + 1 && rect.right <= window.innerWidth + 0.5;
+    })).toBe(true);
+
+    // This Gate Update button must have at least 44px actual hit height via elementFromPoint.
+    const updateBtn = dialog.getByRole('region', { name: 'This Gate update' }).getByRole('button', { name: 'Update', exact: true });
+    await expect(updateBtn).toBeVisible();
+    await expect.poll(() => updateBtn.evaluate((btn) => {
+      const rect = btn.getBoundingClientRect();
+      const x = Math.round(rect.left + rect.width / 2);
+      const start = Math.floor(rect.top) - 10;
+      const end = Math.ceil(rect.bottom) + 10;
+      let hitPixels = 0;
+      for (let y = start; y <= end; y++) {
+        const el = document.elementFromPoint(x, y);
+        if (el === btn || btn.contains(el)) hitPixels++;
+      }
+      return hitPixels;
+    })).toBeGreaterThanOrEqual(44);
+
+    await page.keyboard.press('Escape');
+    expect(nativeDialogs).toEqual([]);
+  });
+});
+
+test('ConfirmDialog blocks stale member session rebind, blocks stale schedule edits, and keeps in-flight lock across title changes', async ({ page, gate }) => {
+  const nativeDialogs = failOnNativeDialog(page);
+  const store = gate.teamStore;
+  const serverId = gate.serverUrl.split('/').at(-1);
+  await gate.open(page);
+
+  // 1. Member New session confirm blocks if member is rebound to another session while dialog is open.
+  const created = await page.request.post(gate.origin + '/api/teams', {
+    headers: { Origin: gate.origin },
+    data: {
+      name: 'Harbor',
+      goal: 'Ship safely',
+      members: [
+        { handle: 'Lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+        { handle: 'Kai', role: 'developer', duty: 'Code', serverId, cwd: '/repo' },
+      ],
+    },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const { id } = await created.json();
+  const kai = store.members(id).find((m) => m.handle === 'Kai');
+  store.saveSession(kai.id, { serverId, cwd: '/repo', sessionId: 'session-old', told: {} });
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Harbor/ }).click();
+  await page.getByRole('textbox', { name: 'Message the team' }).waitFor();
+  await page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: 'Team settings', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Team settings' });
+  await form.getByRole('tab', { name: /^Members/ }).click();
+  await form.locator('.team-roster-row').filter({ hasText: 'Kai' }).click();
+  const kaiGroup = page.getByRole('group', { name: 'Member Kai', exact: true });
+  await kaiGroup.getByRole('button', { name: 'New session', exact: true }).click();
+  const renewDialog = page.getByRole('dialog', { name: 'Start a new session for Kai?' });
+  await expect(renewDialog).toBeVisible();
+
+  // Rebind Kai to another session via real API and notify the browser.
+  const rebind = await page.request.put(`${gate.origin}/api/teams/${id}/members/${kai.id}/session`, {
+    headers: { Origin: gate.origin },
+    data: { serverId, sessionId: 'native' },
+  });
+  expect(rebind.ok(), await rebind.text()).toBe(true);
+  await expect(renewDialog.getByRole('alert')).toContainText('session changed');
+  await expect(renewDialog.getByRole('button', { name: 'Start new session', exact: true })).toBeDisabled();
+  expect(store.session(kai.id)?.sessionId).toBe('native');
+  await renewDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(renewDialog).toHaveCount(0);
+
+  // 2. In-flight Delete team lock must NOT unlock when team title changes mid-request.
+  await form.getByRole('tab', { name: 'General', exact: true }).click();
+  let deleteCalls = 0;
+  let releaseDelete;
+  const deleteHeld = new Promise((resolve) => { releaseDelete = resolve; });
+  gate.native.beforeApi = async (req, _res, next) => {
+    if (req.method === 'DELETE' && req.path === `/teams/${id}`) {
+      deleteCalls++;
+      await deleteHeld;
+    }
+    next();
+  };
+  await form.getByRole('button', { name: 'Delete team', exact: true }).click();
+  const deleteDialog = page.getByRole('dialog', { name: 'Delete Harbor?' });
+  await deleteDialog.getByRole('button', { name: 'Delete team', exact: true }).click();
+  await expect(deleteDialog.getByRole('button', { name: 'Deleting…', exact: true })).toBeDisabled();
+
+  // Rename team through real API while DELETE is still in flight -> title updates, lock stays active!
+  const renameTeam = await page.request.put(`${gate.origin}/api/teams/${id}`, {
+    headers: { Origin: gate.origin },
+    data: { name: 'Harbor Renamed' },
+  });
+  expect(renameTeam.ok(), await renameTeam.text()).toBe(true);
+  const renamedDialog = page.getByRole('dialog', { name: 'Delete Harbor Renamed?' });
+  await expect(renamedDialog).toBeVisible();
+  await expect(renamedDialog.getByRole('button', { name: 'Deleting…', exact: true })).toBeDisabled();
+  await renamedDialog.getByRole('button', { name: 'Deleting…', exact: true }).click({ force: true });
+  expect(deleteCalls).toBe(1);
+  releaseDelete();
+  await expect(renamedDialog).toHaveCount(0);
+  expect(deleteCalls).toBe(1);
+  gate.native.beforeApi = undefined;
+
+  // 3. Schedule Delete confirm blocks if the schedule is edited elsewhere while dialog is open.
+  const schedRes = await page.request.post(gate.sessionUrl + '/schedules', {
+    data: { cwd: '/repo', prompt: 'Original nightly check', timeZone: 'UTC', weekday: null, intervalSeconds: 3600 },
+  });
+  expect(schedRes.status(), await schedRes.text()).toBe(201);
+  const sched = await schedRes.json();
+  await page.getByRole('button', { name: 'Scheduled prompts', exact: true }).click();
+  const schedList = page.getByRole('dialog', { name: 'Scheduled prompts' });
+  await expect(schedList.getByText('Original nightly check')).toBeVisible();
+  await schedList.getByRole('button', { name: 'More for Original nightly check' }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  const schedConfirm = page.getByRole('dialog', { name: 'Delete this schedule?' });
+  await expect(schedConfirm).toBeVisible();
+
+  // Edit the schedule via real API and wait for list poll to refresh.
+  const editSched = await page.request.put(`${gate.serverUrl}/schedules/${sched.id}`, {
+    data: { cwd: '/repo', prompt: 'Updated critical deploy check', timeZone: 'UTC', weekday: null, intervalSeconds: 3600, enabled: true },
+  });
+  expect(editSched.ok(), await editSched.text()).toBe(true);
+  await expect(schedConfirm.getByRole('alert')).toContainText('changed while this dialog was open');
+  await expect(schedConfirm.getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
+  await schedConfirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(schedConfirm).toHaveCount(0);
+  await expect(schedList.getByText('Updated critical deploy check')).toBeVisible();
+  const remaining = await (await page.request.get(gate.origin + '/api/schedules')).json();
+  expect(remaining.schedules.map((item) => item.prompt)).toEqual(['Updated critical deploy check']);
+
+  expect(nativeDialogs).toEqual([]);
 });

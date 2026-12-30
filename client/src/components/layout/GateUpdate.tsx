@@ -279,13 +279,16 @@ function ToolUpdatesSection({ updates }: { updates: ToolUpdateItem[] }) {
         const checked = selected.includes(item.key);
         const error = rowErrors[item.key] || item.job?.error;
         const phase = running && item.job ? toolProgress[item.job.phase] : isQueued ? 'Queued…' : '';
+        const statusNote = phase || (item.busy ? 'Waiting for a running session' : item.skipped ? 'Skipped' : '');
+        const location = `${item.serverName}${item.gatewayName ? ` · ${item.gatewayName}` : ''}`;
         return <li key={item.key} className="flex items-center gap-2" data-off={item.skipped ? '' : undefined}>
           <label className="gate-row w-auto! min-w-0 flex-1">
             <Checkbox aria-label={`${item.toolName} on ${item.serverName}`} disabled={!canSelect && !checked} checked={checked}
               onChange={(event) => { setSelected((current) => event.target.checked ? [...current, item.key] : current.filter((key) => key !== item.key)); }} />
             <span className="gate-row-main">
               <span className="gate-row-name">{item.toolName}{newer && <span className="ml-1.5 text-xs font-normal text-muted-foreground tabular-nums">v{item.version} → v{item.latest}</span>}</span>
-              <span className="gate-row-note">{item.serverName}{item.gatewayName ? ` · ${item.gatewayName}` : ''}{phase ? ` · ${phase}` : item.busy ? ' · Waiting for a running session' : item.skipped ? ' · Skipped' : ''}</span>
+              <span className="gate-row-note" title={location}>{location}</span>
+              {statusNote && <span className="gate-row-note whitespace-normal!" role={phase ? 'status' : undefined}>{statusNote}</span>}
               {error && !phase && <span className="gate-row-note" data-bad="" role="alert">{error}</span>}
             </span>
           </label>

@@ -144,7 +144,8 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
   live: TeamMember; draftHandle?: string; disabled?: boolean; running?: boolean;
   onRenew: (member: TeamMember) => Promise<void>; emptyNote?: string; className?: string;
 }) {
-  const [confirming, setConfirming] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<{ memberId: string; serverId: string; sessionId: string } | null>(null);
+  const confirming = !!confirmTarget;
   const [renewing, setRenewing] = useState(false);
   const [renewed, setRenewed] = useState(false);
   const renewButton = useRef<HTMLButtonElement>(null);
@@ -168,12 +169,21 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
     return emptyNote ? <p className={`text-xs text-muted-foreground${className ? ` ${className}` : ''}`}>{emptyNote}</p> : null;
   }
   const hasDraftRename = Boolean(draftHandle && draftHandle !== live.handle);
-  const staleReason = !confirming || renewing || renewed ? undefined
+  const sessionChanged = Boolean(confirmTarget && (
+    live.id !== confirmTarget.memberId ||
+    live.serverId !== confirmTarget.serverId ||
+    live.sessionId !== confirmTarget.sessionId
+  ));
+  const staleReason = !confirmTarget || renewing || renewed ? undefined
     : !live.sessionId ? 'This member no longer has an active session.'
-      : running ? `${live.handle} is working right now. Wait until it is idle.`
-        : disabled ? 'Team settings are locked right now.' : undefined;
+      : sessionChanged ? `${live.handle}’s session changed while this dialog was open. Cancel and confirm again if you still want a new session.`
+        : running ? `${live.handle} is working right now. Wait until it is idle.`
+          : disabled ? 'Team settings are locked right now.' : undefined;
   const handleRenew = async () => {
-    if (!live.sessionId || disabled || running || renewing) return;
+    if (!confirmTarget || !live.sessionId || disabled || running || renewing) return;
+    if (live.id !== confirmTarget.memberId || live.serverId !== confirmTarget.serverId || live.sessionId !== confirmTarget.sessionId) {
+      throw new Error(`${live.handle}’s session changed while this dialog was open.`);
+    }
     focusRenewStatus.current = true;
     setRenewing(true);
     try {
@@ -189,7 +199,7 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
   return <div className={`space-y-1.5${className ? ` ${className}` : ''}`}>
     {sessionId ? <div className="flex flex-wrap items-center gap-2">
       <Button ref={renewButton} type="button" variant="outline" size="sm" className={renewing ? 'opacity-60' : undefined}
-        disabled={disabled || running} aria-disabled={renewing || undefined} onClick={() => setConfirming(true)}>
+        disabled={disabled || running} aria-disabled={renewing || undefined} onClick={() => setConfirmTarget({ memberId: live.id, serverId: live.serverId, sessionId })}>
         {renewing ? 'Starting new session…' : 'New session'}
       </Button>
       <span className="text-xs text-muted-foreground">
@@ -203,7 +213,7 @@ export function MemberRenewAction({ live, draftHandle, disabled, running, onRene
       confirmLabel="Start new session" pendingLabel="Starting new session…" tone="default"
       staleReason={staleReason}
       confirmReturnTo={() => renewStatus.current}
-      onClose={() => setConfirming(false)}
+      onClose={() => setConfirmTarget(null)}
       onConfirm={handleRenew} />
   </div>;
 }
