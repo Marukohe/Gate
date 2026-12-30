@@ -338,7 +338,9 @@ keep other project workflows out.
   `team_backlog` (`server/src/teams/backlog.ts`) without waking anyone, affecting task completion, or counting as Needs you
   (deduplicated per team against open titles; required work stays in the task and unverified checks stay in `unverified`).
   The lead sees open backlog entries (capped to the 10 most recent with total count) on new-request and report turns and may
-  close done or duplicate entries with `{"type":"later","entry":n,"text":"reason"}`, never start them. `GET /teams`
+  close done or duplicate entries with `{"type":"later","entry":n,"text":"reason"}`, never start them.
+  Reserve backlog IDs for the lead's `later.entry` field. Refer to items by title in user-facing text.
+  The number shown beside a backlog item identifies the task where it was noticed. `GET /teams`
   advertises `backlog: true` and `GET /teams/:id` returns open entries in `backlog` (`{ id, title, text, by, taskNumber?, createdAt }`);
   `POST /teams/:id/backlog/:entry/start` starts one user task idempotently (marking `started`, and `done` when that task
   finishes), while `dismiss` and `reopen` toggle dismissed entries. Deleting a team cascades its backlog rows.
