@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { Duplex } from 'node:stream';
+import type { ClientChannel } from 'ssh2';
 import type { DirectoryListing, FolderListing, ShellResult } from '../../types.js';
 import { isRecord } from '../shared.js';
 
@@ -9,6 +10,7 @@ export interface AcpCapabilities {
   sessionCapabilities?: { list?: unknown; fork?: unknown };
   [key: string]: unknown;
 }
+export type OpenTerminal = (args: string[], directory: string, seconds: number) => Promise<ClientChannel>;
 export interface AcpMessage { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: { code: number; message: string; data?: unknown } }
 
 // One long-lived ACP stream per connection. A prompt can run indefinitely; writes are never retried.
@@ -18,6 +20,8 @@ export class AcpRpc extends EventEmitter {
   private closed = false;
   private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout> }>();
   capabilities: AcpCapabilities = {};
+  /** Runs the tool briefly in a terminal of its own, in a temporary directory. Only where Gate runs on the same machine. */
+  openTerminal?: OpenTerminal;
   constructor(private stream: Duplex, private disconnect: () => void = () => stream.destroy(),
     readonly projectPaths: (paths: string[]) => Promise<string[]> = async (paths) => paths,
     readonly readFile: (path: string, maxBytes?: number) => Promise<Buffer> = async () => { throw new Error('File access unavailable'); },
