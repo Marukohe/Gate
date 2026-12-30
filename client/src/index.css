@@ -319,6 +319,9 @@
   .gate-workspace .gate-header { gap: 0.125rem; padding-inline: 0.375rem; }
   .gate-workspace .gate-header > [data-size="icon-sm"] { width: 1.75rem; }
 }
+@container session-heading (max-width: 22.4375rem) {
+  .gate-header > [data-size="icon-sm"] { width: 1.75rem; }
+}
 .gate-brand { display: flex; align-items: center; gap: 0.65rem; font-size: 1.05rem; font-weight: 650; letter-spacing: -0.04em; }
 .gate-mark {
   --mark-head: url('./assets/cat-head-light.png'); --mark-full: url('./assets/cat-light.png'); --mark-edge: #e2edfe;
@@ -893,15 +896,21 @@ div:has(> .team-heading) > .gate-title { display: none; }
 .team-tool-count { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 @media (hover: hover) { .team-tool:not([aria-expanded="true"]):hover { background: var(--row-hover); } }
 .team-toolbar .team-tool-wide, .team-tool-full, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: none; }
-@container session-heading (min-width: 640px) {
+@container session-heading (min-width: 40rem) {
   .team-toolbar .team-tool-wide, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: inline-flex; }
   .team-toolbar .team-tool-more { display: none; }
 }
-@container session-heading (min-width: 840px) { .team-tool-full { display: inline; } .team-toolbar { gap: 0.25rem; } }
-@container session-heading (max-width: 479px) { .team-crumb, .team-crumb-line { display: none; } }
-@container session-heading (max-width: 345px) { .team-toolbar .team-faces > .team-avatar + .team-avatar, .team-toolbar .team-tool-icon { display: none; } }
+@container session-heading (min-width: 52.5rem) { .team-tool-full { display: inline; } .team-toolbar { gap: 0.25rem; } }
+@container session-heading (max-width: 29.9375rem) { .team-crumb, .team-crumb-line { display: none; } }
+@container session-heading (max-width: 21.5625rem) { .team-toolbar .team-faces > .team-avatar + .team-avatar, .team-toolbar .team-tool-icon { display: none; } }
+@container session-heading (max-width: 18rem) { .team-toolbar .team-tool-tasks { display: none; } }
+@container session-heading (max-width: 13.5rem) {
+  .team-heading { gap: 0.25rem; }
+  .team-title { min-width: 1.5rem; padding-inline: 0.25rem 0; }
+  .team-toolbar .team-tool-members { display: none; }
+}
 @media (pointer: coarse) { .team-tool { min-width: 2.75rem; } .team-tool::after { content: ''; position: absolute; inset: -0.375rem 0; } }
-.team-menu { min-width: 13rem; }
+.team-menu { min-width: min(13rem, calc(100vw - 1.5rem)); }
 .team-menu .gate-menu-item > small { margin-left: auto; font-size: 0.75rem; }
 @media (pointer: coarse) { .team-menu .gate-menu-item { min-height: 2.75rem; } }
 .team-switch { position: relative; width: 1.625rem; height: 1rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--foreground) 45%, transparent); }
