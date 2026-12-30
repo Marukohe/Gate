@@ -52,7 +52,10 @@ describe('team suggestions', () => {
     expect(prompt).toContain('Only pick windows-developer when Windows is explicitly requested');
     expect(prompt).toContain('pick macos-developer and state macOS in the duty');
     expect(prompt).toContain("Use each platform's matching preset");
-    expect(prompt).not.toContain('title');
+    expect(prompt).toContain("Gate already gives each member their preset's general duty.");
+    expect(prompt).toContain('leave duty as "" when there is nothing project-specific to add');
+    const instructions = prompt.slice(0, prompt.lastIndexOf('\n'));
+    expect(instructions).not.toContain('title');
     expect(prompt).toContain('keep duties and reasons consistent with the chosen platform');
     const payload = JSON.parse(prompt.split('\n').at(-1)!);
     expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('mobile-developer');
@@ -224,9 +227,81 @@ describe('team suggestions', () => {
       { ...valid, members: [member('lead')] }, { ...valid, members: [member('lead'), member('lead')] },
       { ...valid, members: [member('developer'), member('tester')] },
       { ...valid, members: [member('lead'), { ...member('developer'), duty: '\0bad' }] },
+      { ...valid, members: [member('lead'), { ...member('developer'), duty: 'x'.repeat(501) }] },
+      { ...valid, members: [member('lead'), { ...member('developer'), duty: 123 }] },
       { ...valid, members: [member('lead'), ...Array(6).fill(member('tester'))] }]) {
       expect(await proposal(reply)).toMatchObject({ source: 'rules', fallback: 'invalid' });
     }
+  });
+
+  it('accepts empty or omitted duties in AI suggestions, strips verbatim preset copies, and leaves generic rule duties blank', async () => {
+    const revPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'reviewer')!;
+    const leadPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'lead')!;
+    const ai = await proposal({
+      name: '移动界面改进',
+      projects: [{ id: 'repo_1', reason: '服务端代码' }],
+      members: [
+        { ...member('lead'), duty: '' },
+        { ...member('ux-designer'), duty: '负责移动端设计稿' },
+        { ...member('reviewer'), duty: revPreset.duty },
+        { preset: 'tester', handle: 'tester', reason: '回归测试', project: 'repo_1', tool: 'claude' },
+      ],
+    });
+    expect(ai.source).toBe('ai');
+    expect(ai.members).toMatchObject([
+      { role: 'lead', title: 'Lead', duty: '' },
+      { role: 'developer', title: 'UX designer', duty: '负责移动端设计稿' },
+      { role: 'reviewer', title: 'Reviewer', duty: '' },
+      { role: 'tester', title: 'Tester', duty: '' },
+    ]);
+
+    const verbatimLead = await proposal({
+      ...valid,
+      members: [
+        { ...member('lead'), duty: `${leadPreset.duty}.` },
+        { ...member('developer'), duty: null },
+      ],
+    });
+    expect(verbatimLead.source).toBe('ai');
+    expect(verbatimLead.members.map((m) => m.duty)).toEqual(['', '']);
+
+    const matchedRules = proposeTeam(await servers(), goal);
+    expect(matchedRules.members.map((m) => ({ role: m.role, title: m.title, duty: m.duty }))).toEqual([
+      { role: 'lead', title: 'Lead', duty: '' },
+      { role: 'developer', title: 'Developer', duty: '开发 host' },
+      { role: 'reviewer', title: 'Reviewer', duty: '' },
+      { role: 'tester', title: 'Tester', duty: '' },
+    ]);
+
+    const unmatchedRules = proposeTeam(await servers(), 'Build an unrelated app');
+    expect(unmatchedRules.members.map((m) => ({ role: m.role, title: m.title, duty: m.duty }))).toEqual([
+      { role: 'lead', title: 'Lead', duty: '' },
+      { role: 'developer', title: 'Developer', duty: '' },
+    ]);
+  });
+
+  it('sends kept member titles and matched presets to the model without adding title to the output schema', async () => {
+    const suggest = vi.fn(async (_id: string, _prompt: string) => JSON.stringify(valid));
+    const jobs = new ProposalJobs({ servers, suggest });
+    const kept = [
+      { handle: 'Kai', role: 'developer' as const, title: '宣发主管', duty: '', keep: true, serverId: 'claude', cwd: '/host' },
+      { handle: 'promo', role: 'developer' as const, title: 'Marketing', duty: '', keep: true, serverId: 'claude', cwd: '/host' },
+      { handle: 'rev', role: 'reviewer' as const, duty: '', keep: true, serverId: 'codex', cwd: '/host' },
+      { handle: 'legacy', role: 'developer' as const, title: 'Mobile developer', duty: '', keep: true, serverId: 'codex', cwd: '/host' },
+    ];
+    const job = jobs.start('发布产品官网并优化客户端', undefined, kept);
+    await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
+    const prompt = suggest.mock.calls[0][1];
+    const instructions = prompt.slice(0, prompt.lastIndexOf('\n'));
+    expect(instructions).not.toContain('title');
+    const payload = JSON.parse(prompt.split('\n').at(-1)!);
+    expect(payload.keptMembers).toEqual([
+      { handle: 'Kai', role: 'developer', title: '宣发主管', duty: '' },
+      { handle: 'promo', role: 'developer', title: 'Marketing', preset: 'marketing', duty: '' },
+      { handle: 'rev', role: 'reviewer', preset: 'reviewer', duty: '' },
+      { handle: 'legacy', role: 'developer', title: 'Mobile developer', duty: '' },
+    ]);
+    expect(job.proposal!.members).toEqual(expect.arrayContaining(kept));
   });
 
   it('skips unavailable tools, respects explicit choice, and does not replay failures', async () => {
@@ -372,7 +447,8 @@ describe('team suggestions', () => {
       expect(result.source).toBe('ai');
       expect(result.members.filter(m => m.role === 'lead')).toEqual([lead]);
       expect(result.members.length).toBeGreaterThan(1);
-      expect(JSON.stringify(suggest.mock.calls)).not.toMatch(/private-thread|hidden transcript|自定义角色/);
+      expect(JSON.stringify(suggest.mock.calls)).not.toMatch(/private-thread|hidden transcript/);
+      expect(JSON.stringify(suggest.mock.calls)).toContain('自定义角色');
       expect(db.teams.teams()).toEqual([]);
     } finally {
       http.close();

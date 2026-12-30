@@ -88,15 +88,15 @@ export function proposeTeam(servers: MonitorServer[], goal: string, selected?: s
   const other = tools.find(t => t.tool !== main?.tool) ?? main;
   const base = { serverId: main?.serverId ?? '', cwd: home?.path ?? '', ...(home && { projectKey: home.key }) };
   const members: ProposedMember[] = [{ ...base, handle: 'lead', ...workflowPreset('lead'),
-    duty: zh ? '理解目标、分工并汇报结果' : 'Plan, assign and report', reason: zh ? '协调团队。' : 'Coordinates the team.' }];
-  if (!home) members.push({ ...base, handle: 'developer', ...workflowPreset('developer'), duty: zh ? '执行任务' : 'Carry out the work',
+    duty: '', reason: zh ? '协调团队。' : 'Coordinates the team.' }];
+  if (!home) members.push({ ...base, handle: 'developer', ...workflowPreset('developer'), duty: '',
     reason: zh ? '负责具体工作。' : 'Handles implementation.' });
   for (const project of chosen) members.push(developer(project, zh, members));
   if (home) {
     members.push({ ...base, handle: memberHandle('reviewer', members), ...workflowPreset('reviewer'), serverId: other.serverId,
-      duty: zh ? '独立审查改动' : 'Review changes', reason: zh ? '独立检查结果。' : 'Checks changes independently.' });
+      duty: '', reason: zh ? '独立检查结果。' : 'Checks changes independently.' });
     members.push({ ...base, handle: memberHandle('tester', members), ...workflowPreset('tester'),
-      duty: zh ? '根据用户要求测试结果' : 'Test against the request', reason: zh ? '核对用户要求。' : 'Verifies requirements.' });
+      duty: '', reason: zh ? '核对用户要求。' : 'Verifies requirements.' });
   }
   return { name: goalName(goal), source: 'rules', members, projects, ...(!home && { reason: noProject(goal) }) };
 }

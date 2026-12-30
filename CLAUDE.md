@@ -302,8 +302,9 @@ keep other project workflows out.
   Never reuse an ordinary coding turn or replay an uncertain send. Resolve model output against visible candidates.
   Jobs expire after five minutes, stop after 60 seconds, and never restart. Keep POST /teams/proposal rule-only for
   legacy clients and repository selection changes. Use the selected preset's title for each suggested member,
-  including simple suggestions. Keep project specifics in duty and reason. Preserve edited members and leave
-  unmatched directories blank.
+  including simple suggestions. Keep only project-specific focus in duty and reason (allowing empty duty when
+  the preset alone suffices, and never copying preset duty text). Preserve edited members and leave unmatched
+  directories blank.
   See docs/team-suggestions.md for the request and response fields.
   The new-team draft lives in `new-team-store.ts` (browser memory) and survives navigation. A start, cancel or reset invalidates
   earlier answers, so repeated clicks run once. A failed suggestion offers retry, another capable tool or setting up by hand.
@@ -362,14 +363,20 @@ keep other project workflows out.
   `team-backlog-store.ts` keeps what this browser did: a dismissed or started row stays in place with Undo or View task until the
   panel closes. One request per entry at a time; a failure restores the row with the reason.
   Reads of the list that begin after a request ended overrule what this browser remembers, so late or lost answers cannot hide an entry. Starting never moves the chat by itself.
-  `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]` and exposes
-  the 15 built-in role presets (`server/src/teams/roles.ts`, also served at `GET /teams/roles`). Keep `TeamRole` at the
-  four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store specialized or custom display names in optional
-  `TeamMember.title` (up to 40 chars, upgraded on old databases with `ALTER TABLE team_members ADD COLUMN title TEXT`
-  without modifying existing rows). `PUT /teams/:id` preserves existing `title` when omitted by older clients and clears
-  it when sent as `""` or `null`. Member introductions and the lead's roster include `title` and `duty`, and the lead's
-  `hire` action uses the preset's title when a preset is selected and accepts a custom `title` with a workflow
-  `role` alone. Keep user approval for permanent and developer-backed hires. Avatar colors use the zero-based
+  `GET /teams` includes active permanent members as `members?: { id, handle, role, title?, duty?, order }[]`,
+  advertises `presetDuty: true`, and exposes the 15 built-in role presets (`server/src/teams/roles.ts`, also served at
+  `GET /teams/roles`). Keep `TeamRole` at the four workflow roles (`lead`, `developer`, `reviewer`, `tester`); store
+  specialized or custom display names in optional `TeamMember.title` (up to 40 chars, upgraded on old databases with
+  `ALTER TABLE team_members ADD COLUMN title TEXT` without modifying existing rows). `PUT /teams/:id` preserves
+  existing `title` when omitted by older clients and clears it when sent as `""` or `null`. Match a member's preset
+  by `title` (plus retired `Mobile developer`) when its workflow role matches, or by workflow `role` when `title` is
+  absent; custom titles have no preset. Member introductions include the matched preset duty first and then any
+  different custom `duty` (stating that `duty` wins on conflict, omitting repetition when empty or identical to the
+  preset) without changing stored `duty` rows or triggering extra re-introductions for active sessions. The roster
+  shown to other members uses `duty` when non-empty and falls back to the preset's one-line `description`. The lead's
+  `hire` action uses the preset's title when a preset is selected, accepts a custom `title` with a workflow `role`
+  alone, and leaves `duty` empty instead of copying preset text when no project-specific focus is given. Keep user
+  approval for permanent and developer-backed hires. Avatar colors use the zero-based
   position in the full roster, including former and temporary members. The optional `last` summary
   (`{ id, from, handle?, kind, text, createdAt }`, `text` capped at 200 chars) names the newest directly visible
   Simple-mode message's sender, including former members. Omit the handle for Gate and the user. Keep `latest` unchanged.

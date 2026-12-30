@@ -119,7 +119,7 @@ export function teamRoutes(db: Database, engine: TeamEngine, transport: TeamTran
         running: running.filter(d => d.teamId === entry.id).length,
         needsUser: store.openQuestions(entry.id).length + (waitingSessions?.length ?? 0) };
     });
-    res.json({ teams, sessions: store.activeSessions(), images: true, backlog: true, leadSession: true, roles: TEAM_ROLE_PRESETS } satisfies TeamList);
+    res.json({ teams, sessions: store.activeSessions(), images: true, backlog: true, leadSession: true, presetDuty: true, roles: TEAM_ROLE_PRESETS } satisfies TeamList);
   });
   router.get('/teams/roles', (_req, res) => {
     res.json({ roles: TEAM_ROLE_PRESETS });
