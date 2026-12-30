@@ -268,7 +268,10 @@ keep other project workflows out.
   re-verifying sessions, member directories, and task state inside the lock with a bounded query timeout before removal.
   Sessions open in the member's directory, so name the assignment worktree in every turn and warn the
   user when their own checkout changed during a member's work. Skip the warning for a HEAD change only when the
-  branch and porcelain status are unchanged and the worktree's HEAD reflog proves a chain of fast-forward merges.
+  branch and porcelain status are unchanged and the worktree's HEAD reflog proves a chain of merges: plain fast-forwards, or
+  merge commits (also after a conflict) and fast-forwards given a message whose merged commit descends from the recorded base on
+  this team's own task branch in that repository, for a task in `reporting` or finished with a report. Check the commits, never
+  just the branch name in the log. The content of uncommitted files must be unchanged too (size and time for untracked files).
   Members must not log in to other machines. Every machine with changes gets its own final
   check by somebody who did not build it, and the report lists what was not verified.
   Team instructions ask the user before publishing, pushing, merging or deleting. They are not enforced; say so in user docs.
@@ -500,7 +503,9 @@ keep other project workflows out.
   merged tool account (picking the single reading with lowest `ageMs`, hiding per-server filters and cards, refreshing
   each account with one forced read plus fallback, and never storing `account.label` in `localStorage`). See [account quota sources](docs/session-monitor.md#account-usage) for key inputs.
   Antigravity account usage uses the CLI's structured `/usage` over the owning SSH connection. Preserve model groups
-  and their native quota windows, and show a weekly range when groups differ. Claude Code reads `get_usage` and `initialize` through
+  and their native quota windows, and show a weekly range when groups differ. Its account comes from the status line data
+  of a short-lived `agy` terminal without input (`antigravity/account.ts`), read before and after the limits. It never
+  touches the user's settings, trust list or conversations, and limits are returned without an account when it fails. Claude Code reads `get_usage` and `initialize` through
   the native CLI on its account Gate, without submitting a prompt or persisting a session. Qoder CLI reports plan
   credits through an idle SDK query and context occupancy only while a conversation is open; show an exhausted
   zero-credit plan as used up. SDK session totals come from native assistant messages when they carry usage.

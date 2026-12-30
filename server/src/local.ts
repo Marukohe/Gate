@@ -11,10 +11,10 @@ type Callback<T> = (error: Error | undefined, value: T) => void;
 const processGroups = process.platform !== 'win32';
 type Pty = { term?: string; rows?: number; cols?: number };
 interface BunTerminal { write(data: string | Uint8Array): void; resize(cols: number, rows: number): void; close(): void }
-interface BunProcess { exited: Promise<number>; exitCode: number | null; signalCode: string | null; kill(signal?: string): void }
+interface BunProcess { pid: number; exited: Promise<number>; exitCode: number | null; signalCode: string | null; kill(signal?: string): void }
 interface BunRuntime {
   Terminal: new (options: { cols: number; rows: number; data(terminal: unknown, data: Uint8Array): void }) => BunTerminal;
-  spawn(command: string[], options: { cwd: string; env: NodeJS.ProcessEnv; terminal: BunTerminal }): BunProcess;
+  spawn(command: string[], options: { cwd: string; env: NodeJS.ProcessEnv; terminal: BunTerminal; detached?: boolean }): BunProcess;
 }
 
 // Gate's own credentials and listener settings never reach tool processes.
@@ -31,7 +31,7 @@ class LocalChannel extends Duplex {
   private process?: BunProcess;
   private finished = false;
 
-  constructor(private owner: LocalClient, command: string, pty?: Pty) {
+  constructor(private owner: LocalClient, command: string, pty?: Pty, private ownGroup = false) {
     super({ emitClose: false }); // SSH channels report the exit status on close.
     const shell = process.env.SHELL || '/bin/sh';
     const cwd = homedir();
@@ -52,8 +52,9 @@ class LocalChannel extends Duplex {
     const bun = (globalThis as { Bun?: BunRuntime }).Bun;
     if (!bun?.Terminal) throw new Error('A local terminal requires the Bun runtime.');
     this.terminal = new bun.Terminal({ cols: pty.cols || 80, rows: pty.rows || 24, data: (_terminal, data) => this.push(Buffer.from(data)) });
-    this.process = bun.spawn([shell, '-c', command], { cwd, env: toolEnvironment({ TERM: pty.term || 'xterm-256color' }), terminal: this.terminal });
+    this.process = bun.spawn([shell, '-c', command], { cwd, env: toolEnvironment({ TERM: pty.term || 'xterm-256color' }), terminal: this.terminal, ...(this.ownGroup && { detached: true }) });
     // Let the final PTY output drain before reporting the exit.
+    if (this.ownGroup) void this.process.exited.then(() => this.signalGroup('SIGKILL')); // Helpers it left behind.
     void this.process.exited.then(() => setTimeout(() => this.finish(this.process!.exitCode, this.process!.signalCode?.replace(/^SIG/, '')), 50));
   }
 
@@ -78,16 +79,21 @@ class LocalChannel extends Duplex {
     if (this.child?.stdin?.writable) this.child.stdin.end(done); else done();
   }
 
+  // Bun leaves a terminal process in Gate's own group unless it was started detached.
+  private signalGroup(signal: NodeJS.Signals) {
+    try { process.kill(-this.process!.pid, signal); } catch { /* Nobody is left. */ }
+  }
   setWindow(rows: number, cols: number) { this.terminal?.resize(cols, rows); }
   signal(name: string) {
     const signal = ('SIG' + name.replace(/^SIG/, '')) as NodeJS.Signals;
     if (this.child?.pid && processGroups) process.kill(-this.child.pid, signal);
     else if (this.child) this.child.kill(signal);
+    else if (this.ownGroup && this.process) this.signalGroup(signal);
     else this.process?.kill(signal);
   }
   // Closing a channel ends its stdio like SSH does; a non-terminal process decides for itself when to exit.
   close() {
-    if (this.terminal) this.process?.kill('SIGHUP');
+    if (this.terminal) this.signal('HUP');
     else { this.child?.stdin?.destroy(); this.child?.stdout?.destroy(); this.child?.stderr?.destroy(); }
   }
 }
@@ -168,13 +174,14 @@ class LocalSftp extends EventEmitter {
 export class LocalClient extends EventEmitter {
   private channels = new Set<LocalChannel>();
   private ended = false;
-  exec(command: string, options: { pty?: Pty } | ((error: Error | undefined, channel: LocalChannel) => void),
+  exec(command: string, options: { pty?: Pty; ownGroup?: boolean } | ((error: Error | undefined, channel: LocalChannel) => void),
     callback?: (error: Error | undefined, channel: LocalChannel) => void) {
     const done = typeof options === 'function' ? options : callback!;
     const pty = typeof options === 'function' ? undefined : options.pty;
+    const ownGroup = typeof options !== 'function' && options.ownGroup;
     if (this.ended) { setImmediate(() => done(new Error('Local connection closed'), undefined!)); return true; }
     try {
-      const channel = new LocalChannel(this, command, pty);
+      const channel = new LocalChannel(this, command, pty, ownGroup);
       this.channels.add(channel);
       setImmediate(() => done(undefined, channel));
     } catch (error) { setImmediate(() => done(error as Error, undefined!)); }

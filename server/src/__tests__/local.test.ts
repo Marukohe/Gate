@@ -84,6 +84,26 @@ describe('local client', () => {
     } finally { client.end(); server.close(); }
   });
 
+  it.runIf('Bun' in globalThis)('ends a terminal in its own group with its helpers, on request, on exit and with the connection', async () => {
+    const client = await connectSsh(local, AbortSignal.timeout(30_000));
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    try {
+      for (const end of ['signal', 'exit', 'connection']) {
+        const channel = await new Promise<ClientChannel>((resolve, reject) => client.exec('sleep 30 & echo "pids $! $$;"; read line',
+          { pty: { cols: 80, rows: 24 }, ownGroup: true } as object, (error, stream) => error ? reject(error) : resolve(stream)));
+        let output = '';
+        channel.on('data', (data: Buffer) => { output += data.toString(); });
+        const exited = new Promise(resolve => channel.once('close', resolve));
+        await expect.poll(() => output).toMatch(/pids \d+ \d+;/);
+        const pids = output.match(/\d+/g)!.map(Number);
+        expect(pids.map(alive)).toEqual([true, true]);
+        if (end === 'signal') channel.signal('TERM'); else if (end === 'exit') channel.write('\r'); else client.end();
+        await exited;
+        await expect.poll(() => pids.map(alive)).toEqual([false, false]);
+      }
+    } finally { client.end(); }
+  });
+
   it.runIf('Bun' in globalThis)('runs a resizable terminal under Bun', async () => {
     const client = await connectSsh(local, AbortSignal.timeout(5000));
     try {
