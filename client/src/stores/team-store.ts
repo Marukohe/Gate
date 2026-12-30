@@ -134,6 +134,8 @@ export const useTeamStore = create<{
   leadSession?: boolean;
   /** Presets of this Gate. Older servers have none. */
   roles?: TeamRolePreset[];
+  /** Members get the duty of their preset from this Gate, so their own duty only adds to it. */
+  presetDuty?: boolean;
   details: Record<string, TeamDetail>;
   errors: Record<string, string>;
   drafts: Record<string, TeamDraft>;
@@ -196,13 +198,13 @@ export const useTeamStore = create<{
   }),
   refresh: () => schedule('', async () => {
     try {
-      const { teams, sessions, images, roles, leadSession = false } = await api<TeamList & { roles?: TeamRolePreset[] }>('/teams');
+      const { teams, sessions, images, roles, leadSession = false, presetDuty = false } = await api<TeamList & { roles?: TeamRolePreset[] }>('/teams');
       const current = get();
       const sameTeams = same(current.teams, teams);
       const sameSessions = current.sessions.size === sessions.length && sessions.every(id => current.sessions.has(id));
       const sameRoles = same(current.roles, roles);
-      if (!sameTeams || !sameSessions || !sameRoles || current.supportsImages !== (images === true) || current.leadSession !== leadSession || current.listFailed || current.listStale) {
-        set({ listFailed: false, listStale: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true, leadSession, roles: sameRoles ? current.roles : roles });
+      if (!sameTeams || !sameSessions || !sameRoles || current.supportsImages !== (images === true) || current.leadSession !== leadSession || current.presetDuty !== presetDuty || current.listFailed || current.listStale) {
+        set({ listFailed: false, listStale: false, teams: sameTeams ? current.teams : teams, sessions: sameSessions ? current.sessions : new Set(sessions), supportsImages: images === true, leadSession, presetDuty, roles: sameRoles ? current.roles : roles });
       }
     } catch (error) {
       const unsupported = error instanceof ApiError && error.status === 404;

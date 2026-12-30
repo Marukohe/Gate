@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { handbookActions, handbookGuide, handbookPrompt, isHandbookRecord, parseHandbookAction, suggestGuide, type HandbookInbox } from './handbook.js';
 import type { Team, TeamBacklogEntry, FullTeamItem as TeamItem, TeamMember, TeamMessage, TeamTask } from '../types.js';
 import { formatLeadBacklog, LATER_GUIDE_LEAD, LATER_GUIDE_MEMBER } from './backlog.js';
-import { HIRE_GUIDE, memberRoleLabel, memberSelfRole } from './roles.js';
+import { HIRE_GUIDE, memberRoleLabel, memberRosterDuty, memberSelfDuty, memberSelfRole } from './roles.js';
 import type { Delivery, DeliveryPurpose, DirectStart, Told } from './store.js';
 
 export interface TeamAction {
@@ -352,9 +352,9 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
     if (selfRenamed && !selfDetailsChanged) {
       parts.push(`You are now @${member.handle} (renamed from @${selfPrior.row[0]}${selfSessionNote ? `, ${selfSessionNote}` : ''}).`);
     } else if (selfRenamed) {
-      parts.push(`You are now @${member.handle} (renamed from @${selfPrior.row[0]}${selfSessionNote ? `, ${selfSessionNote}` : ''}), the ${memberSelfRole(member)} of this team. Duty: ${member.duty || member.title || member.role}.`);
+      parts.push(`You are now @${member.handle} (renamed from @${selfPrior.row[0]}${selfSessionNote ? `, ${selfSessionNote}` : ''}), the ${memberSelfRole(member)} of this team. ${memberSelfDuty(member)}`);
     } else if (selfDetailsChanged) {
-      parts.push(`You are @${member.handle}, the ${memberSelfRole(member)} of this team. Duty: ${member.duty || member.title || member.role}.`);
+      parts.push(`You are @${member.handle}, the ${memberSelfRole(member)} of this team. ${memberSelfDuty(member)}`);
     }
     if (introduce || !previous || previous[1] !== team.goal) parts.push(`Team goal: ${team.goal}`);
 
@@ -362,13 +362,14 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
     if (introduce || !previous) {
       for (let i = 0; i < active.length; i++) {
         const id = rosterIds[i];
-        const [handle, role, duty, serverId, cwd] = roster[i];
+        const [handle, role, , serverId, cwd] = roster[i];
+        const summary = memberRosterDuty(active[i]);
         const old = priorById?.get(id);
         if (old && old.row[0] !== handle) {
           const note = renameSessionNote(old, active[i], id === member.id);
-          lines.push(`- @${handle} (renamed from @${old.row[0]}, same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          lines.push(`- @${handle} (renamed from @${old.row[0]}, same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${summary}`);
         } else {
-          lines.push(`- @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          lines.push(`- @${handle} (${role}, ${machine(serverId)}:${cwd}): ${summary}`);
         }
       }
     } else if (priorById) {
@@ -385,6 +386,7 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
       for (let i = 0; i < active.length; i++) {
         const id = rosterIds[i];
         const [handle, role, duty, serverId, cwd] = roster[i];
+        const summary = memberRosterDuty(active[i]);
         const old = priorById.get(id);
         if (old) {
           if (old.row[0] !== handle) {
@@ -392,16 +394,16 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
             const note = renameSessionNote(old, active[i], id === member.id);
             lines.push(sameDetails
               ? `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''})`
-              : `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+              : `- Renamed @${old.row[0]} to @${handle} (same member${note ? `, ${note}` : ''}; ${role}, ${machine(serverId)}:${cwd}): ${summary}`);
           } else if (old.row[1] !== role || old.row[2] !== duty || old.row[3] !== serverId || old.row[4] !== cwd) {
-            lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+            lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${summary}`);
           }
         } else {
           const fallback = unresolvedByHandle!.get(handle);
           if (!fallback) {
-            lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+            lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${summary}`);
           } else if (fallback.row[1] !== role || fallback.row[2] !== duty || fallback.row[3] !== serverId || fallback.row[4] !== cwd) {
-            lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+            lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${summary}`);
           }
         }
       }
@@ -410,12 +412,14 @@ export function buildPrompt(context: PromptContext): { prompt: string; told: Tol
       for (const row of previous[3]) {
         if (!currentHandles.has(row[0])) lines.push(`- No longer available: @${row[0]}`);
       }
-      for (const [handle, role, duty, serverId, cwd] of roster) {
+      for (let i = 0; i < active.length; i++) {
+        const [handle, role, duty, serverId, cwd] = roster[i];
+        const summary = memberRosterDuty(active[i]);
         const old = priorByHandle!.get(handle);
         if (!old) {
-          lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          lines.push(`- Added @${handle} (${role}, ${machine(serverId)}:${cwd}): ${summary}`);
         } else if (old.row[1] !== role || old.row[2] !== duty || old.row[3] !== serverId || old.row[4] !== cwd) {
-          lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${duty}`);
+          lines.push(`- Updated @${handle} (${role}, ${machine(serverId)}:${cwd}): ${summary}`);
         }
       }
     }

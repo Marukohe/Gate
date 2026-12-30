@@ -7,7 +7,7 @@ import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from
 import { applyBacklogActions } from './backlog.js';
 import { COMPACT_NOTE, TeamCompactor } from './compact.js';
 import { imageCountLabel, planTurnImages } from './images.js';
-import { resolveHire, uniqueHandle } from './roles.js';
+import { memberRosterDuty, resolveHire, uniqueHandle } from './roles.js';
 import { buildPrompt, deliveryTag, hasReplyFence, parseReply, replyBlock, reportToAmend, type TeamAction, type TeamReply } from './protocol.js';
 import { checkScope, type Delivery, type MemberWork, type TeamStore } from './store.js';
 import { COMPACT_PREFIX } from '../agents/claude/history.js';
@@ -2652,7 +2652,7 @@ echo checked`);
     if (!draft) return;
     const { permanent, ...hire } = draft;
     if (permanent) {
-      say('question', `I propose a new permanent member @${hire.handle} (${hire.title ?? hire.role}): ${hire.duty}`, { to: 'user', payload: { open: true, hire, options: ['Approve', 'Decline'] } });
+      say('question', `I propose a new permanent member @${hire.handle} (${hire.title ?? hire.role}): ${memberRosterDuty(hire)}`, { to: 'user', payload: { open: true, hire, options: ['Approve', 'Decline'] } });
     } else this.hire(task, hire, false);
   }
   private hire(task: TeamTask, value: { handle: string; role: TeamRole; title?: string; duty: string; serverId: string; cwd: string }, permanent: boolean) {
@@ -2673,7 +2673,7 @@ echo checked`);
       }
     }
     const note = handle !== value.handle ? ` (proposed as @${value.handle})` : '';
-    this.post(task, 'gate', 'system', `@${handle} joined ${permanent ? 'the team' : 'for this task'} as ${value.title ?? value.role}${note}: ${value.duty}`, { payload: { routine: true } });
+    this.post(task, 'gate', 'system', `@${handle} joined ${permanent ? 'the team' : 'for this task'} as ${value.title ?? value.role}${note}: ${memberRosterDuty(value)}`, { payload: { routine: true } });
     return created;
   }
 

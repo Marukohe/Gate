@@ -141,10 +141,22 @@ export const TEAM_ROLE_PRESETS: readonly TeamRolePreset[] = [
   },
 ];
 
+const RETIRED_ROLE_PRESETS: readonly TeamRolePreset[] = [
+  {
+    id: 'mobile-developer',
+    group: 'Engineering',
+    title: 'Mobile developer',
+    role: 'developer',
+    handle: 'mobile',
+    duty: 'Build native mobile interfaces, client networking, and simulator or device checks',
+    description: 'Focuses on native mobile UI, client integration, and simulator or device checks.',
+  },
+];
+
 const hireablePresets = TEAM_ROLE_PRESETS.filter((preset) => preset.role !== 'lead').map((preset) => preset.id).join(', ');
 
 export const HIRE_GUIDE =
-  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"..."} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Pick only platforms the user asks to build; never hire a platform the user skips, defers, or excludes. Only hire windows-developer when Windows is explicitly requested; for an unspecified desktop app, hire macos-developer and state macOS in the duty. Use each platform's matching preset instead of renaming developer with a custom title, and keep duties consistent with the chosen platform. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
+  `- {"type":"hire","preset":"ux-designer|marketing|reviewer|tester|...","duty":"optional project-specific focus"} (or "role":"reviewer|tester") — add a helper for this task. Presets: ${hireablePresets}. Put only project-specific details in "duty" without repeating the preset; omit it when the preset alone is enough. Pick only platforms the user asks to build; never hire a platform the user skips, defers, or excludes. Only hire windows-developer when Windows is explicitly requested; for an unspecified desktop app, hire macos-developer and state macOS in the duty. Use each platform's matching preset instead of renaming developer, and keep duties consistent with the chosen platform. Add "permanent":true to propose a lasting member (always required for developer-backed presets); the user decides.`;
 
 export function ensureMemberTitleColumn(db: GateSqlite) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('team_members') WHERE name = 'title'").get()) {
@@ -169,6 +181,41 @@ export function memberRoleLabel({ role, title }: Pick<TeamMember, 'role' | 'titl
 export function memberSelfRole({ role, title }: Pick<TeamMember, 'role' | 'title'>): string {
   if (!title) return role;
   return title.toLowerCase() === role ? title : `${title} (${role})`;
+}
+
+const normalizeDuty = (text: string) => text.trim().replace(/\s+/g, ' ').replace(/[.。]+$/, '');
+const endSentence = (text: string) => /[.!?。！？]$/.test(text) ? text : `${text}.`;
+
+export function sameRoleDuty(a: string, b: string): boolean {
+  return normalizeDuty(a) === normalizeDuty(b);
+}
+
+// Match a member's preset by title (including retired presets) when its workflow role matches;
+// without a title, fall back to the workflow role preset. Custom titles have no preset.
+export function memberRolePreset({ role, title }: Pick<TeamMember, 'role' | 'title'>): TeamRolePreset | undefined {
+  const trimmed = title?.trim().toLowerCase();
+  if (!trimmed) return TEAM_ROLE_PRESETS.find((preset) => preset.id === role);
+  return [...TEAM_ROLE_PRESETS, ...RETIRED_ROLE_PRESETS].find(
+    (preset) => preset.role === role && preset.title.toLowerCase() === trimmed,
+  );
+}
+
+export function memberSelfDuty(member: Pick<TeamMember, 'role' | 'title' | 'duty'>): string {
+  const preset = memberRolePreset(member);
+  const custom = member.duty.trim();
+  if (preset) {
+    if (!custom || sameRoleDuty(custom, preset.duty)) {
+      return `Role duty: ${endSentence(preset.duty)}`;
+    }
+    return `Role duty: ${endSentence(preset.duty)} Duty (takes precedence if they conflict): ${endSentence(custom)}`;
+  }
+  return `Duty: ${endSentence(custom || member.title?.trim() || member.role)}`;
+}
+
+export function memberRosterDuty(member: Pick<TeamMember, 'role' | 'title' | 'duty'>): string {
+  const custom = member.duty.trim();
+  if (custom) return custom;
+  return memberRolePreset(member)?.description ?? member.title?.trim() ?? member.role;
 }
 
 export function findRolePreset(idOrTitle?: string): TeamRolePreset | undefined {
@@ -230,8 +277,10 @@ export function resolveHire(
   const baseHandle = preset ? preset.handle : role;
   const handle = uniqueHandle(baseHandle, [...allMembers.map((entry) => entry.handle), ...reservedHandles]);
   const customTitle = action.title?.replace(/[\0\r\n]+/g, ' ').trim().slice(0, ROLE_TITLE_MAX) || undefined;
-  const title = customTitle ?? preset?.title;
-  const duty = action.duty?.trim().slice(0, 500) || preset?.duty || role;
+  const title = preset?.title ?? customTitle;
+  const matchedPreset = memberRolePreset({ role, title });
+  const rawDuty = action.duty?.trim().slice(0, 500) ?? '';
+  const duty = matchedPreset && (!rawDuty || sameRoleDuty(rawDuty, matchedPreset.duty)) ? '' : rawDuty;
   const permanent = Boolean(action.permanent) || role === 'developer';
   return { handle, role, ...(title && { title }), duty, serverId: model.serverId, cwd: model.cwd, permanent };
 }

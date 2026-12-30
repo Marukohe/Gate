@@ -3767,7 +3767,7 @@ exec ${quote(nativeGit)} "$@"
       expect(changed).toContain('Added @inspector');
       expect(changed).toContain('No longer available: @tester');
       expect(changed).toContain('No longer available: @reviewer');
-      expect(changed).toContain('You are @dev, the developer of this team. Duty: Own the UI');
+      expect(changed).toContain('You are @dev, the developer of this team. Role duty: Implement features, fix bugs, and write automated tests. Duty (takes precedence if they conflict): Own the UI.');
       expect(changed).not.toMatch(/@lead|Team goal:|Rules:/);
       expect(await turn()).not.toMatch(/Member changes:|Own the UI/);
       store.updateMember(reviewer.id, { paused: false });
@@ -3818,7 +3818,7 @@ exec ${quote(nativeGit)} "$@"
       expect(leadAfterCombo).toContain('- Renamed @reviewer to @rex (same member, new session; reviewer, another machine:/other-repo): Review');
       expect(leadAfterCombo).not.toMatch(/No longer available:|Added /);
       const selfAfterCombo = await turnFor(dev.id);
-      expect(selfAfterCombo).toContain('You are now @atlas (renamed from @anti, same session), the Backend developer (developer) of this team. Duty: Own server.');
+      expect(selfAfterCombo).toContain('You are now @atlas (renamed from @anti, same session), the Backend developer (developer) of this team. Role duty: Design APIs, data storage, server logic, and automated tests. Duty (takes precedence if they conflict): Own server.');
       // Restore reviewer back to the original connection so we can include it in swaps.
       store.updateMember(reviewer.id, { serverId: members[2].serverId, cwd: members[2].cwd });
       await turnFor(lead.id);
@@ -3977,7 +3977,7 @@ exec ${quote(nativeGit)} "$@"
       expect(leadReintro).toContain('Members:');
       expect(leadReintro).toContain('- @anti (renamed from @dev, same member, same session; developer, Linux:/repo/server): Build');
       const devReintro = await turnFor(dev.id);
-      expect(devReintro).toContain('You are now @anti (renamed from @dev, same session), the developer of this team. Duty: Build.');
+      expect(devReintro).toContain('You are now @anti (renamed from @dev, same session), the developer of this team. Role duty: Implement features, fix bugs, and write automated tests. Duty (takes precedence if they conflict): Build.');
       expect(devReintro).toContain('- @anti (renamed from @dev, same member, same session; developer, Linux:/repo/server): Build');
 
       // 2. Adopting a different native session in the same serverId + cwd before renaming reports "new session".
