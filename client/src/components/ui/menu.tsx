@@ -5,7 +5,10 @@ import { cn, focusMovedOn } from '@/lib/utils';
 export function Menu(props: React.ComponentProps<typeof DropdownMenu.Root>) {
   return <DropdownMenu.Root modal={false} {...props} />;
 }
-export const MenuTrigger = DropdownMenu.Trigger;
+// After a tap Safari still sends a mouse press, which would move the focus from the open menu to the dialog behind it and close the menu.
+export function MenuTrigger(props: React.ComponentProps<typeof DropdownMenu.Trigger>) {
+  return <DropdownMenu.Trigger onMouseDown={(event) => event.preventDefault()} {...props} />;
+}
 // Radix mounts the rows each time a menu opens. Keep those until it closes, so a refresh cannot move one under the pointer.
 function OpeningRows({ children }: { children: React.ReactNode }) {
   const [rows] = React.useState(children);

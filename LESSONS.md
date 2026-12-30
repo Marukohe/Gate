@@ -42,7 +42,7 @@
   Validate and save a batch of todos together so the runner sees the whole batch in order.
   Anchor intervals to the planned occurrence to avoid drift, skip expired slots, and check the previous native session
   before opening another for the same interval schedule.
-  Draw schedule progress from the previous planned occurrence and the saved next run. Read the next slot from Gate
+  Count down to the saved next run. Read the next slot from Gate
   after a deadline to reflect skipped and rescheduled runs accurately.
   A refresh response may predate live events received during the request. Preserve those updated items instead of
   overwriting them with the snapshot; test a delayed response after streamed output, including conversation height.

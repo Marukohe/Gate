@@ -7,7 +7,7 @@ import { useViewport } from '@/hooks/use-viewport';
 import { ArrowLeft, CalendarClock, Gauge, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Server as ServerIcon, Settings } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { Button } from '@/components/ui/button';
-import { SelectMenu } from '@/components/ui/select-menu';
+import { Segments } from '@/components/ui/frame';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { GateUpdate } from '@/components/layout/GateUpdate';
 import { SidebarResizeHandle } from '@/components/layout/SidebarResizeHandle';
@@ -401,90 +401,58 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Settings"
-              className="z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-lg border bg-popover p-3 text-popover-foreground">
-              <h2 className="px-2 text-sm font-semibold">Settings</h2>
-              <div className="flex items-center justify-between gap-3 px-2 text-sm font-medium">
-                <label htmlFor="gate-theme">Theme</label>
-                <SelectMenu id="gate-theme" aria-label="Theme" className="h-8 w-28 px-2" side="top" value={theme}
-                  options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]}
-                  onValueChange={value => setTheme(value === 'dark' || value === 'light' ? value : 'system')} />
+              onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus({ preventScroll: true }); }}
+              className="gate-pop w-68 max-w-[calc(100vw-1.5rem)] p-1.5">
+              <div className="pop-row"><span aria-hidden="true">Theme</span>
+                <Segments label="Theme" value={theme} options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} onChange={setTheme} />
               </div>
-              <Button variant="ghost" className="group h-auto w-full justify-between gap-3 px-2 py-2 text-left whitespace-normal"
-                role="switch" aria-checked={simpleMode} aria-label="Simple mode"
-                disabled={savingSimpleMode || !snapshot} onClick={() => {
-                  setModeError('');
-                  void useMonitorStore.getState().saveSimpleMode(!simpleMode).catch(error => setModeError(error.message));
-                }}>
-                <span>Simple mode</span>
-                <span aria-hidden="true" className="relative h-5 w-8 shrink-0 rounded-full border border-muted-foreground/40 bg-muted group-aria-checked:border-emerald-600 group-aria-checked:bg-emerald-600">
-                  <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-muted-foreground motion-safe:transition-transform group-aria-checked:translate-x-3 group-aria-checked:bg-white" />
-                </span>
-              </Button>
-              {modeError && <p role="alert" className="px-2 text-xs text-destructive">{modeError}</p>}
-              <div className="border-t pt-2 space-y-1">
-                <Button variant="ghost" className="group h-auto w-full justify-between gap-3 px-2 py-2 text-left whitespace-normal"
-                  role="switch" aria-checked={desktopActive} aria-label="Desktop notifications"
-                  onClick={() => {
-                    if (desktopActive || desktopNotifications) {
-                      setDesktopNotifications(false);
-                      setNotifyNote('');
-                      return;
-                    }
-                    void requestNotificationPermission().then((status) => {
-                      setNotifySupport(status);
-                      if (status === 'granted') {
-                        setDesktopNotifications(true);
-                        setNotifyNote('');
-                      } else {
-                        setDesktopNotifications(false);
-                        setNotifyNote(
-                          status === 'insecure' ? 'Desktop notifications require HTTPS or localhost.'
-                            : status === 'denied' ? 'Notifications are blocked in your browser settings.'
-                              : 'Browser notifications are not supported here.',
-                        );
-                      }
-                    });
-                  }}>
-                  <span>Desktop notifications</span>
-                  <span aria-hidden="true" className="relative h-5 w-8 shrink-0 rounded-full border border-muted-foreground/40 bg-muted group-aria-checked:border-emerald-600 group-aria-checked:bg-emerald-600">
-                    <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-muted-foreground motion-safe:transition-transform group-aria-checked:translate-x-3 group-aria-checked:bg-white" />
-                  </span>
-                </Button>
-                <Button variant="ghost" className="group h-auto w-full justify-between gap-3 px-2 py-2 text-left whitespace-normal"
-                  role="switch" aria-checked={notificationSound} aria-label="Notification sound"
-                  onClick={() => {
-                    const next = !notificationSound;
-                    setNotificationSound(next);
-                    if (next) playNotificationChime('completed');
-                  }}>
-                  <span>Notification sound</span>
-                  <span aria-hidden="true" className="relative h-5 w-8 shrink-0 rounded-full border border-muted-foreground/40 bg-muted group-aria-checked:border-emerald-600 group-aria-checked:bg-emerald-600">
-                    <span className="absolute top-0.5 left-0.5 size-3.5 rounded-full bg-muted-foreground motion-safe:transition-transform group-aria-checked:translate-x-3 group-aria-checked:bg-white" />
-                  </span>
-                </Button>
-                {(notifyNote || notifySupport === 'insecure') && (
-                  <p role="status" className="px-2 text-xs text-muted-foreground">
-                    {notifyNote || 'Desktop notifications require HTTPS or localhost. In-page alerts and sound still work.'}
-                  </p>
-                )}
-                {(desktopActive || notificationSound) && (
-                  <div className="px-2 pt-1">
-                    <Button variant="outline" size="sm" className="w-full" onClick={() => {
-                      if (desktopActive) {
-                        sendBrowserNotification(
-                          { serverId: '', threadId: '', serverName: 'Gate', toolName: 'Test', kind: 'completed', message: 'Task completed', title: 'Test notification' },
-                          undefined,
-                          notificationSound,
-                        );
-                      }
-                      if (notificationSound) playNotificationChime('completed');
-                    }}>Test notification</Button>
-                  </div>
-                )}
-              </div>
-              <div className="border-t pt-2"><Button variant="ghost" className="h-9 w-full justify-between px-2" aria-label="Update Gate"
-                onClick={() => { setShowSettings(false); setShowUpdate(true); }}>Update Gate<span className="text-xs font-normal text-muted-foreground">{updateNote}</span></Button>
-              <Button variant="ghost" className="h-9 w-full justify-between px-2 has-[>svg]:px-2" onClick={onSignOut}>Sign out<LogOut className="text-muted-foreground" /></Button></div>
+              <button type="button" className="pop-row" role="switch" aria-checked={simpleMode} disabled={savingSimpleMode || !snapshot} onClick={() => {
+                setModeError('');
+                void useMonitorStore.getState().saveSimpleMode(!simpleMode).catch(error => setModeError(error.message));
+              }}>Simple mode<span aria-hidden="true" className="team-switch" /></button>
+              {modeError && <p role="alert" className="frame-error px-2 pb-1 text-xs">{modeError}</p>}
+              <div className="pop-line" />
+              <button type="button" className="pop-row" role="switch" aria-checked={desktopActive} onClick={() => {
+                if (desktopActive || desktopNotifications) {
+                  setDesktopNotifications(false);
+                  setNotifyNote('');
+                  return;
+                }
+                void requestNotificationPermission().then((status) => {
+                  setNotifySupport(status);
+                  if (status === 'granted') {
+                    setDesktopNotifications(true);
+                    setNotifyNote('');
+                  } else {
+                    setDesktopNotifications(false);
+                    setNotifyNote(
+                      status === 'insecure' ? 'Desktop notifications require HTTPS or localhost.'
+                        : status === 'denied' ? 'Notifications are blocked in your browser settings.'
+                          : 'Browser notifications are not supported here.',
+                    );
+                  }
+                });
+              }}>Desktop notifications<span aria-hidden="true" className="team-switch" /></button>
+              <button type="button" className="pop-row" role="switch" aria-checked={notificationSound} onClick={() => {
+                const next = !notificationSound;
+                setNotificationSound(next);
+                if (next) playNotificationChime('completed');
+              }}>Notification sound<span aria-hidden="true" className="team-switch" /></button>
+              {(notifyNote || notifySupport === 'insecure') && <p role="status" className="px-2 pb-1.5 text-xs leading-[1.125rem] text-muted-foreground">
+                {notifyNote || 'Desktop notifications need HTTPS or localhost. Alerts in the page and sound still work.'}</p>}
+              {(desktopActive || notificationSound) && <button type="button" className="pop-row" onClick={() => {
+                if (desktopActive) {
+                  sendBrowserNotification(
+                    { serverId: '', threadId: '', serverName: 'Gate', toolName: 'Test', kind: 'completed', message: 'Task completed', title: 'Test notification' },
+                    undefined,
+                    notificationSound,
+                  );
+                }
+                if (notificationSound) playNotificationChime('completed');
+              }}>Send a test notification</button>}
+              <div className="pop-line" />
+              <button type="button" className="pop-row" aria-label="Update Gate" onClick={() => { setShowSettings(false); setShowUpdate(true); }}>Update Gate<small>{updateNote}</small></button>
+              <button type="button" className="pop-row" onClick={onSignOut}>Sign out<LogOut /></button>
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>

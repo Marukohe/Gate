@@ -28,14 +28,14 @@ test('settings notification toggles and task completion alerts work in foregroun
   const soundSwitch = settings.getByRole('switch', { name: 'Notification sound', exact: true });
   await expect(desktopSwitch).toHaveAttribute('aria-checked', 'false');
   await expect(soundSwitch).toHaveAttribute('aria-checked', 'false');
-  await expect(settings.getByRole('button', { name: 'Test notification', exact: true })).toHaveCount(0);
+  await expect(settings.getByRole('button', { name: 'Send a test notification', exact: true })).toHaveCount(0);
 
   await desktopSwitch.click();
   await expect(desktopSwitch).toHaveAttribute('aria-checked', 'true');
   await soundSwitch.click();
   await expect(soundSwitch).toHaveAttribute('aria-checked', 'true');
 
-  await settings.getByRole('button', { name: 'Test notification', exact: true }).click();
+  await settings.getByRole('button', { name: 'Send a test notification', exact: true }).click();
   const afterTest = await page.evaluate(() => window.__notifications.length);
   expect(afterTest).toBe(1);
   await page.keyboard.press('Escape');

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { ChevronRight, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Frame } from '@/components/ui/frame';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 import type { GatewayStatus } from '@shared/types';
@@ -34,33 +34,28 @@ export function GatewayDialog({ gateways, onClose, onSaved }: {
     finally { setBusy(false); }
   }
 
-  return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-    <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
-      <DialogHeader>
-        <DialogTitle>{existing ? 'Edit Gate' : form ? 'Add Gate' : 'Gateways'}</DialogTitle>
-        <DialogDescription>{form ? 'Connect another Gate to this panel.' : 'Manage Gate connections and Mac desktop deployments.'}</DialogDescription>
-      </DialogHeader>
-      {form ? <form onSubmit={save} key={existing?.id ?? 'new'} className="space-y-4">
+  return <Frame title={existing ? 'Edit Gate' : form ? 'Add Gate' : 'Gateways'} about="Other Gates shown in this panel." view={form ? 'form' : 'list'} error={error}
+    size="sm" busy={busy} onClose={onClose}
+    actions={!form && !!gateways.length && <Button size="sm" variant="ghost" onClick={() => setForm('new')}><Plus />Add</Button>}
+    footer={form && <>
+      {existing && <Button type="button" size="sm" variant="ghost" className="foot-start danger" onClick={() => void remove()} disabled={busy}>Disconnect</Button>}
+      <Button type="button" size="sm" variant="ghost" onClick={() => { setForm(null); setError(''); }} disabled={busy}><ChevronLeft />Back</Button>
+      <Button size="sm" form="gateway-form" disabled={busy}>{busy ? 'Connecting…' : existing ? 'Save' : 'Connect'}</Button>
+    </>}>
+      {form ? <form id="gateway-form" onSubmit={save} key={existing?.id ?? 'new'}>
         <label className="form-field">Name<Input name="name" maxLength={80} placeholder="Office" defaultValue={existing?.name} required /></label>
-        <label className="form-field">Gate address<Input name="url" type="url" placeholder="https://gate.example.com" defaultValue={existing?.url} required /></label>
+        <label className="form-field">Address<Input name="url" type="url" placeholder="https://gate.example.com" defaultValue={existing?.url} required /></label>
         <label className="form-field">Access token<Input name="token" type="password" autoComplete="new-password" maxLength={512}
           placeholder={existing ? 'Leave blank to keep the saved token' : undefined} required={!existing} /></label>
-        {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {existing && <Button type="button" variant="ghost" className="mr-auto text-destructive" onClick={() => void remove()} disabled={busy}>Disconnect</Button>}
-          <Button type="button" variant="ghost" onClick={() => { setForm(null); setError(''); }} disabled={busy}>Back</Button>
-          <Button disabled={busy}>{busy ? 'Connecting…' : existing ? 'Save Gate' : 'Connect Gate'}</Button>
-        </div>
-      </form> : <>
-        <div className="space-y-1">{gateways.map((gateway) => <button type="button" key={gateway.id}
-          className="flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-left hover:bg-accent"
-          onClick={() => setForm(gateway)}>
-          <div className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{gateway.name}</span>
-            <span className={`block truncate text-xs ${gateway.error ? 'text-destructive' : 'text-muted-foreground'}`}>{gateway.error ?? gateway.url}</span>
-          </div><ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-        </button>)}</div>
-        <Button onClick={() => setForm('new')}><Plus />Add Gate</Button>
-      </>}
-    </DialogContent>
-  </Dialog>;
+      </form> : gateways.length ? <ul className="gate-rows">{gateways.map((gateway) => <li key={gateway.id}>
+        <button type="button" className="gate-row" onClick={() => setForm(gateway)}>
+          <span className="gate-dot" data-bad={gateway.error ? '' : undefined} aria-hidden="true" />
+          <span className="gate-row-main"><span className="gate-row-name">{gateway.name}</span>
+            <span className="gate-row-note" data-bad={gateway.error ? '' : undefined}>{gateway.error ?? gateway.url}</span></span>
+          <ChevronRight />
+        </button></li>)}</ul>
+      : <div className="gate-none"><h3>No other Gates</h3>
+        <p>Connect a Gate from another machine to see its servers and sessions here.</p>
+        <Button size="sm" variant="outline" onClick={() => setForm('new')}><Plus />Add Gate</Button></div>}
+  </Frame>;
 }
