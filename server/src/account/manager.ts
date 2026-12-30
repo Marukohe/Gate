@@ -17,7 +17,7 @@ export interface AccountYieldHook {
   /** Whether a team delivery on this connection should yield for a pending account Gate update. */
   mode(serverId: string): AccountYieldMode | undefined;
   /** Called by TeamEngine when active team work ends on a connection so that account can recheck immediately. */
-  notifyIdle(serverId?: string): void;
+  notifyIdle(serverId: string): void;
 }
 
 export interface ActiveTeamWork {
@@ -284,15 +284,13 @@ export class AccountGates {
     return { state: 'idle', busy: [] };
   }
 
-  private notifyTeamIdle(serverId?: string) {
-    if (this.closed) return;
+  private notifyTeamIdle(serverId: string) {
+    if (this.closed || !serverId) return;
     const now = Date.now();
     for (const [accountId, entry] of this.entries) {
-      if (serverId) {
-        if (!entry.serverIds?.has(serverId)) {
-          this.syncServerIds(accountId, entry);
-          if (!entry.serverIds.has(serverId)) continue;
-        }
+      if (!entry.serverIds?.has(serverId)) {
+        this.syncServerIds(accountId, entry);
+        if (!entry.serverIds.has(serverId)) continue;
       }
       if (entry.recovering || this.setups.get(accountId)?.running) continue;
       if (entry.updateYield?.state === 'draining') {

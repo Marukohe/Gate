@@ -182,6 +182,7 @@ interface MemberProgressRecord {
 
 export class TeamEngine {
   private readonly inFlight = new Map<string, Delivery>();
+  private readonly compactedDeliveries = new Set<string>();
   private readonly watches = new Map<string, Watch>();
   private readonly progressCache = new Map<string, MemberProgressRecord>();
   private readonly endpoints = new Map<string, string>();
@@ -239,12 +240,14 @@ export class TeamEngine {
 
   private async exclusive(delivery: Delivery, work: () => Promise<boolean | void>) {
     const isRecheck = delivery.status === 'recheck';
+    const hadActive = delivery.status === 'sending' || delivery.status === 'running';
     this.inFlight.set(delivery.id, delivery);
     let wake = false;
     try { wake = (await work()) === true; } finally { this.inFlight.delete(delivery.id); }
     const latest = this.store.delivery(delivery.id);
     const stillActive = latest?.status === 'sending' || latest?.status === 'running';
-    if (!isRecheck && !stillActive) {
+    const didCompact = this.compactedDeliveries.delete(delivery.id);
+    if (!isRecheck && !stillActive && (hadActive || didCompact)) {
       const sid = latest?.serverId ?? delivery.serverId ?? this.store.member(delivery.memberId)?.serverId;
       if (sid) this.options.accountUpdateYield?.notifyIdle(sid);
     }
@@ -572,12 +575,13 @@ export class TeamEngine {
     }
     const display = text || (images.length ? `(attached ${imageCountLabel(images.length)})` : '');
     let toInterrupt: Delivery[] = [];
+    let stoppedServers = new Set<string>();
     this.store.transaction(() => {
       this.settle(message, text);
       const answer = this.post(task, 'user', 'answer', text, { to: message.from, itemId: message.itemId, payload: { replyTo: message.id } }, images);
       const chosen = payload.options?.indexOf(text) ?? -1;
       if (payload.budget) {
-        if (chosen === 1) this.cancelTask(task); else this.store.updateTask(task.id, { turnLimit: task.turns + TURN_LIMIT });
+        if (chosen === 1) stoppedServers = this.cancelTask(task); else this.store.updateTask(task.id, { turnLimit: task.turns + TURN_LIMIT });
       } else if (payload.hire) {
         const joined = chosen === 0 ? this.hire(task, payload.hire, true) : undefined;
         const renamed = joined && joined.handle !== payload.hire.handle
@@ -643,18 +647,28 @@ export class TeamEngine {
       this.advance(this.store.task(task.id)!);
     });
     this.publish(task.teamId);
-    if (toInterrupt.length) void this.interruptDeliveries(toInterrupt);
+    if (toInterrupt.length) {
+      for (const d of toInterrupt) {
+        const sid = d.serverId ?? this.store.member(d.memberId)?.serverId;
+        if (sid) stoppedServers.add(sid);
+      }
+      void this.interruptDeliveries(toInterrupt).finally(() => {
+        for (const sid of stoppedServers) this.options.accountUpdateYield?.notifyIdle(sid);
+      });
+    } else {
+      for (const sid of stoppedServers) this.options.accountUpdateYield?.notifyIdle(sid);
+    }
   }
 
   async cancel(taskId: string) {
     const task = this.store.task(taskId);
     if (!task || ((task.phase === 'cancelled' || task.phase === 'done') && !this.pending(task).length)) return;
     const running = this.store.deliveries('running').filter((delivery) => delivery.taskId === taskId);
-    this.store.transaction(() => { this.cancelTask(task); });
+    const stoppedServers = this.store.transaction(() => this.cancelTask(task));
     this.publish(task.teamId);
     await this.interruptDeliveries(running);
     this.nextQuestionCheck = 0;
-    this.options.accountUpdateYield?.notifyIdle();
+    for (const sid of stoppedServers) this.options.accountUpdateYield?.notifyIdle(sid);
   }
   private interruptDeliveries(deliveries: Delivery[]) {
     return Promise.allSettled(deliveries.map(async (delivery) => {
@@ -688,7 +702,7 @@ export class TeamEngine {
     }
     this.closeBlocked(task.id);
     this.post(task, 'gate', 'system', 'The task was stopped. Finished work stays on its branch.', { payload: { workspaces: task.workspaces } });
-    for (const sid of stoppedServers) this.options.accountUpdateYield?.notifyIdle(sid);
+    return stoppedServers;
   }
 
   // Gives a member a new session, for example when the native one was deleted.
@@ -922,7 +936,10 @@ export class TeamEngine {
         const userWaiting = () => this.store.deliveries('queued').some((d) => d.id !== delivery.id && d.memberId === member.id && !!d.priority);
         const compacted = await this.compactor.maybeCompact({
           delivery, memberId: member.id, existing, state: existingState, hasQueuedUserTurn: userWaiting(),
-          compact: (signal) => this.transport.compact!(existing.serverId, existing.sessionId, { signal }),
+          compact: (signal) => {
+            this.compactedDeliveries.add(delivery.id);
+            return this.transport.compact!(existing.serverId, existing.sessionId, { signal });
+          },
           publish: () => this.publish(team.id),
         });
         if (compacted.compacted) {
