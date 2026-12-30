@@ -1,7 +1,13 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
 
+// Share one fixed moment and time zone between mock responses and the page so reset countdowns
+// and "Showing usage from HH:MM" never drift across minute or timezone boundaries.
+const NOW = Date.parse('2026-06-10T14:05:59Z');
+test.use({ timezoneId: 'UTC' });
+
 test('usage overview dialog renders flat account rows, supports keyboard refresh/close and focus return, and never persists labels', async ({ page, gate }) => {
+  await page.clock.setFixedTime(NOW);
   const original = gate.native.request.bind(gate.native);
   let reads = 0;
   gate.native.request = (method, params) => {
@@ -10,7 +16,7 @@ test('usage overview dialog renders flat account rows, supports keyboard refresh
     }
     if (method === 'account/rateLimits/read') {
       reads++;
-      const resetsAt = Math.floor((Date.now() + (5 * 24 + 21) * 3600_000) / 1000);
+      const resetsAt = Math.floor((NOW + (5 * 24 + 21) * 3600_000) / 1000);
       return {
         accountId: 'acc-1',
         rateLimits: {
@@ -35,7 +41,7 @@ test('usage overview dialog renders flat account rows, supports keyboard refresh
   await expect(dialog.getByText('Pro', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('progressbar', { name: 'Codex 5 hours remaining' })).toHaveAttribute('aria-valuenow', '75');
   await expect(dialog.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '26');
-  await expect(dialog.getByText(/resets in 5d 2[01]h/)).toBeVisible();
+  await expect(dialog.getByText('resets in 5d 21h', { exact: true })).toBeVisible();
 
   // Keyboard Enter on Refresh keeps focus on Refresh and updates numbers.
   const refreshBtn = dialog.getByRole('button', { name: 'Refresh usage', exact: true });
@@ -56,7 +62,8 @@ test('usage overview dialog renders flat account rows, supports keyboard refresh
 });
 
 test('usage dialog merges same account by lowest ageMs, separates different/unknown/legacy accounts, handles partial failure and stale retry', async ({ page, gate }) => {
-  const now = Date.now();
+  await page.clock.setFixedTime(NOW);
+  const now = NOW;
   const servers = [
     { id: 'studio-codex', name: 'Studio', host: 'studio.local', port: 22, username: 'mei', createdAt: 1, tool: 'codex', toolName: 'Codex', supportsUsage: true, state: 'connected', hasMore: false, sessions: [] },
     { id: 'laptop-codex', name: 'Laptop', host: 'laptop.local', port: 22, username: 'mei', createdAt: 2, tool: 'codex', toolName: 'Codex', supportsUsage: true, state: 'connected', hasMore: false, sessions: [] },
@@ -194,12 +201,8 @@ test('usage dialog merges same account by lowest ageMs, separates different/unkn
   // Release the delayed superseded normal read; it must not overwrite the 43% reading in UI or localStorage.
   releaseSlowStudioNormal();
   await expect(workSection).toHaveAttribute('data-stale', '');
-  // Stale timestamp reflects server read time (now - ageMs = 10 minutes earlier), not browser receive time.
-  const expectedStale = await page.evaluate(() => {
-    const d = new Date(Date.now() - 10 * 60_000);
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  });
-  await expect(workSection).toContainText(`Could not refresh. Showing usage from ${expectedStale}.`);
+  // Stale timestamp reflects server read time (NOW - ageMs = 13:55 UTC), not browser wall clock at assertion time.
+  await expect(workSection).toContainText('Could not refresh. Showing usage from 13:55.');
 
   // Retry work-codex succeeds and clears stale state.
   failWorkCodex = false;
@@ -225,4 +228,5 @@ test('usage dialog merges same account by lowest ageMs, separates different/unkn
   const reloadedMei = reloadedDialog.locator('section.usage-account').first();
   await expect(reloadedMei).toHaveAttribute('data-stale', '');
   await expect(reloadedMei.getByRole('progressbar', { name: 'Codex 7 days remaining' })).toHaveAttribute('aria-valuenow', '43');
+  await expect(reloadedMei).toContainText('Could not refresh. Showing usage from 14:05.');
 });
