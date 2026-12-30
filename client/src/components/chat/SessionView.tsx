@@ -43,7 +43,22 @@ interface PendingAnchorRestore {
 // A disclosure occupies the last tool's place in the history. Use its real
 // ID for restoration, including when the cached history has been evicted.
 const messageSelector = '[data-message-id]:not([hidden] *), [data-update-for]';
+const blockSelector = 'p, h1, h2, h3, h4, h5, h6, li, pre, tr, blockquote, .katex-display';
 const anchorId = (el: HTMLElement) => el.dataset.messageId ?? el.dataset.updateFor;
+
+function findVisibleBlock(anchorEl: HTMLElement, edge: number): { index: number; el: HTMLElement } | undefined {
+  const blocks = anchorEl.querySelectorAll<HTMLElement>(blockSelector);
+  let found: { index: number; el: HTMLElement } | undefined;
+  for (let index = 0; index < blocks.length; index++) {
+    const el = blocks[index];
+    const rect = el.getBoundingClientRect();
+    if (!rect.height || rect.bottom <= edge + 1) continue;
+    if (!found) found = { index, el };
+    else if (found.el.contains(el)) found = { index, el };
+    else break;
+  }
+  return found;
+}
 
 function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string): ScrollAnchor | undefined {
   if (!node || !node.clientHeight) return undefined;
@@ -55,7 +70,7 @@ function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string):
   let match = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (items[mid].getBoundingClientRect().bottom > edge) {
+    if (items[mid].getBoundingClientRect().bottom > edge + 1) {
       match = mid;
       hi = mid - 1;
     } else {
@@ -65,7 +80,14 @@ function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string):
   if (match < 0) return undefined;
   const el = items[match];
   const itemId = anchorId(el);
-  return itemId ? { itemId, offset: el.getBoundingClientRect().top - edge, historyVersion } : undefined;
+  if (!itemId) return undefined;
+  const block = findVisibleBlock(el, edge);
+  return {
+    itemId,
+    offset: el.getBoundingClientRect().top - edge,
+    ...(block ? { blockIndex: block.index, blockOffset: block.el.getBoundingClientRect().top - edge } : {}),
+    historyVersion,
+  };
 }
 
 function findMessageElement(node: HTMLElement, itemId: string): HTMLElement | undefined {
@@ -209,6 +231,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const focusAfterPaste = useRef(false);
   const lastScrollTop = useRef(0);
+  const lastViewportWidth = useRef(0);
   const renderedMode = useRef(simpleMode);
   const lastScrollAnchor = useRef<ScrollAnchor | undefined>(saved.scrollAnchor);
   const [restoringAnchor, setRestoringAnchor] = useState<PendingAnchorRestore | null>(() => {
@@ -289,10 +312,41 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   useEffect(() => {
     update(key, { sideChatAvailable: supportsSideQuestion, sideChatDisabled });
   }, [key, sideChatDisabled, supportsSideQuestion, update]);
+  const syncViewportWidth = useCallback((node: HTMLElement | null) => {
+    if (!node || !node.clientWidth || !node.clientHeight) return;
+    const width = node.clientWidth;
+    const previous = lastViewportWidth.current;
+    lastViewportWidth.current = width;
+    if (!previous || width === previous || pendingRestore.current) return;
+    if (follow.current) {
+      node.scrollTop = node.scrollHeight;
+      lastScrollTop.current = node.scrollTop;
+      return;
+    }
+    const anchor = lastScrollAnchor.current;
+    if (!anchor) return;
+    const anchorEl = findMessageElement(node, anchor.itemId);
+    if (!anchorEl) return;
+    const blockEl = anchor.blockIndex !== undefined ? anchorEl.querySelectorAll<HTMLElement>(blockSelector)[anchor.blockIndex] : undefined;
+    const targetEl = blockEl ?? anchorEl;
+    const rawOffset = blockEl && anchor.blockOffset !== undefined ? anchor.blockOffset : anchor.offset;
+    const edge = node.getBoundingClientRect().top;
+    const offset = rawOffset <= -targetEl.getBoundingClientRect().height ? 0 : rawOffset;
+    const delta = targetEl.getBoundingClientRect().top - (edge + offset);
+    if (Math.abs(delta) >= 0.5) node.scrollTop += delta;
+    lastScrollTop.current = node.scrollTop;
+  }, []);
   useLayoutEffect(() => {
     const node = viewport.current;
     const cached = useSessionViewStore.getState().views[key];
-    if (node && cached && !pendingRestore.current) { node.scrollTop = cached.scrollTop; lastScrollTop.current = node.scrollTop; }
+    if (node && cached && !pendingRestore.current) {
+      node.scrollTop = cached.scrollTop;
+      lastScrollTop.current = node.scrollTop;
+      if (!follow.current && !lastScrollAnchor.current) {
+        lastScrollAnchor.current = captureScrollAnchor(node, latestDetail.current?.historyVersion);
+      }
+    }
+    if (node?.clientWidth) lastViewportWidth.current = node.clientWidth;
     return () => update(key, {
       detail: latestDetail.current,
       scrollTop: pendingRestore.current?.scrollTop ?? lastScrollTop.current,
@@ -304,8 +358,18 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   }, [key, update]);
   useLayoutEffect(() => {
     // A mobile sidebar hides the pane without unmounting it. Hidden elements report scrollTop = 0.
-    if (visible && viewport.current) viewport.current.scrollTop = lastScrollTop.current;
-  }, [visible]);
+    if (visible && viewport.current) {
+      viewport.current.scrollTop = lastScrollTop.current;
+      syncViewportWidth(viewport.current);
+    }
+  }, [visible, syncViewportWidth]);
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { syncViewportWidth(node); });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [syncViewportWidth]);
   const alive = useRef(true);
   const revision = useRef(0);
   const refreshing = useRef(false);
@@ -863,6 +927,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     }} onScroll={() => {
       const node = viewport.current;
       if (!node || !visible || !node.clientHeight) return;
+      // Width changes (e.g. opening a right panel) reflow messages; restore the anchor instead of treating reflow as user scroll.
+      if (lastViewportWidth.current && node.clientWidth !== lastViewportWidth.current) {
+        syncViewportWidth(node);
+        return;
+      }
       // Ignore scroll events from our own positioning; they must not turn follow back on.
       if (Math.abs(node.scrollTop - lastScrollTop.current) < 1) return;
       if (pendingRestore.current) {

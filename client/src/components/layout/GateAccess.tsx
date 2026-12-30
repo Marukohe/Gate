@@ -62,19 +62,19 @@ export function GateAccess() {
     finally { setBusy(false); }
   }
 
-  if (state === 'open') return <App onSignOut={() => {
-    void api('/auth', { method: 'DELETE' }).then(() => location.reload())
-      .catch((error: Error) => window.alert(error.message));
+  if (state === 'open') return <App onSignOut={async () => {
+    await api('/auth', { method: 'DELETE' });
+    location.reload();
   }} />;
   const tokenField = <>
     <label className="form-field">Access token
       <Input name="token" type="password" autoComplete="current-password" maxLength={512} required autoFocus />
     </label>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <Button className="w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
+    <Button className="h-9 w-full pointer-coarse:h-11" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
   </>;
   if (state === 'expired') return <Dialog open>
-    <DialogContent showCloseButton={false} className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-sm"
+    <DialogContent showCloseButton={false} className="gate-expired max-h-[90dvh] overflow-y-auto"
       onEscapeKeyDown={(event) => event.preventDefault()} onInteractOutside={(event) => event.preventDefault()}>
       <DialogHeader>
         <DialogTitle>Sign in again</DialogTitle>
@@ -85,7 +85,7 @@ export function GateAccess() {
   </Dialog>;
   return <main className="grid h-full place-items-center p-6">
     {state === 'checking' ? <p role="status" className="text-sm text-muted-foreground">Connecting to Gate…</p>
-      : <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-2xl border bg-card p-6 shadow-sm">
+      : <form onSubmit={submit} className="gate-login">
         <div className="gate-brand"><GateMark variant="full" /><h1>Sign in to Gate</h1></div>
         {tokenField}
       </form>}

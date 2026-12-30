@@ -58,9 +58,14 @@ test('a schedule that cannot be changed goes back and says why', async ({ page, 
   await expect(toggle('Run the tests')).toBeFocused();
   await expect(row('Read the logs').getByRole('alert')).toHaveCount(0);
   await row('Read the logs').getByRole('button', { name: 'More for Read the logs' }).click();
-  page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('menuitem', { name: 'Delete' }).click();
-  await expect(row('Read the logs').getByRole('alert')).toHaveText(reason);
+  const confirm = page.getByRole('dialog', { name: 'Delete this schedule?' });
+  await expect(confirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(confirm.getByRole('alert')).toHaveText(reason);
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(row('Read the logs').getByRole('button', { name: 'More for Read the logs' })).toBeFocused();
   // No connection at all.
   gate.native.beforeApi = async (req, _res, next) => req.method === 'PUT' ? req.socket.destroy() : next();
   await toggle('Run the tests').click();
@@ -113,8 +118,8 @@ test('a row takes no edit and no deletion while its switch waits for an answer',
   await expect(row('Run all tests')).toContainText('paused');
   expect(await saved(page, gate)).toEqual(expect.arrayContaining([['Run all tests', false], ['Read the logs', true]]));
   await row('Run all tests').getByRole('button', { name: /^More for/ }).click();
-  page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('dialog', { name: 'Delete this schedule?' }).getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(list.getByRole('listitem')).toHaveCount(1);
   expect(await saved(page, gate)).toEqual([['Read the logs', true]]);
 });

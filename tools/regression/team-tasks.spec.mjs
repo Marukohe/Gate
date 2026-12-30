@@ -111,11 +111,14 @@ test('the list of tasks groups, finds and chooses tasks beside the chat', async 
   await expect(strip(page).getByRole('listitem')).toHaveText([/Rules.*Done/, /Page.*Working/, /Texts.*Up next/]);
 
   // Declining the question leaves the task alone.
-  page.once('dialog', (dialog) => dialog.dismiss());
   await strip(page).getByRole('button', { name: 'Stop task' }).click();
+  const stopDialog = page.getByRole('dialog', { name: `Stop #${tasks[1].task.number}?` });
+  await expect(stopDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await stopDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(stopDialog).toHaveCount(0);
   expect(store.task(tasks[1].task.id).phase).toBe('working');
-  page.once('dialog', (dialog) => dialog.accept());
   await strip(page).getByRole('button', { name: 'Stop task' }).click();
+  await stopDialog.getByRole('button', { name: 'Stop task', exact: true }).click();
   await expect(strip(page)).toContainText('Stopped');
   await expect(strip(page).getByRole('button', { name: 'Stop task' })).toHaveCount(0);
   await expect(button(page, 'Tasks')).toHaveAccessibleName('Tasks, 3 open');
@@ -239,11 +242,14 @@ for (const width of [390, 1440]) test(`the handbook opens, searches and edits in
   await expect(draft).toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Edit entry 2' })).toBeFocused();
   await click('Edit entry 1');
-  page.once('dialog', dialog => dialog.dismiss());
   await click('Delete');
+  const deleteDialog = page.getByRole('dialog', { name: 'Delete this handbook entry?' });
+  await expect(deleteDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await deleteDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(deleteDialog).toHaveCount(0);
   expect(saved()).toBe(book);
-  page.once('dialog', dialog => dialog.accept());
   await click('Delete');
+  await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(panel.getByRole('listitem')).toHaveCount(1);
   expect(saved()).toBe('Before the list\n+ ' + long);
   await find.press('Escape');

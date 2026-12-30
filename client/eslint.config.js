@@ -20,6 +20,15 @@ export default defineConfig([
       globals: globals.browser,
     },
     rules: {
+      'no-alert': 'error',
+      'no-restricted-properties': ['error',
+        { object: 'window', property: 'alert', message: 'Show errors inline instead of calling window.alert().' },
+        { object: 'window', property: 'confirm', message: 'Use ConfirmDialog instead of calling window.confirm().' },
+        { object: 'window', property: 'prompt', message: 'Use a Gate dialog instead of calling window.prompt().' },
+        { object: 'globalThis', property: 'alert', message: 'Show errors inline instead of calling globalThis.alert().' },
+        { object: 'globalThis', property: 'confirm', message: 'Use ConfirmDialog instead of calling globalThis.confirm().' },
+        { object: 'globalThis', property: 'prompt', message: 'Use a Gate dialog instead of calling globalThis.prompt().' },
+      ],
       'no-restricted-imports': ['error', {
         patterns: [
           {

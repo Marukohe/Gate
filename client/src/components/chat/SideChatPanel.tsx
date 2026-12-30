@@ -1,6 +1,6 @@
 import { useEffect, useRef, type FormEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowUp, LoaderCircle, MessageCircleQuestion, Square, Trash2, X } from 'lucide-react';
+import { ArrowUp, LoaderCircle, Square, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Markdown } from '@/components/Markdown';
 import { MessageInput } from './MessageInput';
@@ -64,9 +64,8 @@ export function SideChatPanel({
       }}
     >
       <div className="file-sidebar-header">
-        <MessageCircleQuestion aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">
-          Side chat <span className="ml-1 rounded border bg-muted/50 px-1 py-0.25 font-mono text-[10px] font-normal text-muted-foreground">/btw</span>
+        <h2 className="min-w-0 flex-1 truncate font-semibold">
+          Side chat <span className="ml-0.5 text-xs font-normal text-muted-foreground">/btw</span>
         </h2>
         {entries.length > 0 && !asking && (
           <Button type="button" size="icon-sm" variant="ghost" aria-label="Clear side chat" title="Clear side chat"
@@ -81,11 +80,9 @@ export function SideChatPanel({
 
       <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3 text-sm">
         {entries.length === 0 ? (
-          <div className="space-y-1.5 py-6 text-center text-xs text-muted-foreground">
-            <p className="font-medium text-foreground/80">Ephemeral side chat</p>
-            <p className="mx-auto max-w-[26ch] leading-relaxed">
-              Ask quick questions using this conversation&apos;s context without interrupting a running turn or changing main history.
-            </p>
+          <div className="gate-none">
+            <h3>Ask on the side</h3>
+            <p>Answers use this conversation but never interrupt or change it.</p>
           </div>
         ) : (
           entries.map((entry) => {
@@ -121,14 +118,14 @@ export function SideChatPanel({
         )}
       </div>
 
-      <form onSubmit={submit} className="flex items-end gap-2 border-t px-3 py-2.5">
+      <form onSubmit={submit} className="chat-compose compose-line m-3 mt-1">
         <MessageInput
           ref={inputRef}
           aria-label="Side question"
           placeholder="Ask a side question…"
           value={draft}
           disabled={disabled || asking}
-          className="max-h-28 min-h-9 min-w-0 flex-1 resize-none shadow-none py-2 text-xs sm:text-sm leading-5"
+          className="chat-text max-h-28"
           onChange={(event) => useSessionViewStore.getState().update(key, { sideChatDraft: event.target.value })}
         />
         {asking ? (

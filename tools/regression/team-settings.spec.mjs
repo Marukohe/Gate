@@ -245,8 +245,10 @@ test('handbook and settings share the unload warning until both are clean or the
   await teamTool(page, 'Team settings');
   await teamName(form).fill('Harbor');
   expect(await guarded(page)).toBe(true);
-  page.once('dialog', dialog => dialog.accept());
   await button(form, 'Delete team').click();
+  const deleteHarbor = page.getByRole('dialog', { name: 'Delete Harbor?' });
+  await deleteHarbor.getByRole('button', { name: 'Delete team', exact: true }).click();
+  await expect(deleteHarbor).toHaveCount(0);
   await expect(form).toHaveCount(0);
   expect(await guarded(page)).toBe(false);
 });
@@ -259,11 +261,12 @@ test('Cancel asks before it throws changes away, and closing the tab does too', 
   await expect(form).toHaveCount(0);
   await teamTool(page, 'Team settings');
   await teamName(form).fill('Port');
-  const said = [];
-  let accept = false;
-  page.on('dialog', (dialog) => { said.push([dialog.type(), dialog.message()]); return accept ? dialog.accept() : dialog.dismiss(); });
   await button(form, 'Cancel').click();
-  expect(said).toEqual([['confirm', 'Discard your changes to Harbor?']]);
+  const discardDialog = page.getByRole('dialog', { name: 'Discard changes?' });
+  await expect(discardDialog).toContainText('Your unsaved changes to Harbor will be lost.');
+  await expect(discardDialog.getByRole('button', { name: 'Keep editing', exact: true })).toBeFocused();
+  await discardDialog.getByRole('button', { name: 'Keep editing', exact: true }).click();
+  await expect(discardDialog).toHaveCount(0);
   await expect(teamName(form)).toHaveValue('Port');
   expect(await guarded(page)).toBe(true);
   // Taking a change back leaves nothing to save.
@@ -271,8 +274,8 @@ test('Cancel asks before it throws changes away, and closing the tab does too', 
   await expect(form.getByText('Unsaved changes')).toHaveCount(0);
   expect(await guarded(page)).toBe(false);
   await teamName(form).fill('Port');
-  accept = true;
   await button(form, 'Cancel').click();
+  await discardDialog.getByRole('button', { name: 'Discard', exact: true }).click();
   await expect(form).toHaveCount(0);
   await teamTool(page, 'Team settings');
   await expect(teamName(form)).toHaveValue('Harbor');
@@ -302,12 +305,15 @@ test('saving leads to what is missing, in whichever part it is', async ({ page, 
 test('deleting a team is at the end of General and asks first', async ({ page, gate }) => {
   const { id, store, form } = await setup(page, gate);
   await teamTool(page, 'Team settings');
-  page.once('dialog', (dialog) => dialog.dismiss());
   await button(form, 'Delete team').click();
+  const deleteDialog = page.getByRole('dialog', { name: 'Delete Harbor?' });
+  await expect(deleteDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await deleteDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(deleteDialog).toHaveCount(0);
   await expect(form).toBeVisible();
   expect(store.team(id)).toBeTruthy();
-  page.once('dialog', (dialog) => { expect(dialog.message()).toContain('Delete Harbor'); return dialog.accept(); });
   await button(form, 'Delete team').click();
+  await deleteDialog.getByRole('button', { name: 'Delete team', exact: true }).click();
   await expect(form).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Harbor/ })).toHaveCount(0);
 });
@@ -385,9 +391,11 @@ test('a team that is deleted in the background does not close another page', asy
   const { form } = await setup(page, gate);
   await teamTool(page, 'Team settings');
   const release = hold(gate, 'DELETE');
-  page.once('dialog', (dialog) => dialog.accept());
   await button(form, 'Delete team').click();
-  await button(page, 'New team').click();
+  const deleteDialog = page.getByRole('dialog', { name: 'Delete Harbor?' });
+  await deleteDialog.getByRole('button', { name: 'Delete team', exact: true }).click();
+  await expect(deleteDialog.getByRole('button', { name: 'Deleting…', exact: true })).toBeDisabled();
+  await page.evaluate(() => { location.hash = '#team/new'; });
   await page.getByLabel('What does this team do?').fill('Another team');
   release();
   await expect(page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: /^Harbor/ })).toHaveCount(0);
@@ -453,26 +461,29 @@ for (const width of [1440, 390]) test(`starting a new session lives in Team sett
   await kai.getByLabel('Duty', { exact: true }).fill('Keep this draft');
   await expect(button(kai, 'New session')).toBeEnabled();
 
-  page.once('dialog', (dialog) => {
-    expect(dialog.message()).toContain('Start a new session for Kai?');
-    return dialog.dismiss();
-  });
   await button(kai, 'New session').click();
+  const confirm = page.getByRole('dialog', { name: 'Start a new session for Kai?' });
+  await expect(confirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
   expect(renewCalls).toBe(0);
   expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
 
   failRenew = true;
   const renewButton = button(kai, 'New session');
   await renewButton.focus();
-  page.once('dialog', (dialog) => dialog.accept());
   await page.keyboard.press('Enter');
-  await expect(kai.getByRole('alert')).toHaveText('Tool is busy.');
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Start new session', exact: true }).click();
+  await expect(confirm.getByRole('alert')).toHaveText('Tool is busy.');
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
   await expect(renewButton).toBeFocused();
   expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
 
   failRenew = false;
-  page.once('dialog', (dialog) => dialog.accept());
   await page.keyboard.press('Enter');
+  await confirm.getByRole('button', { name: 'Start new session', exact: true }).click();
   const status = kai.getByRole('status');
   await expect(status).toHaveText('New session ready. It starts on the next turn.');
   await expect(status).toBeFocused();
@@ -508,13 +519,10 @@ test('unsaved member renames confirm New session with the saved handle and clear
   await raeFields.getByLabel('Name', { exact: true }).fill('Kai');
 
   const renamedRae = page.getByRole('group', { name: 'Member Kai', exact: true });
-  const messages = [];
-  page.once('dialog', (dialog) => {
-    messages.push(dialog.message());
-    return dialog.accept();
-  });
   await button(renamedRae, 'New session').click();
-  expect(messages[0]).toContain('Start a new session for Rae (draft name: Kai)?');
+  const confirm = page.getByRole('dialog', { name: 'Start a new session for Rae?' });
+  await expect(confirm).toContainText('Your unsaved draft name is Kai.');
+  await confirm.getByRole('button', { name: 'Start new session', exact: true }).click();
   await expect(renamedRae.getByRole('status')).toHaveText('New session ready. It starts on the next turn.');
   expect(store.session(byHandle.Rae.id)?.sessionId).toBeFalsy();
   expect(store.session(byHandle.Kai.id)?.sessionId).toBe('session-kai');
@@ -556,15 +564,16 @@ for (const width of [1440, 390]) test(`temporary task members can start a new se
   const renewBtn = button(idleRow, 'New session');
   await expect(renewBtn).toBeEnabled();
   await renewBtn.focus();
-  page.once('dialog', (dialog) => {
-    expect(dialog.message()).toContain('Start a new session for TempRev?');
-    return dialog.dismiss();
-  });
   await page.keyboard.press('Enter');
+  const tempConfirm = page.getByRole('dialog', { name: 'Start a new session for TempRev?' });
+  await expect(tempConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await tempConfirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(tempConfirm).toHaveCount(0);
+  await expect(renewBtn).toBeFocused();
   expect(store.session(tempIdle.id)?.sessionId).toBe('session-temp-idle');
 
-  page.once('dialog', (dialog) => dialog.accept());
   await page.keyboard.press('Enter');
+  await tempConfirm.getByRole('button', { name: 'Start new session', exact: true }).click();
   const status = idleRow.getByRole('status');
   await expect(status).toHaveText('New session ready. It starts on the next turn.');
   await expect(status).toBeFocused();
@@ -632,8 +641,8 @@ for (const width of [1440, 390]) test(`Team settings list temporary members only
   await settingsTab(form, 'General');
   await expect(teamName(form)).toHaveValue('Port');
   expect(puts).toEqual([]);
-  page.once('dialog', (dialog) => dialog.accept());
   await button(form, 'Cancel').click();
+  await page.getByRole('dialog', { name: 'Discard changes?' }).getByRole('button', { name: 'Discard', exact: true }).click();
   await page.setViewportSize({ width, height: 844 });
   await expect(page.getByRole('log', { name: 'Group messages' })).toContainText('TempDone');
   expect(store.members(id).filter(({ taskId }) => taskId)).toHaveLength(4);

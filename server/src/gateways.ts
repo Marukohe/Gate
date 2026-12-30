@@ -402,16 +402,21 @@ export class Gateways {
     const responses = await Promise.all(this.scope(accountsOnly).map(async (link) => {
       const { peer } = link;
       try {
-        const { schedules } = await peerJson<{ schedules: ScheduledPrompt[] }>(peer, '/api/schedules?local=1');
-        return { link, peer, schedules: schedules.filter((schedule) => identifier.test(schedule.serverId)) };
-      } catch { return { link, peer }; }
+        const { schedules, unavailable = [] } = await peerJson<{ schedules: ScheduledPrompt[]; unavailable?: string[] }>(
+          peer, '/api/schedules?local=1');
+        return {
+          link, peer, schedules: schedules.filter((schedule) => identifier.test(schedule.serverId)),
+          unavailable: Array.isArray(unavailable) && unavailable.every((name) => typeof name === 'string' && name.trim())
+            ? unavailable.map((name) => `${name} · ${peer.name}`) : [peer.name],
+        };
+      } catch { return { link, peer, schedules: [], unavailable: [peer.name] }; }
     }));
     const current = responses.filter(({ peer }) => this.links.get(peer.id)?.peer === peer);
     return {
-      schedules: current.flatMap(({ link, schedules }) => schedules?.map((schedule) => ({
+      schedules: current.flatMap(({ link, schedules }) => schedules.map((schedule) => ({
         ...schedule, serverId: linkId(link, schedule.serverId),
-      })) ?? []),
-      unavailable: current.filter(({ schedules }) => !schedules).map(({ peer }) => peer.name),
+      }))),
+      unavailable: [...new Set(current.flatMap(({ unavailable }) => unavailable))],
     };
   }
 

@@ -169,8 +169,8 @@ test('waiting for a suggestion runs once, survives leaving the page and can be c
   await expect(page.getByLabel('Team name')).toHaveValue('Spring sale');
   expect(prompts).toHaveLength(2);
 
-  page.once('dialog', (dialog) => dialog.accept());
   await button(page, 'Start over').click();
+  await page.getByRole('dialog', { name: 'Start over?' }).getByRole('button', { name: 'Start over', exact: true }).click();
   await expect(page.getByLabel('What does this team do?')).toHaveValue('');
 });
 
@@ -202,8 +202,8 @@ test('a failed suggestion keeps the goal and offers another tool or setting up b
   await button(alert, 'Dismiss').click();
   await expect(alert).toHaveCount(0);
 
-  page.once('dialog', (dialog) => dialog.accept());
   await button(page, 'Start over').click();
+  await page.getByRole('dialog', { name: 'Start over?' }).getByRole('button', { name: 'Start over', exact: true }).click();
   await page.getByLabel('What does this team do?').fill(GOAL);
   await button(page, 'Suggest a team').click();
   await button(alert, 'Set up by hand').click();
@@ -439,8 +439,8 @@ test('without AI the goal and the review say why, until a tool can plan a team',
   // One capable tool is enough.
   view.change = (server) => server.tool === 'codex' ? server : old(server);
   await expect(reason).toHaveCount(0, { timeout: 15_000 });
-  page.once('dialog', (dialog) => dialog.accept());
   await button(page, 'Start over').click();
+  await page.getByRole('dialog', { name: 'Start over?' }).getByRole('button', { name: 'Start over', exact: true }).click();
   await expect(page.getByText('Asks Codex on Development and uses a little of its quota.')).toBeVisible();
   await expect(reason).toHaveCount(0);
 

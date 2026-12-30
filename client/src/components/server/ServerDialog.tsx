@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { ChevronRight } from 'lucide-react';
+import { ConfirmDialog, Frame } from '@/components/ui/frame';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/select-menu';
@@ -33,6 +34,8 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   const account = editServer?.tool === 'ssh';
   const isLocal = editServer ? editServer.authType === 'local' : mode === 'local';
   const [showTools, setShowTools] = useState(false);
+  const [toolPathsOpen, setToolPathsOpen] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const canInstall = accounts.find(item => item.id === editServer?.id)?.installableTools?.length;
   const accountChoices = [...accounts, ...connections];
   const identityFiles = [...new Set(profile?.identityFiles ?? [])];
@@ -49,6 +52,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     setMode(editServer ? (editServer.authType === 'local' ? 'local' : 'manual') : 'choose');
     setAlias(''); setProfile(null); setResolving(false); autoName.current = '';
     setHosts([]); setLocal(null); setHostError(''); setLoadingHosts(!editServer);
+    setToolPathsOpen(false); setConfirmRemove(false);
     const controller = new AbortController();
     if (editServer?.tool === 'ssh') void api<{ tools: ToolDefinition[] }>('/tools', { signal: controller.signal }).then((data) => setTools(data.tools))
       .catch((error: Error) => { if (!controller.signal.aborted) setError(error.message); });
@@ -105,6 +109,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
     const body = Object.fromEntries(new FormData(event.currentTarget));
+    if (editServer && body.password === '') delete body.password;
     const executables: Record<string, FormDataEntryValue> = {};
     for (const tool of tools) {
       const key = `executable-${tool.id}`;
@@ -115,23 +120,34 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     try {
       await api(url, { method: editServer ? 'PUT' : 'POST', body: JSON.stringify({ ...body, authType: isLocal ? 'local' : auth, executables }) });
       onSaved(); onOpenChange(false);
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    } catch (e) {
+      const message = (e as Error).message;
+      setError(message);
+      if (account && (Object.keys(executables).length > 0 || /absolute path|tool executable|path for /i.test(message))) {
+        setToolPathsOpen(true);
+      }
+    } finally { setBusy(false); }
   }
   async function remove() {
-    if (!editServer || !confirm(`Remove ${editServer.name} from Gate?`)) return;
+    if (!editServer) return;
     setBusy(true);
-    try { await api(`/servers/${editServer.id}`, { method: 'DELETE' }); onSaved(); onOpenChange(false); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try {
+      await api(`/servers/${editServer.id}`, { method: 'DELETE' });
+      onSaved();
+      onOpenChange(false);
+    } finally { setBusy(false); }
   }
   const connectionFields = <>
-    <div className="flex gap-3">
-      <label className="form-field flex-1">Host<Input name="host" required value={fields.host} onChange={(e) => field('host', e.target.value)} placeholder="192.168.1.10" /></label>
-      <label className="form-field w-20">Port<Input name="port" type="number" min="1" max="65535" required value={fields.port} onChange={(e) => field('port', e.target.value)} /></label>
+    <div className="grid grid-cols-[minmax(0,1fr)_5rem] gap-3">
+      <label className="form-field">Host<Input name="host" required value={fields.host} onChange={(e) => field('host', e.target.value)} placeholder="192.168.1.10" /></label>
+      <label className="form-field">Port<Input name="port" type="number" min="1" max="65535" required value={fields.port} onChange={(e) => field('port', e.target.value)} /></label>
     </div>
-    <label className="form-field">Username<Input name="username" required value={fields.username} onChange={(e) => field('username', e.target.value)} /></label>
-    <label className="form-field">Authentication
-      <SelectMenu aria-label="Authentication" value={auth} onValueChange={setAuth} options={authenticationOptions} />
-    </label>
+    <div className="field-pair">
+      <label className="form-field">Username<Input name="username" required value={fields.username} onChange={(e) => field('username', e.target.value)} /></label>
+      <label className="form-field">Sign in with
+        <SelectMenu aria-label="Authentication" value={auth} onValueChange={setAuth} options={authenticationOptions} />
+      </label>
+    </div>
     {auth === 'privateKey' ? <div className="form-field">
       <label htmlFor="ssh-key-path">Key path on Gate's machine</label>
       <div className="flex min-w-0 gap-2">
@@ -152,27 +168,33 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     ...hosts.map((host) => ({ value: host, label: host })),
     { value: '@manual', label: 'Enter manually…' },
   ];
-  return <Dialog open={open} onOpenChange={value => { if (!busy) onOpenChange(value); }}><DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
-    <DialogHeader><DialogTitle>{editServer ? 'Edit server' : 'Add server'}</DialogTitle>
-      <DialogDescription>{editServer
-        ? (isLocal ? 'Local machine account settings.' : 'SSH connection settings.')
-        : 'Connect this machine without SSH, or add an SSH account to run your AI tools there.'}</DialogDescription></DialogHeader>
-    {account && !!canInstall && <>
-      <Button variant="outline" onClick={() => setShowTools(true)} disabled={busy}>AI tools</Button>
-      {showTools && <AiTools accountId={editServer.id} onClose={() => setShowTools(false)} />}
-    </>}
-    <form key={editServer?.id ?? 'new'} onSubmit={save} className="space-y-4">
+  const removeLabel = !account && connections.length > 1 ? 'Remove tool' : 'Remove server';
+  if (!open) return null;
+  return <Frame title={editServer ? 'Edit server' : 'Add server'} busy={busy} error={error} size="sm" onClose={() => onOpenChange(false)}
+    about={editServer ? (isLocal ? 'Local machine account settings.' : 'SSH connection settings.') : 'Connect this machine, or another one over SSH.'}
+    footer={<>
+      {editServer && <Button type="button" size="sm" variant="ghost" className="foot-start danger" disabled={busy} onClick={() => setConfirmRemove(true)}>{removeLabel}</Button>}
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
+      <Button size="sm" form="server-form" disabled={busy || resolving || mode === 'choose' || mode === 'config' && !profile}>{busy ? (isLocal ? 'Setting up…' : editServer && !account ? 'Saving…' : 'Checking SSH…') : editServer ? 'Save' : 'Add server'}</Button>
+    </>}>
+    {showTools && editServer && <AiTools accountId={editServer.id} onClose={() => setShowTools(false)} />}
+    <form id="server-form" key={editServer?.id ?? 'new'} onSubmit={save}
+      onInvalidCapture={(event) => {
+        const target = event.target as HTMLElement;
+        const details = target.closest('details');
+        if (!details || details.open) return;
+        if (details.dataset.fold === 'tool-paths') setToolPathsOpen(true);
+        else details.open = true;
+      }}>
       {!editServer && <div className="form-field">
-        <label htmlFor="ssh-host">SSH host</label>
-        <SelectMenu id="ssh-host" value={mode === 'manual' ? '@manual' : mode === 'local' ? '@local' : alias} disabled={busy} className="h-10"
+        <label htmlFor="ssh-host">Machine</label>
+        <SelectMenu id="ssh-host" value={mode === 'manual' ? '@manual' : mode === 'local' ? '@local' : alias} disabled={busy}
           placeholder={loadingHosts ? 'Reading SSH config…' : canAddLocal ? 'Choose this machine or an SSH host…' : 'Choose an existing host…'}
           onValueChange={(value) => void chooseHost(value)}
           options={hostOptions} />
-        <p className="text-xs text-muted-foreground">{canAddLocal
-          ? 'Use this machine without SSH, or pick a host from ~/.ssh/config.'
-          : 'From ~/.ssh/config on the machine running Gate.'}</p>
-        {resolving && <p role="status" className="text-xs text-muted-foreground">Reading connection settings…</p>}
-        {hostError && <p role="alert" className="break-words text-xs text-destructive">{hostError}</p>}
+        {mode === 'choose' && !hostError && <p className="field-help">Hosts come from ~/.ssh/config on the machine running Gate.</p>}
+        {resolving && <p role="status" className="field-help">Reading connection settings…</p>}
+        {hostError && <p role="alert" className="frame-error text-xs">{hostError}</p>}
       </div>}
       {editServer && onSelectConnection && (accounts.length && accountChoices.length > 1
         ? <label className="form-field">SSH account
@@ -183,34 +205,30 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
           ? <ToolConnectionSelect connections={connections} value={editServer.id} onChange={onSelectConnection} disabled={busy} />
           : null)}
       <label className="form-field">Name<Input name="name" required value={fields.name} onChange={(e) => field('name', e.target.value)} placeholder="Development" /></label>
-      {isLocal ? <div className="rounded-lg border bg-muted/40 px-3 py-2.5 text-sm">
-        <p className="font-medium">This machine · {editServer ? editServer.username : local?.username}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">{editServer
-          ? 'Connected locally through an isolated Gate background service without SSH.'
-          : 'Runs an isolated Gate background service locally without SSH.'}</p>
-      </div> : mode === 'manual' ? connectionFields : mode === 'config' && profile ? <details key={alias} open={!profile.identityFiles.length} className="rounded-lg border px-3 py-2">
-        <summary className="cursor-pointer break-all text-sm text-muted-foreground">{fields.username}@{fields.host}:{fields.port}</summary>
-        <div className="mt-3 space-y-4">{connectionFields}</div>
+      {isLocal ? <p className="field-help">This machine · {editServer ? editServer.username : local?.username}. Tools run in a Gate service in the background, without SSH.</p>
+        : mode === 'manual' ? connectionFields : mode === 'config' && profile ? <details key={alias} open={!profile.identityFiles.length} className="gate-fold">
+        <summary>Connection<small className="truncate">{fields.username}@{fields.host}:{fields.port}</small><ChevronRight /></summary>
+        <div className="grid gap-3.5 pt-1 pb-3">{connectionFields}</div>
       </details> : null}
-      {editServer && (account
-        ? <details className="rounded-lg border px-3 py-2"><summary className="cursor-pointer text-sm">Tool paths</summary>
-          <div className="mt-3 space-y-3">
-            <p className="text-xs text-muted-foreground">{isLocal
-              ? 'Set an absolute path only if a tool is missing from your login PATH.'
-              : 'Set an absolute path only if a tool is missing from the SSH login PATH.'}</p>
-            {tools.map((tool) => <label key={tool.id} className="form-field">{tool.name} executable
+      {editServer && !account && <label className="form-field">Tool executable
+          <Input name="executablePath" required defaultValue={editServer.executablePath || editServer.codexPath || editServer.tool || 'codex'} />
+        </label>}
+      {account && <div className="border-b">
+        {!!canInstall && <button type="button" className="gate-link-row" onClick={() => setShowTools(true)} disabled={busy}>AI tools<ChevronRight /></button>}
+        <details data-fold="tool-paths" open={toolPathsOpen} onToggle={(event) => setToolPathsOpen(event.currentTarget.open)} className="gate-fold">
+          <summary>Tool paths<ChevronRight /></summary>
+          <div className="grid gap-3 pb-3">
+            <p className="field-help">Only needed when a tool is missing from {isLocal ? 'your login PATH' : 'the SSH login PATH'}.</p>
+            {tools.map((tool) => <label key={tool.id} className="form-field">{tool.name}
               <Input key={currentOverride(tool)} name={`executable-${tool.id}`} defaultValue={currentOverride(tool)} placeholder={tool.executable} />
             </label>)}
           </div>
-        </details>
-        : <label className="form-field">Tool executable
-          <Input name="executablePath" required defaultValue={editServer.executablePath || editServer.codexPath || editServer.tool || 'codex'} />
-        </label>)}
-      {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-      <div className="flex justify-between gap-3">
-        {editServer && <Button type="button" variant="ghost" disabled={busy} onClick={() => void remove()}>{!account && connections.length > 1 ? 'Remove tool' : 'Remove server'}</Button>}
-        <Button className="ml-auto" disabled={busy || resolving || mode === 'choose' || mode === 'config' && !profile}>{busy ? (isLocal ? 'Setting up…' : editServer && !account ? 'Saving…' : 'Checking SSH…') : 'Save server'}</Button>
-      </div>
+        </details></div>}
     </form>
-  </DialogContent></Dialog>;
+    <ConfirmDialog open={confirmRemove && !!editServer} title={editServer ? `Remove ${editServer.name}?` : 'Remove server?'}
+      body={editServer ? `This removes ${editServer.name} from Gate. Sessions on the machine stay.` : ''}
+      confirmLabel={removeLabel} pendingLabel="Removing…"
+      onClose={() => setConfirmRemove(false)}
+      onConfirm={remove} />
+  </Frame>;
 }

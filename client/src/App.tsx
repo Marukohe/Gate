@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { parseRoute } from '@/hooks/use-hash-route';
 import { useEvents } from '@/hooks/use-events';
 import { useViewport } from '@/hooks/use-viewport';
-import { ArrowLeft, CalendarClock, Gauge, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Server as ServerIcon, Settings } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Gauge, LogOut, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { Button } from '@/components/ui/button';
 import { Segments } from '@/components/ui/frame';
@@ -55,7 +55,7 @@ const NewConversation = lazy(() => import('@/components/chat/NewConversation').t
 
 const mobileQuery = matchMedia('(max-width: 767px)');
 
-export default function App({ onSignOut }: { onSignOut: () => void }) {
+export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
   const [view, setView] = useState(() => parseRoute());
   const selected = view && 'threadId' in view ? view : null;
   const draftKey = view && 'draft' in view ? view.draft : null;
@@ -91,6 +91,9 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const setNotificationSound = useUIStore((s) => s.setNotificationSound);
   const [notifySupport, setNotifySupport] = useState<NotificationSupport>(() => notificationSupport());
   const [notifyNote, setNotifyNote] = useState('');
+  const [signOutError, setSignOutError] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
+  const [serverError, setServerError] = useState('');
   const desktopActive = desktopNotifications && notifySupport === 'granted';
   const sidebarOpen = mobile ? mobileOpen : desktopOpen && !(toolsOpen && compact);
   const preferredWidths = useUIStore((s) => s.sidebarWidths);
@@ -296,14 +299,15 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     const existing = store.drafts[group.key]?.text?.trim();
     store.updateDraft(group.key, { text: `${text}\n\n${existing ? `${existing}\n` : ''}` });
   };
-  const add = () => { setEditing(null); setDialog(true); };
+  const add = () => { setServerError(''); setEditing(null); setDialog(true); };
   const editServerRef = useRef<(id: string) => Promise<void>>(async () => {});
   editServerRef.current = async (id: string) => {
+    setServerError('');
     try {
       const server = servers.find((entry) => entry.id === id) ?? (await api<Server[]>('/servers')).find((entry) => entry.id === id);
       if (!server) throw new Error('Server settings are unavailable.');
       setEditing(server); setDialog(true);
-    } catch (error) { window.alert((error as Error).message); }
+    } catch (error) { setServerError((error as Error).message || 'Server settings are unavailable.'); }
   };
   const editServer = useCallback((id: string) => { void editServerRef.current(id); }, []);
   const gatewaysChanged = (removed?: string) => {
@@ -389,12 +393,14 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       <SessionMonitor teams={<TeamList current={teamId} selected={teamId ?? sessionTeam?.id ?? null} currentSession={selected} filter={monitorFilter} onOpen={openTeam} />} current={selected} statusFilter={monitorFilter} onStatusFilter={setMonitorFilter} onOpen={openFromSidebar}
         onNew={startConversation}
         onEditServer={editServer}
-        onAddServer={add} />
+        onAddServer={add}
+        serverError={serverError}
+        onDismissServerError={() => setServerError('')} />
       <div className="sidebar-footer">
         <Button variant="ghost" size="icon-sm" aria-label="Usage overview" title="Usage" onClick={() => setShowUsage(true)}><Gauge /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Scheduled prompts" title="Scheduled prompts" onClick={() => setSchedules('list')}><CalendarClock /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Gateways" title="Gateways" onClick={() => { setShowGateways(true); void refresh(); }}><Network /></Button>
-        <Popover.Root open={showSettings} onOpenChange={(isOpen) => { setShowSettings(isOpen); if (isOpen) { setNotifySupport(notificationSupport()); setNotifyNote(''); } }}>
+        <Popover.Root open={showSettings} onOpenChange={(isOpen) => { setShowSettings(isOpen); if (isOpen) { setNotifySupport(notificationSupport()); setNotifyNote(''); setSignOutError(''); } }}>
           <Popover.Trigger asChild>
             <Button ref={settingsButton} variant="ghost" size="icon-sm" aria-label="Settings" title="Settings"
               className="ml-auto data-[state=open]:bg-accent"><Settings /></Button>
@@ -452,7 +458,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
               }}>Send a test notification</button>}
               <div className="pop-line" />
               <button type="button" className="pop-row" aria-label="Update Gate" onClick={() => { setShowSettings(false); setShowUpdate(true); }}>Update Gate<small>{updateNote}</small></button>
-              <button type="button" className="pop-row" onClick={onSignOut}>Sign out<LogOut /></button>
+              <button type="button" className="pop-row" disabled={signingOut} onClick={() => {
+                if (signingOut) return;
+                setSigningOut(true); setSignOutError('');
+                void onSignOut().catch((error: Error) => { setSignOutError(error.message || 'Could not sign out.'); }).finally(() => setSigningOut(false));
+              }}>{signingOut ? 'Signing out…' : 'Sign out'}<LogOut /></button>
+              {signOutError && <p role="alert" className="frame-error px-2 pb-1 text-xs">{signOutError}</p>}
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
@@ -482,19 +493,17 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
             onSend={(...args) => void sendFirstMessage(draftKey, ...args)} /></Suspense>
             : <p role="status" className="p-6 text-sm text-muted-foreground">{snapshot ? 'Server unavailable.' : 'Connecting to your server…'}</p>
-          : snapshot?.length === 0 ? <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <ServerIcon className="mb-1 size-8 text-muted-foreground/50" />
-            <h1 className="text-lg font-medium tracking-tight">Add your first server</h1>
-            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
-              Connect this machine without SSH, or add a remote SSH server to start managing your AI sessions.
-            </p>
-            <Button className="mt-2" onClick={add}><Plus />Add server</Button>
+          : snapshot?.length === 0 ? <main className="page-none">
+            <GateMark variant="full" />
+            <h1 className="mt-4">Add your first server</h1>
+            <p>Use this machine, or connect another one over SSH.</p>
+            <Button size="sm" onClick={add}><Plus />Add server</Button>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </main>
-          : <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <MessageSquare className="mb-1 size-7 text-muted-foreground/50" />
-            <h1 className="text-lg font-medium tracking-tight">Choose a session</h1>
-            <p className="max-w-xs text-sm leading-relaxed text-muted-foreground">Open a conversation from the sidebar, or start one on a server.</p>
+          : <main className="page-none">
+            <GateMark variant="full" />
+            <h1 className="mt-4">No conversation open</h1>
+            <p>Choose one in the sidebar, or start a new one with the plus beside a server.</p>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </main>}
       </div>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, FileText, Paperclip, Plus, X } from 'lucide-react';
+import { ArrowUp, Check, CircleAlert, FileText, Paperclip, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Frame } from '@/components/ui/frame';
 import { api, post } from '@/lib/api';
 import {
   clipboardFiles,
@@ -101,8 +101,7 @@ export function TodoDialog({ path, uploadPath, supportsImages = true, waiting, o
     finally { setBusy(false); if (!todo) input.current?.focus(); }
   }
 
-  return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-    <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto p-4 sm:p-6" showCloseButton={!busy}
+  return <Frame title="Todo list" note={todos.length ? `${doneCount} of ${todos.length} done` : undefined} about="The agent works through these tasks in order." busy={busy} error={error || loadError || undefined} onClose={onClose}
       onPaste={(event) => {
         const files = clipboardFiles(event.clipboardData);
         if (!files.length) return;
@@ -110,50 +109,8 @@ export function TodoDialog({ path, uploadPath, supportsImages = true, waiting, o
         void attach(files);
       }}
       onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
-      onDrop={(event) => { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
-      <DialogHeader className="pr-5">
-        <DialogTitle>Todo list</DialogTitle>
-        <DialogDescription>{todos.length ? `${doneCount} of ${todos.length} done` : 'AI runs tasks in this conversation in order.'}</DialogDescription>
-      </DialogHeader>
-      {(error || loadError) && <p role="alert" className="break-words text-sm text-destructive">{error || loadError}</p>}
-      {!list && !loadError && <p role="status" className="text-sm text-muted-foreground">Loading tasks…</p>}
-      {todos.some((todo) => todo.status === 'needs_review') && <p role="status" className="text-sm text-muted-foreground">
-        Check the task that needs review, then remove it to continue.
-      </p>}
-      {todos.length > 0 && <ol aria-label="Tasks" className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto">
-        {todos.map((todo) => {
-          const done = todo.status === 'done';
-          const active = todo.status === 'sending' || todo.status === 'running';
-          const review = todo.status === 'needs_review' || (todo.status === 'running' && waiting);
-          const label = todo.status === 'running' && waiting ? 'Needs you' : labels[todo.status];
-          const removeLabel = (todo.prompt || `${todo.images?.length ?? 0} attached image${todo.images?.length === 1 ? '' : 's'}`).slice(0, 80);
-          return <li key={todo.id} className="flex min-w-0 items-start gap-2.5 px-0.5 py-2">
-            <span role="img" aria-label={label} title={label} className={cn(
-              'mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md border',
-              done && 'border-primary bg-primary text-primary-foreground',
-              review && 'border-destructive/40 text-destructive',
-              !done && !review && 'text-muted-foreground',
-            )}>
-              {done ? <Check aria-hidden="true" className="size-3.5" />
-                : review ? <CircleAlert aria-hidden="true" className="size-3.5" />
-                : active ? <span aria-hidden="true" className="monitor-dot monitor-running" /> : null}
-            </span>
-            <div className="min-w-0 flex-1 pt-0.5">
-              {todo.prompt && <p className={cn('whitespace-pre-wrap wrap-anywhere text-sm leading-5', done && 'text-muted-foreground line-through')}>{todo.prompt}</p>}
-              {!!todo.images?.length && <div className={cn('flex flex-wrap gap-1.5', todo.prompt && 'mt-1.5')}>
-                {todo.images.map((url, index) => <img key={index} src={url} alt={`Task attachment ${index + 1}`}
-                  className={cn('size-12 rounded border bg-muted/30 object-contain', done && 'opacity-60')} />)}
-              </div>}
-              {(active || review) && <p aria-hidden="true" className={cn('text-xs', review ? 'text-destructive' : 'text-muted-foreground')}>{label}</p>}
-              {todo.error && <p className="mt-1 break-words text-xs text-muted-foreground">{todo.error}</p>}
-            </div>
-            {!active && <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground"
-              aria-label={`Remove ${removeLabel}`} title="Remove task" disabled={busy} onClick={() => void change(todo)}><X /></Button>}
-          </li>;
-        })}
-      </ol>}
-      <form className={cn('space-y-2', todos.length > 0 && 'border-t pt-3')}
-        onSubmit={(event) => { event.preventDefault(); void change(); }}>
+      onDrop={(event) => { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}
+      footer={<form className="min-w-0 flex-1 space-y-1.5" onSubmit={(event) => { event.preventDefault(); void change(); }}>
         {hasAttachments && <div aria-label="Task attachments" className="flex items-center gap-2 overflow-x-auto py-1">
           {images.map((image) => <div key={image.id} className="relative shrink-0 rounded-lg border bg-muted/30 p-1" title={image.name}>
             <img src={image.url} alt={image.name} className="size-14 rounded object-contain" />
@@ -172,19 +129,51 @@ export function TodoDialog({ path, uploadPath, supportsImages = true, waiting, o
               className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><X className="size-3.5" /></button>
           </div>)}
         </div>}
-        <div className="flex items-end gap-2">
+        <div className="chat-compose compose-line">
           <input ref={fileInput} type="file" aria-label="Task attachment files" multiple hidden
             onChange={(event) => { void attach(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-          <Button type="button" size="icon-lg" variant="outline" aria-label="Attach files" title="Attach files or images (or paste / drop)"
-            disabled={busy} onClick={() => fileInput.current?.click()}><Paperclip className="size-4" /></Button>
-          <MessageInput ref={input} aria-label="Task" placeholder="Add a task…" maxLength={200_000}
+          <Button type="button" size="icon-sm" variant="ghost" className="compose-attach" aria-label="Attach files" title="Attach files or images (or paste / drop)"
+            disabled={busy} onClick={() => fileInput.current?.click()}><Paperclip /></Button>
+          <MessageInput ref={input} className="chat-text" aria-label="Task" placeholder={list?.acceptsBatch ? 'Add tasks, one per line' : 'Add a task'} maxLength={200_000}
             value={prompt} onChange={(event) => setPrompt(event.target.value)} readOnly={busy} />
-          <Button type="submit" size="icon-lg" aria-label="Add task" title="Add task" disabled={busy || (!prompt.trim() && !hasAttachments)}><Plus /></Button>
+          <Button type="submit" size="icon-sm" aria-label="Add task" title="Add task" disabled={busy || (!prompt.trim() && !hasAttachments)}><ArrowUp /></Button>
         </div>
-        {hasAttachments
-          ? <p className="text-xs text-muted-foreground">Attachments are added to this single task.</p>
-          : list?.acceptsBatch && <p className="text-xs text-muted-foreground">Paste one task per line to add several, or attach images and files.</p>}
-      </form>
-    </DialogContent>
-  </Dialog>;
+        {hasAttachments && <p className="field-help">Attachments go with this one task.</p>}
+      </form>}>
+      {!list && !loadError && <p role="status" className="field-help py-6 text-center">Loading tasks…</p>}
+      {todos.some((todo) => todo.status === 'needs_review') && <p role="status" className="field-help py-2">Check the task that needs review, then remove it to continue.</p>}
+      {list && !todos.length && <div className="gate-none"><h3>Nothing queued</h3><p>Add tasks here and the agent works through them one after another in this conversation.</p></div>}
+      {todos.length > 0 && <ol aria-label="Tasks" className="gate-rows">
+        {todos.map((todo) => {
+          const done = todo.status === 'done';
+          const active = todo.status === 'sending' || todo.status === 'running';
+          const review = todo.status === 'needs_review' || (todo.status === 'running' && waiting);
+          const label = todo.status === 'running' && waiting ? 'Needs you' : labels[todo.status];
+          const removeLabel = (todo.prompt || `${todo.images?.length ?? 0} attached image${todo.images?.length === 1 ? '' : 's'}`).slice(0, 80);
+          return <li key={todo.id} className="flex min-w-0 items-start gap-2.5 py-2.5">
+            <span role="img" aria-label={label} title={label} className={cn(
+              'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-muted-foreground/50',
+              done && 'border-transparent! bg-muted text-muted-foreground',
+              review && 'border-transparent! text-(--status-waiting)',
+              active && !review && 'border-(--status-running)',
+            )}>
+              {done ? <Check aria-hidden="true" className="size-3" />
+                : review ? <CircleAlert aria-hidden="true" className="size-3.5" />
+                : active ? <span aria-hidden="true" className="size-1.5 rounded-full bg-(--status-running)" /> : null}
+            </span>
+            <div className="min-w-0 flex-1">
+              {todo.prompt && <p className={cn('whitespace-pre-wrap wrap-anywhere text-[13px] leading-5', done && 'text-muted-foreground')}>{todo.prompt}</p>}
+              {!!todo.images?.length && <div className={cn('flex flex-wrap gap-1.5', todo.prompt && 'mt-1.5')}>
+                {todo.images.map((url, index) => <img key={index} src={url} alt={`Task attachment ${index + 1}`}
+                  className={cn('size-12 rounded border bg-muted/30 object-contain', done && 'opacity-60')} />)}
+              </div>}
+              {(active || review) && <p aria-hidden="true" className={cn('text-xs', review ? 'text-(--status-waiting)' : 'text-muted-foreground')}>{label}</p>}
+              {todo.error && <p className="mt-1 break-words text-xs text-muted-foreground">{todo.error}</p>}
+            </div>
+            {!active && <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground"
+              aria-label={`Remove ${removeLabel}`} title="Remove task" disabled={busy} onClick={() => void change(todo)}><X /></Button>}
+          </li>;
+        })}
+      </ol>}
+  </Frame>;
 }

@@ -124,7 +124,7 @@ export function GlobalSearch({ servers, scope, cwd, onClose, onRestoreFocus, onS
         : mode.prefix ? 'No matches in this workspace.' : query ? 'No matching sessions.' : 'No sessions available.');
   const root = data?.root || cwd;
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-    <DialogContent className="top-[min(12dvh,6rem)] max-h-[min(70dvh,32rem)] translate-y-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-xl"
+    <DialogContent className="top-[min(12dvh,6rem)] max-h-[min(70dvh,32rem)] translate-y-0 grid-rows-[auto_auto_minmax(0,1fr)] gate-search-box gap-0 overflow-hidden p-0 sm:max-w-xl"
       onOpenAutoFocus={(event) => { event.preventDefault(); input.current?.focus(); }}
       onCloseAutoFocus={(event) => { event.preventDefault(); onRestoreFocus(); }}>
       <DialogTitle className="sr-only">Search Gate</DialogTitle>

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowUp, ChevronDown, ChevronUp, Download, ExternalLink, File, Folder, House, Link, LoaderCircle, PanelRightClose, RefreshCw, WrapText } from 'lucide-react';
+import { ArrowLeft, ArrowUp, ChevronDown, ChevronUp, Download, ExternalLink, File, Folder, House, Link, LoaderCircle, RefreshCw, WrapText, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Segments } from '@/components/ui/frame';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 import { sessionKey, useSessionViewStore } from '@/stores/session-view-store';
@@ -125,28 +126,26 @@ export function FileBrowser({ serverId, threadId, open, onClose }: {
       }
     }}>
     <div className="file-sidebar-header">
-      <Folder className="size-4 text-muted-foreground" /><h2 className="min-w-0 flex-1 text-sm font-semibold">Files</h2>
-      {format && preview?.kind === 'text' && <div className="flex gap-0.5" role="group" aria-label="File display">
-        <Button size="xs" variant={!showRendered ? 'secondary' : 'ghost'} aria-pressed={!showRendered} onClick={() => { setRendered(false); setAllowScripts(false); }}>Source</Button>
-        <Button size="xs" variant={showRendered ? 'secondary' : 'ghost'} aria-pressed={showRendered}
-          onClick={() => {
-            if (line) update(key, { files: { directory, file } });
-            setFindQuery(null); setRendered(true);
-          }}>Preview</Button>
-      </div>}
+      <h2 className="min-w-0 flex-1 font-semibold">Files</h2>
+      {format && preview?.kind === 'text' && <Segments label="File display" value={showRendered ? 'preview' : 'source'} options={[{ value: 'source', label: 'Source' }, { value: 'preview', label: 'Preview' }]}
+        onChange={(value) => {
+          if (value === 'source') { setRendered(false); setAllowScripts(false); return; }
+          if (line) update(key, { files: { directory, file } });
+          setFindQuery(null); setRendered(true);
+        }} />}
       <Button size="icon-sm" variant="ghost" aria-label="Refresh files" title="Refresh" disabled={loading} onClick={() => setRevision((value) => value + 1)}>
         {loading ? <LoaderCircle className="motion-safe:animate-spin" /> : <RefreshCw />}
       </Button>
-      <Button ref={closeButton} size="icon-sm" variant="ghost" aria-label="Close files" title="Close files" onClick={onClose}><PanelRightClose /></Button>
+      <Button ref={closeButton} size="icon-sm" variant="ghost" aria-label="Close files" title="Close files" onClick={onClose}><X /></Button>
     </div>
-    {file ? <div className="flex min-w-0 items-center gap-1 border-b px-2 py-2">
+    {file ? <div className="flex min-w-0 items-center gap-0.5 border-b border-(--hairline) px-2 pb-2">
       <Button size="icon-sm" variant="ghost" aria-label="Back to files" title="Back to files" onClick={goBack}><ArrowLeft /></Button>
       <span className="min-w-0 flex-1 truncate text-xs font-medium" title={file}>{basename(file)}</span>
       {preview?.kind === 'text' && !showRendered && <Button size="icon-sm" variant={wrap ? 'secondary' : 'ghost'} aria-label="Wrap lines"
         title={wrap ? 'Disable line wrapping' : 'Wrap lines'} aria-pressed={wrap} onClick={toggleWrap}><WrapText /></Button>}
       <a href={fileUrl} target="_blank" rel="noreferrer" aria-label="Open file in new tab" title="Open in new tab" className="file-action"><ExternalLink className="size-3.5" /></a>
       <a href={`${fileUrl}&download=1`} download aria-label="Download file" title="Download" className="file-action"><Download className="size-3.5" /></a>
-    </div> : <form onSubmit={submitPath} className="flex items-center gap-1 border-b px-2 py-2">
+    </div> : <form onSubmit={submitPath} className="flex items-center gap-0.5 border-b border-(--hairline) px-2 pb-2">
       <Button type="button" size="icon-sm" variant="ghost" aria-label="Go to working directory" title="Working directory" onClick={() => navigate('.')}><House /></Button>
       <Button type="button" size="icon-sm" variant="ghost" aria-label="Parent directory" title="Parent directory" disabled={!listing || listing.path === '/'} onClick={() => navigate(parent(displayedPath))}><ArrowUp /></Button>
       <Input key={displayedPath} name="path" aria-label="Directory path" title={displayedPath} defaultValue={displayedPath} className="h-8 min-w-0 font-mono text-xs" />
