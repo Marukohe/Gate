@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountBusy, deployAccountGate, inspectLegacyFilteredServer, type AccountGate } from '../account/deploy.js';
+import { accountBusy, deployAccountGate, type AccountGate } from '../account/deploy.js';
 import { AccountGates, type AccountGatesOptions } from '../account/manager.js';
 import type { AccountGateRecord } from '../account/store.js';
 import { createDb } from '../db.js';
 import { Gateways } from '../gateways.js';
 import { connectLocal } from '../local.js';
+import { log } from '../logger.js';
 import { routes } from '../routes.js';
 import { TeamEngine } from '../teams/engine.js';
 import { deliveryTag } from '../teams/protocol.js';
@@ -666,13 +667,20 @@ const server = createServer(async (req, res) => {
     const busy = existsSync(busyFile);
     const legacyFilterPath = join(dataDir, 'legacy-filter.json');
     const legacyFilter = existsSync(legacyFilterPath) ? JSON.parse(readFileSync(legacyFilterPath, 'utf8')) : null;
+    const isNewRelease = process.env.GATE_ACCOUNT_RELEASE && legacyFilter?.oldRelease && process.env.GATE_ACCOUNT_RELEASE !== legacyFilter.oldRelease;
+    const hiddenBusyActive = existsSync(join(dataDir, 'hidden-busy'));
+    const filterFields = legacyFilter
+      ? (isNewRelease
+        ? { hasFilters: true, hiddenBusy: hiddenBusyActive, ...(hiddenBusyActive ? { hiddenBusySessions: ['solo-hidden'] } : {}) }
+        : { hasFilters: true })
+      : {};
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({
       servers: [
         { id: 'local-ssh', name: 'Iso', host: '127.0.0.1', port: 22, username: 'me', tool: 'ssh', state: 'connected', sessions: [] },
         {
           id: 'tool-1', name: 'Iso', host: '127.0.0.1', port: 22, username: 'me', tool: 'codex', state: 'connected',
-          ...(legacyFilter ? { hasFilters: true } : {}),
+          ...filterFields,
           sessions: [
             { id: 'team-s1', name: 'S1', cwd: '/repo', preview: '', updatedAt: 1, state: busy ? 'running' : 'idle', canInput: true },
             { id: 'team-s2', name: 'S2', cwd: '/repo', preview: '', updatedAt: 1, state: 'idle', canInput: true },
@@ -685,30 +693,9 @@ const server = createServer(async (req, res) => {
   const detailMatch = /^\\/api\\/servers\\/tool-1\\/sessions\\/([^/]+)$/.exec(url.pathname);
   if (detailMatch && req.method === 'GET') {
     const sid = decodeURIComponent(detailMatch[1]);
-    const legacyFilterPath = join(dataDir, 'legacy-filter.json');
-    const legacyFilter = existsSync(legacyFilterPath) ? JSON.parse(readFileSync(legacyFilterPath, 'utf8')) : null;
-    const archivedSpec = legacyFilter?.sessionStates?.[sid];
-    if (archivedSpec === 'missing') {
-      res.statusCode = 404;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: 'no rollout found for thread' }));
-      return;
-    }
-    if (archivedSpec === 'error') {
-      res.statusCode = 500;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: 'Disconnected' }));
-      return;
-    }
-    if (archivedSpec === 'idle' || archivedSpec === 'running') {
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({
-        session: { id: sid, name: sid, cwd: '/repo', preview: '', updatedAt: 1, state: archivedSpec, canInput: true },
-        items: [],
-        requests: [],
-        turnId: archivedSpec === 'running' ? 'turn-arch' : null,
-      }));
-      return;
+    if (sid.startsWith('arch-')) {
+      const reqLog = join(dataDir, 'forbidden.log');
+      writeFileSync(reqLog, (existsSync(reqLog) ? readFileSync(reqLog, 'utf8') : '') + url.pathname + '\\n');
     }
     const busy = sid === 'team-s1' && existsSync(busyFile);
     const doneTag = existsSync(join(dataDir, 'done-tag')) ? readFileSync(join(dataDir, 'done-tag'), 'utf8').trim() : '';
@@ -739,6 +726,8 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === '/api/servers/tool-1/visibility') {
+    const reqLog = join(dataDir, 'forbidden.log');
+    writeFileSync(reqLog, (existsSync(reqLog) ? readFileSync(reqLog, 'utf8') : '') + url.pathname + '\\n');
     const legacyFilterPath = join(dataDir, 'legacy-filter.json');
     const legacyFilter = existsSync(legacyFilterPath) ? JSON.parse(readFileSync(legacyFilterPath, 'utf8')) : null;
     res.setHeader('Content-Type', 'application/json');
@@ -1184,7 +1173,7 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
     }
   }, 30_000);
 
-  it('drains and upgrades a legacy account Gate (hasFilters without hiddenBusy) when archived sessions are deleted or idle', async () => {
+  it('drains and upgrades a legacy account Gate with excluded directories and archived sessions without reading archives, then blocks future updates when hidden sessions run on the new release', async () => {
     const base = mkdtempSync(join(tmpdir(), 'gate-iso-legacy-'));
     const fakeHome = join(base, 'home');
     const parentData = join(base, 'parent');
@@ -1200,6 +1189,7 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
     const db = createDb(join(parentData, 'gate.db'));
     const gateways = new Gateways(db, () => {});
     const manager = new AccountGates(db, gateways, cacheDir, { yieldTimeoutMs: 10_000, retryIntervalMs: 10 * 60_000, settlePollMs: 50 });
+    const infoSpy = vi.spyOn(log, 'info');
 
     try {
       vi.stubEnv('HOME', fakeHome);
@@ -1214,14 +1204,14 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       writeFileSync(join(accountData, 'token'), 'iso-token\n', { mode: 0o600 });
       writeFileSync(join(root, 'release'), `${oldRel}\n`, { mode: 0o600 });
       writeFileSync(join(accountData, 'busy-team'), '1\n');
-      // Exact baseline 4846f671 state: hasFilters: true with NO hiddenBusy, plus deleted & idle archived sessions.
+      // Exact baseline 4846f67 state: hasFilters: true with NO hiddenBusy, plus excluded directories and archived sessions.
       writeFileSync(join(accountData, 'legacy-filter.json'), JSON.stringify({
-        excludedDirectories: [],
+        oldRelease: oldRel,
+        excludedDirectories: ['/secret/private-dir'],
         archivedSessions: [
-          { id: 'arch-deleted', name: 'Old Suggestion', cwd: '/repo', archivedAt: 1 },
-          { id: 'arch-idle', name: 'Archived Idle', cwd: '/repo', archivedAt: 2 },
+          { id: 'arch-1', name: 'Archived Secret 1', cwd: '/repo', archivedAt: 1 },
+          { id: 'arch-2', name: 'Archived Secret 2', cwd: '/repo', archivedAt: 2 },
         ],
-        sessionStates: { 'arch-deleted': 'missing', 'arch-idle': 'idle' },
       }));
 
       const realPkg = makeStandaloneArchive(cacheDir, (file) => {
@@ -1260,7 +1250,7 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0, accountUpdateYield: manager.yieldHook() });
       manager.attachTeams(engine.accountUpdateObserver());
 
-      const team = db.teams.createTeam('LegacyTeam', 'Legacy archive upgrade', [
+      const team = db.teams.createTeam('LegacyTeam', 'Legacy upgrade', [
         { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'tool-1', cwd: '/repo' },
         { handle: 'dev1', role: 'developer', duty: 'Dev1', serverId: 'tool-1', cwd: '/repo' },
         { handle: 'dev2', role: 'developer', duty: 'Dev2', serverId: 'tool-1', cwd: '/repo' },
@@ -1289,11 +1279,53 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       expect(isAlive(oldPid)).toBe(false);
       expect(isAlive(newPid)).toBe(true);
 
-      await waitUntil(() => existsSync(join(accountData, 'sent.log')), 5_000);
+      await waitUntil(() => existsSync(join(accountData, 'sent.log')) && db.teams.delivery(q2.id)?.status === 'running', 5_000);
       const sentLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string });
       expect(sentLines.map(({ release, sid }) => ({ release, sid }))).toEqual([{ release: newRel, sid: 'team-s2' }]);
       expect(db.teams.delivery(q2.id)?.status).toBe('running');
+
+      // Zero requests to /visibility or archived session endpoints throughout drain + upgrade + resume.
+      expect(existsSync(join(accountData, 'forbidden.log'))).toBe(false);
+
+      // Logged legacy fallback note without leaking any directory paths or session names.
+      const legacyLogs = infoSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.includes('hiddenBusy'));
+      expect(legacyLogs.length).toBeGreaterThan(0);
+      for (const call of legacyLogs) {
+        const serialized = JSON.stringify(call);
+        expect(serialized).not.toContain('/secret/private-dir');
+        expect(serialized).not.toContain('arch-1');
+        expect(serialized).not.toContain('Archived Secret');
+      }
+
+      // Now on the upgraded release (which emits hiddenBusy), a running session in an excluded directory blocks updates!
+      writeFileSync(join(accountData, 'hidden-busy'), '1\n');
+      const newerCacheDir = join(parentData, 'cache', 'standalone-v2');
+      makeStandaloneArchive(newerCacheDir, (file) => {
+        writeMockAccountGateServer(file, 'placeholder', 'inst-legacy');
+        const patched = readFileSync(file, 'utf8').replaceAll(
+          'release: "placeholder"',
+          'release: process.env.GATE_ACCOUNT_RELEASE || "placeholder"',
+        ) + '\n// newer build marker\n';
+        writeFileSync(file, patched);
+      });
+      vi.stubEnv('GATE_STANDALONE_DIR', join(newerCacheDir, version));
+      const ssh = connectLocal();
+      try {
+        const nextGate = await deployAccountGate(ssh, {
+          cacheDir: newerCacheDir, known: { token: 'iso-token' },
+          installDir: join(base, 'no-local-install'), startupTimeoutMs: 10_000, stopTimeoutMs: 5_000,
+        });
+        expect(nextGate.outdated).toBe(true);
+        expect(nextGate.release).toBe(newRel);
+        expect(nextGate.restarted).toBeUndefined();
+      } finally {
+        ssh.end();
+      }
+      expect(isAlive(newPid)).toBe(true);
+      expect(Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim())).toBe(newPid);
+      expect(existsSync(join(accountData, 'forbidden.log'))).toBe(false);
     } finally {
+      infoSpy.mockRestore();
       manager.close();
       gateways.close();
       db.close();
@@ -1459,12 +1491,23 @@ describe('Unfiltered busy visibility for hidden and archived standalone sessions
     }
   });
 
-  it('refuses to drain or restart an older account Gate with hasFilters: true when hiddenBusy is absent', async () => {
-    expect(accountBusy({ servers: [{ hasFilters: true, sessions: [] }] })).toBe(true);
+  it('falls back to visible sessions when hiddenBusy is absent on an older account Gate, and treats malformed hiddenBusy as busy', async () => {
+    // Omitted hiddenBusy (older account Gate): fall back to visible sessions + compacting.
+    expect(accountBusy({ servers: [{ hasFilters: true, sessions: [] }] })).toBe(false);
+    expect(accountBusy({ servers: [{ hasFilters: true, compacting: true, sessions: [] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ hasFilters: true, sessions: [{ state: 'running' }] }] })).toBe(true);
+    // Present boolean hiddenBusy: authoritative.
     expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: false, sessions: [] }] })).toBe(false);
     expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: true, sessions: [] }] })).toBe(true);
+    // Present malformed hiddenBusy or hiddenBusySessions: treated as busy.
+    expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: null, sessions: [] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: 'false', sessions: [] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: 0, sessions: [] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: {}, sessions: [] }] })).toBe(true);
+    expect(accountBusy({ servers: [{ hasFilters: true, hiddenBusy: false, hiddenBusySessions: 'bad', sessions: [] }] })).toBe(true);
 
     const h = createHarness();
+    const infoSpy = vi.spyOn(log, 'info');
     try {
       const accId = h.accountIds[0];
       const team = h.db.teams.createTeam('Demo', 'Goal', [
@@ -1475,12 +1518,12 @@ describe('Unfiltered busy visibility for hidden and archived standalone sessions
       h.db.teams.saveSession(dev1.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's1', told: {} });
       h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true });
 
-      // Simulate an older account Gate reporting hasFilters: true without hiddenBusy.
-      const toolServer = h.snapshots.get(accId)!.servers.find((s) => s.id === 'srv-a')!;
+      const toolServer = h.snapshots.get(accId)!.servers.find((s) => s.id === 'srv-a')! as unknown as Record<string, unknown>;
       toolServer.hasFilters = true;
-      delete toolServer.hiddenBusy;
-
       const entry = h.internal.entries.get(accId)!;
+
+      // 1. Malformed hiddenBusy (non-boolean present) -> refuses to drain.
+      toolServer.hiddenBusy = null;
       h.deploys.get(accId)!.mockResolvedValueOnce({
         socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
         release: 'oldrel0000000000', outdated: true,
@@ -1489,183 +1532,20 @@ describe('Unfiltered busy visibility for hidden and archived standalone sessions
       h.manager.reconcile();
       await waitUntil(() => h.deploys.get(accId)!.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
       expect(entry.updateYield).toBeUndefined();
-    } finally {
-      h.cleanup();
-    }
-  });
 
-  it('inspectLegacyFilteredServer distinguishes deleted/idle archives from busy archives, errors, and excluded directories', async () => {
-    // Deleted + idle archives -> confirmed safe
-    expect(await inspectLegacyFilteredServer(
-      'srv-1',
-      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'del-1' }, { id: 'idle-1' }] }),
-      async (_id, sid) => {
-        if (sid === 'del-1') throw new Error('Account Gate returned HTTP 404: no rollout found for thread.');
-        return { session: { state: 'idle' }, turnId: null, requests: [] };
-      },
-    )).toEqual({ unconfirmed: false, busySessionIds: [] });
-
-    // Running, compacting, and pending-request archives -> reported busy
-    const busyRes = await inspectLegacyFilteredServer(
-      'srv-1',
-      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'run-1' }, { id: 'cmp-1' }, { id: 'req-1' }] }),
-      async (_id, sid) => {
-        if (sid === 'run-1') return { session: { state: 'running' }, turnId: 't1', requests: [] };
-        if (sid === 'cmp-1') return { session: { state: 'idle', compacting: true }, turnId: null, requests: [] };
-        return { session: { state: 'idle' }, turnId: null, requests: [{ id: 'r1' }] };
-      },
-    );
-    expect(busyRes.unconfirmed).toBe(false);
-    expect(busyRes.busySessionIds.sort()).toEqual(['cmp-1', 'req-1', 'run-1']);
-
-    // Transient backend failure -> unconfirmed
-    expect(await inspectLegacyFilteredServer(
-      'srv-1',
-      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'a1' }] }),
-      async () => { throw new Error('Account Gate returned HTTP 500: Disconnected.'); },
-    )).toEqual({ unconfirmed: true, busySessionIds: [] });
-
-    // Server not found must NOT be treated as missing session -> unconfirmed
-    expect(await inspectLegacyFilteredServer(
-      'srv-1',
-      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'a1' }] }),
-      async () => { throw new Error('Account Gate returned HTTP 404: Server not found.'); },
-    )).toEqual({ unconfirmed: true, busySessionIds: [] });
-
-    // Excluded directories cannot be listed read-only on older Gates -> unconfirmed
-    expect(await inspectLegacyFilteredServer(
-      'srv-1',
-      async () => ({ excludedDirectories: ['/secret'], archivedSessions: [] }),
-      async () => ({ session: { state: 'idle' }, turnId: null, requests: [] }),
-    )).toEqual({ unconfirmed: true, busySessionIds: [] });
-  });
-
-  it('allows draining on a legacy HTTP account Gate with archived-only idle/deleted sessions and refuses on busy archives, errors, or excluded directories', async () => {
-    const parentDb = createDb(':memory:');
-    const parentGateways = new Gateways(parentDb, () => {});
-    const manager = new AccountGates(parentDb, parentGateways, tmpdir(), { yieldTimeoutMs: 5_000, retryIntervalMs: 10 * 60_000, settlePollMs: 20 });
-
-    let mode: 'deleted-idle' | 'busy-arch' | 'error-arch' | 'excluded-dir' = 'busy-arch';
-    let visibilityMutations = 0;
-
-    const app = express();
-    app.get('/api/monitor', (_req, res) => {
-      res.json({
-        servers: [{
-          id: 'legacy-tool', name: 'Codex', host: 'localhost', port: 0, username: 'me',
-          tool: 'codex', state: 'connected', hasFilters: true, hasMore: false,
-          // Deliberately omit hiddenBusy (baseline 4846f671 shape).
-          sessions: [{ id: 'team-s1', name: 'Team 1', cwd: '/repo', preview: '', updatedAt: 10, state: 'running', canInput: true }],
-        }],
+      // 2. Omitted hiddenBusy (older account Gate) with only team work running -> logs fallback note and enters draining!
+      delete toolServer.hiddenBusy;
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true,
       });
-    });
-    app.get('/api/servers/legacy-tool/visibility', (_req, res) => {
-      if (mode === 'excluded-dir') {
-        res.json({ excludedDirectories: ['/secret'], archivedSessions: [] });
-        return;
-      }
-      res.json({
-        excludedDirectories: [],
-        archivedSessions: [{ id: 'arch-1', name: 'A1', cwd: '/repo', archivedAt: 1 }, { id: 'arch-2', name: 'A2', cwd: '/repo', archivedAt: 2 }],
-      });
-    });
-    app.put('/api/servers/legacy-tool/visibility', (_req, res) => {
-      visibilityMutations++;
-      res.status(500).json({ error: 'must stay read-only' });
-    });
-    app.get('/api/servers/legacy-tool/sessions/:thread', (req, res) => {
-      const sid = req.params.thread;
-      if (mode === 'error-arch') { res.status(500).json({ error: 'Disconnected' }); return; }
-      if (mode === 'busy-arch' && sid === 'arch-1') {
-        res.json({ session: { id: sid, state: 'running' }, items: [], requests: [], turnId: 't-arch' });
-        return;
-      }
-      if (sid === 'arch-1') { res.status(404).json({ error: 'no rollout found for thread' }); return; }
-      res.json({ session: { id: sid, state: 'idle' }, items: [], requests: [], turnId: null });
-    });
-
-    const http = createServer(app);
-    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
-    const origin = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
-
-    try {
-      const acc = parentDb.createServer({ name: 'LegacyBox', host: 'legacy', port: 22, username: 'me', authType: 'privateKey', tool: 'ssh' });
-      const rec: AccountGateRecord = { accountId: acc.id, instanceId: 'legacy-inst', token: 'tok', socket: '/tmp/l.sock', release: 'oldrel0000000000', adopted: 1 };
-      parentDb.accountGates.save(rec);
-      parentDb.accountGates.markAdopted(acc.id);
-      parentGateways.attachAccount({ id: acc.id, name: 'LegacyBox', url: origin, instanceId: 'legacy-inst', token: 'tok' }, () => acc);
-
-      const team = parentDb.teams.createTeam('Demo', 'Goal', [
-        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'legacy-tool', cwd: '/repo' },
-        { handle: 'dev1', role: 'developer', duty: 'Code', serverId: 'legacy-tool', cwd: '/repo' },
-      ]);
-      const [, dev1] = parentDb.teams.members(team.id);
-      parentDb.teams.saveSession(dev1.id, { serverId: 'legacy-tool', cwd: '/repo', sessionId: 'team-s1', told: {} });
-
-      const deploys = vi.fn<() => Promise<AccountGate>>();
-      deploys.mockResolvedValue({ socket: rec.socket, token: rec.token, instanceId: rec.instanceId, release: rec.release, outdated: true });
-      const internal = manager as unknown as {
-        entries: Map<string, { tunnel: { reset(): void; close(): void; listen(): Promise<string> }; record: AccountGateRecord; recovering?: Promise<void>; checkingDrain?: Promise<void>; recoveredAt: number; nextUpdate: number; updateYield?: { state: 'draining' | 'updating'; startedAt: number }; serverIds: Set<string> }>;
-        started: boolean;
-        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
-        open: (record: AccountGateRecord) => Promise<string>;
-      };
-      internal.started = true;
-      internal.deploy = async () => deploys();
-      internal.open = async () => origin;
-      const entry: {
-        tunnel: { reset(): void; close(): void; listen(): Promise<string> };
-        record: AccountGateRecord;
-        recovering?: Promise<void>;
-        checkingDrain?: Promise<void>;
-        recoveredAt: number;
-        nextUpdate: number;
-        updateYield?: { state: 'draining' | 'updating'; startedAt: number };
-        serverIds: Set<string>;
-      } = {
-        tunnel: { reset() {}, close() {}, listen: async () => origin },
-        record: rec, recoveredAt: 0, nextUpdate: Number.POSITIVE_INFINITY, serverIds: new Set(['legacy-tool']),
-      };
-      internal.entries.set(acc.id, entry);
-      manager.attachTeams({
-        hasActiveWork: () => true,
-        isCompacting: () => false,
-        activeSessions: () => new Map([['legacy-tool', new Set(['team-s1'])]]),
-        onYieldChanged: () => {},
-      });
-
-      // 1. Running archived standalone session -> refuses to drain
-      mode = 'busy-arch';
       entry.nextUpdate = 0;
-      manager.reconcile();
-      await waitUntil(() => deploys.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
-      expect(entry.updateYield).toBeUndefined();
-
-      // 2. Transient error reading archived session -> refuses to drain
-      mode = 'error-arch';
-      entry.nextUpdate = 0;
-      manager.reconcile();
-      await waitUntil(() => deploys.mock.calls.length === 2 && !entry.recovering && !entry.checkingDrain);
-      expect(entry.updateYield).toBeUndefined();
-
-      // 3. Excluded directory on legacy Gate without hiddenBusy -> refuses to drain (read-only)
-      mode = 'excluded-dir';
-      entry.nextUpdate = 0;
-      manager.reconcile();
-      await waitUntil(() => deploys.mock.calls.length === 3 && !entry.recovering && !entry.checkingDrain);
-      expect(entry.updateYield).toBeUndefined();
-
-      // 4. Archived-only (deleted + idle) -> enters draining cleanly!
-      mode = 'deleted-idle';
-      entry.nextUpdate = 0;
-      manager.reconcile();
+      h.manager.reconcile();
       await waitUntil(() => entry.updateYield?.state === 'draining');
-      expect(visibilityMutations).toBe(0);
+      expect(infoSpy.mock.calls.some(([msg]) => typeof msg === 'string' && msg.includes('hiddenBusy'))).toBe(true);
     } finally {
-      manager.close();
-      parentGateways.close();
-      http.close();
-      parentDb.close();
+      infoSpy.mockRestore();
+      h.cleanup();
     }
   });
 });

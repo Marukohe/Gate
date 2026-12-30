@@ -45,14 +45,7 @@ export function openSocket(ssh: Client, path: string) {
 }
 
 // A minimal HTTP/1.0 exchange keeps health checks independent of the runtime's HTTP client.
-export async function socketJson<T>(
-  ssh: Client,
-  path: string,
-  token: string,
-  route: string,
-  timeout = 5_000,
-  maxBytes = 1024 * 1024,
-): Promise<T> {
+export async function socketJson<T>(ssh: Client, path: string, token: string, route: string, timeout = 5_000): Promise<T> {
   const stream = await openSocket(ssh, path);
   acknowledgeSshChannel(stream);
   return new Promise<T>((resolve, reject) => {
@@ -61,7 +54,7 @@ export async function socketJson<T>(
     const timer = setTimeout(() => { stream.close(); reject(new Error('Account Gate did not respond.')); }, timeout);
     stream.on('data', (data: Buffer) => {
       size += data.length;
-      if (size > maxBytes) { stream.close(); reject(new Error('Unexpected account Gate response size.')); }
+      if (size > 1024 * 1024) { stream.close(); reject(new Error('Unexpected account Gate response size.')); }
       else chunks.push(data);
     });
     stream.on('error', (error: Error) => { clearTimeout(timer); reject(error); });
@@ -72,15 +65,7 @@ export async function socketJson<T>(
       const response = Buffer.concat(chunks).toString();
       const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(response)?.[1]);
       const body = response.slice(response.indexOf('\r\n\r\n') + 4);
-      if (status !== 200) {
-        let detail = '';
-        try {
-          const parsed = JSON.parse(body) as { error?: unknown };
-          if (typeof parsed?.error === 'string' && parsed.error.trim()) detail = `: ${parsed.error.trim()}`;
-        } catch { /* Non-JSON error body. */ }
-        reject(new Error(`Account Gate returned HTTP ${status || 'error'}${detail}.`));
-        return;
-      }
+      if (status !== 200) { reject(new Error(`Account Gate returned HTTP ${status || 'error'}.`)); return; }
       try { resolve(JSON.parse(body) as T); } catch { reject(new Error('Invalid account Gate response.')); }
     });
     // Do not half-close: Node HTTP servers drop a connection once the client ends its side.

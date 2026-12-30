@@ -26,9 +26,9 @@ keep other project workflows out.
   minutes, keeping user-triggered messages immediate and never interrupting running work or yielding for standalone user
   sessions), update immediately once idle while holding new team starts before the final busy check and across any
   restart (including direct idle upgrades and tunnel recovery), and resume on completion, timeout, failure, disconnect,
-  or parent restart. Busy checks account for sessions hidden by directory or archive filters (`hiddenBusy`); for older
-  account Gates without `hiddenBusy`, archived-only filters verify each archived session read-only before allowing an
-  upgrade, while excluded directories stay unconfirmed and never restart.
+  or parent restart. Busy checks account for sessions hidden by directory or archive filters (`hiddenBusy`, treating
+  malformed values as busy); for older account Gates omitting `hiddenBusy`, fall back once to visible sessions and
+  `compacting` (logging that hidden conversations cannot be checked) so they can upgrade to a release with `hiddenBusy`.
   Never fall back to a release older than the first one that runs as an account Gate. Download release builds with
   fetch and fall back to curl for proxies; reuse a verified build and manifest placed in the cache when offline.
   Peers read account Gate connections and events as the Gate's own local data.

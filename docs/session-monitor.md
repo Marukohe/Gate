@@ -37,11 +37,11 @@ teams defer new automatic turns on that account for up to five minutes (direct u
 standalone user conversations never trigger yielding). As soon as the account Gate becomes idle (or on a direct idle
 upgrade or tunnel recovery), the parent holds new team starts on that account before the final busy check, updates and
 reconnects immediately, and then resumes queued turns once each. Monitor snapshots include unfiltered `hiddenBusy`
-status whenever directory or archive filters are active; for older account Gates without `hiddenBusy`, archived-only
-filters verify each archived session read-only before allowing an upgrade, while excluded directories cannot be
-confirmed read-only and refuse to drain or restart. Timeout, update failure, disconnect, or parent restart restores
-normal scheduling with the standard ten-minute retry interval. An older Mac desktop child is stopped once its account
-has moved.
+status whenever directory or archive filters are active (and malformed `hiddenBusy` values are treated as busy). Older
+account Gates that omit `hiddenBusy` fall back once to visible sessions and `compacting`—logging that hidden
+conversations cannot be checked—so they can upgrade to a build with `hiddenBusy` protection. Timeout, update failure,
+disconnect, or parent restart restores normal scheduling with the standard ten-minute retry interval. An older Mac
+desktop child is stopped once its account has moved.
 
 ## Gateways
 

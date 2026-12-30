@@ -7,7 +7,7 @@ import type { Gateways } from '../gateways.js';
 import type { MonitorServer, Server } from '../types.js';
 import { connectSsh } from '../ssh.js';
 import { log } from '../logger.js';
-import { AccountGateUnsupported, deployAccountGate, inspectLegacyFilteredServer, retireDesktopChild, type AccountGate } from './deploy.js';
+import { AccountGateUnsupported, deployAccountGate, retireDesktopChild, type AccountGate } from './deploy.js';
 import type { AccountGateRecord } from './store.js';
 import { AccountTunnel } from './tunnel.js';
 
@@ -53,6 +53,7 @@ type Entry = {
   recoveredAt: number;
   nextUpdate: number;
   updateYield?: UpdateYield;
+  loggedLegacyHiddenCheck?: string;
   serverIds: Set<string>;
 };
 export type AccountStatus = { state: 'connecting' | 'error'; error?: string };
@@ -125,7 +126,7 @@ export class AccountGates {
     }
   }
 
-  private async classifyActivity(entry: Entry, snapshot: { servers: MonitorServer[]; error?: string } | undefined): Promise<AccountActivity> {
+  private classifyActivity(accountId: string, entry: Entry, snapshot: { servers: MonitorServer[]; error?: string } | undefined): AccountActivity {
     if (!snapshot || snapshot.error || !Array.isArray(snapshot.servers) || snapshot.servers.length === 0) {
       return 'disconnected';
     }
@@ -140,39 +141,32 @@ export class AccountGates {
         if (this.teamObserver?.isCompacting(server.id)) hasTeamBusy = true;
         else hasStandaloneBusy = true;
       }
-      const hiddenIds = Array.isArray(server.hiddenBusySessions) ? server.hiddenBusySessions : [];
-      if (server.hiddenBusy || hiddenIds.length > 0) {
-        if (hiddenIds.length === 0) {
-          hasStandaloneBusy = true;
-        } else {
-          for (const sessionId of hiddenIds) {
-            const ownedByTeam = Boolean(sessionId && (owners.get(server.id)?.has(sessionId) ||
-              activeTeamSessions?.get(server.id)?.has(sessionId)));
-            if (ownedByTeam) hasTeamBusy = true;
-            else hasStandaloneBusy = true;
-          }
-        }
-      } else if (server.hasFilters && typeof server.hiddenBusy !== 'boolean') {
-        // Older account Gate without hiddenBusy: verify archived sessions read-only via visibility + detail.
-        if (typeof this.gateways.call !== 'function') {
-          hasStandaloneBusy = true;
-        } else {
-          const legacy = await inspectLegacyFilteredServer(
-            server.id,
-            async (id) => (await this.gateways.call<{ excludedDirectories?: unknown; archivedSessions?: unknown }>(id, '/visibility'))?.value,
-            async (id, sessionId) => (await this.gateways.call<{ session?: { state?: unknown }; turnId?: unknown; requests?: unknown }>(
-              id, `/sessions/${encodeURIComponent(sessionId)}`))?.value,
-          );
-          if (legacy.unconfirmed) {
+      const hiddenBusy = (server as { hiddenBusy?: unknown }).hiddenBusy;
+      const rawHiddenIds = (server as { hiddenBusySessions?: unknown }).hiddenBusySessions;
+      if (hiddenBusy !== undefined && typeof hiddenBusy !== 'boolean') {
+        hasStandaloneBusy = true;
+      } else if (rawHiddenIds !== undefined && !Array.isArray(rawHiddenIds)) {
+        hasStandaloneBusy = true;
+      } else {
+        const hiddenIds = Array.isArray(rawHiddenIds) ? rawHiddenIds : [];
+        if (hiddenBusy === true || hiddenIds.length > 0) {
+          if (hiddenIds.length === 0) {
             hasStandaloneBusy = true;
           } else {
-            for (const sessionId of legacy.busySessionIds) {
-              const ownedByTeam = Boolean(sessionId && (owners.get(server.id)?.has(sessionId) ||
-                activeTeamSessions?.get(server.id)?.has(sessionId)));
+            for (const sessionId of hiddenIds) {
+              if (typeof sessionId !== 'string' || !sessionId) {
+                hasStandaloneBusy = true;
+                continue;
+              }
+              const ownedByTeam = Boolean(owners.get(server.id)?.has(sessionId) ||
+                activeTeamSessions?.get(server.id)?.has(sessionId));
               if (ownedByTeam) hasTeamBusy = true;
               else hasStandaloneBusy = true;
             }
           }
+        } else if (server.hasFilters && hiddenBusy === undefined && entry.loggedLegacyHiddenCheck !== entry.record.release) {
+          entry.loggedLegacyHiddenCheck = entry.record.release;
+          log.info('Older account Gate does not report hiddenBusy; using legacy visible-session check for this update.', { accountId });
         }
       }
       for (const session of server.sessions) {
@@ -210,8 +204,7 @@ export class AccountGates {
       const snap = await this.gateways.refreshAccountMonitor?.(accountId);
       if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield) return;
       this.syncServerIds(accountId, entry);
-      const state = await this.classifyActivity(entry, snap);
-      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield) return;
+      const state = this.classifyActivity(accountId, entry, snap);
       if (state === 'team_busy') {
         this.setYield(accountId, entry, { state: 'draining', startedAt: Date.now() });
         if (!this.teamObserver?.hasActiveWork(entry.serverIds)) {
@@ -259,8 +252,7 @@ export class AccountGates {
         this.setYield(accountId, entry, undefined);
         return;
       }
-      const state = await this.classifyActivity(entry, snap);
-      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield?.state !== 'draining') return;
+      const state = this.classifyActivity(accountId, entry, snap);
       if (state === 'disconnected' || state === 'standalone_busy') {
         entry.nextUpdate = currentNow + this.retryIntervalMs;
         this.setYield(accountId, entry, undefined);
