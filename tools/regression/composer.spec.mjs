@@ -311,8 +311,9 @@ for (const [width, scale] of [[1280, 200], [390, 100], [390, 200], [320, 200]]) 
     }
     if (width < 400 && scale === 100) {
       expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), browserName).toBe(true);
-      // The attachment button is drawn at 36px and answers 4px around it.
-      for (const { name, top, bottom } of boxes) expect(bottom - top, name).toBeGreaterThanOrEqual(name === 'Attach files' ? 36 : 44);
+      // Icon buttons in .compose-bar are drawn at 36px and answer 4px around them (44px touch target).
+      const iconButtons = new Set(['Attach files', 'Schedule prompt', 'Stop current turn', 'Send update', 'Send message']);
+      for (const { name, top, bottom } of boxes) expect(bottom - top, name).toBeGreaterThanOrEqual(iconButtons.has(name) ? 36 : 44);
       await settings(page).tap();
       const rows = page.getByRole('dialog', { name: 'Model settings' }).getByRole('combobox');
       for (const row of await rows.all()) expect((await row.boundingBox()).height).toBeGreaterThanOrEqual(44);
@@ -380,4 +381,143 @@ test('choosing a folder or a branch never sends the message being written', asyn
   await message.press('Enter');
   await expect.poll(() => sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({ cwd: '/repo-topic', prompt: draft });
+});
+
+async function hitBox(locator) {
+  return locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.floor(r.left + r.width / 2);
+    const cy = Math.floor(r.top + r.height / 2);
+    const hits = (x, y) => {
+      const target = document.elementFromPoint(x, y);
+      return !!target && el.contains(target);
+    };
+    let left = cx;
+    while (left - 1 >= 0 && hits(left - 1, cy)) left -= 1;
+    let right = cx;
+    while (right + 1 < window.innerWidth && hits(right + 1, cy)) right += 1;
+    let top = cy;
+    while (top - 1 >= 0 && hits(cx, top - 1)) top -= 1;
+    let bottom = cy;
+    while (bottom + 1 < window.innerHeight && hits(cx, bottom + 1)) bottom += 1;
+    return {
+      left, right, top, bottom,
+      hitWidth: hits(cx, cy) ? right - left + 1 : 0,
+      hitHeight: hits(cx, cy) ? bottom - top + 1 : 0,
+      bg: getComputedStyle(el).backgroundColor,
+      radius: getComputedStyle(el).borderRadius,
+    };
+  });
+}
+
+for (const [mode, width, touch] of [['mouse', 1280, false], ['touch', 390, true]]) test.describe(`compose-bar symmetry (${mode})`, () => {
+  test.use({ viewport: { width, height: 844 }, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' });
+
+  test(`chat and new-conversation icon buttons match size, schedule fill, border insets, and non-overlapping 44px touch hit areas (${mode})`, async ({ page, gate }) => {
+    gate.native.models = models;
+    await gate.open(page);
+    const box = page.locator('.chat-compose');
+    const attach = page.getByRole('button', { name: 'Attach files', exact: true });
+    const schedule = page.getByRole('button', { name: 'Schedule prompt', exact: true });
+    const send = page.getByRole('button', { name: 'Send message', exact: true });
+    await expect(schedule).toBeVisible();
+    await composer(page).fill('Check symmetry');
+
+    const visual = touch ? 36 : 32;
+    const edge = touch ? 9 : 5; // 1px border + 4px pad (+ 4px touch margin)
+    const [cBox, aBox, schBox, sBox] = await Promise.all([box.boundingBox(), attach.boundingBox(), schedule.boundingBox(), send.boundingBox()]);
+    expect([aBox.width, aBox.height]).toEqual([visual, visual]);
+    expect([schBox.width, schBox.height]).toEqual([visual, visual]);
+    expect([sBox.width, sBox.height]).toEqual([visual, visual]);
+    expect(aBox.x - cBox.x).toBeCloseTo(edge, 1);
+    expect((cBox.x + cBox.width) - (sBox.x + sBox.width)).toBeCloseTo(edge, 1);
+    expect((cBox.y + cBox.height) - (aBox.y + aBox.height)).toBeCloseTo(edge, 1);
+    expect((cBox.y + cBox.height) - (schBox.y + schBox.height)).toBeCloseTo(edge, 1);
+    expect((cBox.y + cBox.height) - (sBox.y + sBox.height)).toBeCloseTo(edge, 1);
+    // Gap between schedule and send keeps them visually distinct.
+    expect(sBox.x - (schBox.x + schBox.width)).toBeGreaterThanOrEqual(6);
+
+    const [aHit, schHit, sHit] = await Promise.all([hitBox(attach), hitBox(schedule), hitBox(send)]);
+    // Schedule uses the same grey fill and border radius as attach; model text button stays transparent.
+    expect(schHit.bg).toBe(aHit.bg);
+    expect(schHit.bg).not.toBe('rgba(0, 0, 0, 0)');
+    expect(schHit.radius).toBe(aHit.radius);
+    expect(sHit.radius).toBe(aHit.radius);
+    const modelBtn = touch ? settings(page) : page.getByLabel('Model', { exact: true });
+    expect(await modelBtn.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+    if (touch) {
+      for (const [label, h] of [['attach', aHit], ['schedule', schHit], ['send', sHit]]) {
+        expect(h.hitWidth, label).toBeGreaterThanOrEqual(44);
+        expect(h.hitHeight, label).toBeGreaterThanOrEqual(44);
+      }
+      // Adjacent touch hit boxes must not overlap.
+      expect(schHit.right).toBeLessThan(sHit.left);
+    }
+
+    // Active press state of schedule matches attach without triggering click.
+    const activeBg = async (loc) => {
+      const r = await loc.boundingBox();
+      await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+      await page.mouse.down();
+      const bg = await loc.evaluate((el) => getComputedStyle(el).backgroundColor);
+      await page.mouse.move(1, 1);
+      await page.mouse.up();
+      return bg;
+    };
+    if (!touch) {
+      const [aActive, schActive] = [await activeBg(attach), await activeBg(schedule)];
+      expect(schActive).toBe(aActive);
+      expect(schActive).not.toBe(aHit.bg);
+    }
+
+    // Working state: Stop button aligns with the same size, bottom inset, transparent color, and non-overlapping 44px touch target.
+    await send.click();
+    const stop = page.getByRole('button', { name: 'Stop current turn', exact: true });
+    const sendUpdate = page.getByRole('button', { name: 'Send update', exact: true });
+    await expect(stop).toBeVisible();
+    await composer(page).fill('Steer while working');
+    const [cwBox, awBox, schwBox, stopBox, suBox] = await Promise.all([
+      box.boundingBox(), attach.boundingBox(), schedule.boundingBox(), stop.boundingBox(), sendUpdate.boundingBox(),
+    ]);
+    expect([stopBox.width, stopBox.height]).toEqual([visual, visual]);
+    expect((cwBox.y + cwBox.height) - (stopBox.y + stopBox.height)).toBeCloseTo(edge, 1);
+    expect((cwBox.x + cwBox.width) - (suBox.x + suBox.width)).toBeCloseTo(edge, 1);
+    expect(awBox.x - cwBox.x).toBeCloseTo(edge, 1);
+    const [schwHit, stopHit, suHit] = await Promise.all([hitBox(schedule), hitBox(stop), hitBox(sendUpdate)]);
+    expect(stopHit.bg).toBe('rgba(0, 0, 0, 0)');
+    if (touch) {
+      for (const [label, h] of [['schedule', schwHit], ['stop', stopHit], ['sendUpdate', suHit]]) {
+        expect(h.hitWidth, label).toBeGreaterThanOrEqual(44);
+        expect(h.hitHeight, label).toBeGreaterThanOrEqual(44);
+      }
+      expect(schwHit.right).toBeLessThan(stopHit.left);
+      expect(stopHit.right).toBeLessThan(suHit.left);
+    }
+
+    // New conversation composer: schedule (with grey fill) and send share identical size, bottom/right insets, and non-overlapping touch hit areas.
+    await page.goto(gate.origin);
+    await page.getByRole('button', { name: /New session on Development/ }).click();
+    await expect(page.getByRole('main', { name: 'New conversation' })).toBeVisible();
+    const newSchedule = page.getByRole('button', { name: 'Schedule prompt', exact: true });
+    const newSend = page.getByRole('button', { name: 'Send message', exact: true });
+    await expect(newSchedule).toBeVisible();
+    await composer(page).fill('New conversation draft');
+    const [ncBox, nschBox, nsBox] = await Promise.all([box.boundingBox(), newSchedule.boundingBox(), newSend.boundingBox()]);
+    expect([nschBox.width, nschBox.height]).toEqual([visual, visual]);
+    expect([nsBox.width, nsBox.height]).toEqual([visual, visual]);
+    expect((ncBox.x + ncBox.width) - (nsBox.x + nsBox.width)).toBeCloseTo(edge, 1);
+    expect((ncBox.y + ncBox.height) - (nschBox.y + nschBox.height)).toBeCloseTo(edge, 1);
+    expect((ncBox.y + ncBox.height) - (nsBox.y + nsBox.height)).toBeCloseTo(edge, 1);
+    expect(nsBox.x - (nschBox.x + nschBox.width)).toBeGreaterThanOrEqual(6);
+    const [nschHit, nsHit] = await Promise.all([hitBox(newSchedule), hitBox(newSend)]);
+    expect(nschHit.bg).toBe(aHit.bg);
+    expect(nschHit.radius).toBe(nsHit.radius);
+    if (touch) {
+      expect(nschHit.hitWidth).toBeGreaterThanOrEqual(44);
+      expect(nschHit.hitHeight).toBeGreaterThanOrEqual(44);
+      expect(nsHit.hitWidth).toBeGreaterThanOrEqual(44);
+      expect(nsHit.hitHeight).toBeGreaterThanOrEqual(44);
+      expect(nschHit.right).toBeLessThan(nsHit.left);
+    }
+  });
 });

@@ -132,7 +132,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
                 serverId={serverId} cwd={directory} busy={busy} onChange={onChange} />}
             </div>
             <span className="compose-end">
-              {supportsSchedules && <Button type="button" variant="ghost" size="icon-sm" aria-label="Schedule prompt" title="Schedule prompt"
+              {supportsSchedules && <Button type="button" variant="ghost" size="icon-sm" className="compose-schedule" aria-label="Schedule prompt" title="Schedule prompt"
                 disabled={!canSend || draft.text.trimStart().startsWith('!')} onClick={() => onSchedule(serverId, directory, draft.text)}><CalendarClock /></Button>}
               <Button type="submit" size="icon-sm" aria-label="Send message" aria-busy={busy} disabled={!canSend}>
                 {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}

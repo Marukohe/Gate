@@ -1018,7 +1018,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
                 usage={capabilities?.usage && <UsagePopover serverId={serverId} usage={detail?.usage} />} />}
             <span className="compose-end">
               {/* Nothing stands before this button, so an older server without schedules moves nothing. */}
-              {supportsSchedules && <Button type="button" variant="ghost" size="icon-sm" aria-label="Schedule prompt" title="Schedule prompt"
+              {supportsSchedules && <Button type="button" variant="ghost" size="icon-sm" className="compose-schedule" aria-label="Schedule prompt" title="Schedule prompt"
                 disabled={busy || offline || !detail?.session.canInput || isShell || isSide || hasAttachments} onClick={() => {
                   if (detail) onSchedule({ serverId, sessionId: threadId, cwd: detail.session.cwd, prompt: draftText(), sessionName: detail.session.name });
                 }}><CalendarClock /></Button>}
