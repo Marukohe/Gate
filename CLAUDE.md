@@ -21,12 +21,16 @@ keep other project workflows out.
   detached process; macOS uses a per-user LaunchAgent in the signed-in desktop session for keychain access.
   Unsupported systems stay visible with an error; there is no direct SSH fallback. Reuse a running account Gate, move
   it to the parent's build only while none of its conversations is running or waiting, and keep one previous release.
-  Check each account Gate's build once per parent start and retry every ten minutes while it is busy. When an update is
-  pending and only team sessions are busy on that account, defer queued automatic team turns on that account (up to five
-  minutes, keeping user-triggered messages immediate and never interrupting running work or yielding for standalone user
-  sessions), update immediately once idle while holding new team starts before the final busy check and across any
-  restart (including direct idle upgrades, tunnel recovery, and shared-account migration), and resume on completion,
-  timeout, failure, disconnect, or parent restart. Busy checks account for sessions hidden by directory or archive
+  Check each account Gate's build once per parent start and retry while it is busy (backing off 10->20->40->60 minutes
+  after failed drains, resetting on upgrade, new target release, or parent restart). When an update is pending and only
+  team sessions are busy on that account, skip draining while any active turn has already run >=10 minutes and recheck
+  as soon as active turns finish (also seizing zero-wait idle windows during backoff); otherwise defer queued automatic
+  team turns on that account (up to five minutes, aborting early if a running turn reaches 10 minutes, keeping
+  user-triggered messages immediate and never interrupting running work or yielding for standalone user sessions),
+  update immediately once idle while holding new team starts before the final busy check and across any restart
+  (including direct idle upgrades, tunnel recovery, and shared-account migration), log yield start/skip/end with member
+  handles or `standalone` only, and resume on completion, timeout, early abort, failure, disconnect, or parent restart.
+  Busy checks account for sessions hidden by directory or archive
   filters (`hiddenBusy`, treating malformed values as busy); for older account Gates omitting `hiddenBusy`, fall back
   once to visible sessions and `compacting` (logging that hidden conversations cannot be checked) so they can upgrade
   to a release with `hiddenBusy`.

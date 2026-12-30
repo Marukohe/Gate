@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { AccountTeamObserver, AccountYieldHook } from '../account/manager.js';
+import type { AccountTeamObserver, AccountYieldHook, ActiveTeamWork } from '../account/manager.js';
 import type { DecodedImage } from '../images.js';
 import type { Item, MonitorServer, Team, TeamActivity, TeamActivityDoing, FullTeamItem as TeamItem, TeamMember, TeamMemberProgress, TeamMessage, TeamMessageKind, TeamMessagePayload, TeamRole, TeamTask, TeamWorkspace } from '../types.js';
 import { DOING_HOLD_MS, inferActivityDoing, isToolRunning, stabilizeDoing } from '../agents/activity.js';
@@ -676,6 +676,7 @@ export class TeamEngine {
     }
     this.closeBlocked(task.id);
     this.post(task, 'gate', 'system', 'The task was stopped. Finished work stays on its branch.', { payload: { workspaces: task.workspaces } });
+    this.options.accountUpdateYield?.notifyIdle();
   }
 
   // Gives a member a new session, for example when the native one was deleted.
@@ -789,6 +790,27 @@ export class TeamEngine {
           set.add(d.sessionId);
         }
         return sessions;
+      },
+      activeWork: (serverIds) => {
+        const byId = new Map<string, ActiveTeamWork>();
+        const add = (d: Delivery, startedAt = d.startedAt) => {
+          const sid = d.serverId ?? this.store.member(d.memberId)?.serverId;
+          if (!sid || !serverIds.has(sid) || byId.has(d.id)) return;
+          byId.set(d.id, {
+            deliveryId: d.id,
+            serverId: sid,
+            sessionId: d.sessionId,
+            memberHandle: this.store.member(d.memberId)?.handle ?? 'member',
+            startedAt,
+          });
+        };
+        for (const d of this.store.deliveries('sending', 'running')) add(d);
+        for (const d of this.inFlight.values()) if (d.status !== 'recheck') add(d);
+        for (const d of this.store.deliveries('queued')) {
+          const compact = this.compactor.activity(d.id);
+          if (compact) add(d, compact.startedAt);
+        }
+        return [...byId.values()];
       },
       onYieldChanged: (serverIds, resumed) => {
         const affectedTeams = new Set<string>();

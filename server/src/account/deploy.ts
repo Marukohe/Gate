@@ -32,6 +32,8 @@ export interface AccountGate {
   socket: string; token: string; instanceId: string; release: string;
   // Set when an older build kept running because a conversation on it was busy.
   outdated?: boolean;
+  // Desired parent release when outdated is true, so backoff resets if a newer build arrives.
+  targetRelease?: string;
   // Set when this call started or restarted the account Gate process.
   restarted?: boolean;
 }
@@ -970,7 +972,7 @@ export async function deployAccountGate(
     await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, current.pid ?? listener.pid).catch(() => {});
     await cleanupStaged();
     if (await busy(ssh, socket, saved, noteLegacyHiddenCheck).catch(() => true)) {
-      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
+      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true, targetRelease: release };
     }
   } else {
     // Before starting or restarting, verify no live account Gate or unidentifiable process owns the socket.
@@ -1042,11 +1044,11 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
   if (current) {
     // Hold new team dispatches before the final busy check so nothing sneaks in right before stopping the old Gate.
     if (options.beforeStop && !(await options.beforeStop())) {
-      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
+      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true, targetRelease: release };
     }
     // Re-check busy after upload/unpack and holding new starts so active conversations are never interrupted.
     if (await busy(ssh, socket, saved, noteLegacyHiddenCheck).catch(() => true)) {
-      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
+      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true, targetRelease: release };
     }
     if (!mac) {
       await stopLinuxSocketOwner(ssh, root, socket, listener!.pid, stopTimeoutMs);
@@ -1077,7 +1079,7 @@ mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
         if (!recovered.release && recoveredListener.release === release) {
           return { socket, token: recoveredToken, instanceId: recovered.instanceId, release };
         }
-        return { socket, token: recoveredToken, instanceId: recovered.instanceId, release: verifiedRelease, outdated: true };
+        return { socket, token: recoveredToken, instanceId: recovered.instanceId, release: verifiedRelease, outdated: true, targetRelease: release };
       }
       throw new Error(`Account Gate (pid ${latestOwner.pids.join(', ')}) recovered on ${socket} during update preparation but did not respond. Leaving it untouched to retry later.`);
     }

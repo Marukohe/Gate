@@ -103,6 +103,8 @@ function createHarness(options: AccountGatesOptions & { accounts?: { name: strin
   const manager = new AccountGates(db, gateways, tmpdir(), {
     yieldTimeoutMs: options.yieldTimeoutMs ?? 5_000,
     retryIntervalMs: options.retryIntervalMs ?? 10 * 60_000,
+    maxRetryIntervalMs: options.maxRetryIntervalMs,
+    longTurnAgeMs: options.longTurnAgeMs,
     settlePollMs: options.settlePollMs ?? 20,
   });
 
@@ -224,8 +226,8 @@ describe('Account Gate update yielding for teams', () => {
       // Both dev1 and dev2 are currently running turns on accId.
       const d1 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'run1' });
       const d2 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev2.id, purpose: 'chat', event: 'run2' });
-      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: 1 });
-      h.db.teams.updateDelivery(d2.id, { status: 'running', serverId: 'srv-a', sessionId: 's2', startedAt: 2 });
+      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: Date.now() });
+      h.db.teams.updateDelivery(d2.id, { status: 'running', serverId: 'srv-a', sessionId: 's2', startedAt: Date.now() });
       h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true, prompt: `${deliveryTag(d1.id)}\nrun1` });
       h.sessionsByServer.get('srv-a')!.set('s2', { id: 's2', state: 'running', busy: true, prompt: `${deliveryTag(d2.id)}\nrun2` });
 
@@ -294,7 +296,7 @@ describe('Account Gate update yielding for teams', () => {
 
       // dev1 runs a long turn; dev2 has an automatic turn queued.
       const d1 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'long' });
-      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: 1 });
+      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: Date.now() });
       h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true, prompt: `${deliveryTag(d1.id)}\nlong` });
       h.sessionsByServer.get('srv-a')!.set('s2', { id: 's2', state: 'idle', busy: false });
       const q2 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev2.id, purpose: 'chat', event: 'auto2' });
@@ -346,7 +348,7 @@ describe('Account Gate update yielding for teams', () => {
       h.db.teams.saveSession(lead.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's0', told: {} });
 
       const d1 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'busy' });
-      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: 1 });
+      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: Date.now() });
       h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true, prompt: `${deliveryTag(d1.id)}\nbusy` });
       h.sessionsByServer.get('srv-a')!.set('s2', { id: 's2', state: 'idle', busy: false });
       h.sessionsByServer.get('srv-a')!.set('s0', { id: 's0', state: 'idle', busy: false });
@@ -443,7 +445,7 @@ describe('Account Gate update yielding for teams', () => {
 
       // Part 1: Account disconnect during draining cancels draining immediately.
       const d1 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'busy' });
-      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: 1 });
+      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: Date.now() });
       h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true, prompt: `${deliveryTag(d1.id)}\nbusy` });
       h.sessionsByServer.get('srv-a')!.set('s2', { id: 's2', state: 'idle', busy: false });
 
@@ -510,7 +512,7 @@ describe('Account Gate update yielding for teams', () => {
       h.sessionsByServer.get('srv-b')!.set('s-b', { id: 's-b', state: 'idle', busy: false });
 
       const dA = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: devA.id, purpose: 'chat', event: 'busyA' });
-      h.db.teams.updateDelivery(dA.id, { status: 'running', serverId: 'srv-a', sessionId: 's-a', startedAt: 1 });
+      h.db.teams.updateDelivery(dA.id, { status: 'running', serverId: 'srv-a', sessionId: 's-a', startedAt: Date.now() });
       h.sessionsByServer.get('srv-a')!.set('s-a', { id: 's-a', state: 'running', busy: true, prompt: `${deliveryTag(dA.id)}\nbusyA` });
 
       const entryA = h.internal.entries.get(accA)!;
@@ -580,7 +582,7 @@ describe('Account Gate update yielding for teams', () => {
       db1.teams.saveSession(lead.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's0', told: {} });
       db1.teams.saveSession(dev1.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's1', told: {} });
       const dRun = db1.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: lead.id, purpose: 'lead', event: 'running' });
-      db1.teams.updateDelivery(dRun.id, { status: 'running', serverId: 'srv-a', sessionId: 's0', startedAt: 1 });
+      db1.teams.updateDelivery(dRun.id, { status: 'running', serverId: 'srv-a', sessionId: 's0', startedAt: Date.now() });
       const dQueued = db1.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'queued' });
       db1.close();
 
@@ -863,7 +865,7 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       db.teams.saveSession(dev1.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s1', told: {} });
       db.teams.saveSession(dev2.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s2', told: {} });
       const d1 = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'work1' });
-      db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'tool-1', sessionId: 'team-s1', startedAt: 1 });
+      db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'tool-1', sessionId: 'team-s1', startedAt: Date.now() });
       writeFileSync(join(accountData, 'done-tag'), deliveryTag(d1.id));
       const q2 = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev2.id, purpose: 'chat', event: 'work2' });
 
@@ -1267,7 +1269,7 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       db.teams.saveSession(dev1.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s1', told: {} });
       db.teams.saveSession(dev2.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s2', told: {} });
       const d1 = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'work1' });
-      db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'tool-1', sessionId: 'team-s1', startedAt: 1 });
+      db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'tool-1', sessionId: 'team-s1', startedAt: Date.now() });
       writeFileSync(join(accountData, 'done-tag'), deliveryTag(d1.id));
       const q2 = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev2.id, purpose: 'chat', event: 'work2' });
 
@@ -1723,6 +1725,271 @@ describe('Unfiltered busy visibility for hidden and archived standalone sessions
       h.manager.reconcile();
       await waitUntil(() => entry.updateYield?.state === 'draining');
       expect(infoSpy.mock.calls.some(([msg]) => typeof msg === 'string' && msg.includes('hiddenBusy'))).toBe(true);
+    } finally {
+      infoSpy.mockRestore();
+      h.cleanup();
+    }
+  });
+});
+
+describe('Smart account Gate update yielding (#166)', () => {
+  it('skips draining while a long turn is active across shared teams, keeps other work moving, and drains immediately once the long turn finishes', async () => {
+    const h = createHarness({ yieldTimeoutMs: 5_000, retryIntervalMs: 10 * 60_000, longTurnAgeMs: 10 * 60_000 });
+    const infoSpy = vi.spyOn(log, 'info');
+    try {
+      const accId = h.accountIds[0];
+      const teamA = h.db.teams.createTeam('Gate', 'Core work', [
+        { handle: 'Claude', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'Turbo', role: 'developer', duty: 'Perf', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'Anti', role: 'developer', duty: 'Server', serverId: 'srv-a', cwd: '/repo' },
+      ]);
+      const teamB = h.db.teams.createTeam('shop-app', 'App work', [
+        { handle: 'LeadB', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/app' },
+        { handle: 'IosDev', role: 'developer', duty: 'iOS', serverId: 'srv-a', cwd: '/app' },
+        { handle: 'MacDev', role: 'developer', duty: 'macOS', serverId: 'srv-a', cwd: '/app' },
+      ]);
+      const [, turbo, anti] = h.db.teams.members(teamA.id);
+      const [, iosDev, macDev] = h.db.teams.members(teamB.id);
+      const taskA = h.db.teams.createTask(teamA.id, 'Perf', 40);
+      const taskB = h.db.teams.createTask(teamB.id, 'App', 40);
+      h.db.teams.saveSession(turbo.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-turbo', told: {} });
+      h.db.teams.saveSession(anti.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-anti', told: {} });
+      h.db.teams.saveSession(iosDev.id, { serverId: 'srv-a', cwd: '/app', sessionId: 's-ios', told: {} });
+      h.db.teams.saveSession(macDev.id, { serverId: 'srv-a', cwd: '/app', sessionId: 's-mac', told: {} });
+      h.sessionsByServer.get('srv-a')!.set('s-anti', { id: 's-anti', state: 'idle', busy: false });
+      h.sessionsByServer.get('srv-a')!.set('s-mac', { id: 's-mac', state: 'idle', busy: false });
+
+      // Turbo has already been working for 15 minutes; IosDev (another team on the same account) started 1 minute ago.
+      const dTurbo = h.db.teams.addDelivery({ teamId: teamA.id, taskId: taskA.id, memberId: turbo.id, purpose: 'work', event: 'long-perf' });
+      const dIos = h.db.teams.addDelivery({ teamId: teamB.id, taskId: taskB.id, memberId: iosDev.id, purpose: 'work', event: 'short-ios' });
+      h.db.teams.updateDelivery(dTurbo.id, { status: 'running', serverId: 'srv-a', sessionId: 's-turbo', startedAt: Date.now() - 15 * 60_000 });
+      h.db.teams.updateDelivery(dIos.id, { status: 'running', serverId: 'srv-a', sessionId: 's-ios', startedAt: Date.now() - 60_000 });
+      h.sessionsByServer.get('srv-a')!.set('s-turbo', { id: 's-turbo', state: 'running', busy: true, prompt: `${deliveryTag(dTurbo.id)}\nlong-perf` });
+      h.sessionsByServer.get('srv-a')!.set('s-ios', { id: 's-ios', state: 'running', busy: true, prompt: `${deliveryTag(dIos.id)}\nshort-ios` });
+
+      const entry = h.internal.entries.get(accId)!;
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'newrel1111111111',
+      });
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'newrel1111111111', restarted: true,
+      });
+
+      // Update check sees outdated + Turbo running >= 10m -> skips draining (no team stall!).
+      entry.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => h.deploys.get(accId)!.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+      expect(entry.nextUpdate).toBeGreaterThan(Date.now() + 9 * 60_000);
+
+      // Other automatic work on both teams runs freely while Turbo continues.
+      const qAnti = h.db.teams.addDelivery({ teamId: teamA.id, taskId: taskA.id, memberId: anti.id, purpose: 'chat', event: 'secret prompt content' });
+      await h.engine.tick();
+      expect(h.db.teams.delivery(qAnti.id)?.status).toBe('running');
+      h.finishSession('srv-a', 's-anti', 'Done anti');
+      await h.engine.tick();
+      expect(h.db.teams.delivery(qAnti.id)?.status).toBe('done');
+      // Still not draining because Turbo is still active >= 10m.
+      expect(entry.updateYield).toBeUndefined();
+
+      // Now Turbo finishes while IosDev (1m old) is still active and nextUpdate is still ~10m away!
+      // Event-driven notifyIdle immediately starts draining without waiting for the 10-minute timer.
+      h.finishSession('srv-a', 's-turbo', 'Done turbo');
+      await h.engine.tick();
+      expect(h.db.teams.delivery(dTurbo.id)?.status).toBe('done');
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+
+      // New automatic turn for MacDev is now deferred during draining.
+      const qMac = h.db.teams.addDelivery({ teamId: teamB.id, taskId: taskB.id, memberId: macDev.id, purpose: 'chat', event: 'wait-for-update' });
+      await h.engine.tick();
+      expect(h.db.teams.delivery(qMac.id)?.status).toBe('queued');
+
+      // Once IosDev finishes, account upgrades immediately and MacDev runs once!
+      h.finishSession('srv-a', 's-ios', 'Done ios');
+      await h.engine.tick();
+      await waitUntil(() => !entry.updateYield && h.deploys.get(accId)!.mock.calls.length === 2);
+      await waitUntil(() => h.db.teams.delivery(qMac.id)?.status === 'running');
+      expect(h.sent.filter((s) => s.sessionId === 's-mac')).toHaveLength(1);
+
+      // Verify structured logs: skipped (long_turn with Turbo), started, ended (updating + durationMs), finished (updated),
+      // and zero leakage of account info, session IDs, or conversation content.
+      const yieldLogs = infoSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.startsWith('Account Gate update'));
+      expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update yield skipped' && (meta as { reason?: string; busy?: string[] }).reason === 'long_turn' && (meta as { busy?: string[] }).busy?.includes('Turbo'))).toBe(true);
+      expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update yield started' && (meta as { busy?: string[] }).busy?.includes('IosDev'))).toBe(true);
+      expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update yield ended' && (meta as { outcome?: string; durationMs?: number }).outcome === 'updating' && typeof (meta as { durationMs?: number }).durationMs === 'number')).toBe(true);
+      expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update finished' && (meta as { outcome?: string }).outcome === 'updated')).toBe(true);
+      const serialized = JSON.stringify(yieldLogs);
+      expect(serialized).not.toContain('box-a');
+      expect(serialized).not.toContain('s-turbo');
+      expect(serialized).not.toContain('secret prompt content');
+      expect(serialized).not.toContain(accId);
+    } finally {
+      infoSpy.mockRestore();
+      h.cleanup();
+    }
+  });
+
+  it('aborts draining early when a running turn crosses longTurnAgeMs without waiting for full yieldTimeoutMs', async () => {
+    const h = createHarness({ yieldTimeoutMs: 5_000, retryIntervalMs: 200, maxRetryIntervalMs: 800, longTurnAgeMs: 120 });
+    const infoSpy = vi.spyOn(log, 'info');
+    try {
+      const accId = h.accountIds[0];
+      const team = h.db.teams.createTeam('Demo', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Code1', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'dev2', role: 'developer', duty: 'Code2', serverId: 'srv-a', cwd: '/repo' },
+      ]);
+      const [, dev1, dev2] = h.db.teams.members(team.id);
+      const task = h.db.teams.createTask(team.id, 'EarlyAbort', 40);
+      h.db.teams.saveSession(dev1.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's1', told: {} });
+      h.db.teams.saveSession(dev2.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's2', told: {} });
+      h.sessionsByServer.get('srv-a')!.set('s2', { id: 's2', state: 'idle', busy: false });
+
+      // dev1 is 50ms old (< 120ms longTurnAgeMs), so draining starts, then dev1 crosses 120ms after ~70ms.
+      const d1 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'work', event: 'growing' });
+      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: Date.now() - 50 });
+      h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true, prompt: `${deliveryTag(d1.id)}\ngrowing` });
+
+      const entry = h.internal.entries.get(accId)!;
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'newrel1111111111',
+      });
+
+      const drainStartedAt = Date.now();
+      entry.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+
+      const q2 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev2.id, purpose: 'chat', event: 'after-abort' });
+      await h.engine.tick();
+      expect(h.db.teams.delivery(q2.id)?.status).toBe('queued');
+
+      // Early abort fires well before the 5_000ms yieldTimeoutMs and immediately releases dev2!
+      await waitUntil(() => !entry.updateYield, 1_500);
+      expect(Date.now() - drainStartedAt).toBeLessThan(1_500);
+      await waitUntil(() => h.db.teams.delivery(q2.id)?.status === 'running');
+      expect(h.sent.filter((s) => s.sessionId === 's2')).toHaveLength(1);
+
+      const endLog = infoSpy.mock.calls.find(([msg]) => msg === 'Account Gate update yield ended');
+      expect(endLog).toBeDefined();
+      const meta = endLog![1] as { outcome?: string; durationMs?: number; busy?: string[]; nextRetryMs?: number };
+      expect(meta.outcome).toBe('early_abort_long_turn');
+      expect(meta.busy).toContain('dev1');
+      expect(meta.nextRetryMs).toBe(200);
+      expect(meta.durationMs).toBeLessThan(1_500);
+    } finally {
+      infoSpy.mockRestore();
+      h.cleanup();
+    }
+  });
+
+  it('backs off exponentially across consecutive failed drains up to maxRetryIntervalMs, resets on new targetRelease, and seizes zero-wait idle windows during backoff', async () => {
+    const h = createHarness({ yieldTimeoutMs: 35, retryIntervalMs: 100, maxRetryIntervalMs: 350, longTurnAgeMs: 60_000 });
+    const infoSpy = vi.spyOn(log, 'info');
+    try {
+      const accId = h.accountIds[0];
+      const team = h.db.teams.createTeam('Demo', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Code1', serverId: 'srv-a', cwd: '/repo' },
+      ]);
+      const [, dev1] = h.db.teams.members(team.id);
+      const task = h.db.teams.createTask(team.id, 'Backoff', 40);
+      h.db.teams.saveSession(dev1.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's1', told: {} });
+      const d1 = h.db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'work', event: 'busy' });
+      h.db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'srv-a', sessionId: 's1', startedAt: Date.now() });
+      h.sessionsByServer.get('srv-a')!.set('s1', { id: 's1', state: 'running', busy: true, prompt: `${deliveryTag(d1.id)}\nbusy` });
+
+      const entry = h.internal.entries.get(accId)!;
+      const retriesObserved = () => infoSpy.mock.calls
+        .filter(([msg]) => msg === 'Account Gate update yield ended')
+        .map(([, meta]) => (meta as { nextRetryMs?: number }).nextRetryMs);
+
+      // 4 consecutive failed drains for targetRelease 'rel-v2': 100 -> 200 -> 350 (capped) -> 350.
+      for (let i = 1; i <= 4; i++) {
+        h.deploys.get(accId)!.mockResolvedValueOnce({
+          socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+          release: 'oldrel0000000000', outdated: true, targetRelease: 'rel-v2',
+        });
+        entry.nextUpdate = 0;
+        h.manager.reconcile();
+        await waitUntil(() => entry.updateYield?.state === 'draining');
+        await waitUntil(() => !entry.updateYield && retriesObserved().length === i);
+      }
+      expect(retriesObserved()).toEqual([100, 200, 350, 350]);
+
+      // A newer targetRelease ('rel-v3') arrives -> backoff resets back to 100!
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'rel-v3',
+      });
+      entry.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+      await waitUntil(() => !entry.updateYield && retriesObserved().length === 5);
+      expect(retriesObserved()[4]).toBe(100);
+
+      // Trigger one more failed drain so backoff is now 200ms, then push nextUpdate far into the future.
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'rel-v3',
+      });
+      entry.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+      await waitUntil(() => !entry.updateYield && retriesObserved().length === 6);
+      expect(retriesObserved()[5]).toBe(200);
+      entry.nextUpdate = Date.now() + 60_000;
+
+      // While in backoff, the last active turn finishes -> zero-cost idle opportunistic update runs immediately!
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'rel-v3', restarted: true,
+      });
+      h.finishSession('srv-a', 's1', 'Finally idle');
+      await h.engine.tick();
+      await waitUntil(() => h.db.accountGates.get(accId)?.release === 'rel-v3' && !entry.updateYield);
+      expect(h.deploys.get(accId)!).toHaveBeenCalledTimes(7);
+    } finally {
+      infoSpy.mockRestore();
+      h.cleanup();
+    }
+  });
+
+  it('logs standalone label (never conversation content or account info) when standalone conversation blocks draining', async () => {
+    const h = createHarness({ yieldTimeoutMs: 5_000, retryIntervalMs: 10 * 60_000 });
+    const infoSpy = vi.spyOn(log, 'info');
+    try {
+      const accId = h.accountIds[0];
+      const team = h.db.teams.createTeam('Demo', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
+      ]);
+      const [lead] = h.db.teams.members(team.id);
+      h.db.teams.saveSession(lead.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-lead', told: {} });
+      h.sessionsByServer.get('srv-a')!.set('s-lead', { id: 's-lead', state: 'idle', busy: false });
+      h.sessionsByServer.get('srv-a')!.set('private-user-chat-99', { id: 'private-user-chat-99', state: 'running', busy: true });
+
+      const entry = h.internal.entries.get(accId)!;
+      h.deploys.get(accId)!.mockResolvedValueOnce({
+        socket: entry.record.socket, token: entry.record.token, instanceId: entry.record.instanceId,
+        release: 'oldrel0000000000', outdated: true, targetRelease: 'newrel1111111111',
+      });
+      entry.nextUpdate = 0;
+      h.manager.reconcile();
+      await waitUntil(() => h.deploys.get(accId)!.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+
+      const skipLog = infoSpy.mock.calls.find(([msg]) => msg === 'Account Gate update yield skipped');
+      expect(skipLog).toBeDefined();
+      const meta = skipLog![1] as { reason?: string; busy?: string[] };
+      expect(meta.reason).toBe('standalone_busy');
+      expect(meta.busy).toEqual(['standalone']);
+      const serialized = JSON.stringify(skipLog);
+      expect(serialized).not.toContain('private-user-chat-99');
+      expect(serialized).not.toContain('box-a');
+      expect(serialized).not.toContain(accId);
     } finally {
       infoSpy.mockRestore();
       h.cleanup();
