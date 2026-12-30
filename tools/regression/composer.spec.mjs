@@ -35,7 +35,7 @@ const settings = page => page.getByRole('button', { name: /^Model settings/ });
 const card = page => page.locator('.chat-question');
 let nextId = 100;
 
-// A real tool asks through Gate. Only a Gate that knows it reports whether several options may be chosen.
+// A real tool asks through Gate, which reports that Codex takes one option. `multiple` stands for another tool, and null for an older Gate.
 async function ask(page, gate, questions, multiple) {
   gate.native.multiple = multiple;
   await gate.open(page);
@@ -50,7 +50,7 @@ const target = { id: 'env', question: 'Deploy target?', options: ['staging', 'pr
 const answered = (id, answers) => [{ id, result: { answers: Object.fromEntries(Object.entries(answers).map(([key, value]) => [key, { answers: [value] }])) } }];
 
 test('one single-choice question is answered by its option, once', async ({ page, gate }) => {
-  const id = await ask(page, gate, [target], false);
+  const id = await ask(page, gate, [target]);
   let posts = 0;
   let release;
   const held = new Promise(resolve => { release = resolve; });
@@ -111,7 +111,7 @@ test('options wait for Send when several may be chosen', async ({ page, gate }) 
 });
 
 test('an older Gate does not say whether several may be chosen, so options wait for Send', async ({ page, gate }) => {
-  const id = await ask(page, gate, [target]);
+  const id = await ask(page, gate, [target], null);
   await card(page).getByRole('button', { name: 'prod' }).click();
   await expect(page.getByLabel('Deploy target?')).toHaveValue('prod');
   await page.waitForTimeout(150);

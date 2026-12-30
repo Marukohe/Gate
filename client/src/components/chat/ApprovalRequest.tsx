@@ -4,10 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { Question, Request } from '@shared/types';
 
-// Only a Gate that reports this knows that one option is the whole answer. Older ones leave it out.
-type AskedQuestion = Question & { multiple?: boolean };
-
-const answerOf = (question: AskedQuestion, text: Record<string, string>, chosen: Record<string, string[]>) =>
+const answerOf = (question: Question, text: Record<string, string>, chosen: Record<string, string[]>) =>
   [...question.options.filter((option) => chosen[question.id]?.includes(option)), text[question.id]?.trim() ? text[question.id] : ''].filter(Boolean).join(', ');
 
 export function ApprovalRequest({ request, onAnswer }: { request: Request; onAnswer: (value: object) => Promise<void> }) {
@@ -21,8 +18,9 @@ export function ApprovalRequest({ request, onAnswer }: { request: Request; onAns
   const [chosen, setChosen] = useState<Record<string, string[]>>({});
   const [sending, setSending] = useState<string>();
   const waiting = busy || request.answering || accepted === request;
-  const questions: AskedQuestion[] = request.questions;
+  const { questions } = request;
   const only = questions.length === 1 ? questions[0] : undefined;
+  // Only a Gate that reports this knows that one option is the whole answer. Older ones leave it out.
   const direct = only?.multiple === false;
   const complete = questions.every((question) => answerOf(question, text, chosen));
 
@@ -38,7 +36,7 @@ export function ApprovalRequest({ request, onAnswer }: { request: Request; onAns
     event.preventDefault();
     if (complete) void answer({ answers: Object.fromEntries(questions.map((question) => [question.id, answerOf(question, text, chosen)])) });
   }
-  function choose(question: AskedQuestion, option: string) {
+  function choose(question: Question, option: string) {
     if (direct) { void answer({ answers: { [question.id]: option } }, option); return; }
     if (question.multiple) {
       setChosen((current) => {
@@ -47,7 +45,7 @@ export function ApprovalRequest({ request, onAnswer }: { request: Request; onAns
       });
     } else setText((current) => ({ ...current, [question.id]: option }));
   }
-  const isChosen = (question: AskedQuestion, option: string) => question.multiple ? !!chosen[question.id]?.includes(option)
+  const isChosen = (question: Question, option: string) => question.multiple ? !!chosen[question.id]?.includes(option)
     : direct ? sending === option : text[question.id] === option;
 
   const asks = request.kind === 'question';

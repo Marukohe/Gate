@@ -138,7 +138,11 @@ export interface ScheduledPrompt extends ScheduleSettings {
 }
 export type FilePreview = { path: string; size: number } &
   ({ kind: 'text'; text: string } | { kind: 'image' | 'download' });
-export interface Question { id: string; text: string; options: string[]; secret: boolean }
+export interface Question {
+  id: string; text: string; options: string[]; secret: boolean;
+  /** Whether several options may be chosen, joined by ", " in the answer. Left out when the tool does not say; older Gates never send it. */
+  multiple?: boolean;
+}
 export interface Request {
   id: string; threadId: string; turnId?: string; method: string; title: string; detail: string;
   kind: 'approval' | 'question' | 'permissions' | 'unsupported'; choices: string[]; questions: Question[]; answering: boolean;

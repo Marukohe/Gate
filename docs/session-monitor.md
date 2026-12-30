@@ -243,7 +243,9 @@ A saved thread can be resumed on this backend; Gate cannot attach to a separate 
 
 Approvals and supported questions are shared across Gate browser clients. Only provider-offered decisions are accepted,
 and answers are sent once. For one question with a single choice, clicking an option sends it. When several options or
-questions can be answered, choose first and then press **Send**. Antigravity runs with `--dangerously-skip-permissions` and auto-selects offered allow choices
+questions can be answered, choose first and then press **Send**. Gate reports this as `multiple` on each question in
+`requests`: `true` when several options may be chosen, with the answer joining them by `, `, and `false` for exactly one.
+It is left out when the tool does not say, and by older Gates. Options then wait for **Send**. Antigravity runs with `--dangerously-skip-permissions` and auto-selects offered allow choices
 if an ACP permission request still arrives. Claude Code auto-selects the one-time allow choice, so no rule is saved to `.claude/settings.local.json`;
 plan approvals still appear in Gate. OpenCode presents its native allow or reject choices in Gate. Codex requests
 clear on native confirmation.

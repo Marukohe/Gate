@@ -138,6 +138,26 @@ it('explains Qoder credit failures and auto-approves tool requests while keeping
   } finally { backend.close(); }
 });
 
+it('says which questions take several options and passes the joined answer on', async () => {
+  const questions = [{ question: 'Where?', multiSelect: false, options: [{ label: 'A' }] }, { question: 'Which?', multiSelect: true, options: [{ label: 'B' }, { label: 'C' }] }, { question: 'When?', options: [{ label: 'D' }] }];
+  let asked: unknown;
+  const { sdk } = fakeSdk(async function* (_message, options) {
+    asked = await options.canUseTool('AskUserQuestion', { questions }, { signal: new AbortController().signal });
+    yield { type: 'result', subtype: 'success' };
+  });
+  const backend = backendWith(sdk, (_tool, input) => allowOnce(input));
+  try {
+    backend.sync([server]);
+    await backend.refresh('c');
+    await backend.input('c', 's1', 'hi');
+    await vi.waitFor(async () => expect((await backend.detail('c', 's1')).requests).toHaveLength(1));
+    const [request] = (await backend.detail('c', 's1')).requests;
+    expect(request.questions.map(({ multiple }) => multiple)).toEqual([false, true, false]);
+    await backend.answer('c', 's1', request.id, { answers: { '0': 'A', '1': 'B, C', '2': 'D' } });
+    await vi.waitFor(() => expect(asked).toEqual({ behavior: 'allow', updatedInput: { questions, answers: { 'Where?': 'A', 'Which?': 'B, C', 'When?': 'D' } } }));
+  } finally { backend.close(); }
+});
+
 it('reads account quotas through an idle query and live context from an open conversation', async () => {
   const { sdk, queries } = fakeSdk(answer);
   const backend = backendWith(sdk, (_tool, input) => allowOnce(input), {
