@@ -181,6 +181,80 @@ test('switching and hiding panels preserves scroll, drafts, file location, and r
   expect(gate.native.writes).toHaveLength(0);
 });
 
+test('opening, switching, and closing right panels keeps the same paragraph in a long multi-paragraph reply', async ({ page, gate }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const paragraph = (i) => `P${i} ` + 'Detailed engineering note about reading position in a long answer. '.repeat(5);
+  const longReply = [
+    { item: { id: 'intro', type: 'agentMessage', text: 'Intro' } },
+    {
+      item: {
+        id: 'long-reply',
+        type: 'agentMessage',
+        text: [
+          ...Array.from({ length: 18 }, (_, i) => paragraph(i)),
+          '```ts\nconst keepReadingPosition = true;\n```',
+          ...Array.from({ length: 22 }, (_, i) => paragraph(i + 18)),
+        ].join('\n\n'),
+      },
+    },
+    { item: { id: 'tail', type: 'agentMessage', text: 'Existing history' } },
+  ];
+  const origRequest = gate.native.request.bind(gate.native);
+  gate.native.request = (method, params) => (method === 'thread/items/list' ? { data: longReply, nextCursor: null } : origRequest(method, params));
+  await page.routeWebSocket('**/ws/terminal?*', (ws) => {
+    ws.send(JSON.stringify({ type: 'ready', cwd: '/repo', terminalId: 'long-reply-term' }));
+  });
+
+  await gate.open(page);
+  const scroller = page.getByRole('region', { name: 'Conversation', exact: true });
+  const topParagraph = () => scroller.evaluate((node) => {
+    const edge = node.getBoundingClientRect().top;
+    const p = [...node.querySelectorAll('p')]
+      .filter((el) => /^P\d+ /.test(el.textContent ?? ''))
+      .find((el) => el.getBoundingClientRect().bottom > edge + 1);
+    return {
+      width: node.clientWidth,
+      tag: p?.textContent?.split(' ')[0] ?? null,
+      offset: p ? p.getBoundingClientRect().top - edge : null,
+    };
+  });
+
+  await scroller.evaluate((el) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.7); });
+  await page.waitForTimeout(150);
+  const initial = await topParagraph();
+  expect(initial.tag).toMatch(/^P\d+$/);
+
+  // Open Files (narrows conversation) -> stays on the exact same paragraph and offset.
+  await page.getByRole('button', { name: 'Open files', exact: true }).click();
+  await expect.poll(async () => {
+    const cur = await topParagraph();
+    return cur.width < initial.width && cur.tag === initial.tag && Math.abs(cur.offset - initial.offset) <= 2;
+  }).toBe(true);
+
+  // Switch to Git -> stays on the exact same paragraph and offset.
+  await page.getByRole('button', { name: 'Open Git', exact: true }).click();
+  await expect.poll(async () => {
+    const cur = await topParagraph();
+    return cur.tag === initial.tag && Math.abs(cur.offset - initial.offset) <= 2;
+  }).toBe(true);
+
+  // Open Terminal -> stays on the exact same paragraph and offset.
+  await page.getByRole('button', { name: 'Open terminal', exact: true }).click();
+  await expect(page.locator('.terminal-screen canvas')).toBeVisible();
+  await expect.poll(async () => {
+    const cur = await topParagraph();
+    return cur.tag === initial.tag && Math.abs(cur.offset - initial.offset) <= 2;
+  }).toBe(true);
+
+  // Close panels -> width restores and stays on the exact same paragraph and offset.
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.getByRole('button', { name: 'Close Git', exact: true }).click();
+  await expect.poll(async () => {
+    const cur = await topParagraph();
+    return cur.width === initial.width && cur.tag === initial.tag && Math.abs(cur.offset - initial.offset) <= 2;
+  }).toBe(true);
+});
+
 test('expired re-login uses flat dialog and returns to the original conversation without replaying actions', async ({ page, gate }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await gate.open(page);

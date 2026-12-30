@@ -43,7 +43,22 @@ interface PendingAnchorRestore {
 // A disclosure occupies the last tool's place in the history. Use its real
 // ID for restoration, including when the cached history has been evicted.
 const messageSelector = '[data-message-id]:not([hidden] *), [data-update-for]';
+const blockSelector = 'p, h1, h2, h3, h4, h5, h6, li, pre, tr, blockquote, .katex-display';
 const anchorId = (el: HTMLElement) => el.dataset.messageId ?? el.dataset.updateFor;
+
+function findVisibleBlock(anchorEl: HTMLElement, edge: number): { index: number; el: HTMLElement } | undefined {
+  const blocks = anchorEl.querySelectorAll<HTMLElement>(blockSelector);
+  let found: { index: number; el: HTMLElement } | undefined;
+  for (let index = 0; index < blocks.length; index++) {
+    const el = blocks[index];
+    const rect = el.getBoundingClientRect();
+    if (!rect.height || rect.bottom <= edge + 1) continue;
+    if (!found) found = { index, el };
+    else if (found.el.contains(el)) found = { index, el };
+    else break;
+  }
+  return found;
+}
 
 function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string): ScrollAnchor | undefined {
   if (!node || !node.clientHeight) return undefined;
@@ -55,7 +70,7 @@ function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string):
   let match = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (items[mid].getBoundingClientRect().bottom > edge) {
+    if (items[mid].getBoundingClientRect().bottom > edge + 1) {
       match = mid;
       hi = mid - 1;
     } else {
@@ -65,7 +80,14 @@ function captureScrollAnchor(node: HTMLElement | null, historyVersion?: string):
   if (match < 0) return undefined;
   const el = items[match];
   const itemId = anchorId(el);
-  return itemId ? { itemId, offset: el.getBoundingClientRect().top - edge, historyVersion } : undefined;
+  if (!itemId) return undefined;
+  const block = findVisibleBlock(el, edge);
+  return {
+    itemId,
+    offset: el.getBoundingClientRect().top - edge,
+    ...(block ? { blockIndex: block.index, blockOffset: block.el.getBoundingClientRect().top - edge } : {}),
+    historyVersion,
+  };
 }
 
 function findMessageElement(node: HTMLElement, itemId: string): HTMLElement | undefined {
@@ -305,9 +327,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (!anchor) return;
     const anchorEl = findMessageElement(node, anchor.itemId);
     if (!anchorEl) return;
+    const blockEl = anchor.blockIndex !== undefined ? anchorEl.querySelectorAll<HTMLElement>(blockSelector)[anchor.blockIndex] : undefined;
+    const targetEl = blockEl ?? anchorEl;
+    const rawOffset = blockEl && anchor.blockOffset !== undefined ? anchor.blockOffset : anchor.offset;
     const edge = node.getBoundingClientRect().top;
-    const offset = anchor.offset <= -anchorEl.getBoundingClientRect().height ? 0 : anchor.offset;
-    const delta = anchorEl.getBoundingClientRect().top - (edge + offset);
+    const offset = rawOffset <= -targetEl.getBoundingClientRect().height ? 0 : rawOffset;
+    const delta = targetEl.getBoundingClientRect().top - (edge + offset);
     if (Math.abs(delta) >= 0.5) node.scrollTop += delta;
     lastScrollTop.current = node.scrollTop;
   }, []);
