@@ -164,8 +164,43 @@ test('team heading collapses tools by rem across 100%-200% zoom and widths witho
   await expect(backlogPanel).toHaveCount(0);
   await expect(more).toBeFocused();
 
+  // Toggling across the 40em (640px content-box) breakpoint at 100% zoom must always keep ⋯, Simple, and Search Gate in sync
+  // (guards against Chromium's nested-container rem invalidation bug).
+  await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
+  await toggleSidebar(false);
+  const simple = page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: 'Simple mode', exact: true });
+  const search = page.locator('.gate-workspace .gate-header > [aria-label="Search Gate"]');
+  for (let i = 0; i < 12; i++) {
+    const w = i % 2 === 0 ? 640 : 700;
+    await page.setViewportSize({ width: w, height: 800 });
+    const expectWide = w === 700;
+    await expect(simple, `toggle #${i} (${w}px): Simple`).toBeVisible({ visible: expectWide });
+    await expect(search, `toggle #${i} (${w}px): Search`).toBeVisible({ visible: expectWide });
+    await expect(more, `toggle #${i} (${w}px): More`).toBeVisible({ visible: !expectWide });
+  }
+  for (const w of [640, 650, 660, 670, 680, 690, 700, 690, 680, 670, 660, 650, 640]) {
+    await page.setViewportSize({ width: w, height: 800 });
+    const synced = await page.evaluate(() => {
+      const s = getComputedStyle(document.querySelector('[aria-label="Simple mode"]')).display !== 'none';
+      const q = getComputedStyle(document.querySelector('.gate-workspace .gate-header > [aria-label="Search Gate"]')).display !== 'none';
+      const m = getComputedStyle(document.querySelector('[aria-label="More team actions"]')).display !== 'none';
+      return s === q && m !== s;
+    });
+    expect(synced, `step ${w}px keeps Simple/Search/More in sync`).toBe(true);
+  }
+
+  // At 100% zoom on common 360px and 375px phone widths, Open sidebar keeps its original 32px width.
+  for (const w of [360, 375]) {
+    await page.setViewportSize({ width: w, height: 800 });
+    const openBtn = page.getByRole('button', { name: 'Open sidebar', exact: true });
+    await expect(openBtn).toBeVisible();
+    expect(Math.round((await openBtn.boundingBox()).width)).toBe(32);
+  }
+
   // Focusing a wide toolbar button and zooming 100% -> 200% moves focus to ⋯ instead of losing it to body,
   // and zooming 200% -> 100% moves focus back into the toolbar when ⋯ hides.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await toggleSidebar(true);
   await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
   const simpleBtn = page.getByRole('group', { name: 'Team tools' }).getByRole('button', { name: 'Simple mode', exact: true });
   await expect(simpleBtn).toBeVisible();
@@ -179,16 +214,37 @@ test('team heading collapses tools by rem across 100%-200% zoom and widths witho
 
 test.describe('touch menu at 200% zoom', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-  test('⋯ stays tappable and opens hidden Members and Tasks sheets on a phone', async ({ page, gate }) => {
+  test('⋯ stays tappable and opens hidden Members and Tasks sheets on a phone, and touch + paused never overlaps', async ({ page, gate }) => {
     const serverId = gate.serverUrl.split('/').at(-1);
     const team = gate.teamStore.createTeam('Touch Zoom Team', 'Tap test', [
       { handle: 'Lead', role: 'lead', duty: 'Lead', serverId, cwd: '/repo' },
+      { handle: 'Omar', role: 'developer', duty: 'Dev', serverId, cwd: '/repo' },
       { handle: 'Rae', role: 'reviewer', duty: 'Rev', serverId, cwd: '/repo' },
+      { handle: 'Kai', role: 'developer', duty: 'Dev', serverId, cwd: '/repo' },
     ]);
+    const members = gate.teamStore.members(team.id);
+    for (let i = 1; i <= 12; i++) {
+      const task = gate.teamStore.createTask(team.id, `Open task ${i}`, 1);
+      gate.teamStore.updateTask(task.id, { phase: 'working' });
+    }
+    for (let i = 1; i <= 11; i++) {
+      gate.teamStore.backlog.add({ teamId: team.id, title: `Backlog item ${i}`, text: 'Follow up', memberId: members[0].id });
+    }
+    const fakeActivity = members.slice(0, 3).map((m) => ({
+      memberId: m.id, state: 'running', doing: 'working', startedAt: Date.now() - 60_000,
+    }));
+    gate.native.beforeApi = (req, res, next) => {
+      if (req.method === 'GET' && req.path === `/teams/${team.id}`) {
+        const json = res.json.bind(res);
+        res.json = (body) => json({ ...body, activity: fakeActivity });
+      }
+      next();
+    };
+    await page.addInitScript(() => { localStorage.setItem('gate-sidebar-open', 'false'); });
     await gate.open(page);
     await page.goto(`${gate.origin}/#team/${team.id}`);
-    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
     await expect(page.getByRole('textbox', { name: 'Message the team' })).toBeVisible();
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
     const more = page.getByRole('button', { name: 'More team actions', exact: true });
     await expect(more).toBeVisible();
     const box = await more.boundingBox();
@@ -202,5 +258,15 @@ test.describe('touch menu at 200% zoom', () => {
     expect((await membersItem.boundingBox()).height).toBeGreaterThanOrEqual(44);
     await membersItem.click();
     await expect(page.getByRole('dialog', { name: 'Members' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // Touch + paused ("Resume" label) + 3 working + 12 tasks + 11 backlog + closed sidebar must not overlap at 150%/1024, 200%/1366, or 100%/700.
+    expect((await page.request.put(`${gate.origin}/api/teams/${team.id}`, { headers: { Origin: gate.origin }, data: { paused: true } })).ok()).toBe(true);
+    await expect(page.getByText('The team is paused.', { exact: false })).toBeVisible();
+    for (const [zoom, width] of [[150, 1024], [200, 1366], [100, 700]]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.evaluate((pct) => { document.documentElement.style.fontSize = `${pct}%`; }, zoom);
+      await expect.poll(async () => (await inspectHeader(page)).issues, { message: `touch paused ${zoom}% w=${width}` }).toEqual([]);
+    }
   });
 });

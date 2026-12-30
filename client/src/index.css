@@ -319,7 +319,7 @@
   .gate-workspace .gate-header { gap: 0.125rem; padding-inline: 0.375rem; }
   .gate-workspace .gate-header > [data-size="icon-sm"] { width: 1.75rem; }
 }
-@container session-heading (max-width: 22.4375rem) {
+@container session-heading (max-width: 18em) {
   .gate-header > [data-size="icon-sm"] { width: 1.75rem; }
 }
 .gate-brand { display: flex; align-items: center; gap: 0.65rem; font-size: 1.05rem; font-weight: 650; letter-spacing: -0.04em; }
@@ -896,15 +896,24 @@ div:has(> .team-heading) > .gate-title { display: none; }
 .team-tool-count { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 @media (hover: hover) { .team-tool:not([aria-expanded="true"]):hover { background: var(--row-hover); } }
 .team-toolbar .team-tool-wide, .team-tool-full, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: none; }
-@container session-heading (min-width: 40rem) {
+/* Use em (resolved against .gate-header's root-inherited font size) so container queries follow base text zoom
+   without hitting Blink's stale-invalidation bug on rem-unit named container queries. */
+@container session-heading (min-width: 40em) {
   .team-toolbar .team-tool-wide, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: inline-flex; }
   .team-toolbar .team-tool-more { display: none; }
 }
-@container session-heading (min-width: 52.5rem) { .team-tool-full { display: inline; } .team-toolbar { gap: 0.25rem; } }
-@container session-heading (max-width: 29.9375rem) { .team-crumb, .team-crumb-line { display: none; } }
-@container session-heading (max-width: 21.5625rem) { .team-toolbar .team-faces > .team-avatar + .team-avatar, .team-toolbar .team-tool-icon { display: none; } }
-@container session-heading (max-width: 18rem) { .team-toolbar .team-tool-tasks { display: none; } }
-@container session-heading (max-width: 13.5rem) {
+/* Touch buttons are at least 2.75rem wide, so paused teams ("Resume") need 44em before expanding out of ⋯. */
+@media (pointer: coarse) {
+  @container session-heading (width < 44em) {
+    .team-toolbar .team-tool-wide, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: none; }
+    .team-toolbar .team-tool-more { display: inline-flex; }
+  }
+}
+@container session-heading (min-width: 52.5em) { .team-tool-full { display: inline; } .team-toolbar { gap: 0.25rem; } }
+@container session-heading (max-width: 29.9375em) { .team-crumb, .team-crumb-line { display: none; } }
+@container session-heading (max-width: 21.5625em) { .team-toolbar .team-faces > .team-avatar + .team-avatar, .team-toolbar .team-tool-icon { display: none; } }
+@container session-heading (max-width: 18em) { .team-toolbar .team-tool-tasks { display: none; } }
+@container session-heading (max-width: 13.5em) {
   .team-heading { gap: 0.25rem; }
   .team-title { min-width: 1.5rem; padding-inline: 0.25rem 0; }
   .team-toolbar .team-tool-members { display: none; }
