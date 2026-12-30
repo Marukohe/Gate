@@ -54,7 +54,8 @@ describe('team suggestions', () => {
     expect(prompt).toContain("Use each platform's matching preset");
     expect(prompt).toContain("Gate already gives each member their preset's general duty.");
     expect(prompt).toContain('leave duty as "" when there is nothing project-specific to add');
-    expect(prompt).not.toContain('title');
+    const instructions = prompt.slice(0, prompt.lastIndexOf('\n'));
+    expect(instructions).not.toContain('title');
     expect(prompt).toContain('keep duties and reasons consistent with the chosen platform');
     const payload = JSON.parse(prompt.split('\n').at(-1)!);
     expect(payload.presets.map((p: { id: string }) => p.id)).not.toContain('mobile-developer');
@@ -285,17 +286,19 @@ describe('team suggestions', () => {
     const kept = [
       { handle: 'Kai', role: 'developer' as const, title: '宣发主管', duty: '', keep: true, serverId: 'claude', cwd: '/host' },
       { handle: 'promo', role: 'developer' as const, title: 'Marketing', duty: '', keep: true, serverId: 'claude', cwd: '/host' },
+      { handle: 'rev', role: 'reviewer' as const, duty: '', keep: true, serverId: 'codex', cwd: '/host' },
       { handle: 'legacy', role: 'developer' as const, title: 'Mobile developer', duty: '', keep: true, serverId: 'codex', cwd: '/host' },
     ];
     const job = jobs.start('发布产品官网并优化客户端', undefined, kept);
     await vi.waitFor(() => expect(job.status).toBe('done'), { interval: 1 });
     const prompt = suggest.mock.calls[0][1];
-    const schemaLine = prompt.split('\n')[2];
-    expect(schemaLine).not.toContain('title');
+    const instructions = prompt.slice(0, prompt.lastIndexOf('\n'));
+    expect(instructions).not.toContain('title');
     const payload = JSON.parse(prompt.split('\n').at(-1)!);
     expect(payload.keptMembers).toEqual([
       { handle: 'Kai', role: 'developer', title: '宣发主管', duty: '' },
       { handle: 'promo', role: 'developer', title: 'Marketing', preset: 'marketing', duty: '' },
+      { handle: 'rev', role: 'reviewer', preset: 'reviewer', duty: '' },
       { handle: 'legacy', role: 'developer', title: 'Mobile developer', duty: '' },
     ]);
     expect(job.proposal!.members).toEqual(expect.arrayContaining(kept));
