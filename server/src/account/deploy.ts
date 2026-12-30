@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { Client } from 'ssh2';
 import { hasProxyEnv, interactiveProxyEnv } from '../agents/executable.js';
 import { connectLocal, LocalClient } from '../local.js';
+import { log } from '../logger.js';
 import { execRemote, quote } from '../ssh.js';
 import { socketJson } from './remote.js';
 // Read the version at runtime: Node rejects JSON imports without an import attribute, which Bun accepts.
@@ -322,19 +323,42 @@ async function identify(ssh: Client, socket: string, token: string): Promise<{ i
   return { instanceId: gate.instanceId, release, pid };
 }
 
-// The tool-level flag survives visibility filters. Older account Gates only report session states.
-type AccountMonitor = { servers?: { compacting?: boolean; sessions?: { state?: string }[] }[] };
+// The tool-level flags survive visibility filters. Newer account Gates report unfiltered hiddenBusy;
+// older account Gates that omit hiddenBusy fall back once to visible sessions + compacting so they can upgrade.
+type AccountMonitor = {
+  servers?: {
+    compacting?: boolean;
+    hasFilters?: boolean;
+    hiddenBusy?: unknown;
+    hiddenBusySessions?: unknown;
+    sessions?: { state?: string }[];
+  }[];
+};
+
+function usesLegacyHiddenCheck(monitor: AccountMonitor | undefined) {
+  return Array.isArray(monitor?.servers) && monitor.servers.some((server) =>
+    Boolean(server && typeof server === 'object' && server.hasFilters && server.hiddenBusy === undefined));
+}
+
 export function accountBusy(monitor: AccountMonitor | undefined) {
   if (!Array.isArray(monitor?.servers)) return true;
   return monitor.servers.some((server) => {
     if (!server || typeof server !== 'object') return true;
     if (server.compacting) return true;
+    if (server.hiddenBusy !== undefined) {
+      if (typeof server.hiddenBusy !== 'boolean' || server.hiddenBusy) return true;
+    }
+    if (server.hiddenBusySessions !== undefined) {
+      if (!Array.isArray(server.hiddenBusySessions) || server.hiddenBusySessions.length > 0) return true;
+    }
     if (!Array.isArray(server.sessions)) return true;
     return server.sessions.some((session) => !session || typeof session.state !== 'string' || !session.state || session.state === 'running' || session.state === 'waiting');
   });
 }
-async function busy(ssh: Client, socket: string, token: string) {
-  return accountBusy(await socketJson<AccountMonitor>(ssh, socket, token, '/api/monitor', 15_000));
+async function busy(ssh: Client, socket: string, token: string, noteLegacy?: () => void) {
+  const monitor = await socketJson<AccountMonitor>(ssh, socket, token, '/api/monitor', 15_000);
+  if (usesLegacyHiddenCheck(monitor)) noteLegacy?.();
+  return accountBusy(monitor);
 }
 
 function runSh(ssh: Client, script: string, args: string[] = [], timeout = 20_000) {
@@ -880,7 +904,14 @@ async function syncMetadata(ssh: Client, root: string, recordedRelease: string, 
 // detached from SSH. An older running build keeps serving until it is idle.
 export async function deployAccountGate(
   ssh: Client,
-  options: { cacheDir?: string; known?: Pick<AccountGate, 'token'>; installDir?: string; startupTimeoutMs?: number; stopTimeoutMs?: number } = {},
+  options: {
+    cacheDir?: string;
+    known?: Pick<AccountGate, 'token'>;
+    installDir?: string;
+    startupTimeoutMs?: number;
+    stopTimeoutMs?: number;
+    beforeStop?: () => boolean | Promise<boolean>;
+  } = {},
 ) {
   const target = await accountTarget(ssh);
   const mac = target.startsWith('darwin-');
@@ -908,6 +939,13 @@ export async function deployAccountGate(
   const nextPidFile = posix.join(root, 'gate.pid.next');
   const cleanupStaged = () => execRemote(ssh, `rm -f ${quote(nextPidFile)}${mac ? ` ${quote(nextReleaseFile)}` : ''}`).catch(() => {});
 
+  let loggedLegacyHiddenCheck = false;
+  const noteLegacyHiddenCheck = () => {
+    if (loggedLegacyHiddenCheck) return;
+    loggedLegacyHiddenCheck = true;
+    log.info('Older account Gate does not report hiddenBusy; using legacy visible-session check for this update.');
+  };
+
   if (current) {
     if (current.release === release) {
       await syncMetadata(ssh, root, recordedRelease, recordedPid, release, current.pid).catch(() => {});
@@ -931,7 +969,7 @@ export async function deployAccountGate(
     }
     await syncMetadata(ssh, root, recordedRelease, recordedPid, verifiedRelease, current.pid ?? listener.pid).catch(() => {});
     await cleanupStaged();
-    if (await busy(ssh, socket, saved).catch(() => true)) {
+    if (await busy(ssh, socket, saved, noteLegacyHiddenCheck).catch(() => true)) {
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
     }
   } else {
@@ -1002,8 +1040,12 @@ chmod 700 "$2"
 mv -f "$2" "$3"`, [scriptContent, `${start}.${randomUUID()}.new`, start]);
 
   if (current) {
-    // Re-check busy after upload/unpack so active conversations are never interrupted.
-    if (await busy(ssh, socket, saved).catch(() => true)) {
+    // Hold new team dispatches before the final busy check so nothing sneaks in right before stopping the old Gate.
+    if (options.beforeStop && !(await options.beforeStop())) {
+      return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
+    }
+    // Re-check busy after upload/unpack and holding new starts so active conversations are never interrupted.
+    if (await busy(ssh, socket, saved, noteLegacyHiddenCheck).catch(() => true)) {
       return { socket, token: saved, instanceId: current.instanceId, release: actualRelease, outdated: true };
     }
     if (!mac) {
