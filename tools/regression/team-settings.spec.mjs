@@ -572,3 +572,69 @@ for (const width of [1440, 390]) test(`temporary task members can start a new se
   expect(puts).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
 });
+
+for (const width of [1440, 390]) test(`Team settings list temporary members only while their task is unfinished at ${width}px`, async ({ page, gate }) => {
+  const { id, store, puts, form } = await setup(page, gate, width);
+  const serverId = gate.serverUrl.split('/').at(-1), finishedAt = Date.now();
+  const hire = (title, handle, phase) => {
+    const task = store.createTask(id, title, 40);
+    const member = store.addMember(id, { handle, role: 'reviewer', duty: 'One-off check', serverId, cwd: '/repo' }, task.id);
+    store.saveSession(member.id, { serverId, cwd: '/repo', sessionId: `session-${handle}`, told: {} });
+    if (phase) store.updateTask(task.id, { phase, finishedAt });
+    return { task, member };
+  };
+  const done = hire('Finished work', 'TempDone', 'done');
+  hire('Stopped work', 'TempStop', 'cancelled');
+  store.addMessage({ teamId: id, taskId: done.task.id, from: done.member.id, kind: 'message', text: 'Checked the finished work.', payload: {} });
+  await page.reload();
+  const temps = form.locator('[data-temp-member]'), section = form.getByRole('region', { name: 'Temporary members', exact: true });
+  // What Gate sends after a change. Writing straight to the store does not.
+  const changed = () => { for (const socket of gate.sockets.clients) socket.send(JSON.stringify({ type: 'team', teamId: id })); };
+
+  // Only finished and stopped tasks: no section at all. The chat keeps their messages.
+  await teamTool(page, 'Team settings');
+  await settingsTab(form, 'Members');
+  await expect(form.getByRole('tab', { name: /^Members/ })).toHaveText('Members3');
+  await expect(section).toHaveCount(0);
+  await expect(form.getByText('For one task')).toHaveCount(0);
+
+  // The page is open while members join, a task ends and another is reopened.
+  const first = hire('Check payments', 'TempOne');
+  const second = hire('Check refunds', 'TempTwo');
+  changed();
+  await expect(temps).toHaveCount(2);
+  await expect(temps).toContainText(['TempOne', 'TempTwo']);
+  await settingsTab(form, 'General');
+  await teamName(form).fill('Port');
+  await settingsTab(form, 'Members');
+  // A low window, so there is something to scroll.
+  await page.setViewportSize({ width, height: 360 });
+  const scroller = form.locator('> .overflow-y-auto'), top = () => scroller.evaluate((element) => element.scrollTop);
+  await scroller.evaluate((element) => { element.scrollTop = 40; });
+  await expect.poll(top).toBe(40);
+
+  store.updateTask(first.task.id, { phase: 'done', finishedAt });
+  changed();
+  await expect(temps).toHaveCount(1);
+  await expect(temps).toContainText('TempTwo');
+  expect(await top()).toBe(40);
+  store.updateTask(first.task.id, { phase: 'working', finishedAt: null });
+  changed();
+  await expect(temps).toHaveCount(2);
+  await expect(temps.first()).toContainText('TempOne');
+  await expect(button(temps.first(), 'New session')).toBeEnabled();
+  store.updateTask(first.task.id, { phase: 'done', finishedAt });
+  store.updateTask(second.task.id, { phase: 'cancelled', finishedAt });
+  changed();
+  await expect(section).toHaveCount(0);
+
+  await expect(form.getByText('Unsaved changes')).toBeVisible();
+  await settingsTab(form, 'General');
+  await expect(teamName(form)).toHaveValue('Port');
+  expect(puts).toEqual([]);
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(form, 'Cancel').click();
+  await page.setViewportSize({ width, height: 844 });
+  await expect(page.getByRole('log', { name: 'Group messages' })).toContainText('TempDone');
+  expect(store.members(id).filter(({ taskId }) => taskId)).toHaveLength(4);
+});
