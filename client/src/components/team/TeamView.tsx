@@ -18,7 +18,7 @@ import { MembersPanel } from './MembersPanel';
 import { useSidePanel, type PanelName } from './use-side-panel';
 import type { MemberTurnState } from './MemberModel';
 import { TeamSettings } from './TeamEditor';
-import { QuestionCard, type RowContext } from './TeamMessageRow';
+import { LeadSessionLink, QuestionCard, type RowContext } from './TeamMessageRow';
 import { NewMessageNotice, TeamMessageList } from './TeamMessageList';
 import { isOpen } from './labels';
 import { MentionInput } from './MentionInput';
@@ -159,8 +159,11 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
   const task = detail?.tasks.find((entry) => entry.id === taskId);
   const messages = useMemo(() => detail?.messages.filter((message) => !taskId || message.taskId === taskId) ?? [], [detail?.messages, taskId]);
   const hasMore = !!detail?.hasMore;
+  const leadMessage = !taskId && !hasMore ? messages.find(({ payload }) => payload.leadSession) : undefined;
+  const chatMessages = useMemo(() => (hasMore ? messages.filter(({ payload }) => !payload.leadSession) : messages), [hasMore, messages]);
+  const hasChat = chatMessages.some(({ payload }) => !payload.leadSession);
   const [arrange] = useState(createArranger);
-  const rows = useMemo(() => simple ? arrange(messages, hasMore) : fullRows(messages), [arrange, hasMore, messages, simple]);
+  const rows = useMemo(() => simple ? arrange(chatMessages, hasMore) : fullRows(chatMessages), [arrange, chatMessages, hasMore, simple]);
   const openQuestions = useMemo(() => {
     if (!detail) return quietQuestions;
     // Older Gate servers omit detail.questions; fall back to open questions present in loaded messages.
@@ -656,11 +659,12 @@ export function TeamView({ id, visible = true, headerTarget, onOpenSession, onSe
           atBottom.current = false;
           void useTeamStore.getState().loadOlder(id).catch((error: Error) => setError(error.message)).finally(() => setLoadingOlder(false));
         }}>Show earlier messages</Button></div>}
-        {messages.length > 0 && <TeamMessageList filter={taskId} rows={rows} simple={simple} context={context} showTask={!taskId && detail.tasks.length > 1}
+        {hasChat && <TeamMessageList filter={taskId} rows={rows} simple={simple} context={context} showTask={!taskId && detail.tasks.length > 1}
           atBottom={atBottom} onLeaveEnd={leaveEnd} focusId={pendingJumpId} highlightedId={highlightedMessageId} />}
-        {!messages.some(({ payload }) => !payload.leadSession) && (task ? <p className="py-8 text-center text-xs text-muted-foreground">Messages about #{task.number} show here.</p> : <div className={`${messages.length ? 'pt-10' : 'pt-16'} pb-16 text-center`}><p className="text-lg font-medium tracking-tight">{team.name}</p>
+        {!hasChat && (task ? <p className="py-8 text-center text-xs text-muted-foreground">Messages about #{task.number} show here.</p> : <div className="team-welcome py-16 text-center"><p className="text-lg font-medium tracking-tight">{team.name}</p>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{team.goal}</p>
-          <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p></div>)}
+          <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">Tell the team what you want in one message. The lead splits the work, and you can follow it here.</p>
+          {leadMessage && <LeadSessionLink message={leadMessage} onOpenSession={onOpenSession} />}</div>)}
         <WorkingNow live={live} waiting={waiting} context={context} simple={simple} onShow={showMember} />
         {team.paused && <p role="status" className="mt-3 text-center text-xs text-muted-foreground">The team is paused. Turns that already started will finish.</p>}
       </div>
