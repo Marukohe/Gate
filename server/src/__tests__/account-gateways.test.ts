@@ -72,6 +72,43 @@ it('shows account Gate connections as the parent SSH account and routes their re
   } finally { gateways.close(); db.close(); }
 });
 
+it('qualifies and deduplicates unavailable schedule sources while keeping schedules from older Gates', async () => {
+  const db = createDb(':memory:');
+  const servers: HttpServer[] = [];
+  let gateways: Gateways | undefined;
+  const addPeer = async (name: string, body?: object) => {
+    const peer = express();
+    peer.get('/api/schedules', (req, res) => {
+      if (req.query.local !== '1') return res.sendStatus(400);
+      if (!body) return res.sendStatus(503);
+      res.json(body);
+    });
+    const server = createServer(peer);
+    servers.push(server);
+    new WebSocketServer({ server });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    db.saveGateway({ id: name, name, url, token: 'test', instanceId: name });
+  };
+  try {
+    await addPeer('East', { schedules: [], unavailable: ['Office box', 'Build box', 'Office box'] });
+    await addPeer('Invalid', { schedules: [], unavailable: [null] });
+    await addPeer('Legacy', { schedules: [{ id: 'old', serverId: 'conn' }] });
+    await addPeer('Offline');
+    await addPeer('West', { schedules: [{ id: 'new', serverId: 'conn' }], unavailable: ['Office box'] });
+    gateways = new Gateways(db, () => {});
+    expect(await gateways.schedules()).toEqual({
+      schedules: [{ id: 'old', serverId: 'Legacy~conn' }, { id: 'new', serverId: 'West~conn' }],
+      unavailable: ['Office box · East', 'Build box · East', 'Invalid', 'Offline', 'Office box · West'],
+    });
+    expect(await gateways.schedules(true)).toEqual({ schedules: [], unavailable: [] });
+  } finally {
+    gateways?.close();
+    for (const server of servers) server.close();
+    db.close();
+  }
+});
+
 it('retries idempotent GET once when a peer drops a pooled connection, but never replays failed POST writes', async () => {
   let getAttempts = 0;
   let postAttempts = 0;
