@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountBusy, deployAccountGate, type AccountGate } from '../account/deploy.js';
+import { accountBusy, deployAccountGate, inspectLegacyFilteredServer, type AccountGate } from '../account/deploy.js';
 import { AccountGates, type AccountGatesOptions } from '../account/manager.js';
 import type { AccountGateRecord } from '../account/store.js';
 import { createDb } from '../db.js';
@@ -100,7 +100,7 @@ function createHarness(options: AccountGatesOptions & { accounts?: { name: strin
   } as unknown as Gateways;
 
   const manager = new AccountGates(db, gateways, tmpdir(), {
-    yieldTimeoutMs: options.yieldTimeoutMs ?? 500,
+    yieldTimeoutMs: options.yieldTimeoutMs ?? 5_000,
     retryIntervalMs: options.retryIntervalMs ?? 10 * 60_000,
     settlePollMs: options.settlePollMs ?? 20,
   });
@@ -664,12 +664,15 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === '/api/monitor') {
     const busy = existsSync(busyFile);
+    const legacyFilterPath = join(dataDir, 'legacy-filter.json');
+    const legacyFilter = existsSync(legacyFilterPath) ? JSON.parse(readFileSync(legacyFilterPath, 'utf8')) : null;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({
       servers: [
         { id: 'local-ssh', name: 'Iso', host: '127.0.0.1', port: 22, username: 'me', tool: 'ssh', state: 'connected', sessions: [] },
         {
           id: 'tool-1', name: 'Iso', host: '127.0.0.1', port: 22, username: 'me', tool: 'codex', state: 'connected',
+          ...(legacyFilter ? { hasFilters: true } : {}),
           sessions: [
             { id: 'team-s1', name: 'S1', cwd: '/repo', preview: '', updatedAt: 1, state: busy ? 'running' : 'idle', canInput: true },
             { id: 'team-s2', name: 'S2', cwd: '/repo', preview: '', updatedAt: 1, state: 'idle', canInput: true },
@@ -682,6 +685,31 @@ const server = createServer(async (req, res) => {
   const detailMatch = /^\\/api\\/servers\\/tool-1\\/sessions\\/([^/]+)$/.exec(url.pathname);
   if (detailMatch && req.method === 'GET') {
     const sid = decodeURIComponent(detailMatch[1]);
+    const legacyFilterPath = join(dataDir, 'legacy-filter.json');
+    const legacyFilter = existsSync(legacyFilterPath) ? JSON.parse(readFileSync(legacyFilterPath, 'utf8')) : null;
+    const archivedSpec = legacyFilter?.sessionStates?.[sid];
+    if (archivedSpec === 'missing') {
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'no rollout found for thread' }));
+      return;
+    }
+    if (archivedSpec === 'error') {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'Disconnected' }));
+      return;
+    }
+    if (archivedSpec === 'idle' || archivedSpec === 'running') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({
+        session: { id: sid, name: sid, cwd: '/repo', preview: '', updatedAt: 1, state: archivedSpec, canInput: true },
+        items: [],
+        requests: [],
+        turnId: archivedSpec === 'running' ? 'turn-arch' : null,
+      }));
+      return;
+    }
     const busy = sid === 'team-s1' && existsSync(busyFile);
     const doneTag = existsSync(join(dataDir, 'done-tag')) ? readFileSync(join(dataDir, 'done-tag'), 'utf8').trim() : '';
     const items = sid === 'team-s1' && doneTag
@@ -711,8 +739,13 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === '/api/servers/tool-1/visibility') {
+    const legacyFilterPath = join(dataDir, 'legacy-filter.json');
+    const legacyFilter = existsSync(legacyFilterPath) ? JSON.parse(readFileSync(legacyFilterPath, 'utf8')) : null;
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ excludedDirectories: [], archivedSessions: [] }));
+    res.end(JSON.stringify({
+      excludedDirectories: legacyFilter?.excludedDirectories ?? [],
+      archivedSessions: legacyFilter?.archivedSessions ?? [],
+    }));
     return;
   }
   res.statusCode = 404;
@@ -1014,6 +1047,261 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       rmSync(base, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('holds new team turns before stopping an outdated old account Gate during tunnel recover() and runs each turn once after reconnect', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gate-iso-recover-'));
+    const fakeHome = join(base, 'home');
+    const parentData = join(base, 'parent');
+    const cacheDir = join(parentData, 'cache', 'standalone');
+    const root = join(fakeHome, '.gate', 'account-v1');
+    const accountData = join(root, 'data');
+    const socket = join(root, 'gate.sock');
+    mkdirSync(accountData, { recursive: true, mode: 0o700 });
+    mkdirSync(parentData, { recursive: true, mode: 0o700 });
+
+    let oldChild: ReturnType<typeof spawn> | undefined;
+    let newPid: number | undefined;
+    const db = createDb(join(parentData, 'gate.db'));
+    const gateways = new Gateways(db, () => {});
+    const manager = new AccountGates(db, gateways, cacheDir, { yieldTimeoutMs: 10_000, retryIntervalMs: 10 * 60_000, settlePollMs: 50 });
+
+    try {
+      vi.stubEnv('HOME', fakeHome);
+      const oldRel = 'oldrecov00000001';
+      const oldDir = join(root, 'releases', oldRel);
+      mkdirSync(join(oldDir, 'server', 'dist'), { recursive: true });
+      writeFileSync(join(oldDir, 'package.json'), JSON.stringify({ type: 'module', version }));
+      const oldRt = join(oldDir, 'runtime');
+      writeFileSync(oldRt, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; exit 0; fi\nif [ "$1" = "--smol" ]; then shift; fi\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+      chmodSync(oldRt, 0o700);
+      writeMockAccountGateServer(join(oldDir, 'server', 'dist', 'index.js'), oldRel, 'inst-recov');
+      writeFileSync(join(accountData, 'token'), 'iso-token\n', { mode: 0o600 });
+      writeFileSync(join(root, 'release'), `${oldRel}\n`, { mode: 0o600 });
+
+      const realPkg = makeStandaloneArchive(cacheDir, (file) => {
+        writeMockAccountGateServer(file, 'placeholder', 'inst-recov');
+        const patched = readFileSync(file, 'utf8').replaceAll(
+          'release: "placeholder"',
+          'release: process.env.GATE_ACCOUNT_RELEASE || "placeholder"',
+        );
+        writeFileSync(file, patched);
+      });
+      const newRel = realPkg.releaseId;
+      vi.stubEnv('GATE_STANDALONE_DIR', join(cacheDir, version));
+
+      oldChild = spawn(process.execPath, [join(oldDir, 'server', 'dist', 'index.js')], {
+        env: { ...process.env, HOME: fakeHome, GATE_DATA_DIR: accountData, GATE_SOCKET: socket, GATE_ACCOUNT: '1', GATE_ACCOUNT_RELEASE: oldRel, GATE_PID_FILE: join(root, 'gate.pid') },
+        stdio: 'ignore',
+      });
+      await waitUntil(() => existsSync(socket) && existsSync(join(root, 'gate.pid')), 5_000);
+      const oldPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+
+      const account = db.createServer({ name: 'IsoRecov', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'ssh' });
+      db.accountGates.save({ accountId: account.id, instanceId: 'inst-recov', token: 'iso-token', socket, release: oldRel });
+      db.accountGates.markAdopted(account.id);
+
+      let reachedBeforeStop!: () => void;
+      const beforeStopReached = new Promise<void>((resolve) => { reachedBeforeStop = resolve; });
+      let releaseStop!: () => void;
+      const stopReleased = new Promise<void>((resolve) => { releaseStop = resolve; });
+
+      const internal = manager as unknown as {
+        entries: Map<string, { nextUpdate: number }>;
+        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
+        recover: (accountId: string) => void;
+      };
+      internal.deploy = async (_accountId, known, beforeStop) => {
+        const ssh = connectLocal();
+        try {
+          return await deployAccountGate(ssh, {
+            cacheDir, known, installDir: join(base, 'no-local-install'), startupTimeoutMs: 10_000, stopTimeoutMs: 5_000,
+            beforeStop: async () => {
+              const allowed = beforeStop ? await beforeStop() : true;
+              reachedBeforeStop();
+              await stopReleased;
+              return allowed;
+            },
+          });
+        } finally { ssh.end(); }
+      };
+
+      const agents = { monitor: () => ({ servers: [] }) } as unknown as AgentService;
+      const transport = createTeamTransport(agents, gateways);
+      const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0, accountUpdateYield: manager.yieldHook() });
+      manager.attachTeams(engine.accountUpdateObserver());
+
+      const team = db.teams.createTeam('RecovTeam', 'Tunnel recover test', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'tool-1', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Dev1', serverId: 'tool-1', cwd: '/repo' },
+      ]);
+      const [lead, dev1] = db.teams.members(team.id);
+      const task = db.teams.createTask(team.id, 'Recover', 40);
+      db.teams.saveSession(lead.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s1', told: {} });
+      db.teams.saveSession(dev1.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s2', told: {} });
+
+      manager.start();
+      await waitUntil(() => gateways.accountServerIds(account.id).includes('tool-1'), 5_000);
+      // Suppress scheduled updates so ONLY tunnel recover() triggers the restart!
+      internal.entries.get(account.id)!.nextUpdate = Number.POSITIVE_INFINITY;
+      expect(manager.yieldMode('tool-1')).toBeUndefined();
+
+      internal.recover(account.id);
+      await beforeStopReached;
+      expect(manager.yieldMode('tool-1')).toBe('updating');
+
+      const qAuto = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'auto-recover' });
+      const qUser = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: lead.id, purpose: 'lead', event: 'user-recover', priority: 1 });
+      await engine.tick();
+      await engine.tick();
+      expect(db.teams.delivery(qAuto.id)?.status).toBe('queued');
+      expect(db.teams.delivery(qUser.id)?.status).toBe('queued');
+      expect(existsSync(join(accountData, 'sent.log'))).toBe(false);
+
+      releaseStop();
+      await waitUntil(() => db.accountGates.get(account.id)?.release === newRel && !manager.yieldMode('tool-1'), 15_000);
+      newPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+      expect(newPid).not.toBe(oldPid);
+      expect(isAlive(oldPid)).toBe(false);
+      expect(isAlive(newPid)).toBe(true);
+
+      await waitUntil(() => {
+        if (!existsSync(join(accountData, 'sent.log'))) return false;
+        return readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').length === 2;
+      }, 5_000);
+      await engine.tick();
+      const sentLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string });
+      expect(sentLines.map(({ release, sid }) => ({ release, sid })).sort((a, b) => a.sid.localeCompare(b.sid))).toEqual([
+        { release: newRel, sid: 'team-s1' },
+        { release: newRel, sid: 'team-s2' },
+      ]);
+    } finally {
+      manager.close();
+      gateways.close();
+      db.close();
+      if (oldChild?.pid && isAlive(oldChild.pid)) { try { process.kill(oldChild.pid, 'SIGKILL'); } catch { /* ignore */ } }
+      if (newPid && isAlive(newPid)) { try { process.kill(newPid, 'SIGKILL'); } catch { /* ignore */ } }
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('drains and upgrades a legacy account Gate (hasFilters without hiddenBusy) when archived sessions are deleted or idle', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gate-iso-legacy-'));
+    const fakeHome = join(base, 'home');
+    const parentData = join(base, 'parent');
+    const cacheDir = join(parentData, 'cache', 'standalone');
+    const root = join(fakeHome, '.gate', 'account-v1');
+    const accountData = join(root, 'data');
+    const socket = join(root, 'gate.sock');
+    mkdirSync(accountData, { recursive: true, mode: 0o700 });
+    mkdirSync(parentData, { recursive: true, mode: 0o700 });
+
+    let oldChild: ReturnType<typeof spawn> | undefined;
+    let newPid: number | undefined;
+    const db = createDb(join(parentData, 'gate.db'));
+    const gateways = new Gateways(db, () => {});
+    const manager = new AccountGates(db, gateways, cacheDir, { yieldTimeoutMs: 10_000, retryIntervalMs: 10 * 60_000, settlePollMs: 50 });
+
+    try {
+      vi.stubEnv('HOME', fakeHome);
+      const oldRel = 'oldlegcy00000001';
+      const oldDir = join(root, 'releases', oldRel);
+      mkdirSync(join(oldDir, 'server', 'dist'), { recursive: true });
+      writeFileSync(join(oldDir, 'package.json'), JSON.stringify({ type: 'module', version }));
+      const oldRt = join(oldDir, 'runtime');
+      writeFileSync(oldRt, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; exit 0; fi\nif [ "$1" = "--smol" ]; then shift; fi\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+      chmodSync(oldRt, 0o700);
+      writeMockAccountGateServer(join(oldDir, 'server', 'dist', 'index.js'), oldRel, 'inst-legacy');
+      writeFileSync(join(accountData, 'token'), 'iso-token\n', { mode: 0o600 });
+      writeFileSync(join(root, 'release'), `${oldRel}\n`, { mode: 0o600 });
+      writeFileSync(join(accountData, 'busy-team'), '1\n');
+      // Exact baseline 4846f671 state: hasFilters: true with NO hiddenBusy, plus deleted & idle archived sessions.
+      writeFileSync(join(accountData, 'legacy-filter.json'), JSON.stringify({
+        excludedDirectories: [],
+        archivedSessions: [
+          { id: 'arch-deleted', name: 'Old Suggestion', cwd: '/repo', archivedAt: 1 },
+          { id: 'arch-idle', name: 'Archived Idle', cwd: '/repo', archivedAt: 2 },
+        ],
+        sessionStates: { 'arch-deleted': 'missing', 'arch-idle': 'idle' },
+      }));
+
+      const realPkg = makeStandaloneArchive(cacheDir, (file) => {
+        writeMockAccountGateServer(file, 'placeholder', 'inst-legacy');
+        const patched = readFileSync(file, 'utf8').replaceAll(
+          'release: "placeholder"',
+          'release: process.env.GATE_ACCOUNT_RELEASE || "placeholder"',
+        );
+        writeFileSync(file, patched);
+      });
+      const newRel = realPkg.releaseId;
+      vi.stubEnv('GATE_STANDALONE_DIR', join(cacheDir, version));
+
+      oldChild = spawn(process.execPath, [join(oldDir, 'server', 'dist', 'index.js')], {
+        env: { ...process.env, HOME: fakeHome, GATE_DATA_DIR: accountData, GATE_SOCKET: socket, GATE_ACCOUNT: '1', GATE_ACCOUNT_RELEASE: oldRel, GATE_PID_FILE: join(root, 'gate.pid') },
+        stdio: 'ignore',
+      });
+      await waitUntil(() => existsSync(socket) && existsSync(join(root, 'gate.pid')), 5_000);
+      const oldPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+
+      const account = db.createServer({ name: 'IsoLegacy', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'ssh' });
+      db.accountGates.save({ accountId: account.id, instanceId: 'inst-legacy', token: 'iso-token', socket, release: oldRel });
+      db.accountGates.markAdopted(account.id);
+
+      const internal = manager as unknown as {
+        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
+      };
+      internal.deploy = async (_accountId, known, beforeStop) => {
+        const ssh = connectLocal();
+        try { return await deployAccountGate(ssh, { cacheDir, known, installDir: join(base, 'no-local-install'), startupTimeoutMs: 10_000, stopTimeoutMs: 5_000, beforeStop }); }
+        finally { ssh.end(); }
+      };
+
+      const agents = { monitor: () => ({ servers: [] }) } as unknown as AgentService;
+      const transport = createTeamTransport(agents, gateways);
+      const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0, accountUpdateYield: manager.yieldHook() });
+      manager.attachTeams(engine.accountUpdateObserver());
+
+      const team = db.teams.createTeam('LegacyTeam', 'Legacy archive upgrade', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'tool-1', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Dev1', serverId: 'tool-1', cwd: '/repo' },
+        { handle: 'dev2', role: 'developer', duty: 'Dev2', serverId: 'tool-1', cwd: '/repo' },
+      ]);
+      const [, dev1, dev2] = db.teams.members(team.id);
+      const task = db.teams.createTask(team.id, 'Legacy', 40);
+      db.teams.saveSession(dev1.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s1', told: {} });
+      db.teams.saveSession(dev2.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s2', told: {} });
+      const d1 = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'work1' });
+      db.teams.updateDelivery(d1.id, { status: 'running', serverId: 'tool-1', sessionId: 'team-s1', startedAt: 1 });
+      writeFileSync(join(accountData, 'done-tag'), deliveryTag(d1.id));
+      const q2 = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev2.id, purpose: 'chat', event: 'work2' });
+
+      manager.start();
+      await waitUntil(() => gateways.accountServerIds(account.id).includes('tool-1'), 5_000);
+      manager.reconcile();
+      await waitUntil(() => manager.yieldMode('tool-1') === 'draining', 10_000);
+
+      rmSync(join(accountData, 'busy-team'), { force: true });
+      await engine.tick();
+      expect(db.teams.delivery(d1.id)?.status).toBe('done');
+
+      await waitUntil(() => db.accountGates.get(account.id)?.release === newRel && !manager.yieldMode('tool-1'), 15_000);
+      newPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+      expect(newPid).not.toBe(oldPid);
+      expect(isAlive(oldPid)).toBe(false);
+      expect(isAlive(newPid)).toBe(true);
+
+      await waitUntil(() => existsSync(join(accountData, 'sent.log')), 5_000);
+      const sentLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string });
+      expect(sentLines.map(({ release, sid }) => ({ release, sid }))).toEqual([{ release: newRel, sid: 'team-s2' }]);
+      expect(db.teams.delivery(q2.id)?.status).toBe('running');
+    } finally {
+      manager.close();
+      gateways.close();
+      db.close();
+      if (oldChild?.pid && isAlive(oldChild.pid)) { try { process.kill(oldChild.pid, 'SIGKILL'); } catch { /* ignore */ } }
+      if (newPid && isAlive(newPid)) { try { process.kill(newPid, 'SIGKILL'); } catch { /* ignore */ } }
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe('Unfiltered busy visibility for hidden and archived standalone sessions', () => {
@@ -1046,7 +1334,7 @@ describe('Unfiltered busy visibility for hidden and archived standalone sessions
     const origin = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 
     const parentGateways = new Gateways(parentDb, () => {});
-    const manager = new AccountGates(parentDb, parentGateways, tmpdir(), { yieldTimeoutMs: 500, retryIntervalMs: 10 * 60_000, settlePollMs: 20 });
+    const manager = new AccountGates(parentDb, parentGateways, tmpdir(), { yieldTimeoutMs: 5_000, retryIntervalMs: 10 * 60_000, settlePollMs: 20 });
 
     try {
       const acc = parentDb.createServer({ name: 'Box', host: 'box', port: 22, username: 'me', authType: 'privateKey', tool: 'ssh' });
@@ -1203,6 +1491,181 @@ describe('Unfiltered busy visibility for hidden and archived standalone sessions
       expect(entry.updateYield).toBeUndefined();
     } finally {
       h.cleanup();
+    }
+  });
+
+  it('inspectLegacyFilteredServer distinguishes deleted/idle archives from busy archives, errors, and excluded directories', async () => {
+    // Deleted + idle archives -> confirmed safe
+    expect(await inspectLegacyFilteredServer(
+      'srv-1',
+      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'del-1' }, { id: 'idle-1' }] }),
+      async (_id, sid) => {
+        if (sid === 'del-1') throw new Error('Account Gate returned HTTP 404: no rollout found for thread.');
+        return { session: { state: 'idle' }, turnId: null, requests: [] };
+      },
+    )).toEqual({ unconfirmed: false, busySessionIds: [] });
+
+    // Running, compacting, and pending-request archives -> reported busy
+    const busyRes = await inspectLegacyFilteredServer(
+      'srv-1',
+      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'run-1' }, { id: 'cmp-1' }, { id: 'req-1' }] }),
+      async (_id, sid) => {
+        if (sid === 'run-1') return { session: { state: 'running' }, turnId: 't1', requests: [] };
+        if (sid === 'cmp-1') return { session: { state: 'idle', compacting: true }, turnId: null, requests: [] };
+        return { session: { state: 'idle' }, turnId: null, requests: [{ id: 'r1' }] };
+      },
+    );
+    expect(busyRes.unconfirmed).toBe(false);
+    expect(busyRes.busySessionIds.sort()).toEqual(['cmp-1', 'req-1', 'run-1']);
+
+    // Transient backend failure -> unconfirmed
+    expect(await inspectLegacyFilteredServer(
+      'srv-1',
+      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'a1' }] }),
+      async () => { throw new Error('Account Gate returned HTTP 500: Disconnected.'); },
+    )).toEqual({ unconfirmed: true, busySessionIds: [] });
+
+    // Server not found must NOT be treated as missing session -> unconfirmed
+    expect(await inspectLegacyFilteredServer(
+      'srv-1',
+      async () => ({ excludedDirectories: [], archivedSessions: [{ id: 'a1' }] }),
+      async () => { throw new Error('Account Gate returned HTTP 404: Server not found.'); },
+    )).toEqual({ unconfirmed: true, busySessionIds: [] });
+
+    // Excluded directories cannot be listed read-only on older Gates -> unconfirmed
+    expect(await inspectLegacyFilteredServer(
+      'srv-1',
+      async () => ({ excludedDirectories: ['/secret'], archivedSessions: [] }),
+      async () => ({ session: { state: 'idle' }, turnId: null, requests: [] }),
+    )).toEqual({ unconfirmed: true, busySessionIds: [] });
+  });
+
+  it('allows draining on a legacy HTTP account Gate with archived-only idle/deleted sessions and refuses on busy archives, errors, or excluded directories', async () => {
+    const parentDb = createDb(':memory:');
+    const parentGateways = new Gateways(parentDb, () => {});
+    const manager = new AccountGates(parentDb, parentGateways, tmpdir(), { yieldTimeoutMs: 5_000, retryIntervalMs: 10 * 60_000, settlePollMs: 20 });
+
+    let mode: 'deleted-idle' | 'busy-arch' | 'error-arch' | 'excluded-dir' = 'busy-arch';
+    let visibilityMutations = 0;
+
+    const app = express();
+    app.get('/api/monitor', (_req, res) => {
+      res.json({
+        servers: [{
+          id: 'legacy-tool', name: 'Codex', host: 'localhost', port: 0, username: 'me',
+          tool: 'codex', state: 'connected', hasFilters: true, hasMore: false,
+          // Deliberately omit hiddenBusy (baseline 4846f671 shape).
+          sessions: [{ id: 'team-s1', name: 'Team 1', cwd: '/repo', preview: '', updatedAt: 10, state: 'running', canInput: true }],
+        }],
+      });
+    });
+    app.get('/api/servers/legacy-tool/visibility', (_req, res) => {
+      if (mode === 'excluded-dir') {
+        res.json({ excludedDirectories: ['/secret'], archivedSessions: [] });
+        return;
+      }
+      res.json({
+        excludedDirectories: [],
+        archivedSessions: [{ id: 'arch-1', name: 'A1', cwd: '/repo', archivedAt: 1 }, { id: 'arch-2', name: 'A2', cwd: '/repo', archivedAt: 2 }],
+      });
+    });
+    app.put('/api/servers/legacy-tool/visibility', (_req, res) => {
+      visibilityMutations++;
+      res.status(500).json({ error: 'must stay read-only' });
+    });
+    app.get('/api/servers/legacy-tool/sessions/:thread', (req, res) => {
+      const sid = req.params.thread;
+      if (mode === 'error-arch') { res.status(500).json({ error: 'Disconnected' }); return; }
+      if (mode === 'busy-arch' && sid === 'arch-1') {
+        res.json({ session: { id: sid, state: 'running' }, items: [], requests: [], turnId: 't-arch' });
+        return;
+      }
+      if (sid === 'arch-1') { res.status(404).json({ error: 'no rollout found for thread' }); return; }
+      res.json({ session: { id: sid, state: 'idle' }, items: [], requests: [], turnId: null });
+    });
+
+    const http = createServer(app);
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+    try {
+      const acc = parentDb.createServer({ name: 'LegacyBox', host: 'legacy', port: 22, username: 'me', authType: 'privateKey', tool: 'ssh' });
+      const rec: AccountGateRecord = { accountId: acc.id, instanceId: 'legacy-inst', token: 'tok', socket: '/tmp/l.sock', release: 'oldrel0000000000', adopted: 1 };
+      parentDb.accountGates.save(rec);
+      parentDb.accountGates.markAdopted(acc.id);
+      parentGateways.attachAccount({ id: acc.id, name: 'LegacyBox', url: origin, instanceId: 'legacy-inst', token: 'tok' }, () => acc);
+
+      const team = parentDb.teams.createTeam('Demo', 'Goal', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'legacy-tool', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Code', serverId: 'legacy-tool', cwd: '/repo' },
+      ]);
+      const [, dev1] = parentDb.teams.members(team.id);
+      parentDb.teams.saveSession(dev1.id, { serverId: 'legacy-tool', cwd: '/repo', sessionId: 'team-s1', told: {} });
+
+      const deploys = vi.fn<() => Promise<AccountGate>>();
+      deploys.mockResolvedValue({ socket: rec.socket, token: rec.token, instanceId: rec.instanceId, release: rec.release, outdated: true });
+      const internal = manager as unknown as {
+        entries: Map<string, { tunnel: { reset(): void; close(): void; listen(): Promise<string> }; record: AccountGateRecord; recovering?: Promise<void>; checkingDrain?: Promise<void>; recoveredAt: number; nextUpdate: number; updateYield?: { state: 'draining' | 'updating'; startedAt: number }; serverIds: Set<string> }>;
+        started: boolean;
+        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
+        open: (record: AccountGateRecord) => Promise<string>;
+      };
+      internal.started = true;
+      internal.deploy = async () => deploys();
+      internal.open = async () => origin;
+      const entry: {
+        tunnel: { reset(): void; close(): void; listen(): Promise<string> };
+        record: AccountGateRecord;
+        recovering?: Promise<void>;
+        checkingDrain?: Promise<void>;
+        recoveredAt: number;
+        nextUpdate: number;
+        updateYield?: { state: 'draining' | 'updating'; startedAt: number };
+        serverIds: Set<string>;
+      } = {
+        tunnel: { reset() {}, close() {}, listen: async () => origin },
+        record: rec, recoveredAt: 0, nextUpdate: Number.POSITIVE_INFINITY, serverIds: new Set(['legacy-tool']),
+      };
+      internal.entries.set(acc.id, entry);
+      manager.attachTeams({
+        hasActiveWork: () => true,
+        isCompacting: () => false,
+        activeSessions: () => new Map([['legacy-tool', new Set(['team-s1'])]]),
+        onYieldChanged: () => {},
+      });
+
+      // 1. Running archived standalone session -> refuses to drain
+      mode = 'busy-arch';
+      entry.nextUpdate = 0;
+      manager.reconcile();
+      await waitUntil(() => deploys.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+
+      // 2. Transient error reading archived session -> refuses to drain
+      mode = 'error-arch';
+      entry.nextUpdate = 0;
+      manager.reconcile();
+      await waitUntil(() => deploys.mock.calls.length === 2 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+
+      // 3. Excluded directory on legacy Gate without hiddenBusy -> refuses to drain (read-only)
+      mode = 'excluded-dir';
+      entry.nextUpdate = 0;
+      manager.reconcile();
+      await waitUntil(() => deploys.mock.calls.length === 3 && !entry.recovering && !entry.checkingDrain);
+      expect(entry.updateYield).toBeUndefined();
+
+      // 4. Archived-only (deleted + idle) -> enters draining cleanly!
+      mode = 'deleted-idle';
+      entry.nextUpdate = 0;
+      manager.reconcile();
+      await waitUntil(() => entry.updateYield?.state === 'draining');
+      expect(visibilityMutations).toBe(0);
+    } finally {
+      manager.close();
+      parentGateways.close();
+      http.close();
+      parentDb.close();
     }
   });
 });

@@ -323,9 +323,11 @@ async function identify(ssh: Client, socket: string, token: string): Promise<{ i
 }
 
 // The tool-level flags survive visibility filters. Older account Gates with active filters omit hiddenBusy,
-// so unfiltered activity cannot be confirmed and updates must wait instead of risking interrupting hidden work.
+// so unfiltered activity cannot be confirmed synchronously without checking visibility/archived sessions.
 type AccountMonitor = {
   servers?: {
+    id?: string;
+    tool?: string;
     compacting?: boolean;
     hasFilters?: boolean;
     hiddenBusy?: boolean;
@@ -333,6 +335,69 @@ type AccountMonitor = {
     sessions?: { state?: string }[];
   }[];
 };
+type LegacyVisibility = { excludedDirectories?: unknown; archivedSessions?: unknown };
+type LegacySessionDetail = {
+  session?: { state?: unknown; compacting?: unknown };
+  turnId?: unknown;
+  requests?: unknown;
+};
+
+const isMissingSessionError = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/server not found|gate connection not found/i.test(message)) return false;
+  return /\bnot found\b|\b404\b|no such|does not exist|no rollout found|thread not loaded|\bis archived\b|no longer available/i.test(message);
+};
+
+export interface LegacyHiddenCheck {
+  unconfirmed: boolean;
+  busySessionIds: string[];
+}
+
+// Legacy account Gates (before hiddenBusy) hide archived sessions and excluded directories from /api/monitor.
+// When only archivedSessions are configured, each archived session can be verified read-only via its detail endpoint.
+// Excluded directories have no read-only session listing on older Gates, so they remain unconfirmed until upgraded.
+export async function inspectLegacyFilteredServer(
+  serverId: string,
+  readVisibility: (id: string) => Promise<LegacyVisibility | undefined>,
+  readSession: (id: string, sessionId: string) => Promise<LegacySessionDetail | undefined>,
+): Promise<LegacyHiddenCheck> {
+  if (!serverId) return { unconfirmed: true, busySessionIds: [] };
+  let visibility: LegacyVisibility | undefined;
+  try { visibility = await readVisibility(serverId); } catch { return { unconfirmed: true, busySessionIds: [] }; }
+  if (!visibility || !Array.isArray(visibility.excludedDirectories) || !Array.isArray(visibility.archivedSessions)) {
+    return { unconfirmed: true, busySessionIds: [] };
+  }
+  if (visibility.excludedDirectories.length > 0) {
+    return { unconfirmed: true, busySessionIds: [] };
+  }
+  const archivedIds: string[] = [];
+  for (const entry of visibility.archivedSessions) {
+    const id = (entry as { id?: unknown } | null)?.id;
+    if (typeof id !== 'string' || !id) return { unconfirmed: true, busySessionIds: [] };
+    archivedIds.push(id);
+  }
+  if (!archivedIds.length) return { unconfirmed: false, busySessionIds: [] };
+  const busySessionIds: string[] = [];
+  let unconfirmed = false;
+  for (let i = 0; i < archivedIds.length && !unconfirmed; i += 8) {
+    const batch = archivedIds.slice(i, i + 8);
+    await Promise.all(batch.map(async (sessionId) => {
+      try {
+        const detail = await readSession(serverId, sessionId);
+        if (!detail) { unconfirmed = true; return; }
+        const state = detail.session?.state;
+        const isBusy = Boolean(detail.turnId) || Boolean(detail.session?.compacting) || typeof state !== 'string' || !state ||
+          state === 'running' || state === 'waiting' ||
+          (Array.isArray(detail.requests) && detail.requests.length > 0);
+        if (isBusy) busySessionIds.push(sessionId);
+      } catch (error) {
+        if (!isMissingSessionError(error)) unconfirmed = true;
+      }
+    }));
+  }
+  return { unconfirmed, busySessionIds };
+}
+
 export function accountBusy(monitor: AccountMonitor | undefined) {
   if (!Array.isArray(monitor?.servers)) return true;
   return monitor.servers.some((server) => {
@@ -346,7 +411,34 @@ export function accountBusy(monitor: AccountMonitor | undefined) {
   });
 }
 async function busy(ssh: Client, socket: string, token: string) {
-  return accountBusy(await socketJson<AccountMonitor>(ssh, socket, token, '/api/monitor', 15_000));
+  const monitor = await socketJson<AccountMonitor>(ssh, socket, token, '/api/monitor', 15_000);
+  if (!Array.isArray(monitor?.servers)) return true;
+  const legacyFiltered: string[] = [];
+  for (const server of monitor.servers) {
+    if (!server || typeof server !== 'object') return true;
+    if (server.compacting) return true;
+    if (server.hiddenBusy) return true;
+    if (Array.isArray(server.hiddenBusySessions) && server.hiddenBusySessions.length > 0) return true;
+    if (!Array.isArray(server.sessions)) return true;
+    if (server.sessions.some((session) => !session || typeof session.state !== 'string' || !session.state || session.state === 'running' || session.state === 'waiting')) {
+      return true;
+    }
+    if (server.hasFilters && typeof server.hiddenBusy !== 'boolean') {
+      if (!server.id) return true;
+      legacyFiltered.push(server.id);
+    }
+  }
+  for (const serverId of legacyFiltered) {
+    const check = await inspectLegacyFilteredServer(
+      serverId,
+      (id) => socketJson<LegacyVisibility>(ssh, socket, token, `/api/servers/${encodeURIComponent(id)}/visibility`, 10_000),
+      (id, sessionId) => socketJson<LegacySessionDetail>(
+        ssh, socket, token, `/api/servers/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`, 10_000, 16 * 1024 * 1024,
+      ),
+    );
+    if (check.unconfirmed || check.busySessionIds.length > 0) return true;
+  }
+  return false;
 }
 
 function runSh(ssh: Client, script: string, args: string[] = [], timeout = 20_000) {

@@ -7,7 +7,7 @@ import type { Gateways } from '../gateways.js';
 import type { MonitorServer, Server } from '../types.js';
 import { connectSsh } from '../ssh.js';
 import { log } from '../logger.js';
-import { AccountGateUnsupported, deployAccountGate, retireDesktopChild, type AccountGate } from './deploy.js';
+import { AccountGateUnsupported, deployAccountGate, inspectLegacyFilteredServer, retireDesktopChild, type AccountGate } from './deploy.js';
 import type { AccountGateRecord } from './store.js';
 import { AccountTunnel } from './tunnel.js';
 
@@ -125,7 +125,7 @@ export class AccountGates {
     }
   }
 
-  private classifyActivity(entry: Entry, snapshot: { servers: MonitorServer[]; error?: string } | undefined): AccountActivity {
+  private async classifyActivity(entry: Entry, snapshot: { servers: MonitorServer[]; error?: string } | undefined): Promise<AccountActivity> {
     if (!snapshot || snapshot.error || !Array.isArray(snapshot.servers) || snapshot.servers.length === 0) {
       return 'disconnected';
     }
@@ -136,10 +136,6 @@ export class AccountGates {
     for (const server of snapshot.servers) {
       if (!server || typeof server !== 'object' || !Array.isArray(server.sessions)) return 'disconnected';
       if (server.tool !== 'ssh' && server.state === 'connecting') return 'disconnected';
-      // An older account Gate with active visibility filters omits hiddenBusy; never treat it as safe to drain/restart.
-      if (server.hasFilters && typeof server.hiddenBusy !== 'boolean') {
-        hasStandaloneBusy = true;
-      }
       if (server.compacting) {
         if (this.teamObserver?.isCompacting(server.id)) hasTeamBusy = true;
         else hasStandaloneBusy = true;
@@ -154,6 +150,28 @@ export class AccountGates {
               activeTeamSessions?.get(server.id)?.has(sessionId)));
             if (ownedByTeam) hasTeamBusy = true;
             else hasStandaloneBusy = true;
+          }
+        }
+      } else if (server.hasFilters && typeof server.hiddenBusy !== 'boolean') {
+        // Older account Gate without hiddenBusy: verify archived sessions read-only via visibility + detail.
+        if (typeof this.gateways.call !== 'function') {
+          hasStandaloneBusy = true;
+        } else {
+          const legacy = await inspectLegacyFilteredServer(
+            server.id,
+            async (id) => (await this.gateways.call<{ excludedDirectories?: unknown; archivedSessions?: unknown }>(id, '/visibility'))?.value,
+            async (id, sessionId) => (await this.gateways.call<{ session?: { state?: unknown }; turnId?: unknown; requests?: unknown }>(
+              id, `/sessions/${encodeURIComponent(sessionId)}`))?.value,
+          );
+          if (legacy.unconfirmed) {
+            hasStandaloneBusy = true;
+          } else {
+            for (const sessionId of legacy.busySessionIds) {
+              const ownedByTeam = Boolean(sessionId && (owners.get(server.id)?.has(sessionId) ||
+                activeTeamSessions?.get(server.id)?.has(sessionId)));
+              if (ownedByTeam) hasTeamBusy = true;
+              else hasStandaloneBusy = true;
+            }
           }
         }
       }
@@ -192,13 +210,14 @@ export class AccountGates {
       const snap = await this.gateways.refreshAccountMonitor?.(accountId);
       if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield) return;
       this.syncServerIds(accountId, entry);
-      const state = this.classifyActivity(entry, snap);
+      const state = await this.classifyActivity(entry, snap);
+      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield) return;
       if (state === 'team_busy') {
         this.setYield(accountId, entry, { state: 'draining', startedAt: Date.now() });
         if (!this.teamObserver?.hasActiveWork(entry.serverIds)) {
           this.scheduleSettleCheck(accountId, entry);
         }
-      } else if (state === 'idle') {
+      } else if (state === 'idle' && !this.teamObserver?.hasActiveWork(entry.serverIds)) {
         this.setYield(accountId, entry, { state: 'updating', startedAt: Date.now() });
         this.refresh(accountId, entry, 'update');
       }
@@ -240,13 +259,14 @@ export class AccountGates {
         this.setYield(accountId, entry, undefined);
         return;
       }
-      const state = this.classifyActivity(entry, snap);
+      const state = await this.classifyActivity(entry, snap);
+      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield?.state !== 'draining') return;
       if (state === 'disconnected' || state === 'standalone_busy') {
         entry.nextUpdate = currentNow + this.retryIntervalMs;
         this.setYield(accountId, entry, undefined);
         return;
       }
-      if (state === 'idle') {
+      if (state === 'idle' && !this.teamObserver?.hasActiveWork(entry.serverIds)) {
         this.setYield(accountId, entry, { state: 'updating', startedAt: currentNow });
         this.refresh(accountId, entry, 'update');
         return;
@@ -401,7 +421,8 @@ export class AccountGates {
     const wasUpdating = entry.updateYield?.state === 'updating';
     let startDrain = false;
     entry.nextUpdate = Number.POSITIVE_INFINITY;
-    const beforeStop = reason === 'update' ? () => {
+    // Protect both scheduled updates and tunnel-recovery restarts whenever an older live Gate is about to be replaced.
+    const beforeStop = () => {
       if (this.closed || this.entries.get(accountId) !== entry) return false;
       this.syncServerIds(accountId, entry);
       if (this.teamObserver?.hasActiveWork(entry.serverIds)) return false;
@@ -409,7 +430,7 @@ export class AccountGates {
         this.setYield(accountId, entry, { state: 'updating', startedAt: Date.now() });
       }
       return true;
-    } : undefined;
+    };
     entry.recovering = (async () => {
       const gate = await this.deploy(accountId, entry.record, beforeStop);
       if (this.entries.get(accountId) !== entry) return;
