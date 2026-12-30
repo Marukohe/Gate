@@ -190,9 +190,8 @@ export function SessionMonitor({ teams, current, onOpen, onNew, onEditServer, on
       className="sidebar-note text-destructive">{gateway.name} · {gateway.error}</p>)}
     {!servers && !error && <p className="py-12 text-center text-sm text-muted-foreground">Connecting to your servers…</p>}
     {servers?.length === 0 && <div className="sidebar-section"><div className="sidebar-section-header"><h2>Servers</h2></div><div className="sidebar-box monitor-empty">
-      <h2 className="text-sm font-semibold">Your servers. Your sessions.</h2>
-      <p className="mt-1 text-[13px] text-muted-foreground">Connect this machine or an SSH server to see its sessions.</p>
-      {onAddServer && <Button size="sm" className="mt-3.5" onClick={onAddServer}><Plus />Add server</Button>}
+      <p className="text-[13px] text-muted-foreground">Servers and their sessions appear here.</p>
+      {onAddServer && <Button size="sm" variant="outline" className="mt-2.5" onClick={onAddServer}><Plus />Add server</Button>}
     </div></div>}
     {filtered.map((server, index) => {
       const serverSelected = current && server.connections.some((c) => c.id === current.serverId) ? currentKey : null;

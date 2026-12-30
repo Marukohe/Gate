@@ -94,7 +94,7 @@ export function GitHistory({ initial, base, hidden, onCommit }: {
       {graph.rows.map((row) => {
         const { hash, subject, author, date, refs } = row.commit;
         const shortHash = hash.slice(0, 8);
-        return <li key={hash} className={row.isHead ? 'bg-blue-500/10' : undefined}>
+        return <li key={hash} className={row.isHead ? 'bg-(--row-selected)' : undefined}>
           <button type="button" aria-label={`View commit ${shortHash} · ${subject || 'No subject'}`} onClick={() => onCommit(row.commit)}
             aria-current={row.isHead ? 'true' : undefined}
             title={`${subject || 'No subject'}\n${author} · ${commitDate(date)} · ${hash}${refs.length ? '\n' + refs.map((ref) => ref.name).join(', ') : ''}`}

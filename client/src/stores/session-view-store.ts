@@ -16,6 +16,8 @@ export interface ShellRun {
 export interface ScrollAnchor {
   itemId: string;
   offset: number;
+  blockIndex?: number;
+  blockOffset?: number;
   historyVersion?: string;
 }
 export interface SideChatEntry {

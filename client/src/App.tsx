@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { parseRoute } from '@/hooks/use-hash-route';
 import { useEvents } from '@/hooks/use-events';
 import { useViewport } from '@/hooks/use-viewport';
-import { ArrowLeft, CalendarClock, Gauge, LogOut, MessageSquare, Network, PanelLeftClose, Plus, Server as ServerIcon, Settings } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Gauge, LogOut, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
 import { Button } from '@/components/ui/button';
 import { Segments } from '@/components/ui/frame';
@@ -493,19 +493,17 @@ export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
             onSend={(...args) => void sendFirstMessage(draftKey, ...args)} /></Suspense>
             : <p role="status" className="p-6 text-sm text-muted-foreground">{snapshot ? 'Server unavailable.' : 'Connecting to your server…'}</p>
-          : snapshot?.length === 0 ? <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <ServerIcon className="mb-1 size-8 text-muted-foreground/50" />
-            <h1 className="text-lg font-medium tracking-tight">Add your first server</h1>
-            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
-              Connect this machine without SSH, or add a remote SSH server to start managing your AI sessions.
-            </p>
-            <Button className="mt-2" onClick={add}><Plus />Add server</Button>
+          : snapshot?.length === 0 ? <main className="page-none">
+            <GateMark variant="full" />
+            <h1 className="mt-4">Add your first server</h1>
+            <p>Use this machine, or connect another one over SSH.</p>
+            <Button size="sm" onClick={add}><Plus />Add server</Button>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </main>
-          : <main className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <MessageSquare className="mb-1 size-7 text-muted-foreground/50" />
-            <h1 className="text-lg font-medium tracking-tight">Choose a session</h1>
-            <p className="max-w-xs text-sm leading-relaxed text-muted-foreground">Open a conversation from the sidebar, or start one on a server.</p>
+          : <main className="page-none">
+            <GateMark variant="full" />
+            <h1 className="mt-4">No conversation open</h1>
+            <p>Choose one in the sidebar, or start a new one with the plus beside a server.</p>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </main>}
       </div>

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUp, GitBranch, LoaderCircle, MessageSquarePlus, PanelRightClose, Plus, RefreshCw, WrapText } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, GitBranch, LoaderCircle, MessageSquarePlus, Plus, RefreshCw, WrapText, X } from 'lucide-react';
 import { FileSource } from '@/components/files/FileSource';
 import { Button } from '@/components/ui/button';
+import { Segments } from '@/components/ui/frame';
 import { BranchForm } from './BranchForm';
 import { useGitRead } from '@/hooks/use-git-read';
 import { post } from '@/lib/api';
@@ -156,39 +157,33 @@ export function GitPanel({ serverId, threadId, open, onClose, onStart }: {
     }
   }}>
     <div className="file-sidebar-header">
-      <GitBranch className="size-4 text-muted-foreground" /><h2 className="min-w-0 flex-1 text-sm font-semibold">Git</h2>
+      <h2 className="min-w-0 flex-1 font-semibold">Git</h2>
       {upstream !== undefined && syncActions.map(({ action, label, Icon }) => <Button key={action} size="sm" variant="ghost"
         aria-label={label} title={upstream ? `${label} · ${upstream}` : label}
         disabled={!branch || !upstream || !!syncing} aria-busy={syncing === action} onClick={() => void synchronize(action, label)}>
         {syncing === action ? <LoaderCircle className="motion-safe:animate-spin" /> : <Icon />}{label}
       </Button>)}
       <Button size="icon-sm" variant="ghost" aria-label="Refresh Git" title="Refresh Git" disabled={status.loading || result.loading} onClick={refresh}><RefreshCw /></Button>
-      <Button ref={close} size="icon-sm" variant="ghost" aria-label="Close Git" title="Close Git" onClick={onClose}><PanelRightClose /></Button>
+      <Button ref={close} size="icon-sm" variant="ghost" aria-label="Close Git" title="Close Git" onClick={onClose}><X /></Button>
     </div>
-    {!outsideRepo && <div className="flex min-w-0 items-center gap-1 border-b px-2 py-2" role="group" aria-label="Git views">
-      {tabs.map(({ id, label }) => <Button key={id} size="sm" variant={tab === id ? 'secondary' : 'ghost'} aria-pressed={tab === id}
+    {!outsideRepo && <div className="panel-tabs team-tabs" role="group" aria-label="Git views">
+      {tabs.map(({ id, label }) => <button key={id} type="button" data-state={tab === id ? 'active' : undefined} aria-pressed={tab === id}
         onClick={() => {
           if (tab !== id) historyScroll.current = { top: 0, left: 0 };
           setTab(id); setSelection(null); setCommit(null);
-        }}>{label}</Button>)}
+        }}>{label}</button>)}
       {status.value && tab !== 'history' && <span className="ml-auto truncate px-1 text-xs text-muted-foreground"
         title={upstream ? `${branch} → ${upstream}`
           : upstream === null && branch ? `${branch} · No upstream configured` : status.value.root}>
         {upstream ?? branch ?? 'Detached HEAD'}</span>}
     </div>}
-    {!outsideRepo && tab === 'history' && !commit && history.value !== null && !history.error && <div className="flex min-w-0 items-center gap-2 border-b px-2 py-1.5">
+    {!outsideRepo && tab === 'history' && !commit && history.value !== null && !history.error && <div className="panel-bar">
       {history.value && !history.value.scope
         ? <span className="px-1 text-xs text-muted-foreground">All branches</span>
-        : <div role="group" aria-label="History scope" className="flex rounded-lg bg-muted p-0.5">
-          {(['current', 'all'] as const).map((id) => <Button key={id} size="sm" variant="ghost" aria-pressed={scope === id}
-            className="h-7 px-2 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
-            onClick={() => {
-              historyScroll.current = { top: 0, left: 0 };
-              setScope(id);
-            }}>{id === 'all' ? 'All branches' : branch === null ? 'HEAD' : 'Current branch'}</Button>)}
-        </div>}
-      {status.value && <span className="ml-auto flex min-w-0 items-center gap-1 pr-1 text-xs font-medium" title={branch ?? 'Detached HEAD'}>
-        <GitBranch aria-hidden="true" className="size-3.5 shrink-0 text-blue-500" />
+        : <Segments label="History scope" value={scope} options={[{ value: 'current', label: branch === null ? 'HEAD' : 'Current branch' }, { value: 'all', label: 'All branches' }]}
+          onChange={(id) => { historyScroll.current = { top: 0, left: 0 }; setScope(id); }} />}
+      {status.value && <span className="ml-auto flex min-w-0 items-center gap-1 text-xs text-muted-foreground" title={branch ?? 'Detached HEAD'}>
+        <GitBranch aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="truncate">{branch ?? 'Detached HEAD'}</span>
       </span>}
     </div>}
