@@ -163,7 +163,9 @@ const isMissingSessionError = (error: unknown) => {
 export class Unavailable extends Error {}
 
 interface Inspection { head: string | null; dirty: boolean; base?: string }
-interface Checkout { root: string; head: string; branch: string; status: string; logSize: number }
+interface Checkout { root: string; head: string; branch: string; status: string; content?: string; logSize: number }
+// forward: the branch moved to the merged commit itself, without a merge commit.
+interface Merge { before: string; after: string; forward: boolean }
 interface Watch {
   next: number; idleSince?: number; note?: string; changedAt: number; stamp: string; lastStamp?: string; quiet?: boolean; asked?: boolean;
   sawPrompt?: boolean; endedByUser?: boolean;
@@ -985,17 +987,24 @@ export class TeamEngine {
 git rev-parse HEAD || exit 1
 git symbolic-ref -q HEAD || echo detached
 changes=$(git status --porcelain) && printf '%s' "$changes" | cksum || echo unknown
+# The status names changed files without their content. Untracked files can be large: compare their size and time.
+untracked() {
+  if stat -c %s / >/dev/null 2>&1; then format='-c%s %y %n'; else format='-f%z %Fm %N'; fi
+  git ls-files -z --others --exclude-standard | xargs -0 sh -c 'format=$1; shift; [ $# = 0 ] || stat "$format" -- "$@"' sh "$format"
+}
+content() { git diff --full-index --no-ext-diff --no-textconv --no-color "$@"; }
+(cd "$(git rev-parse --show-toplevel)" && content --cached && content && untracked || echo "unreadable $$") 2>/dev/null | cksum
 log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || :`;
     const result = await this.transport.shell(delivery.serverId!, delivery.sessionId!, `exec /bin/sh -c ${quote(script)}`);
     if (result.exitCode !== 0 || result.truncated || result.timedOut || result.error) throw new Error('Could not read the checkout.');
-    const [head, branch, status, size] = result.stdout.trimEnd().split('\n');
-    return { root, head, branch, status, logSize: Number(size) };
+    const [head, branch, status, content, size] = result.stdout.trimEnd().split('\n');
+    return { root, head, branch, status, content, logSize: Number(size) };
   }
 
   private async checkoutChanged(delivery: Delivery, before: Checkout, after: Checkout) {
     if (before.root !== after.root || before.branch !== after.branch || before.status !== after.status) return true;
     if (before.head === after.head) return false;
-    if (!before.branch?.startsWith('refs/heads/') || !before.status || before.status === 'unknown' ||
+    if (before.content !== after.content || !before.branch?.startsWith('refs/heads/') || !before.status || before.status === 'unknown' ||
         !Number.isSafeInteger(before.logSize) || !Number.isSafeInteger(after.logSize) || after.logSize <= before.logSize) return true;
 
     // Only suppress a notice for a complete chain of merges in this worktree's HEAD log.
@@ -1005,27 +1014,29 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     if (result.exitCode !== 0 || result.truncated || result.timedOut || result.error ||
         !result.stdout.endsWith('\n') || Buffer.byteLength(result.stdout) !== after.logSize - before.logSize) return true;
     let head = before.head;
-    const merges: { before: string; after: string }[] = [];
+    const merges: Merge[] = [];
     for (const line of result.stdout.slice(0, -1).split('\n')) {
       // Git also logs a merge that the user finished by hand, after a conflict, as "commit (merge)".
       const entry = /^([0-9a-f]+) ([0-9a-f]+) [^\t]+\t(?:merge [^:]+: (.*)|commit \(merge\): .*)$/.exec(line);
       if (!entry || entry[1] !== head) return true;
       head = entry[2];
-      if (!/^Fast-forward(?: \(no commit created; -m option ignored\))?$/.test(entry[3] ?? '')) merges.push({ before: entry[1], after: head });
+      // A plain fast-forward never needed a check. With a message the user meant to merge a result, so find out which.
+      if (entry[3] !== 'Fast-forward') merges.push({ before: entry[1], after: head, forward: !!entry[3]?.startsWith('Fast-forward ') });
     }
     return head !== after.head || (merges.length > 0 && !await this.mergedTasks(delivery, after.root, merges));
   }
 
-  // Whether every merge commit brought in a checked result of this team. The log and the branch names alone prove nothing:
-  // the merged commit must lie on the task branch that Gate made in this repository, after the point where it started.
-  private async mergedTasks(delivery: Delivery, root: string, merges: { before: string; after: string }[]) {
+  // Whether every merge brought in a checked result of this team. The log and the branch names alone prove nothing:
+  // the merged commit must lie on the task branch that Gate made in this repository and descend from where it started.
+  private async mergedTasks(delivery: Delivery, root: string, merges: Merge[]) {
     const git = async (script: string) => {
       const result = await this.transport.shell(delivery.serverId!, delivery.sessionId!,
         `exec /bin/sh -c ${quote(`cd ${quote(root)} || exit 1\nexport GIT_NO_REPLACE_OBJECTS=1\n${script}`)}`);
       if (result.exitCode !== 0 || result.truncated || result.timedOut || result.error) throw new Error('Could not check the merges.');
       return result.stdout.split('\n').filter(Boolean);
     };
-    const refs = new Set(await git(`git for-each-ref --format='%(refname)' ${merges.map(({ after }) => `--contains=${after}^2`).join(' ')} refs/heads/team/`));
+    const sourceOf = ({ after, forward }: Merge) => forward ? after : `${after}^2`;
+    const refs = new Set(await git(`git for-each-ref --format='%(refname)' ${merges.map((merge) => `--contains=${sourceOf(merge)}`).join(' ')} refs/heads/team/`));
     const candidates = this.store.tasks(delivery.teamId).filter((task) => this.passed(task)).flatMap(({ workspaces }) => workspaces)
       .filter(({ serverId, branch, base }) => branch && base && refs.has(`refs/heads/${branch}`) && this.sameMachine(serverId, delivery.serverId!));
     if (!candidates.length) return false;
@@ -1033,10 +1044,12 @@ log=$(git rev-parse --git-path logs/HEAD) && [ -f "$log" ] && wc -c < "$log" || 
     const lines = await git(`shared() { (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir)" && pwd -P); }
 here=$(shared .) || exit 1
 from() {
-  [ "$(shared "$1")" = "$here" ] && git rev-list --first-parent "refs/heads/$2" "^$3" | grep -Fqx "$source"
+  [ "$(shared "$1")" = "$here" ] && git merge-base --is-ancestor "$3" "$source" &&
+    git rev-list --first-parent "refs/heads/$2" "^$3" | grep -Fqx "$source"
 }
-${merges.map((merge) => `source=$(git rev-parse --verify '${merge.after}^2') || exit 1
-[ "$(git rev-list --parents -n 1 ${merge.after})" = "${merge.after} ${merge.before} $source" ] || exit 1
+${merges.map((merge) => `source=$(git rev-parse --verify '${sourceOf(merge)}') || exit 1
+${merge.forward ? `git merge-base --is-ancestor ${merge.before} "$source" || exit 1`
+    : `[ "$(git rev-list --parents -n 1 ${merge.after})" = "${merge.after} ${merge.before} $source" ] || exit 1`}
 ${candidates.map(({ root, branch, base }) => `from ${quote(root)} ${quote(branch!)} ${quote(base!)}`).join(' || ')} || exit 1`).join('\n')}
 echo checked`);
     return lines.at(-1) === 'checked';

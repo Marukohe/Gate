@@ -561,7 +561,7 @@ describe('team engine', () => {
       ['commit', true],
       ['reset', true],
       ['switch at the same commit', true],
-      ['fast-forward with an ignored message', false],
+      ['fast-forward of another branch with a message', true],
       ['merge commit of another branch', true],
       ['commit, reset and fast-forward', true],
       ['missing reflog', true],
@@ -592,7 +592,7 @@ describe('team engine', () => {
         case 'commit': file(repo, 'extra', 'unexpected'); break;
         case 'reset': git(repo, 'reset', '--hard', 'other'); break;
         case 'switch at the same commit': git(repo, 'checkout', '-b', 'different'); break;
-        case 'fast-forward with an ignored message': git(repo, 'merge', '-m', 'Merge other', 'other'); break;
+        case 'fast-forward of another branch with a message': git(repo, 'merge', '-m', 'Merge other', 'other'); break;
         case 'merge commit of another branch': git(repo, 'merge', '--no-ff', '-m', 'Merge other', 'other'); break;
         default:
           if (change === 'commit, reset and fast-forward') {
@@ -625,6 +625,14 @@ describe('team engine', () => {
       ['a resolved conflict', false],
       ['a custom message', false],
       ['a finished task into a linked worktree', false],
+      ['a fast-forward with a message', false],
+      ['a fast-forward with a message before the final check', true],
+      ['a finished task beside unchanged drafts', false],
+      ['a finished task and a changed draft', true],
+      ['a plain fast-forward and a changed staged draft', true],
+      ['a finished task and a changed new file', true],
+      ['a plain fast-forward and a changed draft', true],
+      ['a task branch moved to an unrelated commit', true],
       ['an earlier commit of the task branch', false],
       ['a commit between two merges', true],
       ['an amended merge', true],
@@ -661,11 +669,15 @@ describe('team engine', () => {
         if (phase === 'done') store.addMessage({ teamId, taskId: id, from: 'gate', kind: 'report', text: 'Ready.' });
         return { id, branch };
       };
+      git(repo, 'checkout', '-b', 'before');
+      file(repo, 'before', 'before');
+      git(repo, 'checkout', 'main');
+      file(repo, 'later', 'later');
       git(repo, 'branch', 'start');
       git(repo, 'checkout', '-b', 'other');
       file(repo, 'other', 'other');
       git(repo, 'checkout', 'main');
-      const one = finished('one', change === 'a task being reported' ? 'reporting' : change === 'a task before its final check' ? 'accepting'
+      const one = finished('one', change === 'a task being reported' ? 'reporting' : change.endsWith('before its final check') || change.endsWith('before the final check') ? 'accepting'
         : change === 'a stopped task' ? 'cancelled' : 'done', {
         ...(change === 'a task of another team' && { teamId: store.createTeam('Others', '',
           [{ handle: 'solo', role: 'lead', duty: '', serverId: dev.serverId, cwd: main }]).id }),
@@ -679,7 +691,13 @@ describe('team engine', () => {
         store.addMessage({ teamId: team.id, taskId: one.id, from: 'gate', kind: 'system', text: 'The task was stopped.', payload: { workspaces: store.task(one.id)!.workspaces } });
       }
       // Tasks normally end after the user's branch moved on, which is what makes Git create a merge commit.
-      file(repo, change === 'a resolved conflict' ? 'common' : 'moved', 'moved on');
+      if (!change.includes('fast-forward with') && !change.startsWith('a plain')) file(repo, change === 'a resolved conflict' ? 'common' : 'moved', 'moved on');
+      if (change === 'a task branch moved to an unrelated commit') git(repo, 'branch', '-f', one.branch, 'before');
+      if (change.includes('draft') || change.includes('new file')) {
+        writeFileSync(join(repo, 'common'), 'user draft');
+        writeFileSync(join(repo, "owner's notes"), 'user draft');
+        if (change.includes('staged')) git(repo, 'add', 'common');
+      }
       if (change === 'a finished task into a linked worktree') {
         repo = join(scratch, "owner's checkout");
         git(main, 'worktree', 'add', '-b', 'linked', repo);
@@ -698,12 +716,17 @@ describe('team engine', () => {
           merge(two.branch);
           git(repo, 'worktree', 'add', '-b', 'ahead', join(scratch, 'ahead'));
           file(join(scratch, 'ahead'), 'ahead', 'ahead');
-          merge('-m', 'Merge ahead', 'ahead');
+          merge('ahead');
           break;
         case 'a resolved conflict':
           expect(run(repo, `git merge ${one.branch}`).exitCode).toBe(1);
           writeFileSync(join(repo, 'common'), 'both, with a change');
           git(repo, 'commit', '-am', 'Merge by hand');
+          break;
+        case 'a fast-forward with a message':
+        case 'a fast-forward with a message before the final check':
+          merge('-m', 'Merge it', one.branch);
+          expect(git(repo, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', one.branch));
           break;
         case 'a custom message': merge('--no-ff', '-m', 'Anything: else', one.branch); break;
         case 'an earlier commit of the task branch': merge(`${one.branch}^`); break;
@@ -719,6 +742,9 @@ describe('team engine', () => {
       if (change === 'an amended merge') git(repo, 'commit', '--amend', '-m', 'Changed');
       if (change === 'a merge and a reset') git(repo, 'reset', '--hard', 'start');
       if (change === 'a merge and a rebase') git(repo, 'rebase', 'other');
+      if (change.endsWith('changed draft') || change.endsWith('staged draft')) writeFileSync(join(repo, 'common'), 'user DRAFT');
+      if (change.endsWith('staged draft')) git(repo, 'add', 'common');
+      if (change.endsWith('changed new file')) writeFileSync(join(repo, "owner's notes"), 'user DRAFT');
       if (change === 'a merge and new edits') writeFileSync(join(repo, 'common'), 'local edits');
       if (change === 'a deleted task branch') git(repo, 'branch', '-D', one.branch);
       if (change === 'a failed check of the merge') {
