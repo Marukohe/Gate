@@ -654,6 +654,9 @@ Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing ol
 - Never kill a shared backend to test reconnection. Close only Gate's own connection or an isolated test fixture.
 - Preserve passwords on an unchanged edit and never return them in browser API responses or logs.
 - Keep `README.md`, `README_CN.md`, and these instructions consistent with shipped behavior.
+- Keep the READMEs short: what Gate is, screenshots, install, tools, safety and links. Put details in the user pages under `docs/`
+  (`install`, `guide`, `teams`, `gateways`, `architecture`, `development`) and the same pages in `docs/zh/`. `docs/session-monitor.md` is the
+  technical reference in English. Screenshots in `assets/` show sample data only.
 - Keep `docs/` for current usage and architecture. Do not commit process journals, plans, or validation reports.
 - Put optional scratch notes in `.agent-notes/` (ignored); report progress in conversation and commit bodies.
 - Keep `LESSONS.md` short and actionable. Update existing lessons instead of appending a diary.
