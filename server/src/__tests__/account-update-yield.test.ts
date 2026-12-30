@@ -725,6 +725,12 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify({ turnId: 'turn-new' }));
     return;
   }
+  if (url.pathname === '/api/account/adopt' && req.method === 'POST') {
+    for await (const _chunk of req) { /* drain */ }
+    res.setHeader('Content-Type', 'application/json');
+    res.end('{}');
+    return;
+  }
   if (url.pathname === '/api/servers/tool-1/visibility') {
     const reqLog = join(dataDir, 'forbidden.log');
     writeFileSync(reqLog, (existsSync(reqLog) ? readFileSync(reqLog, 'utf8') : '') + url.pathname + '\\n');
@@ -1326,6 +1332,178 @@ describe.runIf(process.platform === 'linux')('isolated real old->new account Gat
       expect(existsSync(join(accountData, 'forbidden.log'))).toBe(false);
     } finally {
       infoSpy.mockRestore();
+      manager.close();
+      gateways.close();
+      db.close();
+      if (oldChild?.pid && isAlive(oldChild.pid)) { try { process.kill(oldChild.pid, 'SIGKILL'); } catch { /* ignore */ } }
+      if (newPid && isAlive(newPid)) { try { process.kill(newPid, 'SIGKILL'); } catch { /* ignore */ } }
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('holds automatic and priority turns across shared-account migration when adding another login profile, runs each turn once after reconnect, and recovers on migration failure', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gate-iso-migrate-'));
+    const fakeHome = join(base, 'home');
+    const parentData = join(base, 'parent');
+    const cacheDir = join(parentData, 'cache', 'standalone');
+    const root = join(fakeHome, '.gate', 'account-v1');
+    const accountData = join(root, 'data');
+    const socket = join(root, 'gate.sock');
+    mkdirSync(accountData, { recursive: true, mode: 0o700 });
+    mkdirSync(parentData, { recursive: true, mode: 0o700 });
+
+    let oldChild: ReturnType<typeof spawn> | undefined;
+    let newPid: number | undefined;
+    const db = createDb(join(parentData, 'gate.db'));
+    const gateways = new Gateways(db, () => {});
+    const manager = new AccountGates(db, gateways, cacheDir, { yieldTimeoutMs: 10_000, retryIntervalMs: 10 * 60_000, settlePollMs: 50 });
+
+    try {
+      vi.stubEnv('HOME', fakeHome);
+      const oldRel = 'oldmigrt00000001';
+      const oldDir = join(root, 'releases', oldRel);
+      mkdirSync(join(oldDir, 'server', 'dist'), { recursive: true });
+      writeFileSync(join(oldDir, 'package.json'), JSON.stringify({ type: 'module', version }));
+      const oldRt = join(oldDir, 'runtime');
+      writeFileSync(oldRt, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; exit 0; fi\nif [ "$1" = "--smol" ]; then shift; fi\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+      chmodSync(oldRt, 0o700);
+      writeMockAccountGateServer(join(oldDir, 'server', 'dist', 'index.js'), oldRel, 'inst-migrt');
+      writeFileSync(join(accountData, 'token'), 'iso-token\n', { mode: 0o600 });
+      writeFileSync(join(root, 'release'), `${oldRel}\n`, { mode: 0o600 });
+
+      const realPkg = makeStandaloneArchive(cacheDir, (file) => {
+        writeMockAccountGateServer(file, 'placeholder', 'inst-migrt');
+        const patched = readFileSync(file, 'utf8').replaceAll(
+          'release: "placeholder"',
+          'release: process.env.GATE_ACCOUNT_RELEASE || "placeholder"',
+        );
+        writeFileSync(file, patched);
+      });
+      const newRel = realPkg.releaseId;
+      vi.stubEnv('GATE_STANDALONE_DIR', join(cacheDir, version));
+
+      oldChild = spawn(process.execPath, [join(oldDir, 'server', 'dist', 'index.js')], {
+        env: { ...process.env, HOME: fakeHome, GATE_DATA_DIR: accountData, GATE_SOCKET: socket, GATE_ACCOUNT: '1', GATE_ACCOUNT_RELEASE: oldRel, GATE_PID_FILE: join(root, 'gate.pid') },
+        stdio: 'ignore',
+      });
+      await waitUntil(() => existsSync(socket) && existsSync(join(root, 'gate.pid')), 5_000);
+      const oldPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+
+      const acc1 = db.createServer({ name: 'IsoMigrate', host: '127.0.0.1', port: 22, username: 'me', authType: 'local', tool: 'ssh' });
+      db.accountGates.save({ accountId: acc1.id, instanceId: 'inst-migrt', token: 'iso-token', socket, release: oldRel });
+      db.accountGates.markAdopted(acc1.id);
+
+      let reachedBeforeStop!: () => void;
+      const beforeStopReached = new Promise<void>((resolve) => { reachedBeforeStop = resolve; });
+      let releaseStop!: () => void;
+      const stopReleased = new Promise<void>((resolve) => { releaseStop = resolve; });
+
+      let failNextDeploy = false;
+      let reachedFailBeforeStop!: () => void;
+      const failBeforeStopReached = new Promise<void>((resolve) => { reachedFailBeforeStop = resolve; });
+      let releaseFail!: () => void;
+      const failReleased = new Promise<void>((resolve) => { releaseFail = resolve; });
+
+      const internal = manager as unknown as {
+        entries: Map<string, { nextUpdate: number }>;
+        deploy: (accountId: string, known?: AccountGateRecord, beforeStop?: () => boolean | Promise<boolean>) => Promise<AccountGate>;
+      };
+      internal.deploy = async (_accountId, known, beforeStop) => {
+        if (failNextDeploy) {
+          const allowed = beforeStop ? await beforeStop() : true;
+          expect(allowed).toBe(true);
+          reachedFailBeforeStop();
+          await failReleased;
+          throw new Error('migration deploy failed');
+        }
+        const ssh = connectLocal();
+        try {
+          return await deployAccountGate(ssh, {
+            cacheDir, known, installDir: join(base, 'no-local-install'), startupTimeoutMs: 10_000, stopTimeoutMs: 5_000,
+            beforeStop: async () => {
+              const allowed = beforeStop ? await beforeStop() : true;
+              reachedBeforeStop();
+              await stopReleased;
+              return allowed;
+            },
+          });
+        } finally { ssh.end(); }
+      };
+
+      const agents = { monitor: () => ({ servers: [] }) } as unknown as AgentService;
+      const transport = createTeamTransport(agents, gateways);
+      const engine = new TeamEngine(db.teams, transport, () => {}, { pollInterval: 0, settleTime: 0, accountUpdateYield: manager.yieldHook() });
+      manager.attachTeams(engine.accountUpdateObserver());
+
+      const team = db.teams.createTeam('MigrateTeam', 'Shared account migration test', [
+        { handle: 'lead', role: 'lead', duty: 'Lead', serverId: 'tool-1', cwd: '/repo' },
+        { handle: 'dev1', role: 'developer', duty: 'Dev1', serverId: 'tool-1', cwd: '/repo' },
+      ]);
+      const [lead, dev1] = db.teams.members(team.id);
+      const task = db.teams.createTask(team.id, 'Migrate', 40);
+      db.teams.saveSession(lead.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s1', told: {} });
+      db.teams.saveSession(dev1.id, { serverId: 'tool-1', cwd: '/repo', sessionId: 'team-s2', told: {} });
+
+      manager.start();
+      await waitUntil(() => gateways.accountServerIds(acc1.id).includes('tool-1'), 5_000);
+      // Suppress scheduled updates so ONLY adding a second login profile triggers migration!
+      internal.entries.get(acc1.id)!.nextUpdate = Number.POSITIVE_INFINITY;
+      expect(manager.yieldMode('tool-1')).toBeUndefined();
+
+      // Part 1: Add another SSH login profile for the same host/port/username -> triggers migrate(acc1.id).
+      const acc2 = db.createServer({ name: 'IsoMigrateKey', host: '127.0.0.1', port: 22, username: 'me', authType: 'privateKey', tool: 'ssh' });
+      manager.reconcile();
+      await beforeStopReached;
+      expect(manager.yieldMode('tool-1')).toBe('updating');
+
+      const qAuto = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'auto-migrate' });
+      const qUser = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: lead.id, purpose: 'lead', event: 'user-migrate', priority: 1 });
+      await engine.tick();
+      await engine.tick();
+      expect(db.teams.delivery(qAuto.id)?.status).toBe('queued');
+      expect(db.teams.delivery(qUser.id)?.status).toBe('queued');
+      expect(existsSync(join(accountData, 'sent.log'))).toBe(false);
+
+      releaseStop();
+      await waitUntil(() => db.accountGates.get(acc2.id)?.adopted === 1 && db.accountGates.get(acc1.id)?.release === newRel && !manager.yieldMode('tool-1'), 15_000);
+      newPid = Number(readFileSync(join(root, 'gate.pid'), 'utf8').trim());
+      expect(newPid).not.toBe(oldPid);
+      expect(isAlive(oldPid)).toBe(false);
+      expect(isAlive(newPid)).toBe(true);
+
+      await waitUntil(() => {
+        if (!existsSync(join(accountData, 'sent.log'))) return false;
+        return readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').length === 2;
+      }, 5_000);
+      await waitUntil(() => db.teams.delivery(qAuto.id)?.status === 'running' && db.teams.delivery(qUser.id)?.status === 'running', 5_000);
+      const sentLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string });
+      expect(sentLines.map(({ release, sid }) => ({ release, sid })).sort((a, b) => a.sid.localeCompare(b.sid))).toEqual([
+        { release: newRel, sid: 'team-s1' },
+        { release: newRel, sid: 'team-s2' },
+      ]);
+
+      // Mark those two deliveries done so Part 2 can test migration failure recovery with a fresh queued turn.
+      db.teams.updateDelivery(qAuto.id, { status: 'done' });
+      db.teams.updateDelivery(qUser.id, { status: 'done' });
+
+      // Part 2: Migration fails mid-deploy after beforeStop sets 'updating' -> hold clears and queued turn resumes!
+      failNextDeploy = true;
+      const acc3 = db.createServer({ name: 'IsoMigratePass', host: '127.0.0.1', port: 22, username: 'me', authType: 'password', tool: 'ssh' });
+      manager.reconcile();
+      await failBeforeStopReached;
+      expect(manager.yieldMode('tool-1')).toBe('updating');
+
+      const qAfterFail = db.teams.addDelivery({ teamId: team.id, taskId: task.id, memberId: dev1.id, purpose: 'chat', event: 'after-migrate-fail' });
+      await engine.tick();
+      expect(db.teams.delivery(qAfterFail.id)?.status).toBe('queued');
+
+      releaseFail();
+      await waitUntil(() => !manager.yieldMode('tool-1') && manager.status(acc3.id)?.state === 'error', 5_000);
+      await waitUntil(() => readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').length === 3, 5_000);
+      expect(db.teams.delivery(qAfterFail.id)?.status).toBe('running');
+      const finalLines = readFileSync(join(accountData, 'sent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { release: string; sid: string });
+      expect({ release: finalLines[2].release, sid: finalLines[2].sid }).toEqual({ release: newRel, sid: 'team-s2' });
+    } finally {
       manager.close();
       gateways.close();
       db.close();

@@ -187,7 +187,7 @@ export class AccountGates {
   private notifyTeamIdle() {
     if (this.closed) return;
     for (const [accountId, entry] of this.entries) {
-      if (entry.updateYield?.state !== 'draining' || entry.recovering) continue;
+      if (entry.updateYield?.state !== 'draining' || entry.recovering || this.setups.get(accountId)?.running) continue;
       if (this.teamObserver?.hasActiveWork(entry.serverIds)) continue;
       if (entry.checkingDrain) {
         entry.recheckDrain = true;
@@ -199,10 +199,10 @@ export class AccountGates {
 
   private async maybeStartDrain(accountId: string, entry: Entry) {
     if (this.closed || this.entries.get(accountId) !== entry || !this.teamObserver) return;
-    if (entry.recovering || entry.checkingDrain || entry.updateYield) return;
+    if (entry.recovering || entry.checkingDrain || entry.updateYield || this.setups.get(accountId)?.running) return;
     const check = (async () => {
       const snap = await this.gateways.refreshAccountMonitor?.(accountId);
-      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield) return;
+      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield || this.setups.get(accountId)?.running) return;
       this.syncServerIds(accountId, entry);
       const state = this.classifyActivity(accountId, entry, snap);
       if (state === 'team_busy') {
@@ -235,7 +235,7 @@ export class AccountGates {
 
   private checkDraining(accountId: string, entry: Entry) {
     if (this.closed || this.entries.get(accountId) !== entry) return;
-    if (entry.recovering || entry.checkingDrain || entry.updateYield?.state !== 'draining') return;
+    if (entry.recovering || entry.checkingDrain || this.setups.get(accountId)?.running || entry.updateYield?.state !== 'draining') return;
     const now = Date.now();
     if (now - entry.updateYield.startedAt >= this.yieldTimeoutMs) {
       entry.nextUpdate = now + this.retryIntervalMs;
@@ -244,7 +244,7 @@ export class AccountGates {
     }
     const check = (async () => {
       const snap = await this.gateways.refreshAccountMonitor?.(accountId);
-      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || entry.updateYield?.state !== 'draining') return;
+      if (this.closed || this.entries.get(accountId) !== entry || entry.recovering || this.setups.get(accountId)?.running || entry.updateYield?.state !== 'draining') return;
       this.syncServerIds(accountId, entry);
       const currentNow = Date.now();
       if (currentNow - entry.updateYield.startedAt >= this.yieldTimeoutMs) {
@@ -318,7 +318,7 @@ export class AccountGates {
       }
       let setup = this.setups.get(account.id);
       if (!setup) { setup = { nextAttempt: 0, failures: 0, status: { state: 'connecting' } }; this.setups.set(account.id, setup); this.changed(); }
-      if (setup.running || Date.now() < setup.nextAttempt) continue;
+      if (setup.running || this.entries.get(account.id)?.recovering || Date.now() < setup.nextAttempt) continue;
       const current = setup;
       current.running = this.migrate(account.id).then(() => {
         this.setups.delete(account.id);
@@ -369,6 +369,53 @@ export class AccountGates {
     try { return await deployAccountGate(ssh, { cacheDir: this.cacheDir, known, beforeStop }); } finally { ssh.end(); }
   }
 
+  // Single guarded deploy/upgrade entrypoint for scheduled updates, tunnel recovery, and shared-account migration.
+  // When an existing live entry is attached, holds new team dispatches before stopping the old process, resets and
+  // reopens the tunnel plus refreshes monitor state if the process changed, and always releases the hold on completion
+  // or failure. First-time deployment with no live entry does not hold anything.
+  private async deployGate(accountId: string, known?: AccountGateRecord, options?: { openAlways?: boolean }) {
+    const existing = this.entries.get(accountId);
+    const beforeStop = () => {
+      if (this.closed) return false;
+      const current = this.entries.get(accountId);
+      if (!current) return true;
+      if (existing && current !== existing) return false;
+      this.syncServerIds(accountId, current);
+      if (this.teamObserver?.hasActiveWork(current.serverIds)) return false;
+      if (current.updateYield?.state !== 'updating') {
+        this.setYield(accountId, current, { state: 'updating', startedAt: Date.now() });
+      }
+      return true;
+    };
+    try {
+      const gate = await this.deploy(accountId, known, beforeStop);
+      const current = this.entries.get(accountId);
+      if (existing && current !== existing) return { gate, record: undefined, url: undefined };
+      const previous = current?.record ?? known;
+      const changed = !current || Boolean(gate.restarted) || !previous || gate.token !== previous.token ||
+        gate.instanceId !== previous.instanceId || gate.socket !== previous.socket;
+      const record = this.save(accountId, gate);
+      if (current) current.record = record;
+      let url: string | undefined;
+      // Keep healthy channels; only a restarted or newly deployed account Gate invalidates them.
+      if (changed) {
+        current?.tunnel.reset();
+        url = await this.open(record);
+        await this.gateways.refreshAccountMonitor?.(accountId).catch(() => {});
+      } else if (options?.openAlways) {
+        url = await this.open(record);
+      }
+      if (current?.updateYield) this.setYield(accountId, current, undefined);
+      return { gate, record, url };
+    } catch (error) {
+      const current = this.entries.get(accountId);
+      if (current && (!existing || current === existing) && current.updateYield) {
+        this.setYield(accountId, current, undefined);
+      }
+      throw error;
+    }
+  }
+
   private save(accountId: string, { socket, token, instanceId, release }: AccountGate) {
     this.db.accountGates.save({ accountId, socket, token, instanceId, release });
     return this.db.accountGates.get(accountId)!;
@@ -377,8 +424,8 @@ export class AccountGates {
   // Deploy the account Gate, hand it the connections of every profile for this SSH user and their data,
   // then stop running them here.
   private async migrate(accountId: string) {
-    const record = this.save(accountId, await this.deploy(accountId, this.db.accountGates.get(accountId)));
-    const url = await this.open(record);
+    const { record, url } = await this.deployGate(accountId, this.db.accountGates.get(accountId), { openAlways: true });
+    if (!record || !url) return;
     const group = this.groups().find((accounts) => accounts[0].id === accountId) ?? [this.account(accountId)];
     for (const account of group) {
       const bundle = this.db.exportAccount(account.id);
@@ -402,7 +449,7 @@ export class AccountGates {
   // once a minute; reconnecting never replays requests, which already failed for their callers.
   private recover(accountId: string) {
     const entry = this.entries.get(accountId);
-    if (!entry || entry.recovering || Date.now() - entry.recoveredAt < 60_000) return;
+    if (!entry || entry.recovering || this.setups.get(accountId)?.running || Date.now() - entry.recoveredAt < 60_000) return;
     entry.recoveredAt = Date.now();
     if (entry.updateYield?.state === 'draining') this.setYield(accountId, entry, undefined);
     this.refresh(accountId, entry, 'restart');
@@ -413,35 +460,12 @@ export class AccountGates {
     const wasUpdating = entry.updateYield?.state === 'updating';
     let startDrain = false;
     entry.nextUpdate = Number.POSITIVE_INFINITY;
-    // Protect both scheduled updates and tunnel-recovery restarts whenever an older live Gate is about to be replaced.
-    const beforeStop = () => {
-      if (this.closed || this.entries.get(accountId) !== entry) return false;
-      this.syncServerIds(accountId, entry);
-      if (this.teamObserver?.hasActiveWork(entry.serverIds)) return false;
-      if (entry.updateYield?.state !== 'updating') {
-        this.setYield(accountId, entry, { state: 'updating', startedAt: Date.now() });
-      }
-      return true;
-    };
     entry.recovering = (async () => {
-      const gate = await this.deploy(accountId, entry.record, beforeStop);
+      const { gate } = await this.deployGate(accountId, entry.record);
       if (this.entries.get(accountId) !== entry) return;
-      const changed = Boolean(gate.restarted) || gate.token !== entry.record.token ||
-        gate.instanceId !== entry.record.instanceId || gate.socket !== entry.record.socket;
-      const record = this.save(accountId, gate);
-      entry.record = record;
-      // Keep healthy channels; only a restarted account Gate invalidates them.
-      if (changed) {
-        entry.tunnel.reset();
-        await this.open(record);
-        await this.gateways.refreshAccountMonitor?.(accountId).catch(() => {});
-      }
       if (gate.outdated) {
         entry.nextUpdate = Date.now() + this.retryIntervalMs;
-        if (entry.updateYield) this.setYield(accountId, entry, undefined);
         if (!wasUpdating && reason === 'update') startDrain = true;
-      } else {
-        this.setYield(accountId, entry, undefined);
       }
     })().catch((error: Error) => {
       entry.nextUpdate = reason === 'update' ? Date.now() + this.retryIntervalMs : previousNextUpdate;
