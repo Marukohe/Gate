@@ -239,7 +239,8 @@ test('without marks from an older Gate the sessions are listed and counted as be
   // and does not count native member-session waits in team needsUser.
   await page.route('**/api/teams', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
-    const response = await route.fetch(), list = await response.json();
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const list = await response.json();
     await route.fulfill({ response, json: { ...list, sessions: [JSON.stringify([gate.claudeId, 'build'])],
       teams: list.teams.map(({ waitingSessions: _w, ...entry }) => ({ ...entry, running: 1, needsUser: 0 })) } });
   });

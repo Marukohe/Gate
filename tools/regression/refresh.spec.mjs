@@ -92,7 +92,7 @@ for (const width of [1440, 390]) {
       await route.fulfill({ json: { ...await response.json(), simpleMode } });
     });
     await page.route(gate.sessionUrl, async route => {
-      const response = await route.fetch();
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
       const detail = await response.json();
       detail.session.model = 'compact';
       detail.items.unshift({ id: 'tool', kind: 'tool', text: 'Hidden command', title: 'Command' });
@@ -138,7 +138,8 @@ for (const width of [1440, 390]) {
       await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
     });
     await page.route(gate.sessionUrl, async route => {
-      const detail = await (await route.fetch()).json();
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+      const detail = await response.json();
       if (!short) detail.items.unshift({ id: 'long', kind: 'assistant', text: 'Long paragraph.\n\n'.repeat(60) });
       await route.fulfill({ json: { ...detail, nextCursor: 'older' } });
     });
@@ -226,7 +227,8 @@ for (const storage of ['empty', 'blocked']) test(`a stalled monitor cannot hide 
     await route.fulfill({ json: { ...await response.json(), simpleMode: true } });
   });
   await page.route(gate.sessionUrl, async route => {
-    const detail = await (await route.fetch()).json();
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const detail = await response.json();
     detail.items.unshift({ id: 'tool', kind: 'tool', text: 'Hidden command', title: 'Command' });
     await route.fulfill({ json: detail });
   });
@@ -249,7 +251,8 @@ for (const storage of ['empty', 'blocked']) test(`a stalled monitor cannot hide 
 
 async function interleavedHistory(page, gate, count = 64) {
   await page.route(gate.sessionUrl, async route => {
-    const detail = await (await route.fetch()).json();
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const detail = await response.json();
     detail.items = Array.from({ length: count }, (_, i) => [
       { id: 'tool-' + i, kind: 'tool', title: 'Command ' + i, text: 'Output' },
       { id: 'text-' + i, kind: 'assistant', text: 'Paragraph ' + i },
@@ -427,7 +430,7 @@ for (const width of [1440, 390]) {
     let detailReady;
     const detailLoaded = new Promise(resolve => { detailReady = resolve; });
     await page.route(detailUrl, async route => {
-      const response = await route.fetch();
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
       const body = await response.json();
       const question = {
         id: 9999, teamId: id, taskId: body.tasks?.[0]?.id ?? null, itemId: null, from: 'gate', to: null,
@@ -477,7 +480,8 @@ for (const width of [1440, 390]) {
     await page.route('**/api/teams', async route => {
       await typed;
       await new Promise(resolve => setTimeout(resolve, 300));
-      const body = await (await route.fetch()).json();
+      const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+      const body = await response.json();
       if (!supported) delete body.images;
       await route.fulfill({ json: body });
     });
