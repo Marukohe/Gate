@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import type { Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -143,8 +144,9 @@ const isAccept = (turn: Turn) => turn.prompt.includes('You did not build this');
 const isReport = (turn: Turn) => turn.prompt.includes('The acceptance check passed');
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const shellMissing = (shell: string) => {
-  const { error } = spawnSync(shell, ['-c', ':']);
+const gitShells = { sh: [], bash: ['--noprofile', '--norc'], zsh: ['-f'] };
+const shellMissing = (shell: string, flags: string[]) => {
+  const { error } = spawnSync(shell, [...flags, '-c', ':'], { env: { ...process.env, BASH_ENV: '' } });
   return !!error && 'code' in error && error.code === 'ENOENT';
 };
 
@@ -496,9 +498,9 @@ describe('team engine', () => {
     expect(publish).toHaveBeenCalledOnce();
   });
 
-  for (const shell of ['sh', 'bash', 'zsh']) describe.skipIf(shellMissing(shell))(`Git integration (${shell})`, () => {
+  for (const [shell, flags] of Object.entries(gitShells)) describe.skipIf(shellMissing(shell, flags))(`Git integration (${shell})`, () => {
     const run = (cwd: string, command: string) => {
-      const result = spawnSync(shell, ['-c', shellCommand(cwd, command)], { encoding: 'utf8', env: { ...process.env, SHELL: shell } });
+      const result = spawnSync(testShell, ['-c', shellCommand(cwd, command)], { encoding: 'utf8', env: { ...process.env, SHELL: testShell } });
       return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status, timedOut: false, truncated: false,
         ...(result.error && { error: result.error.message }) };
     };
@@ -521,7 +523,7 @@ describe('team engine', () => {
       }
     }
 
-    let scratch: string, repo: string;
+    let scratch: string, repo: string, testShell: string;
     const file = (directory: string, name: string, content: string) => {
       writeFileSync(join(directory, name), content);
       git(directory, 'add', '--', name);
@@ -540,6 +542,13 @@ describe('team engine', () => {
     const summary = () => task().workspaces[0];
     beforeEach(() => {
       scratch = mkdtempSync(join(tmpdir(), 'gate-team-git-'));
+      // Keep both the outer -c and Gate's "$SHELL" -lc on the real shell, without loading runner profiles.
+      testShell = join(scratch, 'login-shell');
+      writeFileSync(testShell, `#!/bin/sh
+unset BASH_ENV ENV
+export HOME=${quote(scratch)}
+exec ${[shell, ...flags].join(' ')} "$@"
+`, { mode: 0o755 });
       repo = join(scratch, 'repo');
       mkdirSync(repo);
       git(repo, 'init', '-b', 'main');
@@ -548,7 +557,8 @@ describe('team engine', () => {
       file(repo, 'common', 'base\n');
       for (const member of store.members(team.id)) store.updateMember(member.id, { cwd: repo });
     });
-    afterEach(() => { rmSync(scratch, { recursive: true, force: true }); });
+    // Give the worker a chance to process Vitest's task updates between synchronous Git scenarios.
+    afterEach(() => rm(scratch, { recursive: true, force: true }));
 
     it.each([
       ['no change', false],
@@ -1857,7 +1867,7 @@ esac
 exec ${quote(nativeGit)} "$@"
 `, { mode: 0o755 });
 
-      vi.stubEnv('SHELL', execFileSync('/bin/sh', ['-c', `command -v ${quote(shell)}`], { encoding: 'utf8' }).trim());
+      vi.stubEnv('SHELL', testShell);
       const local = connectLocal();
       let timedOut = false;
       transport.shell = async (_serverId, _sessionId, command) => {
