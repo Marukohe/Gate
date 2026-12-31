@@ -348,10 +348,7 @@ app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', t
     if (alias === 'delayed') await new Promise(resolve => { releaseSshHost = resolve; });
     return { alias, host: 'configured.local', port: 2200, username: 'configured-user', identityFiles: ['/keys/configured', '/keys/alternate'] };
   },
-}, async ({ host }, _tools, onPlatform) => {
-  onPlatform?.(host === 'other.local' ? 'Darwin' : 'Linux');
-  return host === 'other.local' ? ['codex', 'agy'] : [];
-}, gateways, installer));
+}, async ({ host }) => host === 'other.local' ? ['codex', 'agy'] : [], gateways, installer));
 app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
 app.use(express.static(process.env.GATE_CLIENT_DIST || fileURLToPath(new URL('../client/dist/', import.meta.url))));
 await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
