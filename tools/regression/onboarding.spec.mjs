@@ -50,8 +50,10 @@ async function machine(page, servers) {
   });
   await page.routeWebSocket('**/ws/terminal?*', (socket) => {
     state.terminalUrl = socket.url();
+    state.cols = Number(new URL(socket.url()).searchParams.get('cols'));
+    socket.onMessage((data) => { if (typeof data === 'string') state.cols = JSON.parse(data).cols ?? state.cols; });
     socket.send(JSON.stringify({ type: 'ready', cwd: 'Codex', terminalId: 'login' }));
-    setTimeout(() => socket.send(Buffer.from('Open this link in your browser\r\nhttps://auth.example.com/device\r\n')), 40);
+    setTimeout(() => socket.send(Buffer.from(state.output?.(socket.url()) ?? 'Open this link in your browser\r\nhttps://auth.example.com/device\r\n')), 40);
     state.exit = () => socket.close({ code: 1000, reason: 'Shell exited' });
   });
   return state;
@@ -507,4 +509,63 @@ test('a turn that failed for a missing sign-in offers it and gives the message b
   await expect(message).toHaveValue('Something new');
   await shot(page, 'failed-signed-in', info);
   expect(inputs).toHaveLength(1);
+});
+
+test('each sign-in window starts empty and shows every column', async ({ page, gate }, info) => {
+  test.slow();
+  await signIn(page, gate);
+  const state = await machine(page, [account(), tool('codex', 'Codex'), tool('claude', 'Claude Code')]);
+  state.logins = { codex: signedOut, claude: signedOut };
+  const url = 'https://claude.example.com/oauth/authorize?code=true&client_id=22flN3FHcaK32NSxNJiTu6sWSbduLlXWU&state=COayE6jvQ8'.repeat(3);
+  // The last row is as wide as the terminal says it is and ends in a coloured cell.
+  const ruler = () => '\r\n' + ' '.repeat(state.cols - 1) + '\x1b[48;2;17;111;201m \x1b[0m\r\n';
+  state.output = (address) => (address.includes('claude') ? `Browser did not open? Use this link:\r\n${url}\r\n\r\nPaste code here if prompted > `
+    : 'Open this link in your browser:\r\nhttps://auth.example.com/codex/device\r\nEnter this one-time code:\r\nDEMO-10035\r\nDo not share the code. Waiting for sign-in…') + ruler();
+  const canvas = page.locator('.terminal-screen canvas');
+  // The coloured cell must be whole, and nothing around it may be cut off by the frame.
+  const lastCell = () => canvas.evaluate((node) => {
+    const scale = node.width / node.getBoundingClientRect().width;
+    const { data, width, height } = node.getContext('2d').getImageData(0, 0, node.width, node.height);
+    const xs = [];
+    for (let y = 0; y < height && !xs.length; y++) for (let x = 0; x < width; x++) {
+      const at = (y * width + x) * 4;
+      if (data[at] === 17 && data[at + 1] === 111 && data[at + 2] === 201) xs.push(x);
+    }
+    const right = node.getBoundingClientRect().left + (xs.at(-1) + 1) / scale;
+    return { width: xs.length / scale, end: (xs.at(-1) + 1) / scale, inside: right <= node.parentElement.getBoundingClientRect().right };
+  });
+  const picture = () => canvas.evaluate((node) => node.toDataURL());
+  const show = async (name) => {
+    await page.getByLabel('Tool', { exact: true }).click();
+    await page.getByRole('option', { name: new RegExp('^' + name) }).click();
+    await page.locator('.sign-line').getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Sign in to ' + name, exact: true })).toBeVisible();
+    await expect.poll(async () => (await lastCell()).width).toBe(8);
+    expect(await lastCell()).toEqual({ width: 8, end: state.cols * 8, inside: true });
+    await page.waitForTimeout(200);
+    return picture();
+  };
+  const leave = async () => {
+    await page.getByRole('dialog').getByRole('button', { name: 'End terminal', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('.sign-line').getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
+  };
+  for (const width of [1280, 390, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    const seen = {};
+    for (const order of [['Claude Code', 'Codex'], ['Codex', 'Claude Code']]) {
+      // A fresh page, so the first window has nothing before it.
+      await page.goto(gate.origin);
+      await page.reload();
+      await page.getByRole('button', { name: 'New conversation', exact: true }).filter({ visible: true }).first().click();
+      for (const [place, name] of order.entries()) {
+        const image = await show(name);
+        if (place === 0) seen[name] = image; else seen[name + ' second'] = image;
+        if (shots) await page.screenshot({ path: `${shots}/${info.project.name}-login-${order[0] === 'Codex' ? 'codex' : 'claude'}-first-${place + 1}-${width}.png` });
+        await leave();
+      }
+    }
+    expect(seen['Codex second'] === seen.Codex).toBe(true);
+    expect(seen['Claude Code second'] === seen['Claude Code']).toBe(true);
+  }
 });
