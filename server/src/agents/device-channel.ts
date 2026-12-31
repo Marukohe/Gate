@@ -19,7 +19,11 @@ export function deviceChannel(login: (signal: AbortSignal, print: (line: string)
       success = true;
       print('Signed in.');
     } catch {
-      if (!parent.aborted) print('Sign-in did not finish. Try again or update the tool when all conversations are idle.');
+      if (!parent.aborted) {
+        print('Sign-in did not finish.');
+        print('Wait until all chats are idle.');
+        print('Try again or update the tool.');
+      }
     }
     channel.emit('exit', success ? 0 : 1);
     channel.emit('close');

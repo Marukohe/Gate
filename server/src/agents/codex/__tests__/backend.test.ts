@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { deviceChannel } from '../../device-channel.js';
 import { AgentService } from '../../service.js';
 import { CodexService, itemFromCodex, sessionFromThread } from '../backend.js';
 import type { CodexRpc } from '../connection.js';
@@ -402,6 +403,26 @@ it('authorizes the same daemon without restarting and waits for its own device l
   expect(peer.request.mock.calls.map(([method]) => method)).toEqual(['thread/list', 'account/read', 'thread/loaded/list', 'account/login/start', 'account/read']);
 });
 
+it('puts the URL and ten-character code on separate terminal lines and keeps cancellation readable', async () => {
+  await service.refresh(server.id);
+  const url = 'https://auth.openai.com/codex/device';
+  peer.request.mockResolvedValueOnce({ account: null, requiresOpenaiAuth: true })
+    .mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ type: 'chatgptDeviceCode', loginId: 'gate', userCode: 'DEMO-12345', verificationUrl: url });
+  const channel = deviceChannel(service.deviceLogin.bind(service, server.id), new AbortController().signal);
+  let output = '';
+  channel.on('data', data => { output += data; });
+  const exit = new Promise(resolve => channel.once('exit', resolve));
+  await vi.waitFor(() => expect(output).toContain('Waiting for sign-in'));
+  channel.write(Buffer.from([3]));
+  expect(await exit).toBe(1);
+  const lines = output.split('\r\n');
+  expect(lines).toContain(url);
+  expect(lines).toContain('DEMO-12345');
+  expect(lines).toContain('Sign-in did not finish.');
+  for (const line of lines) if (line !== url) expect(line.length).toBeLessThanOrEqual(30);
+});
+
 it('waits for other loaded threads before requesting a device code and cancels login if new work starts', async () => {
   await service.refresh(server.id);
   const print = vi.fn();
@@ -417,10 +438,11 @@ it('waits for other loaded threads before requesting a device code and cancels l
     return request(method);
   });
   const login = service.deviceLogin(server.id, new AbortController().signal, print);
-  await vi.waitFor(() => expect(print).toHaveBeenCalledWith(expect.stringContaining('Waiting for active')));
+  await vi.waitFor(() => expect(print).toHaveBeenCalledWith('conversations to finish…'));
+  expect(print.mock.calls.flat()).toEqual(['Waiting for active Codex', 'conversations to finish…']);
   expect(peer.request).not.toHaveBeenCalledWith('account/login/start', expect.anything());
   active = false;
-  await vi.waitFor(() => expect(print).toHaveBeenCalledWith('Enter this one-time code: TEST-123'), { timeout: 4000 });
+  await vi.waitFor(() => expect(print).toHaveBeenCalledWith('TEST-123'), { timeout: 4000 });
   peer.emit('event', { method: 'turn/started', params: { threadId: 'other' } });
   await expect(login).rejects.toThrow();
   expect(peer.request).toHaveBeenCalledWith('account/login/cancel', { loginId: 'gate' });
@@ -440,7 +462,7 @@ it('cancels just the pending device code and never overwrites an existing accoun
   await service.deviceLogin(server.id, controller.signal, show);
   expect(show).not.toHaveBeenCalled();
   const login = service.deviceLogin(server.id, controller.signal, show);
-  await vi.waitFor(() => expect(show).toHaveBeenCalledWith('Enter this one-time code: ABC-123'));
+  await vi.waitFor(() => expect(show).toHaveBeenCalledWith('ABC-123'));
   controller.abort();
   await expect(login).rejects.toThrow();
   expect(peer.request).toHaveBeenLastCalledWith('account/login/cancel', { loginId: 'mine' });
@@ -456,7 +478,7 @@ it('never reports a completed device login as successful without an active accou
     .mockResolvedValueOnce(missing);
   const print = vi.fn();
   const login = service.deviceLogin(server.id, new AbortController().signal, print);
-  await vi.waitFor(() => expect(print).toHaveBeenCalledWith('Enter this one-time code: ABC-123'));
+  await vi.waitFor(() => expect(print).toHaveBeenCalledWith('ABC-123'));
   peer.emit('event', { method: 'account/login/completed', params: { loginId: 'gate', success: true } });
   await expect(login).rejects.toThrow('no active account');
   expect(peer.close).not.toHaveBeenCalled();
