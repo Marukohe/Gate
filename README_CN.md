@@ -52,13 +52,9 @@ gate
 3. Gate 会找出服务器上已有的编程工具。缺少的工具可以在 **AI tools** 里安装，登录也在这里完成。
 4. 打开已有会话，或新建一个。
 
-**从 2.0.0 起**，无论是全新安装还是从旧版升级，在交互式终端输入 `gate` 都会让 Gate 在后台运行，关掉终端也不会停。默认在开机或登录系统时自动启动。用 `gate autostart off` 关闭自启，用 `gate stop` 停止当前实例。如需前台运行，用 `gate --foreground` 启动。
+Gate 在后台运行并随电脑启动，用 `gate stop` 停止。其他命令、端口、npm 安装和从 1.x 升级，见[安装和设置](docs/zh/install.md)。
 
-再次输入 `gate` 可获取登录链接，`gate status` 查看状态，`gate update` 更新，`gate uninstall` 卸载。
-
-要用手机访问，打开运行 Gate 那台电脑的 3030 端口。不在可信网络里时，[请使用 HTTPS](docs/zh/architecture.md#安全和数据)。
-
-用 npm 安装、更换端口、前台运行、自启说明、工具版本要求、更新和卸载方法，见[安装和设置](docs/zh/install.md)。
+不在可信网络里时，[请使用 HTTPS](docs/zh/architecture.md#安全和数据)。
 
 ## 看看界面
 

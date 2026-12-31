@@ -52,13 +52,9 @@ gate
 3. Gate finds the coding tools on that server. Install missing ones or sign in under **AI tools**.
 4. Open a saved session or start a new one.
 
-**Upgrading to 2.0.0?** On both new installs and upgrades, running `gate` in an interactive terminal now starts Gate in the background and enables autostart at boot or sign-in by default. Closing the terminal leaves Gate running. Use `gate autostart off` to disable autostart and `gate stop` to stop the running instance. To run in the foreground, start with `gate --foreground`.
+Gate runs in the background and starts with your computer; stop it with `gate stop`. See [installation and setup](docs/install.md) for other commands, ports, npm and upgrading from 1.x.
 
-Run `gate` again for a sign-in link, `gate status` to check the service, `gate update` to update, or `gate uninstall` to remove Gate.
-
-To use your phone, open port 3030 of the computer that runs Gate. [Use HTTPS](docs/architecture.md#security-and-data) outside a trusted network.
-
-See [installation and setup](docs/install.md) for npm, other ports, foreground mode, autostart details, tool versions, updates and uninstalling.
+[Use HTTPS](docs/architecture.md#security-and-data) outside a trusted network.
 
 ## A closer look
 
