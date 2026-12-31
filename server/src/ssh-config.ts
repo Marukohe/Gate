@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { access, readFile, readdir, realpath } from 'node:fs/promises';
+import { access, open, readFile, readdir, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -80,6 +81,18 @@ export async function listSshHosts(configFile = join(homedir(), '.ssh/config')):
   await visit(configFile); return [...hosts].sort((a, b) => a.localeCompare(b));
 }
 
+async function needsPassphrase(path: string) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || !stat.size || stat.size > 128 * 1024) return false;
+    // Node's native ESM loader exposes ssh2.utils only through the CommonJS default export.
+    const { default: ssh2 } = await import('ssh2');
+    const key = ssh2.utils.parseKey(await file.readFile());
+    return key instanceof Error && /no passphrase given/i.test(key.message);
+  } finally { await file.close(); }
+}
+
 export async function resolveSshHost(alias: string, configFile?: string): Promise<SshHost> {
   if (!validAlias(alias) || !(await listSshHosts(configFile)).includes(alias)) throw new Error('Choose a host from the local SSH configuration');
   let stdout: string;
@@ -105,7 +118,11 @@ export async function resolveSshHost(alias: string, configFile?: string): Promis
       .replace(/\$\{([^}]+)\}/g, (_, name: string) => process.env[name] ?? '');
     try { await access(path); identityFiles.push(resolve(path)); } catch { /* OpenSSH also skips missing default identities. */ }
   }
-  return { alias, host, port, username, identityFiles };
+  const encryptedKeys: string[] = [];
+  for (const path of new Set(identityFiles)) {
+    if (await needsPassphrase(path).catch(() => false)) encryptedKeys.push(path);
+  }
+  return { alias, host, port, username, identityFiles, ...(encryptedKeys.length && { encryptedKeys }) };
 }
 
 export const sshHosts = { list: listSshHosts, resolve: resolveSshHost };

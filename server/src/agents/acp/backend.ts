@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { AcpConnector, AcpMessage, AcpRpc } from './connection.js';
-import { SessionDirectoryRequired, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
+import { SignedOutError, SessionDirectoryRequired, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
 import { MAX_LISTED_SESSIONS, recordBounded, sameSessionList } from '../shared.js';
 import { classifyCommand, classifyItemTitle } from '../activity.js';
 import { imageInputs } from '../../images.js';
@@ -76,7 +76,7 @@ type Entry = { settings: Server; signature: string; controller: AbortController;
   sessions: Session[]; cache: Map<string, Cache>; loading: Map<string, Promise<Cache>>; requests: Map<string, { request: Request; message: AcpMessage }>;
   missingDirectories: Set<string>;
   finishedTurns: Map<string, { sessionId: string; progress: TurnProgress }>;
-  projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; listed: boolean; error?: string };
+  projects: Map<string, string>; projectsAt: number; checkedAt: number; refreshing?: Promise<void>; hasMore: boolean; listed: boolean; error?: string; errorCode?: 'signed_out' };
 
 export interface AcpPermissionOption { optionId: string; kind?: string; name?: string }
 
@@ -133,11 +133,12 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
     if (entry.connecting) return entry.connecting;
     entry.connecting = this.connector(entry.settings, entry.controller.signal).then((rpc) => {
       if (entry.controller.signal.aborted) { rpc.close(); throw new Error('Connection canceled'); }
-      entry.rpc = rpc; entry.error = undefined; this.rev++;
+      entry.rpc = rpc; entry.error = undefined; entry.errorCode = undefined; this.rev++;
       rpc.on('event', (message: AcpMessage) => this.event(entry, rpc, message));
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
         entry.rpc = undefined; entry.listed = false; entry.cache.clear(); entry.loading.clear(); entry.requests.clear(); entry.missingDirectories.clear();
+        entry.errorCode = undefined;
         entry.error = `Disconnected from ${this.tool.name}. Check the session before sending again.`;
         entry.sessions = entry.sessions.map((session) => ({ ...session, state: 'unknown' }));
         this.rev++;
@@ -288,12 +289,15 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
         const nextHasMore = !!cursor || records.length > MAX_LISTED_SESSIONS;
         const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || !entry.listed;
         entry.sessions = nextSessions;
-        entry.hasMore = nextHasMore; entry.error = undefined; entry.listed = true;
+        entry.hasMore = nextHasMore; entry.error = undefined; entry.errorCode = undefined; entry.listed = true;
         this.pruneCache(entry);
         if (changed) this.rev++;
       } catch (error) {
         const message = (error as Error).message;
-        if (entry.error !== message) { entry.error = message; this.rev++; }
+        const errorCode = error instanceof SignedOutError ? error.errorCode : undefined;
+        if (entry.error !== message || entry.errorCode !== errorCode) {
+          entry.error = message; entry.errorCode = errorCode; this.rev++;
+        }
       }
       finally { entry.checkedAt = Date.now(); entry.refreshing = undefined; }
     })(); return entry.refreshing;
@@ -308,7 +312,7 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       if (Date.now() - entry.checkedAt > 3000) void this.refresh(entry.settings.id);
       return { id: entry.settings.id, name: entry.settings.name, host: entry.settings.host, username: entry.settings.username,
         port: entry.settings.port, createdAt: entry.settings.createdAt,
-        tool: this.tool.id, toolName: this.tool.name, statusNote, state: entry.error ? 'error' : entry.rpc && entry.listed ? 'connected' : 'connecting', error: entry.error,
+        tool: this.tool.id, toolName: this.tool.name, statusNote, state: entry.error ? 'error' : entry.rpc && entry.listed ? 'connected' : 'connecting', error: entry.error, errorCode: entry.errorCode,
         ...(entry.rpc && { supportsImages: !!entry.rpc.capabilities.promptCapabilities?.image }),
         hasMore: entry.hasMore, sessions: entry.sessions.map((session) => ({ ...session, state: entry.error ? 'unknown' : session.state })) };
     }) };
@@ -501,7 +505,8 @@ export class AcpBackend extends EventEmitter implements AgentBackend {
       const reason = this.behavior.promptError?.(message) ?? message;
       finish({ status: 'failed', error: reason });
       this.session(entry, id).state = 'error';
-      this.setItem(entry, id, { id: `error-${active}`, kind: 'notice', text: `Turn failed: ${reason}` });
+      this.setItem(entry, id, { id: `error-${active}`, kind: 'notice', text: `Turn failed: ${reason}`,
+        ...(error instanceof SignedOutError && { errorCode: error.errorCode }) });
     }).finally(() => {
       if (entry.rpc !== rpc) return;
       cache.turnId = null; cache.lastMessage = undefined; cache.skipUserEcho = false;

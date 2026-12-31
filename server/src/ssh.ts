@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import type { Client, ClientChannel } from 'ssh2';
 import type { ShellResult } from './types.js';
@@ -126,8 +127,8 @@ function sshCredentials(settings: ConnectionSettings) {
   if (!keyPath) throw new SshError('key_unreadable');
   try {
     return { privateKey: readFileSync(keyPath), passphrase: settings.passphrase || undefined };
-  } catch {
-    throw new SshError('key_unreadable');
+  } catch (error) {
+    throw new SshError((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'key_not_found' : 'key_unreadable');
   }
 }
 
@@ -142,6 +143,18 @@ export async function connectSsh(settings: ConnectionSettings, signal: AbortSign
   if (signal.aborted) throw new SshError(signal.reason?.name === 'TimeoutError' ? 'timeout' : 'other');
   const credentials = sshCredentials(settings);
   const ssh = new Client();
+  // ssh2 treats non-SSH replies as a possible preamble. Observe only the identification
+  // lines, and distinguish a reply without an SSH banner from a silent timeout.
+  const sock = createConnection({ host: settings.host, port: settings.port });
+  let header = '';
+  const identify = (chunk: Buffer) => {
+    header += chunk.subarray(0, 8192 - header.length).toString('latin1');
+    if (/(^|\n)SSH-/.test(header)) {
+      header = '';
+      sock.off('data', identify);
+    } else if (header.length >= 8192) sock.off('data', identify);
+  };
+  sock.pause().on('data', identify);
   const cancel = () => ssh.destroy();
   signal.addEventListener('abort', cancel, { once: true });
   ssh.once('close', () => signal.removeEventListener('abort', cancel));
@@ -152,14 +165,16 @@ export async function connectSsh(settings: ConnectionSettings, signal: AbortSign
       ssh.on('error', reject);
       ssh.once('ready', () => { ssh.off('close', lost); ssh.setNoDelay(true); resolve(); });
       try {
-        ssh.connect({ host: settings.host, port: settings.port, username: settings.username, readyTimeout: 10_000,
+        ssh.connect({ sock, host: settings.host, port: settings.port, username: settings.username, readyTimeout: 10_000,
           keepaliveInterval: 15_000, keepaliveCountMax: 3, ...credentials });
       } catch (error) { reject(keyFailure(error)); }
     });
     return ssh;
   } catch (error) {
     signal.removeEventListener('abort', cancel);
+    sock.destroy();
     ssh.destroy();
+    if (header && !signal.aborted) throw new SshError('not_ssh');
     if (signal.aborted && signal.reason?.name === 'TimeoutError') throw new SshError('timeout');
     throw sshFailure(error);
   }

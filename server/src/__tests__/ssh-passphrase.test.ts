@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -49,8 +49,10 @@ it('tests, saves and edits an imported encrypted SSH key without returning crede
   await new Promise<void>(resolve => sshd.listen(0, '127.0.0.1', resolve));
   const port = (sshd.address() as AddressInfo).port;
   const config = join(dir, 'config');
-  writeFileSync(config, `Host box\n HostName 127.0.0.1\n Port ${port}\n User test\n IdentityFile "${privateKeyPath}"\n`);
+  writeFileSync(config, `Host box\n HostName 127.0.0.1\n Port ${port}\n User test\n IdentityFile "${privateKeyPath}"\n IdentityFile "${join(dir, 'unlocked')}"\n`);
   const host = await resolveSshHost('box', config);
+  expect(host.identityFiles).toEqual([privateKeyPath, join(dir, 'unlocked')]);
+  expect(host.encryptedKeys).toEqual([privateKeyPath]);
   const fields = { name: host.alias, host: host.host, port: host.port, username: host.username,
     authType: 'privateKey' as const, privateKeyPath: host.identityFiles[0] };
   const db = createDb(':memory:');
@@ -89,7 +91,16 @@ it('tests, saves and edits an imported encrypted SSH key without returning crede
     expect(await malformed.json()).toEqual({ error: 'Invalid JSON request.' });
     expect(await request(test, {})).toMatchObject({ errorCode: 'passphrase_required', error: expect.any(String) });
     expect(await request('/ssh/accounts', { passphrase: 'wrong-secret' })).toMatchObject({ errorCode: 'passphrase_incorrect' });
-    expect(await request(test, { privateKeyPath: join(dir, 'missing') })).toMatchObject({ errorCode: 'key_unreadable' });
+    expect(await request(test, { privateKeyPath: join(dir, 'missing') })).toMatchObject({ errorCode: 'key_not_found' });
+    expect(await request(test, { privateKeyPath: dir })).toMatchObject({ errorCode: 'key_unreadable' });
+    const web = createServer(socket => {
+      socket.on('error', () => {});
+      socket.once('data', () => socket.end('HTTP/1.1 400 Bad Request\r\n\r\nwrong-secret'));
+    });
+    await new Promise<void>(resolve => web.listen(0, '127.0.0.1', resolve));
+    try {
+      expect(await request(test, { passphrase, port: (web.address() as AddressInfo).port })).toMatchObject({ errorCode: 'not_ssh' });
+    } finally { web.close(); }
     writeFileSync(join(dir, 'broken'), 'invalid-key-bytes');
     for (const path of [join(dir, 'broken'), privateKeyPath + '.pub']) {
       expect(await request(test, { privateKeyPath: path, passphrase })).toMatchObject({ errorCode: 'key_invalid' });
@@ -98,6 +109,11 @@ it('tests, saves and edits an imported encrypted SSH key without returning crede
     expect(await request(test, { authType: 'password', password: 'password-secret' })).toMatchObject({ errorCode: 'auth_failed' });
     expect(await request(test, { passphrase })).toEqual({ ok: true });
     expect(db.listServers()).toHaveLength(0);
+    const unsupported = { errorCode: 'unsupported_system', system: 'FreeBSD', arch: 'armv7' };
+    platform = 'FreeBSD\narmv7';
+    expect(await request('/ssh/accounts', { passphrase })).toMatchObject(unsupported);
+    expect(db.listServers()).toHaveLength(0);
+    platform = 'Linux\nx86_64';
     const saved = await request('/ssh/accounts', { passphrase });
     expect(saved).toMatchObject({ hasPassphrase: true, hasPassword: false });
     expect(saved).not.toHaveProperty('passphrase');
@@ -109,7 +125,11 @@ it('tests, saves and edits an imported encrypted SSH key without returning crede
     expect(await request(url, { passphrase: '' }, 'PUT')).toMatchObject({ hasPassphrase: true });
     expect(db.listServers().find(s => s.tool === 'codex')?.passphrase).toBe(passphrase);
     expect((await request('/servers')).every((s: object) => !('passphrase' in s) && !('password' in s))).toBe(true);
-    const plain = { privateKeyPath: join(dir, 'unlocked'), passphrase: null };
+    const second = join(dir, 'copy');
+    writeFileSync(second, readFileSync(privateKeyPath));
+    expect(await request(url + '/test', { privateKeyPath: second })).toMatchObject({ errorCode: 'passphrase_required' });
+    expect(await request(url, { privateKeyPath: second }, 'PUT')).toMatchObject({ errorCode: 'passphrase_required' });
+    const plain = { privateKeyPath: join(dir, 'unlocked') };
     expect(await request(url, plain, 'PUT')).toMatchObject({ hasPassphrase: false });
     expect(db.getServer(saved.id)?.passphrase).toBe('');
     expect(await request(url, { passphrase }, 'PUT')).toMatchObject({ hasPassphrase: true });
@@ -117,10 +137,18 @@ it('tests, saves and edits an imported encrypted SSH key without returning crede
 
     // Account deployment uses the saved key. An unsupported platform stops it before any remote writes.
     platform = 'FreeBSD\narmv7';
-    expect(await request(test, { passphrase })).toMatchObject({ errorCode: 'unsupported_system' });
+    expect(await request(test, { passphrase })).toMatchObject(unsupported);
+    expect(await request(url, { host: '127.0.0.01' }, 'PUT')).toMatchObject(unsupported);
+    expect(db.getServer(saved.id)?.host).toBe(fields.host);
+    // Simulate an older entry on a different port. The proposed port is the local fixture.
+    db.updateServer(saved.id, { port: 1 });
+    expect(await request(url, {}, 'PUT')).toMatchObject(unsupported);
+    expect(db.getServer(saved.id)?.port).toBe(1);
+    db.updateServer(saved.id, { port });
+    expect(await request(url, { name: 'Renamed' }, 'PUT')).toMatchObject({ name: 'Renamed' });
     accounts.start();
     await vi.waitFor(() => expect(accounts.status(saved.id)?.state).toBe('error'));
-    expect((await request('/monitor')).servers).toMatchObject([{ errorCode: 'unsupported_system', error: expect.any(String) }]);
+    expect((await request('/monitor')).servers).toMatchObject([{ ...unsupported, error: expect.any(String) }]);
     checkPublic(JSON.stringify(events));
     checkPublic(JSON.stringify(logs.flatMap(spy => spy.mock.calls)));
   } finally {

@@ -97,7 +97,7 @@ type Cache = {
   transcript: Transcript; version: string; loadedAt: number; lastAccessedAt: number; turnId: string | null;
   // A timeout can release the waiter before the native turn actually stops.
   compacting?: boolean;
-  userTurn?: boolean; sawAssistant?: boolean; pendingTaskNotification?: boolean;
+  userTurn?: boolean; sawAssistant?: boolean; authFailure?: boolean; pendingTaskNotification?: boolean;
   contextWindow?: number; resultTokens?: number; live?: { at: number; usage?: Partial<SessionUsage> }; dirty: boolean; unsent?: boolean;
 };
 type Entry = {
@@ -318,7 +318,13 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const current = entry.cache.get(id);
       if (current?.turnId) { current.lastAccessedAt = Date.now(); return current; }
       const transcript = new Transcript();
-      for (const message of messages) transcript.apply(message);
+      for (const message of messages) {
+        transcript.apply(message);
+        if (message?.type === 'assistant' && message.error === 'authentication_failed' && !message.parent_tool_use_id) {
+          const text = transcript.get(`${message.uuid}:0`)?.text;
+          if (text) transcript.set({ id: `error-${message.uuid}`, kind: 'notice', text: `Turn failed: ${text}`, errorCode: 'signed_out' });
+        }
+      }
       if (transcript.model && !session.model) session.model = transcript.model;
       const now = Date.now();
       const cache: Cache = { transcript, version: randomUUID(), loadedAt: now, lastAccessedAt: now, turnId: null, dirty: false, contextWindow: current?.contextWindow ?? cached?.contextWindow };
@@ -502,6 +508,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     cache.turnId = randomUUID();
     cache.userTurn = false;
     cache.sawAssistant = false;
+    cache.authFailure = false;
     cache.pendingTaskNotification = false;
     cache.dirty = false;
     cache.lastAccessedAt = Date.now();
@@ -554,7 +561,10 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
         }
         if (message?.type === 'assistant' || message?.type === 'stream_event' || message?.type === 'tool_progress' || message?.type === 'tool_use_summary') {
           this.ensureRunningTurn(entry, id, cache, live);
-          if (message.type === 'assistant') cache.sawAssistant = true;
+          if (message.type === 'assistant') {
+            cache.sawAssistant = true;
+            if (!message.parent_tool_use_id) cache.authFailure = message.error === 'authentication_failed';
+          }
           cache.transcript.apply(message);
           continue;
         }
@@ -604,13 +614,15 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
       const raw = (Array.isArray(result.errors) && result.errors.length ? result.errors.join('\n') : result.result) || `${this.flavor.tool.name} did not finish the task.`;
       const message = this.flavor.promptError?.(String(raw)) ?? String(raw).slice(0, 2000);
       progress = { status: 'failed', error: message };
-      if (!isCompact) cache.transcript.set({ id: `error-${turnId}`, kind: 'notice', text: `Turn failed: ${message}` });
+      if (!isCompact) cache.transcript.set({ id: `error-${turnId}`, kind: 'notice', text: `Turn failed: ${message}`,
+        ...((cache.authFailure || result.error === 'authentication_failed') && { errorCode: 'signed_out' }) });
     }
     recordBounded(entry.finished, turnId, { sessionId: id, progress });
     cache.turnId = null;
     delete cache.compacting;
     cache.userTurn = false;
     cache.sawAssistant = false;
+    cache.authFailure = false;
     cache.pendingTaskNotification = false;
     cache.loadedAt = Date.now();
     for (const pending of entry.requests.values()) if (pending.request.threadId === id) pending.resolve(deny('The turn ended.'));
@@ -694,6 +706,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     cache.turnId = active;
     cache.userTurn = true;
     cache.sawAssistant = false;
+    cache.authFailure = false;
     cache.pendingTaskNotification = false;
     cache.lastAccessedAt = Date.now();
     cache.unsent = false;
@@ -728,6 +741,7 @@ export class SdkBackend extends EventEmitter implements AgentBackend {
     cache.compacting = true;
     cache.userTurn = false;
     cache.sawAssistant = false;
+    cache.authFailure = false;
     cache.pendingTaskNotification = false;
     cache.lastAccessedAt = Date.now();
     const session = this.session(entry, id);

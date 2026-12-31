@@ -81,7 +81,7 @@ type Entry = {
   loggedLegacyHiddenCheck?: string;
   serverIds: Set<string>;
 };
-export type AccountStatus = { state: 'connecting' | 'error'; error?: string; errorCode?: SshErrorCode };
+export type AccountStatus = { state: 'connecting' | 'error'; error?: string; errorCode?: SshErrorCode; system?: string; arch?: string };
 type Setup = { running?: Promise<void>; nextAttempt: number; failures: number; status: AccountStatus };
 
 export class AccountGates {
@@ -490,7 +490,8 @@ export class AccountGates {
         current.failures++;
         // An unsupported system will not change on its own; check it again only occasionally.
         current.nextAttempt = Date.now() + (error instanceof AccountGateUnsupported ? 30 * 60_000 : Math.min(30 * 60_000, 15_000 * 2 ** current.failures));
-        current.status = { state: 'error', error: error.message, errorCode: error instanceof SshError ? error.errorCode : 'other' };
+        current.status = { state: 'error', error: error.message, errorCode: error instanceof SshError ? error.errorCode : 'other',
+          ...(error instanceof SshError && error.platform) };
       }).finally(() => { current.running = undefined; this.changed(); });
     }
   }

@@ -18,7 +18,7 @@ const messages: Record<SshErrorCode, string> = {
 };
 
 export class SshError extends Error {
-  constructor(readonly errorCode: SshErrorCode) {
+  constructor(readonly errorCode: SshErrorCode, readonly platform?: { system: string; arch: string }) {
     super(messages[errorCode]);
   }
 }
