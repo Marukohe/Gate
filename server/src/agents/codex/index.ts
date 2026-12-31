@@ -4,7 +4,11 @@ import { CodexService } from './backend.js';
 export const codexAdapter: AgentAdapter = {
   installer: { source: 'OpenAI', npm: '@openai/codex',
     script: { url: 'https://chatgpt.com/codex/install.sh', shell: 'sh', update: ['update'], brew: 'codex' },
-    login: ['login', '--device-auth'], checkLogin: ['login', 'status'] },
+    login: ['login', '--device-auth'],
+    checkLogin: {
+      args: ['login', 'status'], required: true, includeStderr: true,
+      signedIn: (output, code) => code === 0 ? true : code === 1 && /not logged in/i.test(output) ? false : undefined,
+    } },
   tool: {
     id: 'codex',
     name: 'Codex',

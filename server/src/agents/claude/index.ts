@@ -42,6 +42,15 @@ export const claudeAdapter: AgentAdapter = {
   installer: { source: 'Anthropic', npm: '@anthropic-ai/claude-code',
     legacyExecutables: ['claude-agent-acp'],
     script: { url: 'https://claude.ai/install.sh', shell: 'bash', update: ['update'], brew: 'claude-code' },
-    login: ['auth', 'login'], checkLogin: ['auth', 'status'] },
+    login: ['auth', 'login'],
+    checkLogin: {
+      args: ['auth', 'status'], required: true,
+      signedIn(output, code) {
+        // Claude also returns JSON on exit 1 when signed out.
+        const status = JSON.parse(output);
+        if (code === 0 && status?.loggedIn === true) return true;
+        if ((code === 0 || code === 1) && status?.loggedIn === false) return false;
+      },
+    } },
   tool, createBackend: createClaudeBackend,
 };

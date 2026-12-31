@@ -4,7 +4,12 @@ import { agy } from './connection.js';
 
 export const antigravityAdapter: AgentAdapter = {
   installer: {
-    source: 'Google', login: ['acp', '--login'], checkLogin: ['login', '--status'],
+    source: 'Google', login: ['acp', '--login'],
+    // An unauthenticated ACP session/list fails with -32000.
+    checkLogin: {
+      args: ['login', '--status'], required: true, connectionProvesLogin: true, includeStderr: true,
+      signedIn: (output, code) => code === 0 ? true : code === 1 && /not signed in/i.test(output) ? false : undefined,
+    },
     script: { url: 'https://antigravity.google/cli/install.sh', shell: 'bash', update: ['update'] },
     manifest(platform) {
       const target = platform.replace('-x64', '_amd64').replace('-arm64', '_arm64');
