@@ -1,6 +1,6 @@
 import { expect } from 'playwright/test';
 import { test } from './gate.mjs';
-import { chooseTask } from './team-tools.mjs';
+import { chooseTask, teamTool } from './team-tools.mjs';
 
 // A paused team with more messages than one page, of very different heights.
 async function longTeam(page, gate, count = 260, results = []) {
@@ -178,7 +178,7 @@ test('what is read stays exactly where it first appeared while other rows are me
   await clear();
   await still('a new message at the end');
   const settled = page.waitForResponse((response) => response.request().method() === 'PUT' && response.ok());
-  await page.getByRole('button', { name: 'Simple mode', exact: true }).click();
+  await teamTool(page, 'Simple mode'); // At this width it is in the ⋯ menu.
   await settled;
   await clear();
   await still('the other mode');
@@ -207,7 +207,7 @@ test('what is read stays exactly where it first appeared while other rows are me
     await page.reload();
     await expect(chat(page).getByText('Arrived at the end.')).toBeInViewport({ timeout: 4000 });
     await expect(page.getByRole('main').locator('textarea')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Simple mode', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(chat(page).locator('[data-simple]')).toHaveCount(1);
     await answers('');
     await page.evaluate(() => window.answerMonitor?.());
     await expect(page.getByRole('navigation', { name: 'Server sessions' }).getByRole('button').first()).toBeVisible({ timeout: 10_000 });
@@ -232,7 +232,7 @@ test('what is read stays exactly where it first appeared while other rows are me
     if (by) { const { at } = await paragraph(); await scroll(at + 12); await wait(page, 100); }
     const shown = await paragraph();
     await answers('');
-    await expect(page.getByRole('button', { name: 'Simple mode', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await expect(chat(page).locator('[data-simple]')).toHaveCount(1, { timeout: 10_000 });
     await wait(page, 600);
     if (by) expect(Math.abs((await paragraph(shown)).at - shown.at)).toBeLessThan(1);
     else expect((await metrics(page)).gap).toBeLessThan(1);

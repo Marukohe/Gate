@@ -458,6 +458,8 @@ test('new team works on a phone, by keyboard and with long names', async ({ page
   await page.emulateMedia({ colorScheme: 'dark' });
   await start(page, gate);
   await page.setViewportSize({ width: 360, height: 740 });
+  // The styles of a phone hide the page beside the open sidebar until Gate hears of the new width and closes it.
+  await expect(button(page, 'Open sidebar')).toBeVisible();
   const fits = () => expect.poll(() => page.evaluate(() => {
     // Text inside a truncated line is cut off on purpose.
     const wide = [...document.querySelectorAll('main *, [role="dialog"], [role="dialog"] *')].filter((element) => element.getClientRects().length
