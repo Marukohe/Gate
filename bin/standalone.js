@@ -317,14 +317,16 @@ function isGatePackageDir(dir) {
 
 function isGateEntryScript(scriptPath) {
   if (!scriptPath) return false;
-  const norm = String(scriptPath).replace(/\\/g, '/');
-  if (norm === 'bin/gate.js' || norm.endsWith('/bin/gate.js') || norm.endsWith('/bin/gate')) {
-    const pkgDir = path.dirname(path.dirname(scriptPath));
+  const raw = String(scriptPath);
+  const normLower = raw.replace(/\\/g, '/').toLowerCase();
+  const pathMod = raw.includes('\\') ? path.win32 : path;
+  if (normLower === 'bin/gate.js' || normLower.endsWith('/bin/gate.js') || normLower.endsWith('/bin/gate')) {
+    const pkgDir = pathMod.dirname(pathMod.dirname(raw));
     const verified = isGatePackageDir(pkgDir);
     return verified !== false;
   }
-  if (norm === 'server/dist/index.js' || norm.endsWith('/server/dist/index.js')) {
-    const pkgDir = path.dirname(path.dirname(path.dirname(scriptPath)));
+  if (normLower === 'server/dist/index.js' || normLower.endsWith('/server/dist/index.js')) {
+    const pkgDir = pathMod.dirname(pathMod.dirname(pathMod.dirname(raw)));
     const verified = isGatePackageDir(pkgDir);
     return verified !== false;
   }
@@ -350,9 +352,31 @@ function splitQuotedArgs(line) {
   let quote = null;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < line.length) cur += line[++i];
-      else if (ch === quote) quote = null;
+    if (quote === '"') {
+      if (ch === '\\') {
+        // Follow Windows CommandLineToArgvW / POSIX quote rules: backslashes only escape a following '"',
+        // preserving literal Windows path separators like "C:\Users\...\bin\gate.js".
+        let bs = 1;
+        while (i + bs < line.length && line[i + bs] === '\\') bs++;
+        if (i + bs < line.length && line[i + bs] === '"') {
+          cur += '\\'.repeat(Math.floor(bs / 2));
+          if (bs % 2 === 1) {
+            cur += '"';
+            i += bs;
+          } else {
+            i += bs - 1;
+          }
+        } else {
+          cur += '\\'.repeat(bs);
+          i += bs - 1;
+        }
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+    } else if (quote === "'") {
+      if (ch === "'") quote = null;
       else cur += ch;
     } else if (ch === '"' || ch === "'") {
       quote = ch;
@@ -402,9 +426,9 @@ export function isGateCommandLine(cmdline, exePath = '') {
   const tokens = splitQuotedArgs(trimmed);
   if (isGateProcessArgv(tokens, exePath)) return true;
 
-  // 2) Fallback for macOS `ps -o args=` when unquoted paths contain spaces.
+  // 2) Fallback for macOS `ps -o args=` or Windows CommandLine when unquoted paths contain spaces.
   const nonGateLeader = /\s-\S|\b(?:ssh|scp|tail|head|cat|less|more|vim|nvim|vi|nano|emacs|code|subl|grep|rg|awk|sed|open|stat|ls|rm|mv|cp|chmod|chown|python\d*|ruby|perl)\s/i;
-  const directMatch = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|([^\s].*?[/\\]gate(?:\.cmd|\.exe)?))(?=$|\s--?(?:foreground|port|host|data-dir|[phdf])\b|\s*$)/i);
+  const directMatch = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|([^\s].*?[/\\]gate(?:\.cmd|\.exe)?))(?=$|\s["']?--?(?:foreground|port|host|data-dir|[phdf])\b|\s*$)/i);
   if (directMatch) {
     const exeTok = directMatch[1] || directMatch[2] || directMatch[3] || '';
     if (!nonGateLeader.test(exeTok)) {
@@ -417,8 +441,8 @@ export function isGateCommandLine(cmdline, exePath = '') {
     const exeTok = runtimeMatch[1] || runtimeMatch[2] || runtimeMatch[3] || '';
     const rest = (runtimeMatch[4] || '').trim();
     if (!nonGateLeader.test(exeTok)) {
-      const restNoFlags = rest.replace(/^(?:--?(?:smol|no-warnings|enable-source-maps|inspect(?:=[^\s]+)?)\s+)+/, '');
-      const entryMatch = restNoFlags.match(/^(?:"([^"]+)"|'([^']+)'|([^\s].*?(?:[/\\](?:bin[/\\]gate(?:\.js)?|server[/\\]dist[/\\]index\.js))))(?=$|\s--?(?:foreground|port|host|data-dir|[phdf])\b|\s*$)/i);
+      const restNoFlags = rest.replace(/^(?:["']?--?(?:smol|no-warnings|enable-source-maps|inspect(?:=[^\s"']+)?)["']?\s+)+/, '');
+      const entryMatch = restNoFlags.match(/^(?:"([^"]+)"|'([^']+)'|([^\s].*?(?:[/\\](?:bin[/\\]gate(?:\.js)?|server[/\\]dist[/\\]index\.js))))(?=$|\s["']?--?(?:foreground|port|host|data-dir|[phdf])\b|\s*$)/i);
       if (entryMatch) {
         const script = entryMatch[1] || entryMatch[2] || entryMatch[3] || '';
         return isGateProcessArgv([exeTok, script], exePath);
