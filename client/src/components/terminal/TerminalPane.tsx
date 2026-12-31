@@ -10,7 +10,6 @@ import { darkTheme, lightTheme, updateTerminalTheme } from './terminal-theme';
 
 export type TerminalTarget = { key: string; serverId: string; threadId: string; cwd: string };
 
-let emulator: Promise<Ghostty> | undefined;
 const fontFamily = '"Gate Terminal", ui-monospace, SFMono-Regular, Consolas, monospace';
 const arrowKeys = [
   ['ArrowLeft', 'Left arrow', ArrowLeft],
@@ -18,12 +17,6 @@ const arrowKeys = [
   ['ArrowDown', 'Down arrow', ArrowDown],
   ['ArrowRight', 'Right arrow', ArrowRight],
 ] as const;
-function loadEmulator() {
-  return emulator ??= Ghostty.load().catch((error: unknown) => {
-    emulator = undefined;
-    throw error;
-  });
-}
 
 export default function TerminalPane({ target, open, onHide, onEnd, onExit }: {
   target: TerminalTarget; open: boolean; onHide: () => void; onEnd: () => void; onExit?: () => void;
@@ -68,7 +61,9 @@ export default function TerminalPane({ target, open, onHide, onEnd, onExit }: {
     };
     // Load the font before Ghostty measures the cells or paints existing shell output.
     const font = document.fonts.load('13px "Gate Terminal"').catch(() => undefined);
-    void Promise.all([loadEmulator(), font]).then(([ghostty]) => {
+    // Ghostty Web 0.4 does not clear the memory it reuses, so a second terminal in one instance shows the text of the first.
+    // Give each terminal its own.
+    void Promise.all([Ghostty.load(), font]).then(([ghostty]) => {
       if (stopped) return;
       terminal = new Terminal({
         ghostty, fontSize: 13, fontFamily,

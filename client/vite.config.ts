@@ -5,11 +5,11 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 
 export default defineConfig({
-  // Keep dev and production on the same module so the disposal fix runs in both.
+  // Keep dev and production on the same module so these fixes run in both.
   optimizeDeps: { exclude: ['ghostty-web'] },
   plugins: [
     {
-      name: 'ghostty-web-dispose',
+      name: 'ghostty-web-fixes',
       enforce: 'pre',
       transform(code, id) {
         if (!id.split('?', 1)[0].endsWith('/ghostty-web/dist/ghostty-web.js')) return
@@ -21,9 +21,16 @@ export default defineConfig({
           ['this.selectionChangedEmitter.dispose()', 'document.removeEventListener("mousedown", this.boundDocumentMouseDown), this.selectionChangedEmitter.dispose()'],
           ['this.isOpen && typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp)',
             'typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp)'],
+          // The scrollbar clears the last 14px of the canvas, even without anything to scroll. FitAddon leaves room
+          // for it beside the columns, so draw it there. Clear it on every frame, also after it has faded out.
+          ['const g = A * this.metrics.width, E = B * this.metrics.height;\n    this.canvas.style.width', 'const g = A * this.metrics.width + 14, E = B * this.metrics.height;\n    this.canvas.style.width'],
+          ['this.canvas.width !== D.cols * this.metrics.width * this.devicePixelRatio || this.canvas.height !== D.rows * this.metrics.height * this.devicePixelRatio',
+            'this.canvas.width !== Math.floor((D.cols * this.metrics.width + 14) * this.devicePixelRatio) || this.canvas.height !== Math.floor(D.rows * this.metrics.height * this.devicePixelRatio)'],
+          ['E && C > 0 && this.renderScrollbar(', 'E && this.renderScrollbar('],
+          ['this.canvas.width = g.width * A, this.canvas.height = g.height * B, this.canvas.style.width = `${g.width * A}px`, this.canvas.style.height = `${g.height * B}px`, ', ''],
         ]
         for (const [before, after] of fixes) {
-          if (code.split(before).length !== 2) this.error('Recheck ghostty-web document listener cleanup')
+          if (code.split(before).length !== 2) this.error('Recheck the ghostty-web fixes')
           code = code.replace(before, after)
         }
         return { code, map: null }

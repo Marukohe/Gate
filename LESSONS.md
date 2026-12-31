@@ -66,6 +66,8 @@
   Test keyboard opening and closing with a changing visual viewport and fixed layout height. Check both canvas and PTY rows.
   Use Ghostty's key encoder for touch arrow buttons. Verify both cursor modes and keep focus on the terminal input.
   Treat a lost browser socket separately from PTY exit. Resume with byte offsets, and never resend uncertain terminal input.
+  Load a Ghostty instance per terminal: freed WASM memory is not cleared and shows up in the next one. Keep its scrollbar
+  beside the columns, and check the last column after a resize without new output.
   Join soft wraps from continuation rows. Parse OSC 8 across output frames before rendering in Ghostty Web 0.4.
   Verify terminal link copying on LAN HTTP and opening a new terminal after OSC 8 output.
   On PTY exit, retain the existing output, hide the canvas cursor, and show the closed state near the terminal output.
