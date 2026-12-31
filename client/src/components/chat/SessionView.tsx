@@ -184,7 +184,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
       const text = view.sent?.text ?? items.filter((item) => item.kind === 'user').at(-1)?.text ?? '';
       const free = !view.text && !view.images.length && !view.attachedFiles.length;
       update(key, { returnedTurn: failedTurn, signedIn: false, signInError: undefined, sent: undefined, ...(free && { text, images: view.sent?.images ?? [], attachedFiles: view.sent?.attachedFiles ?? [] }) });
-    } else if (view.sent && lastItem?.kind === 'assistant') update(key, { sent: undefined });
+    } else if (view.sent && lastItem?.kind === 'assistant' && detail.session.state === 'idle') update(key, { sent: undefined });
   }, [detail, failedTurn, returnedTurn, key, lastItem, timeline, update]);
   const login = useToolLogin(serverId, (status) => { if (status?.signedIn) update(key, { signedIn: true }); });
   const { open: openLogin, checking: checkingLogin } = login;

@@ -443,9 +443,12 @@ test('a turn that failed for a missing sign-in offers it and gives the message b
     const { text, images } = route.request().postDataJSON();
     inputs.push(text);
     const n = inputs.length;
-    detail.items = [...detail.items.filter((item) => item.kind === 'user'), { id: 'user-' + n, kind: 'user', text, images },
-      { id: 'error-' + n, kind: 'notice', text: 'Turn failed: unexpected status 401 Unauthorized', errorCode: 'signed_out' }];
-    detail.session = { ...work, state: 'error' };
+    const before = [...detail.items.filter((item) => item.kind === 'user'), { id: 'user-' + n, kind: 'user', text, images }];
+    // Some tools answer in their own words first.
+    detail.items = [...before, { id: 'words-' + n, kind: 'assistant', text: 'Not logged in' }];
+    detail.session = { ...work, state: 'running' };
+    setTimeout(() => { detail.items = [...before, { id: 'error-' + n, kind: 'notice', text: 'Turn failed: unexpected status 401 Unauthorized', errorCode: 'signed_out' }];
+      detail.session = { ...work, state: 'error' }; }, 1500);
     return route.fulfill({ json: { turnId: 't' + n } });
   });
   await page.goto(`${gate.origin}/#session/box-codex/one`);

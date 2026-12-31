@@ -42,7 +42,7 @@ interface ViewState {
   signInError?: string;
   /** Signed in from this conversation since the last send. */
   signedIn?: boolean;
-  /** The last accepted message, until the tool begins to answer. */
+  /** The last accepted message, until a turn ends well. Claude Code writes an answer of its own before it reports the missing sign-in. */
   sent?: { text: string; images: ImageAttachment[]; attachedFiles: FileAttachment[] };
   /** The failed turn whose message is back in the composer. */
   returnedTurn?: string;
