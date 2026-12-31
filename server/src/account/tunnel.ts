@@ -2,6 +2,7 @@
 // Unix socket through an SSH channel, so peer requests and event sockets work unchanged.
 import { createServer, type Server as NetServer, type Socket } from 'node:net';
 import type { Client } from 'ssh2';
+import { SshError } from '../ssh-error.js';
 import { acknowledgeSshChannel, openSocket } from './remote.js';
 
 // OpenSSH allows 10 sessions per connection by default (MaxSessions). Stay below it and add connections instead,
@@ -15,7 +16,8 @@ export class AccountTunnel {
   private sockets = new Set<Socket>();
   url = '';
 
-  constructor(private connect: () => Promise<Client>, private socketPath: () => string, private lost: (error: Error) => void) {}
+  constructor(private connect: () => Promise<Client>, private socketPath: () => string, private lost: (error: Error) => void,
+    private sshStatus?: (failure?: SshError) => void) {}
 
   async listen() {
     if (this.listener) return this.url;
@@ -33,7 +35,16 @@ export class AccountTunnel {
     if (!slot) {
       const created: Slot = { client: this.connect(), channels: 0, closed: false };
       const drop = () => { created.closed = true; this.slots = this.slots.filter((item) => item !== created); };
-      created.client.then((ssh) => ssh.once('close', drop), drop);
+      created.client.then(ssh => {
+        if (created.closed) return;
+        ssh.once('close', drop);
+        this.sshStatus?.();
+      }, error => {
+        if (created.closed) return;
+        drop();
+        // A failed extra connection doesn't make a working account unavailable.
+        if (!this.slots.length && error instanceof SshError) this.sshStatus?.(error);
+      });
       this.slots.push(created);
       slot = created;
     }

@@ -22,7 +22,7 @@ import { createTeamTransport } from './teams/transport.js';
 import { createUpdateControl } from './update.js';
 import { startToolDiscovery } from './agents/discovery.js';
 import { createHtmlPreviewServer } from './html-preview-server.js';
-import { httpStatus } from './http-error.js';
+import { httpErrorBody, httpStatus } from './http-error.js';
 import { log } from './logger.js';
 import { removeStaleSocket } from './account/socket.js';
 import { AccountGates, accountCacheDir } from './account/manager.js';
@@ -121,7 +121,7 @@ if (teams) app.use('/api', teamRoutes(db, teams, teamTransport, teamChanged));
 app.use('/api', routes(db, agents, undefined, undefined, gateways, manager, accountGates));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  res.status(httpStatus(error)).json({ error: error.message });
+  res.status(httpStatus(error)).json(httpErrorBody(error));
 });
 const lastPong = new WeakMap<WebSocket, number>();
 const hubs = [wss, terminalWss];

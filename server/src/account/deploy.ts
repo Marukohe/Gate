@@ -15,6 +15,7 @@ import { hasProxyEnv, interactiveProxyEnv } from '../agents/executable.js';
 import { connectLocal, LocalClient } from '../local.js';
 import { log } from '../logger.js';
 import { execRemote, quote } from '../ssh.js';
+import { SshError } from '../ssh-error.js';
 import { socketJson } from './remote.js';
 // Read the version at runtime: Node rejects JSON imports without an import attribute, which Bun accepts.
 const { version } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string };
@@ -27,7 +28,9 @@ const newer = (a: string, b: string) => {
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
   return false;
 };
-export class AccountGateUnsupported extends Error {}
+export class AccountGateUnsupported extends SshError {
+  constructor() { super('unsupported_system'); }
+}
 export interface AccountGate {
   socket: string; token: string; instanceId: string; release: string;
   // Set when an older build kept running because a conversation on it was busy.
@@ -303,8 +306,9 @@ function uploadFile(ssh: Client, local: string, remote: string) {
 
 export async function accountTarget(ssh: Client) {
   const [system, machine] = (await execRemote(ssh, 'uname -s; uname -m')).split('\n').map((line) => line.trim());
+  if (!system || !machine) throw new SshError('other');
   const target = targets[system]?.[machine];
-  if (!target) throw new AccountGateUnsupported(`Gate cannot run on ${system} ${machine}. Supported systems: Linux and macOS on x64 and arm64.`);
+  if (!target) throw new AccountGateUnsupported();
   return target;
 }
 

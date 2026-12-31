@@ -654,7 +654,8 @@ Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing ol
   Changes to display names or account linkage do not reconnect the native tool.
 - Gate archives are display preferences, not native archives. Filtering/archiving must not mutate native tool sessions.
 - Never kill a shared backend to test reconnection. Close only Gate's own connection or an isolated test fixture.
-- Preserve passwords on an unchanged edit and never return them in browser API responses or logs.
+- Preserve SSH passwords and key passphrases on an unchanged edit. Keep both out of responses, events and logs.
+  A null `passphrase` explicitly clears it. Return `hasPassphrase` and use `errorCode` for SSH failures.
 - Keep `README.md`, `README_CN.md`, and these instructions consistent with shipped behavior.
 - Keep the READMEs short: what Gate is, screenshots, install, tools, safety and links. Put details in the user pages under `docs/`
   (`install`, `guide`, `teams`, `gateways`, `architecture`, `development`) and the same pages in `docs/zh/`. `docs/session-monitor.md` is the

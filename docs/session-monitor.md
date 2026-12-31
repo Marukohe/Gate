@@ -67,6 +67,18 @@ protocols launch without a terminal and receive the PATH from the lookup. An acc
 installed. Server settings allow absolute executable paths, and saving checks for newly installed tools.
 Selecting a host alias only reads local SSH config.
 
+For a private key, send `privateKeyPath` and optionally `passphrase` to `POST /api/ssh/accounts` or
+`PUT /api/ssh/accounts/:id`. An omitted or empty passphrase keeps the saved value. Send `null` to clear it.
+The owning Gate stores the passphrase alongside the SSH settings, just like a password. Responses expose
+only `hasPassword` and `hasPassphrase`. Linked tools inherit these credentials without copying them to the account Gate.
+Use the same SSH fields with `POST /api/ssh/accounts/test` or `POST /api/ssh/accounts/:id/test` to check authentication
+and system support without saving or deploying. A successful check returns `{"ok":true}`.
+
+SSH failures include a readable `error` and an `errorCode` in the HTTP response or the account's monitor row.
+The possible codes are `auth_failed`, `passphrase_required`, `passphrase_incorrect`, `key_unreadable`, `key_invalid`,
+`host_not_found`, `connection_refused`, `timeout`, `unsupported_system` and `other`. Terminal errors keep their
+`message` field and include the same code when SSH fails to connect. Older Gates may omit the code.
+
 For Codex, the account Gate uses one connection to the shared app-server daemon through its native Unix socket and
 opens no public Codex port. It starts an absent daemon without restarting an existing one.
 The Codex executable is resolved through the SSH login shell or an explicit path in server settings.

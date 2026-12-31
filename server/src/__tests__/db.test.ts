@@ -30,13 +30,49 @@ it('migrates server settings once and preserves legacy history when a connection
       INSERT INTO sessions VALUES ('history', 'existing');`);
     old.close();
     const db = createDb(file);
-    expect(db.getServer('existing')).toMatchObject({ name: 'Original', password: 'secret', tool: 'codex', executablePath: 'codex' });
+    expect(db.getServer('existing')).toMatchObject({ name: 'Original', password: 'secret', passphrase: null, tool: 'codex', executablePath: 'codex' });
     db.deleteServer('existing'); db.close();
     const reopened = createDb(file);
     expect(reopened.listServers()).toEqual([]); reopened.close();
     const archive = openSqlite(file, { readonly: true });
     expect(archive.prepare('SELECT * FROM sessions').all()).toEqual([{ id: 'history', serverId: 'existing' }]);
     expect(archive.prepare('PRAGMA foreign_key_check').all()).toEqual([]); archive.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('upgrades saved SSH keys and keeps each profile secret only on its account row', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-keys-'));
+  const file = join(dir, 'gate.db');
+  try {
+    const old = openSqlite(file);
+    old.exec(`CREATE TABLE servers (id TEXT PRIMARY KEY, name TEXT, host TEXT, port INTEGER, username TEXT,
+      authType TEXT, password TEXT, privateKeyPath TEXT, tool TEXT, createdAt INTEGER);
+      INSERT INTO servers VALUES ('old', 'Dev', 'box', 22, 'me', 'privateKey', '', '/key', 'codex', 1);`);
+    old.close();
+    let db = createDb(file);
+    db.migrateSshAccounts();
+    const oldTool = db.getServer('old')!;
+    expect(oldTool).toMatchObject({ privateKeyPath: '/key', passphrase: null });
+    const profile = { name: 'Dev', host: 'box', port: 22, username: 'me', authType: 'privateKey' as const, privateKeyPath: '/key' };
+    const account = db.saveSshAccount({ ...profile, passphrase: 'locked' }, new Map([['codex', 'codex'], ['pi', 'pi']]));
+    expect(account.id).not.toBe(oldTool.sshAccountId);
+    expect(db.listServers().filter(s => s.tool === 'codex')).toHaveLength(1);
+    const toolId = db.attachInstalledTool(account, 'agy', 'agy');
+    expect(JSON.stringify(db.exportAccount(account.id))).not.toContain('locked');
+    db.close();
+    db = createDb(file);
+    expect(db.getServer('old')!.passphrase).toBeNull();
+    expect(db.getServer(toolId)!.passphrase).toBe('locked');
+    expect(db.listServers().find(s => s.tool === 'pi')!.passphrase).toBe('locked');
+    db.queueNewToolDiscovery(['new-tool']);
+    db.updateServer(account.id, { passphrase: 'new' });
+    expect(db.completeSshDiscovery(account, new Map())).toBe(false);
+    expect(db.completeSshDiscovery(db.getServer(account.id)!, new Map())).toBe(true);
+    expect(db.getServer(toolId)!.passphrase).toBe('new');
+    db.close();
+    const raw = openSqlite(file, { readonly: true });
+    expect(raw.prepare("SELECT id, passphrase FROM servers WHERE passphrase <> ''").all()).toEqual([{ id: account.id, passphrase: 'new' }]);
+    raw.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

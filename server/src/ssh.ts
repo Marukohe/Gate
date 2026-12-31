@@ -3,16 +3,18 @@ import { homedir } from 'node:os';
 import type { Client, ClientChannel } from 'ssh2';
 import type { ShellResult } from './types.js';
 import { connectLocal } from './local.js';
+import { keyFailure, SshError, sshFailure } from './ssh-error.js';
 
 export interface ConnectionSettings {
   host: string; port: number; username: string; authType: 'password' | 'privateKey' | 'local';
-  password?: string; privateKeyPath?: string; executablePath?: string; codexPath?: string;
+  password?: string; privateKeyPath?: string; passphrase?: string; executablePath?: string; codexPath?: string;
 }
 export const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 export function connectionKey(settings: ConnectionSettings, executable: string) {
-  const { host, port, username, authType, password, privateKeyPath } = settings;
-  return JSON.stringify([host, port, username, authType, authType === 'password' ? password : privateKeyPath, executable]);
+  const { host, port, username, authType, password, privateKeyPath, passphrase } = settings;
+  return JSON.stringify([host, port, username, authType,
+    authType === 'password' ? password : [privateKeyPath, passphrase || ''], executable]);
 }
 
 export function shellCommand(cwd: string, command: string) {
@@ -102,7 +104,7 @@ export function execRemote(ssh: Client, command: string, timeout = 20_000, stdin
       if (error) { channel?.close(); reject(error); } else resolve(stdout.trim());
     };
     const lost = () => done(new Error('SSH connection closed'));
-    const timer = setTimeout(() => done(new Error('Remote command timed out')), timeout);
+    const timer = setTimeout(() => done(Object.assign(new Error('Remote command timed out'), { code: 'ETIMEDOUT' })), timeout);
     ssh.once('close', lost);
     ssh.exec(command, (error, stream) => {
       if (error) { done(error); return; }
@@ -118,6 +120,17 @@ export function execRemote(ssh: Client, command: string, timeout = 20_000, stdin
   });
 }
 
+function sshCredentials(settings: ConnectionSettings) {
+  if (settings.authType === 'password') return { password: settings.password };
+  const keyPath = settings.privateKeyPath?.replace(/^~(?=\/)/, homedir());
+  if (!keyPath) throw new SshError('key_unreadable');
+  try {
+    return { privateKey: readFileSync(keyPath), passphrase: settings.passphrase || undefined };
+  } catch {
+    throw new SshError('key_unreadable');
+  }
+}
+
 export async function connectSsh(settings: ConnectionSettings, signal: AbortSignal): Promise<Client> {
   if (settings.authType === 'local') {
     if (signal.aborted) throw new Error('Connection canceled');
@@ -126,23 +139,28 @@ export async function connectSsh(settings: ConnectionSettings, signal: AbortSign
     return local;
   }
   const { Client } = await import('ssh2');
+  if (signal.aborted) throw new SshError(signal.reason?.name === 'TimeoutError' ? 'timeout' : 'other');
+  const credentials = sshCredentials(settings);
   const ssh = new Client();
   const cancel = () => ssh.destroy();
   signal.addEventListener('abort', cancel, { once: true });
   ssh.once('close', () => signal.removeEventListener('abort', cancel));
   try {
     await new Promise<void>((resolve, reject) => {
-      if (signal.aborted) { reject(new Error('Connection canceled')); return; }
       const lost = () => reject(new Error('SSH connection closed'));
       ssh.once('close', lost);
       ssh.on('error', reject);
       ssh.once('ready', () => { ssh.off('close', lost); ssh.setNoDelay(true); resolve(); });
-      const keyPath = settings.privateKeyPath?.replace(/^~(?=\/)/, homedir());
-      ssh.connect({ host: settings.host, port: settings.port, username: settings.username, readyTimeout: 10_000,
-        keepaliveInterval: 15_000, keepaliveCountMax: 3,
-        ...(settings.authType === 'password' ? { password: settings.password }
-          : { privateKey: keyPath ? readFileSync(keyPath) : undefined }) });
+      try {
+        ssh.connect({ host: settings.host, port: settings.port, username: settings.username, readyTimeout: 10_000,
+          keepaliveInterval: 15_000, keepaliveCountMax: 3, ...credentials });
+      } catch (error) { reject(keyFailure(error)); }
     });
     return ssh;
-  } catch (error) { ssh.destroy(); throw error; }
+  } catch (error) {
+    signal.removeEventListener('abort', cancel);
+    ssh.destroy();
+    if (signal.aborted && signal.reason?.name === 'TimeoutError') throw new SshError('timeout');
+    throw sshFailure(error);
+  }
 }

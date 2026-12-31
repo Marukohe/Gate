@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { Router } from 'express';
 import type { Database } from '../db.js';
 import type { Gateways } from '../gateways.js';
-import type { MonitorServer, Server } from '../types.js';
+import type { MonitorServer, Server, SshErrorCode } from '../types.js';
 import { connectSsh } from '../ssh.js';
+import { SshError } from '../ssh-error.js';
 import { log } from '../logger.js';
 import { AccountGateUnsupported, deployAccountGate, retireDesktopChild, type AccountGate } from './deploy.js';
 import type { AccountGateRecord } from './store.js';
@@ -61,6 +62,7 @@ type ActivityClassification = { state: AccountActivity; busy: string[] };
 
 type Entry = {
   tunnel: AccountTunnel;
+  tunnelError?: SshError;
   record: AccountGateRecord;
   recovering?: Promise<void>;
   checkingDrain?: Promise<void>;
@@ -79,7 +81,7 @@ type Entry = {
   loggedLegacyHiddenCheck?: string;
   serverIds: Set<string>;
 };
-export type AccountStatus = { state: 'connecting' | 'error'; error?: string };
+export type AccountStatus = { state: 'connecting' | 'error'; error?: string; errorCode?: SshErrorCode };
 type Setup = { running?: Promise<void>; nextAttempt: number; failures: number; status: AccountStatus };
 
 export class AccountGates {
@@ -488,13 +490,17 @@ export class AccountGates {
         current.failures++;
         // An unsupported system will not change on its own; check it again only occasionally.
         current.nextAttempt = Date.now() + (error instanceof AccountGateUnsupported ? 30 * 60_000 : Math.min(30 * 60_000, 15_000 * 2 ** current.failures));
-        current.status = { state: 'error', error: error.message };
+        current.status = { state: 'error', error: error.message, errorCode: error instanceof SshError ? error.errorCode : 'other' };
       }).finally(() => { current.running = undefined; this.changed(); });
     }
   }
 
   private primaries = new Map<string, string>();
-  status(accountId: string): AccountStatus | undefined { return this.setups.get(this.primaries.get(accountId) ?? accountId)?.status; }
+  status(accountId: string): AccountStatus | undefined {
+    const id = this.primaries.get(accountId) ?? accountId;
+    const failure = this.entries.get(id)?.tunnelError;
+    return this.setups.get(id)?.status ?? (failure && { state: 'error', error: failure.message, errorCode: failure.errorCode });
+  }
 
   private account(id: string) {
     const account = this.db.getServer(id);
@@ -507,7 +513,12 @@ export class AccountGates {
     if (!entry) {
       const tunnel = new AccountTunnel(() => connectWithin(this.account(record.accountId), 20_000),
         () => this.entries.get(record.accountId)?.record.socket ?? record.socket,
-        () => this.recover(record.accountId));
+        () => this.recover(record.accountId), failure => {
+          const current = this.entries.get(record.accountId);
+          if (!current || current.tunnelError?.errorCode === failure?.errorCode) return;
+          current.tunnelError = failure;
+          this.changed();
+        });
       entry = { tunnel, record, recoveredAt: 0, nextUpdate: 0, serverIds: new Set() };
       this.entries.set(record.accountId, entry);
     }

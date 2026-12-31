@@ -3,6 +3,7 @@ import type { Client } from 'ssh2';
 import { WebSocket } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as transport from '../ssh.js';
+import { SshError } from '../ssh-error.js';
 import { Terminals } from '../terminal/session.js';
 import type { Database } from '../db.js';
 import type { AgentService } from '../agents/service.js';
@@ -32,6 +33,16 @@ function fixture() {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it('returns the SSH failure code alongside the terminal error message', async () => {
+  const { terminals, connect, query } = fixture();
+  connect.mockRejectedValueOnce(new SshError('passphrase_required'));
+  const client = browser();
+  await terminals.open(client.ws, query());
+  expect(JSON.parse(client.socket.send.mock.calls[0][0])).toEqual({
+    type: 'error', errorCode: 'passphrase_required', message: expect.any(String),
+  });
+});
 
 it('resumes the same PTY, replays only missing output, and never replays input', async () => {
   const { terminals, channel, connect, query } = fixture();
