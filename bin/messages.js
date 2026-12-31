@@ -49,10 +49,30 @@ export function formatAlreadyRunningPlain(url) {
   return `Gate is already running on ${url}`;
 }
 
-export function formatAlreadyRunningConflict({ runningUrl, dataDir, requestedPort }) {
+export function formatAlreadyRunningConflict({ runningUrl, runningHost, runningPort, dataDir, requestedPort, requestedHost }) {
+  const lines = [`Gate is already running on ${runningUrl} (data directory: ${dataDir}).`];
+  if (requestedPort !== undefined && Number(requestedPort) !== runningPort) {
+    lines.push(`To use port ${requestedPort}, stop it first ('gate stop') or use another data directory ('gate -p ${requestedPort} -d <dir>').`);
+  } else if (requestedHost && runningHost && requestedHost !== runningHost) {
+    lines.push(`To bind to ${requestedHost} instead of ${runningHost}, stop it first ('gate stop') or use another data directory ('gate -h ${requestedHost} -d <dir>').`);
+  } else {
+    lines.push("Stop it first ('gate stop') or pass '-d <dir>' to use another data directory.");
+  }
+  return lines.join('\n');
+}
+
+export function formatExternalManagedConflict({ service, active, dataDir }) {
+  const state = active ? ' and currently running' : '';
   return [
-    `Gate is already running on ${runningUrl} (data directory: ${dataDir}).`,
-    `To use port ${requestedPort}, stop it first ('gate stop') or use another data directory ('gate -p ${requestedPort} -d <dir>').`,
+    `Gate for ${dataDir} is already managed by ${service}${state}.`,
+    "Manage it through that service, or pass '-d <dir>' to run a separate Gate with its own data directory.",
+  ].join('\n');
+}
+
+export function formatDataDirInUse({ pid, dataDir }) {
+  return [
+    `Another Gate process (PID ${pid}) is already using data directory ${dataDir}.`,
+    "Stop it first, or pass '-d <dir>' to run a separate Gate with its own data directory.",
   ].join('\n');
 }
 
@@ -82,7 +102,7 @@ export function formatStopFailed(reason) {
 export function formatAutostartLine(info) {
   switch (info.state) {
     case 'enabled':
-      if (info.scope === 'boot') return 'Start at boot: enabled (systemd user service; run \'gate autostart off\' to disable).';
+      if (info.scope === 'boot') return "Start at boot: enabled (systemd user service; run 'gate autostart off' to disable).";
       if (info.detail) return `Start at login: enabled (${info.detail}; run 'gate autostart off' to disable).`;
       return "Start at login: enabled (starts when you sign in; run 'gate autostart off' to disable).";
     case 'disabled':
@@ -98,13 +118,15 @@ export function formatAutostartLine(info) {
   }
 }
 
-export function formatStatus({ running, url, dataDir, autostart }) {
-  const lines = [
-    running ? `Gate is running on ${url}` : 'Gate is not running.',
+export function formatStatus({ running, url, externalRunning, dataDir, autostart }) {
+  let stateLine = 'Gate is not running.';
+  if (running) stateLine = `Gate is running on ${url}`;
+  else if (externalRunning) stateLine = `Gate is running (managed by ${externalRunning}).`;
+  return [
+    stateLine,
     `Data directory: ${dataDir}`,
     formatAutostartLine(autostart),
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 
 export function formatAutostartUpdated({ enabled, info, stillRunning }) {
@@ -122,10 +144,13 @@ export function formatAutostartUpdated({ enabled, info, stillRunning }) {
   return lines.join('\n');
 }
 
-export function formatUninstallResult({ dataDir, purged, externalService, manualNote }) {
+export function formatUninstallResult({ dataDir, purged, externalService, removedServices = [], manualNote }) {
   const lines = [];
   if (manualNote) lines.push(manualNote);
   else lines.push('Gate has been uninstalled.');
+  if (removedServices.length > 0) {
+    lines.push(`Removed autostart services: ${removedServices.join(', ')}`);
+  }
   if (purged) {
     lines.push(`Removed data directory: ${dataDir}`);
   } else {

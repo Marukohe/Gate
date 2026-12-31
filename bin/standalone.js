@@ -292,7 +292,9 @@ export async function inspectRunning(dataDir) {
       return {
         pid,
         url,
-        host: typeof raw.host === 'string' ? raw.host : parsed.hostname,
+        // Legacy records omitted `host` and wrote 127.0.0.1 in `url` even when bound to 0.0.0.0.
+        // Keep unknown bind host as null instead of misreporting it as 127.0.0.1.
+        host: typeof raw.host === 'string' && raw.host ? raw.host : null,
         port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
         key,
         service: raw.service && typeof raw.service === 'object' ? raw.service : null,

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -9,12 +10,13 @@ import { promisify } from 'node:util';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
-import { shouldRunForeground, displayUrl, startBackground, stopInstance, uninstallGate } from '../../../bin/lifecycle.js';
+import { shouldRunForeground, displayUrl, findDataDirHolder, npmUninstallInvocation, startBackground, stopInstance, uninstallGate } from '../../../bin/lifecycle.js';
 import {
   detectExternalService,
   disableAutostart,
   enableAutostart,
   getAutostartStatus,
+  listManagedServices,
   readCliState,
   renderLaunchdPlist,
   renderSystemdUnit,
@@ -25,7 +27,9 @@ import {
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
 } from '../../../bin/autostart.js';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
-import { runningRecordPath } from '../../../bin/standalone.js';
+import { inspectRunning, runningRecordPath } from '../../../bin/standalone.js';
+// @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
+import { formatAlreadyRunningConflict } from '../../../bin/messages.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -64,9 +68,24 @@ describe('CLI foreground vs background detection', () => {
       foreground: false, env: {}, stdoutIsTTY: true, stdinIsTTY: false, containerMarkers: [],
     })).toBe(true);
 
-    // systemd, launchd, Docker, CI
+    // Desktop terminals often inherit INVOCATION_ID / JOURNAL_STREAM / NOTIFY_SOCKET from gnome-shell;
+    // those MUST NOT force foreground mode when stdin/stdout are a TTY!
     expect(shouldRunForeground({
-      foreground: false, env: { INVOCATION_ID: 'abc' }, stdoutIsTTY: true, stdinIsTTY: true, containerMarkers: [],
+      foreground: false,
+      env: { INVOCATION_ID: 'abc', JOURNAL_STREAM: '8:123', NOTIFY_SOCKET: '/run/user/1000/systemd/notify', SYSTEMD_EXEC_PID: '99999' },
+      pid: 12345,
+      stdoutIsTTY: true,
+      stdinIsTTY: true,
+      containerMarkers: [],
+    })).toBe(false);
+    // Matching SYSTEMD_EXEC_PID (even on a TTYPath= service) DOES force foreground.
+    expect(shouldRunForeground({
+      foreground: false,
+      env: { SYSTEMD_EXEC_PID: '12345' },
+      pid: 12345,
+      stdoutIsTTY: true,
+      stdinIsTTY: true,
+      containerMarkers: [],
     })).toBe(true);
     expect(shouldRunForeground({
       foreground: false, env: { XPC_SERVICE_NAME: 'com.marukohe.gate' }, stdoutIsTTY: true, stdinIsTTY: true, containerMarkers: [],
@@ -106,7 +125,8 @@ describe('Autostart service generation, fake systemctl/launchctl/reg, and extern
       mkdirSync(home, { recursive: true });
 
       makeFakeCmd(fakeBin, 'systemctl', `echo "systemctl $*" >> "${logFile}"`);
-      makeFakeCmd(fakeBin, 'loginctl', 'echo "Linger=no"');
+      // Simulate loginctl where enable-linger fails (polkit denied) -> stays Linger=no
+      makeFakeCmd(fakeBin, 'loginctl', `echo "loginctl $*" >> "${logFile}"\nif echo "$*" | grep -q enable-linger; then exit 1; fi\necho "Linger=no"`);
 
       const env = {
         HOME: home,
@@ -157,6 +177,7 @@ describe('Autostart service generation, fake systemctl/launchctl/reg, and extern
       const calls = readFileSync(logFile, 'utf8');
       expect(calls).toContain('systemctl --user daemon-reload');
       expect(calls).toContain('systemctl --user enable gate.service');
+      expect(calls).toContain('loginctl --no-ask-password enable-linger testuser');
       expect(calls).toContain('systemctl --user restart gate.service');
       expect(calls).toContain('systemctl --user stop gate.service');
       expect(calls).toContain('systemctl --user disable gate.service');
@@ -164,6 +185,76 @@ describe('Autostart service generation, fake systemctl/launchctl/reg, and extern
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('auto-enables Linux linger when allowed, and falls back to detached launch when linger=no cannot be enabled', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..');
+    const serverEntry = path.join(repoRoot, 'server', 'dist', 'index.js');
+    if (!existsSync(serverEntry)) return;
+
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-linger-mode-'));
+    try {
+      const home = path.join(dir, 'home');
+      const dataDir = path.join(home, '.gate');
+      const fakeBin = path.join(dir, 'bin');
+      const cmdLog = path.join(dir, 'cmd.log');
+      const lingerFlag = path.join(dir, 'linger.state');
+      mkdirSync(fakeBin, { recursive: true });
+      mkdirSync(home, { recursive: true });
+
+      // Subcase A: enable-linger fails (stays Linger=no) -> keeps login unit enabled, launches THIS run detached (NOT via systemctl restart)
+      makeFakeCmd(fakeBin, 'systemctl', `echo "systemctl $*" >> "${cmdLog}"\nexit 0`);
+      makeFakeCmd(fakeBin, 'loginctl', [
+        `echo "loginctl $*" >> "${cmdLog}"`,
+        'if echo "$*" | grep -q enable-linger; then exit 1; fi',
+        'echo "Linger=no"',
+      ].join('\n'));
+
+      const probe = net.createServer();
+      await once(probe.listen(0, '127.0.0.1'), 'listening');
+      const port = (probe.address() as AddressInfo).port;
+      probe.close();
+
+      const env = {
+        ...process.env,
+        HOME: home,
+        USER: 'testuser',
+        XDG_CONFIG_HOME: path.join(home, '.config'),
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        GATE_PREVIEW_PORT: 'off',
+      };
+      const systemdDirs = [path.join(home, '.config', 'systemd', 'user')];
+      const gateEntry = path.join(repoRoot, 'bin', 'gate.js');
+
+      const started = await startBackground({
+        dataDir, port: String(port), host: '127.0.0.1', explicitPort: true, explicitHost: true,
+        env, platform: 'linux', isStandalone: false, execPath: process.execPath, gateEntry, systemdDirs,
+      });
+      expect(started.ok).toBe(true);
+      expect(started.autostart?.state).toBe('enabled');
+      expect(started.autostart?.scope).toBe('login');
+      expect(started.running?.service).toBeNull();
+      const callsA = readFileSync(cmdLog, 'utf8');
+      expect(callsA).toContain('loginctl --no-ask-password enable-linger testuser');
+      expect(callsA).toContain('systemctl --user enable gate.service');
+      expect(callsA).not.toContain('systemctl --user restart gate.service');
+      await stopInstance(dataDir, { env, platform: 'linux' });
+
+      // Subcase B: enable-linger succeeds -> flips to Linger=yes -> scope becomes 'boot'
+      writeFileSync(lingerFlag, 'no');
+      makeFakeCmd(fakeBin, 'loginctl', [
+        `if echo "$*" | grep -q enable-linger; then echo yes > "${lingerFlag}"; exit 0; fi`,
+        `echo "Linger=$(cat "${lingerFlag}")"`,
+      ].join('\n'));
+      const bootEnabled = await enableAutostart({
+        dataDir, port, host: '127.0.0.1', platform: 'linux', env,
+        isStandalone: false, execPath: process.execPath, gateEntry, systemdDirs,
+      });
+      expect(bootEnabled.state).toBe('enabled');
+      expect(bootEnabled.scope).toBe('boot');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('detects existing external systemd & launchd services for the same dataDir and skips creating duplicates', async () => {
     const dir = mkdtempSync(joinPath(tmpdir(), 'gate-external-svc-'));
@@ -204,6 +295,15 @@ describe('Autostart service generation, fake systemctl/launchctl/reg, and extern
       const res = await enableAutostart({ dataDir, port: 3030, host: '0.0.0.0', platform: 'linux', env, systemdDirs: [systemdDir] });
       expect(res.state).toBe('external');
       expect(existsSync(path.join(systemdDir, 'gate.service'))).toBe(false);
+
+      // Refuses to start a second Gate when an external service already manages this dataDir (no port suggestion!)
+      const blocked = await startBackground({
+        dataDir, port: '18941', host: '0.0.0.0', explicitPort: true,
+        platform: 'linux', env, systemdDirs: [systemdDir],
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.externalManaged).toBe(true);
+      expect(blocked.service).toBe('gate-source-3030.service');
 
       // macOS external LaunchAgent detection (ignoring account Gate plists)
       writeFileSync(path.join(launchdDir, 'com.marukohe.gate.account.abc.plist'), '<plist><string>gate.js</string></plist>');
@@ -340,6 +440,233 @@ describe('stopInstance safety and uninstallGate', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('cleans up all managed autostart services belonging to this install, aborts if stop fails, and uses npm-cli.js on Windows', async () => {
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-uninstall-multi-'));
+    try {
+      const home = path.join(dir, 'home');
+      const root = path.join(home, '.local', 'share', 'gate');
+      const binDir = path.join(home, '.local', 'bin');
+      const dataDefault = path.join(home, '.gate');
+      const dataWork = path.join(home, 'work');
+      const systemdDir = path.join(home, '.config', 'systemd', 'user');
+      mkdirSync(root, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(dataDefault, { recursive: true });
+      mkdirSync(dataWork, { recursive: true });
+      mkdirSync(systemdDir, { recursive: true });
+
+      const launcher = path.join(root, 'gate');
+      writeFileSync(launcher, '#!/bin/sh\n', { mode: 0o755 });
+      symlinkSync(launcher, path.join(binDir, 'gate'));
+      writeFileSync(path.join(dataDefault, 'gate.db'), 'default-data');
+      writeFileSync(path.join(dataWork, 'gate.db'), 'work-data');
+
+      const fakeBin = path.join(dir, 'fakebin');
+      mkdirSync(fakeBin, { recursive: true });
+      makeFakeCmd(fakeBin, 'systemctl', 'exit 0');
+      const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), PATH: `${fakeBin}:/usr/bin:/bin` };
+
+      const idDefault = serviceIdentifiers(dataDefault, 'linux', env);
+      const idWork = serviceIdentifiers(dataWork, 'linux', env);
+      writeFileSync(idDefault.file, renderSystemdUnit({ command: launcher, args: ['--foreground', '-p', '3030', '-h', '0.0.0.0', '-d', dataDefault], dataDir: dataDefault, unitName: idDefault.name }));
+      writeFileSync(idWork.file, renderSystemdUnit({ command: launcher, args: ['--foreground', '-p', '3040', '-h', '0.0.0.0', '-d', dataWork], dataDir: dataWork, unitName: idWork.name }));
+      writeFileSync(path.join(systemdDir, 'gate-source-3030.service'), `[Service]\nExecStart=/opt/bun /srv/gate/server/dist/index.js\nEnvironment="GATE_DATA_DIR=${dataDefault}"\n`);
+
+      const managedList = await listManagedServices({ platform: 'linux', env, systemdDirs: [systemdDir] });
+      expect(managedList.map((m: { name: string }) => m.name).sort()).toEqual([idDefault.name, idWork.name].sort());
+
+      // 1) If stopping ANY managed Gate fails, uninstall MUST abort without deleting program files or --purge data!
+      await expect(uninstallGate({
+        dataDir: dataDefault,
+        purge: true,
+        env,
+        platform: 'linux',
+        isStandalone: true,
+        root,
+        binDir,
+        systemdDirs: [systemdDir],
+        stopFn: async () => ({ stopped: false, error: 'Process 999 did not exit.' }),
+      })).rejects.toThrow('Nothing was deleted.');
+      expect(existsSync(root)).toBe(true);
+      expect(existsSync(dataDefault)).toBe(true);
+      expect(existsSync(idWork.file)).toBe(true);
+
+      // 2) Normal uninstall stops both dataDirs, removes both managed services, keeps data and external service
+      const stoppedDirs: string[] = [];
+      const res = await uninstallGate({
+        dataDir: dataDefault,
+        purge: false,
+        env,
+        platform: 'linux',
+        isStandalone: true,
+        root,
+        binDir,
+        systemdDirs: [systemdDir],
+        stopFn: async (d: string) => { stoppedDirs.push(d); return { stopped: false }; },
+      });
+      expect(stoppedDirs.sort()).toEqual([dataDefault, dataWork].sort());
+      expect(existsSync(idDefault.file)).toBe(false);
+      expect(existsSync(idWork.file)).toBe(false);
+      expect(existsSync(path.join(systemdDir, 'gate-source-3030.service'))).toBe(true);
+      expect(existsSync(root)).toBe(false);
+      expect(existsSync(path.join(dataDefault, 'gate.db'))).toBe(true);
+      expect(existsSync(path.join(dataWork, 'gate.db'))).toBe(true);
+      expect(res.removedServices.sort()).toEqual([idDefault.name, idWork.name].sort());
+
+      // 3) Windows npm uninstall uses node.exe + npm-cli.js (never npm.cmd)
+      const winInv = npmUninstallInvocation({
+        platform: 'win32',
+        execPath: 'C:\\Program Files\\nodejs\\node.exe',
+        npmPrefix: 'C:\\Users\\demo\\AppData\\Roaming\\npm',
+      });
+      expect(winInv.command).toBe('C:\\Program Files\\nodejs\\node.exe');
+      expect(winInv.args[0]).toContain('npm-cli.js');
+      expect(winInv.args).toContain('@marukohe/gate');
+
+      const capturedCalls: Array<{ cmd: string; args: string[] }> = [];
+      await uninstallGate({
+        dataDir: dataWork,
+        purge: false,
+        env: { USERPROFILE: home, PATH: '' },
+        platform: 'win32',
+        isStandalone: false,
+        execPath: 'C:\\Program Files\\nodejs\\node.exe',
+        npmPrefixOverride: 'C:\\Users\\demo\\AppData\\Roaming\\npm',
+        stopFn: async () => ({ stopped: false }),
+        runCmd: async (cmd: string, args: string[]) => { capturedCalls.push({ cmd, args }); return { stdout: '', stderr: '' }; },
+      });
+      const npmCall = capturedCalls.find((c) => c.args.includes('@marukohe/gate'));
+      expect(npmCall?.cmd).toBe('C:\\Program Files\\nodejs\\node.exe');
+      expect(npmCall?.args[0]).toContain('npm-cli.js');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('treats missing host in legacy standalone-running.json as unknown instead of 127.0.0.1', async () => {
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-legacy-record-'));
+    const key = 'b'.repeat(64);
+    const server = createServer((req, res) => {
+      const challenge = req.headers['x-gate-challenge'];
+      if (req.url === '/api/auth' && typeof challenge === 'string') {
+        const proof = createHmac('sha256', key).update(challenge).digest('hex');
+        res.setHeader('X-Gate-Proof', proof);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"authenticated":false}');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const home = path.join(dir, 'home');
+      const dataDir = path.join(home, '.gate');
+      const fakeBin = path.join(dir, 'bin');
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(path.join(dataDir, 'token'), 'legacy-token-123\n', { mode: 0o600 });
+      writeFileSync(runningRecordPath(dataDir), JSON.stringify({
+        pid: process.pid,
+        url: `http://127.0.0.1:${port}`,
+        key,
+      }));
+
+      const info = await inspectRunning(dataDir);
+      expect(info).not.toBeNull();
+      expect(info.host).toBeNull();
+      expect(info.port).toBe(port);
+
+      const started = await startBackground({
+        dataDir, port: String(port), host: '0.0.0.0', explicitPort: true, explicitHost: true,
+        env: { HOME: home }, platform: 'linux',
+      });
+      expect(started.ok).toBe(true);
+      expect(started.alreadyRunning).toBe(true);
+      expect(started.loginLink).toBe(`http://localhost:${port}/#token=legacy-token-123`);
+
+      makeFakeCmd(fakeBin, 'systemctl', 'exit 0');
+      makeFakeCmd(fakeBin, 'loginctl', 'echo "Linger=yes"');
+      const repoRoot = path.resolve(import.meta.dirname, '../../..');
+      const env = {
+        HOME: home,
+        USER: 'testuser',
+        XDG_CONFIG_HOME: path.join(home, '.config'),
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+      };
+      const res = await execFileAsync(process.execPath, [path.join(repoRoot, 'bin', 'gate.js'), 'autostart', 'on', '-d', dataDir], {
+        env, encoding: 'utf8', timeout: 10_000,
+      });
+      expect(res.stdout).toContain('Start at boot: enabled');
+      const unitText = readFileSync(serviceIdentifiers(dataDir, 'linux', env).file, 'utf8');
+      expect(unitText).toContain(`-p ${port} -h 0.0.0.0`);
+      expect(readCliState(dataDir).host).toBe('0.0.0.0');
+
+      const hostConflictText = formatAlreadyRunningConflict({
+        runningUrl: `http://localhost:${port}`,
+        runningHost: '127.0.0.1',
+        runningPort: port,
+        dataDir,
+        requestedPort: undefined,
+        requestedHost: '0.0.0.0',
+      });
+      expect(hostConflictText).toContain('To bind to 0.0.0.0 instead of 127.0.0.1');
+      expect(hostConflictText).not.toContain(`To use port ${port}`);
+    } finally {
+      server.closeAllConnections?.();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recognizes a directly launched server/dist/index.js and detects legacy dataDir holders via gate.db', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..');
+    const serverEntry = path.join(repoRoot, 'server', 'dist', 'index.js');
+    if (!existsSync(serverEntry)) return;
+
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-direct-srv-'));
+    const dataDir = path.join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const probe = net.createServer();
+    await once(probe.listen(0, '127.0.0.1'), 'listening');
+    const port = (probe.address() as AddressInfo).port;
+    probe.close();
+
+    const child = spawn(process.execPath, [serverEntry], {
+      env: { ...process.env, GATE_DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: String(port), GATE_PREVIEW_PORT: 'off' },
+      stdio: 'ignore',
+    });
+    try {
+      let info = null;
+      for (let i = 0; i < 40; i++) {
+        info = await inspectRunning(dataDir);
+        if (info) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(info).not.toBeNull();
+      expect(info.port).toBe(port);
+
+      rmSync(runningRecordPath(dataDir), { force: true });
+      const holder = findDataDirHolder(dataDir, { platform: 'linux' });
+      expect(holder).toBe(child.pid);
+
+      const blocked = await startBackground({
+        dataDir, port: String(port + 1), host: '127.0.0.1', explicitPort: true,
+        env: { HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), PATH: '/usr/bin:/bin' },
+        platform: 'linux',
+        systemdDirs: [path.join(dir, '.config', 'systemd', 'user')],
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.dataDirInUse).toBe(true);
+      expect(blocked.pid).toBe(child.pid);
+    } finally {
+      child.kill('SIGTERM');
+      await once(child, 'exit').catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
 
 describe('install.sh behavior', () => {

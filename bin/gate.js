@@ -26,6 +26,8 @@ import {
   formatAlreadyRunningTty,
   formatAutostartLine,
   formatAutostartUpdated,
+  formatDataDirInUse,
+  formatExternalManagedConflict,
   formatPortInUse,
   formatStartFailed,
   formatStarted,
@@ -85,6 +87,7 @@ if (command === 'update') {
   console.log(formatStatus({
     running: Boolean(running),
     url: running ? displayUrl(running.host, running.port) : '',
+    externalRunning: !running && autostart.state === 'external' && autostart.active ? autostart.service : null,
     dataDir,
     autostart,
   }));
@@ -97,7 +100,8 @@ if (command === 'update') {
     const running = await inspectRunning(dataDir);
     const saved = readCliState(dataDir);
     const port = values.port || (running ? String(running.port) : saved.port) || process.env.PORT || '3030';
-    const host = values.host || (running ? running.host : saved.host) || process.env.HOST || '0.0.0.0';
+    // Legacy running records have running.host === null; never substitute 127.0.0.1 for an unknown host.
+    const host = values.host || running?.host || saved.host || process.env.HOST || '0.0.0.0';
     const info = await enableAutostart({ dataDir, port, host });
     console.log(formatAutostartUpdated({ enabled: true, info }));
     if (info.state === 'unsupported') process.exitCode = 1;
@@ -140,6 +144,8 @@ if (command === 'update') {
     });
     if (!result.ok) {
       if (result.conflict) console.error(formatAlreadyRunningConflict(result));
+      else if (result.externalManaged) console.error(formatExternalManagedConflict(result));
+      else if (result.dataDirInUse) console.error(formatDataDirInUse(result));
       else if (result.portInUse) console.error(formatPortInUse(result.port));
       else console.error(formatStartFailed(result));
       process.exitCode = 1;

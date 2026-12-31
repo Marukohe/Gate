@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -7,9 +7,11 @@ import {
   defaultDataDir,
   detectExternalService,
   disableAutostart,
+  disableManagedService,
   enableAutostart,
   getAutostartStatus,
   launchCommand,
+  listManagedServices,
   readCliState,
   startManagedService,
   stopManagedService,
@@ -31,6 +33,7 @@ export function displayUrl(host, port) {
 export function shouldRunForeground({
   foreground = false,
   env = process.env,
+  pid = process.pid,
   stdoutIsTTY = Boolean(process.stdout.isTTY),
   stdinIsTTY = Boolean(process.stdin.isTTY),
   containerMarkers = ['/.dockerenv', '/run/.containerenv'],
@@ -38,7 +41,9 @@ export function shouldRunForeground({
   if (foreground || env.GATE_FOREGROUND === '1') return true;
   if (env.GATE_ACCOUNT === '1' || Boolean(env.GATE_SOCKET)) return true;
   if (!stdoutIsTTY || !stdinIsTTY) return true;
-  if (env.INVOCATION_ID || env.JOURNAL_STREAM || env.NOTIFY_SOCKET) return true;
+  // Real systemd services rarely have a TTY (already caught above); for TTYPath= services,
+  // check SYSTEMD_EXEC_PID rather than INVOCATION_ID/JOURNAL_STREAM which desktop terminals inherit.
+  if (env.SYSTEMD_EXEC_PID && env.SYSTEMD_EXEC_PID === String(pid)) return true;
   if (env.XPC_SERVICE_NAME && env.XPC_SERVICE_NAME !== '0' && !env.XPC_SERVICE_NAME.startsWith('application.')) return true;
   if (env.container || env.CI === 'true' || env.CI === '1') return true;
   if (containerMarkers.some((file) => existsSync(file))) return true;
@@ -65,6 +70,31 @@ export function readAccessToken(dataDir, env = process.env) {
   } catch {
     return '';
   }
+}
+
+/**
+ * Fallback detection on Linux: check whether another live process owned by the current user
+ * already has `<dataDir>/gate.db` open (e.g. an older direct `server/dist/index.js` run).
+ */
+export function findDataDirHolder(dataDir, { platform = process.platform, selfPid = process.pid } = {}) {
+  if (platform !== 'linux') return null;
+  const targetDb = path.resolve(dataDir, 'gate.db');
+  if (!existsSync(targetDb)) return null;
+  let procs;
+  try { procs = readdirSync('/proc'); } catch { return null; }
+  for (const entry of procs) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === selfPid) continue;
+    let fds;
+    try { fds = readdirSync(`/proc/${entry}/fd`); } catch { continue; }
+    for (const fd of fds) {
+      try {
+        if (readlinkSync(`/proc/${entry}/fd/${fd}`) === targetDb) return pid;
+      } catch { /* fd closed or unreadable */ }
+    }
+  }
+  return null;
 }
 
 function readLogTail(logFile, startOffset = 0, maxLines = 8) {
@@ -136,14 +166,18 @@ export async function startBackground({
   const existing = await inspectRunning(resolved);
   if (existing) {
     const portMismatch = explicitPort && Number(port) !== existing.port;
-    const hostMismatch = explicitHost && host !== existing.host;
+    // If the running record is from an older Gate without `host`, treat host as unknown instead of conflicting.
+    const hostMismatch = explicitHost && existing.host !== null && host !== existing.host;
     if (portMismatch || hostMismatch) {
       return {
         ok: false,
         conflict: true,
         runningUrl: displayUrl(existing.host, existing.port),
+        runningHost: existing.host,
+        runningPort: existing.port,
         dataDir: resolved,
-        requestedPort: port,
+        requestedPort: explicitPort ? port : undefined,
+        requestedHost: explicitHost ? host : undefined,
       };
     }
     const token = readAccessToken(resolved, env);
@@ -154,6 +188,27 @@ export async function startBackground({
       running: existing,
       url: baseUrl,
       loginLink: token ? formatLoginLink(baseUrl, token) : baseUrl,
+    };
+  }
+
+  const currentAutostart = await getAutostartStatus(resolved, { platform, env, systemdDirs, launchdDirs });
+  if (currentAutostart.state === 'external') {
+    return {
+      ok: false,
+      externalManaged: true,
+      service: currentAutostart.service,
+      active: Boolean(currentAutostart.active),
+      dataDir: resolved,
+    };
+  }
+
+  const holderPid = findDataDirHolder(resolved, { platform });
+  if (holderPid !== null) {
+    return {
+      ok: false,
+      dataDirInUse: true,
+      pid: holderPid,
+      dataDir: resolved,
     };
   }
 
@@ -170,15 +225,14 @@ export async function startBackground({
   const startOffset = existsSync(logFile) ? statSync(logFile).size : 0;
 
   const state = readCliState(resolved);
-  const currentAutostart = await getAutostartStatus(resolved, { platform, env, systemdDirs, launchdDirs });
   const allowAutostart = state.autostart !== 'disabled'
-    && currentAutostart.state !== 'external'
     && currentAutostart.state !== 'unsupported'
     && !env.GATE_TOKEN;
 
-  const useManagedSupervisor = allowAutostart && (currentAutostart.kind === 'systemd' || currentAutostart.kind === 'launchd');
+  let autostartAfterSetup = currentAutostart;
+  const wantSystemdOrLaunchd = allowAutostart && (currentAutostart.kind === 'systemd' || currentAutostart.kind === 'launchd');
 
-  if (useManagedSupervisor) {
+  if (wantSystemdOrLaunchd) {
     const wasAlreadyEnabled = currentAutostart.state === 'enabled';
     let enabledInfo;
     try {
@@ -188,8 +242,15 @@ export async function startBackground({
     } catch (error) {
       enabledInfo = { state: 'unsupported', reason: error.message };
     }
+    autostartAfterSetup = enabledInfo;
 
-    if (enabledInfo.state === 'enabled') {
+    // On Linux without linger, systemd stops user@.service when the last SSH session closes.
+    // Only supervise the live process through systemd when linger is enabled (scope === 'boot');
+    // otherwise keep the login service enabled and start THIS session detached so closing SSH leaves Gate running.
+    const canSuperviseLive = enabledInfo.state === 'enabled'
+      && (enabledInfo.kind === 'launchd' || (enabledInfo.kind === 'systemd' && enabledInfo.scope === 'boot'));
+
+    if (canSuperviseLive) {
       try {
         await startManagedService(enabledInfo, { env });
         const running = await waitForReady(resolved, { timeoutMs: 15_000 });
@@ -206,7 +267,6 @@ export async function startBackground({
             logFile,
           };
         }
-        // Service failed to become ready — roll back auto-enabled unit so we don't leave a broken unit.
         await stopManagedService(enabledInfo, { dataDir: resolved, env });
         if (!wasAlreadyEnabled) {
           await disableAutostart(resolved, { platform, env, persistPreference: false });
@@ -229,7 +289,8 @@ export async function startBackground({
     }
   }
 
-  // Detached background launch (used when autostart is disabled, unsupported, external, GATE_TOKEN is set, or on Windows).
+  // Detached background launch (used when autostart is disabled, unsupported, GATE_TOKEN is set,
+  // Linux without linger, or on Windows).
   const cmdSpec = launchCommand({ port, host, dataDir: resolved, platform, isStandalone, root, execPath, gateEntry });
   const fd = openSync(logFile, 'a', 0o600);
   let child;
@@ -251,6 +312,9 @@ export async function startBackground({
 
   const running = await waitForReady(resolved, { timeoutMs: 15_000, isExited: () => exited });
   if (!running) {
+    if (wantSystemdOrLaunchd && currentAutostart.state !== 'enabled' && autostartAfterSetup.state === 'enabled') {
+      await disableAutostart(resolved, { platform, env, persistPreference: false });
+    }
     const tail = readLogTail(logFile, startOffset);
     return {
       ok: false,
@@ -259,13 +323,13 @@ export async function startBackground({
     };
   }
 
-  writeCliState(resolved, { port: String(running.port), host: String(running.host) });
+  writeCliState(resolved, { port: String(running.port), host: String(running.host ?? host) });
 
-  let finalAutostart = currentAutostart;
+  let finalAutostart = autostartAfterSetup;
   if (allowAutostart && currentAutostart.kind === 'windows-run') {
     try {
       finalAutostart = await enableAutostart({
-        dataDir: resolved, port: running.port, host: running.host, platform, env, isStandalone, root, execPath, gateEntry,
+        dataDir: resolved, port: running.port, host: running.host ?? host, platform, env, isStandalone, root, execPath, gateEntry,
       });
     } catch (error) {
       finalAutostart = { state: 'unsupported', reason: error.message };
@@ -273,7 +337,7 @@ export async function startBackground({
   }
 
   const token = readAccessToken(resolved, env);
-  const baseUrl = displayUrl(running.host, running.port);
+  const baseUrl = displayUrl(running.host ?? host, running.port);
   return {
     ok: true,
     alreadyRunning: false,
@@ -327,6 +391,34 @@ export async function stopInstance(dataDir, options = {}) {
   return { stopped: false, error: `Process ${running.pid} did not exit.` };
 }
 
+function serviceBelongsToInstall(service, { isStandalone, root, binDir, npmPrefix, resolvedData }) {
+  if (path.resolve(service.dataDir) === resolvedData) return true;
+  const execText = `${service.command || ''} ${service.execLine || ''}`;
+  if (isStandalone) {
+    const resolvedRoot = path.resolve(root);
+    if (execText.includes(resolvedRoot)) return true;
+    if (binDir && execText.includes(path.join(path.resolve(binDir), 'gate'))) return true;
+    return false;
+  }
+  if (npmPrefix) {
+    return execText.includes(path.resolve(npmPrefix));
+  }
+  return false;
+}
+
+export function npmUninstallInvocation({ platform = process.platform, execPath = process.execPath, npmPrefix }) {
+  const args = ['uninstall', '-g', '--prefix', npmPrefix, '@marukohe/gate'];
+  if (platform === 'win32') {
+    const nodeDir = path.dirname(execPath);
+    // Avoid execFile('npm.cmd') which fails with EINVAL on Node 18.20.2+ / 20.12.2+.
+    return {
+      command: execPath,
+      args: [path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'), ...args],
+    };
+  }
+  return { command: 'npm', args };
+}
+
 export async function uninstallGate({
   dataDir,
   purge = false,
@@ -335,22 +427,53 @@ export async function uninstallGate({
   isStandalone = Boolean(standalone),
   root = installRoot,
   binDir,
+  execPath = process.execPath,
+  npmPrefixOverride,
   systemdDirs,
   launchdDirs,
+  stopFn = stopInstance,
+  runCmd = execFileAsync,
 } = {}) {
   const resolvedData = path.resolve(dataDir || defaultDataDir(env));
-  await stopInstance(resolvedData, { env, platform });
+  const home = env.HOME || env.USERPROFILE || '';
+  const resolvedBinDir = binDir || env.GATE_BIN_DIR || (home ? path.join(home, '.local', 'bin') : '');
+
+  let npmPrefix = npmPrefixOverride ?? null;
+  if (!isStandalone && npmPrefix === null) {
+    try { npmPrefix = installPrefix(); } catch { /* Source checkout. */ }
+  }
+
+  // Find every Gate-managed autostart service pointing at this installation (across all data dirs).
+  const allManaged = await listManagedServices({ platform, env, systemdDirs, launchdDirs });
+  const ownedServices = allManaged.filter((svc) =>
+    serviceBelongsToInstall(svc, { isStandalone, root, binDir: resolvedBinDir, npmPrefix, resolvedData }),
+  );
+
+  // Stop every running instance owned by this installation before deleting any files.
+  const dirsToStop = [...new Set([resolvedData, ...ownedServices.map((s) => path.resolve(s.dataDir))])];
+  for (const dir of dirsToStop) {
+    const stopRes = await stopFn(dir, { env, platform });
+    if (stopRes?.error) {
+      throw new Error(`Could not stop Gate for ${dir}: ${stopRes.error} Nothing was deleted.`);
+    }
+  }
 
   const external = detectExternalService(resolvedData, { platform, env, systemdDirs, launchdDirs });
+
+  // Remove all managed autostart services belonging to this installation (never touching external services).
+  const removedServices = [];
+  for (const svc of ownedServices) {
+    await disableManagedService(svc, { env });
+    removedServices.push(svc.name);
+  }
   await disableAutostart(resolvedData, { platform, env, persistPreference: false });
 
   let manualNote = null;
   if (isStandalone) {
     if (platform === 'win32') {
       const escapedRoot = root.replace(/'/g, "''");
-      // Remove install root from User Path, then delete install root after this process exits.
       try {
-        await execFileAsync('powershell.exe', [
+        await runCmd('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-Command',
           `$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p) { $n=($p -split ';' | Where-Object { $_ -and $_ -ne '${escapedRoot}' }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$n,'User') }`,
         ], { env, timeout: 10_000 });
@@ -362,8 +485,6 @@ export async function uninstallGate({
       });
       child.unref();
     } else {
-      const home = env.HOME || '';
-      const resolvedBinDir = binDir || env.GATE_BIN_DIR || path.join(home, '.local', 'bin');
       const launcherLink = path.join(resolvedBinDir, 'gate');
       const expectedTarget = path.join(root, 'gate');
       try {
@@ -373,15 +494,11 @@ export async function uninstallGate({
       } catch { /* Missing or not owned by Gate. */ }
       rmSync(root, { recursive: true, force: true });
     }
+  } else if (npmPrefix) {
+    const inv = npmUninstallInvocation({ platform, execPath, npmPrefix });
+    await runCmd(inv.command, inv.args, { env, timeout: 60_000 });
   } else {
-    let npmPrefix = null;
-    try { npmPrefix = installPrefix(); } catch { /* Source checkout. */ }
-    if (npmPrefix) {
-      const npmCmd = platform === 'win32' ? 'npm.cmd' : 'npm';
-      await execFileAsync(npmCmd, ['uninstall', '-g', '--prefix', npmPrefix, '@marukohe/gate'], { env, timeout: 60_000 });
-    } else {
-      manualNote = 'Stopped Gate and removed autostart. Remove your source checkout directory manually to finish uninstalling.';
-    }
+    manualNote = 'Stopped Gate and removed autostart. Remove your source checkout directory manually to finish uninstalling.';
   }
 
   if (purge) {
@@ -392,6 +509,7 @@ export async function uninstallGate({
     dataDir: resolvedData,
     purged: Boolean(purge),
     externalService: external?.name || null,
+    removedServices,
     manualNote,
   };
 }

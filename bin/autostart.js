@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { installRoot, standalone } from './standalone.js';
 
 const execFileAsync = promisify(execFile);
-const MANAGED_MARKER = 'Managed by Gate CLI';
+export const MANAGED_MARKER = 'Managed by Gate CLI';
 const packageDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 function defaultHome(env = process.env) {
@@ -110,6 +110,15 @@ function xmlEscape(text) {
     .replace(/'/g, '&apos;');
 }
 
+function xmlUnescape(text) {
+  return String(text)
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
 export function renderSystemdUnit({ command, args, dataDir, unitName }) {
   const logFile = path.join(path.resolve(dataDir), 'gate.log');
   const execLine = [command, ...args].map(systemdQuote).join(' ');
@@ -196,7 +205,16 @@ function expandHome(raw, home) {
   return raw;
 }
 
-function parseSystemdGateDataDir(content, home) {
+function firstExecToken(execLine) {
+  const trimmed = execLine.trim();
+  if (trimmed.startsWith('"')) {
+    const end = trimmed.indexOf('"', 1);
+    return end > 1 ? trimmed.slice(1, end).replace(/\\(["\\])/g, '$1') : trimmed.slice(1);
+  }
+  return trimmed.split(/\s+/, 1)[0] || '';
+}
+
+function parseSystemdGateInfo(content, home) {
   if (/GATE_ACCOUNT\s*=\s*1\b/.test(content) || /GATE_SOCKET\s*=/.test(content)) return null;
   const execMatches = [...content.matchAll(/^\s*ExecStart\s*=\s*(.+)$/gm)].map((m) => m[1].trim());
   if (!execMatches.length) return null;
@@ -205,24 +223,36 @@ function parseSystemdGateDataDir(content, home) {
     || /\/gate\/(?:bin\/gate\.js|server\/dist\/index\.js)/i.test(execText);
   if (!looksLikeGate) return null;
 
+  let dataDir;
   const envMatch = content.match(/GATE_DATA_DIR=([^\s"']+)/);
-  if (envMatch) return path.resolve(expandHome(envMatch[1], home));
-  const flagMatch = execText.match(/(?:^|\s)(?:-d|--data-dir)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/);
-  const flagVal = flagMatch?.[1] || flagMatch?.[2] || flagMatch?.[3];
-  if (flagVal) return path.resolve(expandHome(flagVal, home));
-  return path.resolve(path.join(home, '.gate'));
+  if (envMatch) dataDir = path.resolve(expandHome(envMatch[1], home));
+  else {
+    const flagMatch = execText.match(/(?:^|\s)(?:-d|--data-dir)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/);
+    const flagVal = flagMatch?.[1] || flagMatch?.[2] || flagMatch?.[3];
+    dataDir = flagVal ? path.resolve(expandHome(flagVal, home)) : path.resolve(path.join(home, '.gate'));
+  }
+  return { dataDir, command: firstExecToken(execMatches[0]), execLine: execText };
 }
 
-function parseLaunchdGateDataDir(content, home) {
+function parseLaunchdGateInfo(content, home) {
   if (content.includes('GATE_ACCOUNT') || content.includes('GATE_SOCKET')) return null;
   const looksLikeGate = /(?:gate\.js|\/gate<|server\/dist\/index\.js|gate-runtime)/i.test(content);
   if (!looksLikeGate) return null;
 
+  const argsBlock = content.match(/<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] || '';
+  const args = [...argsBlock.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => xmlUnescape(m[1]));
+
+  let dataDir;
   const envMatch = content.match(/<key>GATE_DATA_DIR<\/key>\s*<string>([^<]+)<\/string>/);
-  if (envMatch) return path.resolve(expandHome(envMatch[1].trim(), home));
-  const flagMatch = content.match(/<string>(?:-d|--data-dir)<\/string>\s*<string>([^<]+)<\/string>/);
-  if (flagMatch) return path.resolve(expandHome(flagMatch[1].trim(), home));
-  return path.resolve(path.join(home, '.gate'));
+  if (envMatch) {
+    dataDir = path.resolve(expandHome(xmlUnescape(envMatch[1].trim()), home));
+  } else {
+    const idx = args.findIndex((a) => a === '-d' || a === '--data-dir');
+    if (idx >= 0 && args[idx + 1]) dataDir = path.resolve(expandHome(args[idx + 1], home));
+    else dataDir = path.resolve(path.join(home, '.gate'));
+  }
+  const label = content.match(/<key>Label<\/key>\s*<string>([^<]+)<\/string>/)?.[1] || '';
+  return { dataDir, command: args[0] || '', execLine: args.join(' '), label: xmlUnescape(label) };
 }
 
 export function detectExternalService(dataDir, options = {}) {
@@ -249,9 +279,14 @@ export function detectExternalService(dataDir, options = {}) {
         let content;
         try { content = readFileSync(full, 'utf8'); } catch { continue; }
         if (content.includes(MANAGED_MARKER)) continue;
-        const detected = parseSystemdGateDataDir(content, home);
-        if (detected && path.resolve(detected) === targetDir) {
-          return { name: entry, file: full, kind: 'systemd' };
+        const info = parseSystemdGateInfo(content, home);
+        if (info && path.resolve(info.dataDir) === targetDir) {
+          return {
+            name: entry,
+            file: full,
+            kind: 'systemd',
+            userScope: !path.resolve(full).startsWith('/etc/systemd/system'),
+          };
         }
       }
     }
@@ -271,9 +306,9 @@ export function detectExternalService(dataDir, options = {}) {
         let content;
         try { content = readFileSync(full, 'utf8'); } catch { continue; }
         if (content.includes(MANAGED_MARKER)) continue;
-        const detected = parseLaunchdGateDataDir(content, home);
-        if (detected && path.resolve(detected) === targetDir) {
-          return { name: entry, file: full, kind: 'launchd' };
+        const info = parseLaunchdGateInfo(content, home);
+        if (info && path.resolve(info.dataDir) === targetDir) {
+          return { name: entry, label: info.label || entry.replace(/\.plist$/, ''), file: full, kind: 'launchd' };
         }
       }
     }
@@ -281,8 +316,110 @@ export function detectExternalService(dataDir, options = {}) {
   return null;
 }
 
+export async function listManagedServices(options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const home = defaultHome(env);
+  const found = [];
+
+  if (platform === 'linux') {
+    const configHome = env.XDG_CONFIG_HOME || path.join(home, '.config');
+    const dirs = options.systemdDirs ?? [path.join(configHome, 'systemd', 'user')];
+    for (const dir of dirs) {
+      let entries;
+      try { entries = readdirSync(dir); } catch { continue; }
+      for (const entry of entries) {
+        if (!entry.endsWith('.service')) continue;
+        const full = path.join(dir, entry);
+        let content;
+        try { content = readFileSync(full, 'utf8'); } catch { continue; }
+        if (!content.includes(MANAGED_MARKER)) continue;
+        const info = parseSystemdGateInfo(content, home);
+        found.push({
+          kind: 'systemd',
+          name: entry,
+          file: full,
+          dataDir: info?.dataDir || path.resolve(path.join(home, '.gate')),
+          command: info?.command || '',
+          execLine: info?.execLine || '',
+        });
+      }
+    }
+  } else if (platform === 'darwin') {
+    const dirs = options.launchdDirs ?? [path.join(home, 'Library', 'LaunchAgents')];
+    for (const dir of dirs) {
+      let entries;
+      try { entries = readdirSync(dir); } catch { continue; }
+      for (const entry of entries) {
+        if (!entry.endsWith('.plist')) continue;
+        const full = path.join(dir, entry);
+        let content;
+        try { content = readFileSync(full, 'utf8'); } catch { continue; }
+        if (!content.includes(MANAGED_MARKER)) continue;
+        const info = parseLaunchdGateInfo(content, home);
+        found.push({
+          kind: 'launchd',
+          name: info?.label || entry.replace(/\.plist$/, ''),
+          file: full,
+          dataDir: info?.dataDir || path.resolve(path.join(home, '.gate')),
+          command: info?.command || '',
+          execLine: info?.execLine || '',
+        });
+      }
+    }
+  } else if (platform === 'win32') {
+    try {
+      const { stdout } = await runCmd('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], env, 5_000);
+      for (const line of stdout.split(/\r?\n/)) {
+        const match = line.match(/^\s*(Gate(?:-[a-f0-9]{8})?)\s+REG_SZ\s+(.+)$/i);
+        if (!match) continue;
+        const valueName = match[1];
+        const vbsMatch = match[2].match(/"([^"]+\.vbs)"/i);
+        const vbsPath = vbsMatch?.[1] || '';
+        let content = '';
+        try { content = vbsPath ? readFileSync(vbsPath, 'utf8') : ''; } catch { continue; }
+        if (!content.includes(MANAGED_MARKER)) continue;
+        const dataMatch = content.match(/(?:-d|--data-dir)\s+""([^"]+)""/);
+        found.push({
+          kind: 'windows-run',
+          name: valueName,
+          file: vbsPath,
+          dataDir: dataMatch ? path.resolve(dataMatch[1]) : path.dirname(vbsPath),
+          command: '',
+          execLine: content,
+        });
+      }
+    } catch { /* Registry query unavailable or empty. */ }
+  }
+  return found;
+}
+
 async function runCmd(cmd, args, env = process.env, timeout = 10_000) {
   return execFileAsync(cmd, args, { env, timeout });
+}
+
+export async function isExternalServiceActive(external, env = process.env) {
+  if (!external) return false;
+  if (external.kind === 'systemd') {
+    const args = external.userScope === false
+      ? ['is-active', external.name]
+      : ['--user', 'is-active', external.name];
+    try {
+      const { stdout } = await runCmd('systemctl', args, env, 3_000);
+      return /^(?:active|activating|reloading)\b/i.test(stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+  if (external.kind === 'launchd') {
+    try {
+      const { stdout } = await runCmd('launchctl', ['list', external.label || external.name], env, 3_000);
+      return /"PID"\s*=\s*\d+/i.test(stdout);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 async function hasSystemdUserSession(env = process.env) {
@@ -297,19 +434,23 @@ async function hasSystemdUserSession(env = process.env) {
 
 async function isLinuxLingerEnabled(env = process.env) {
   const user = env.USER || env.LOGNAME || '';
-  if (user && existsSync(path.join('/var/lib/systemd/linger', user))) {
-    // Allow loginctl override in tests when PATH has a fake loginctl.
+  if (user) {
     try {
       const { stdout } = await runCmd('loginctl', ['show-user', user, '-p', 'Linger'], env, 3_000);
       if (/Linger=no/i.test(stdout)) return false;
       if (/Linger=yes/i.test(stdout)) return true;
-    } catch { return true; }
-    return true;
+    } catch { /* Fall back to linger marker file. */ }
+    if (existsSync(path.join('/var/lib/systemd/linger', user))) return true;
   }
-  if (!user) return false;
+  return false;
+}
+
+async function tryEnableLinuxLinger(env = process.env) {
+  const user = env.USER || env.LOGNAME || '';
+  const args = user ? ['--no-ask-password', 'enable-linger', user] : ['--no-ask-password', 'enable-linger'];
   try {
-    const { stdout } = await runCmd('loginctl', ['show-user', user, '-p', 'Linger'], env, 3_000);
-    return /Linger=yes/i.test(stdout);
+    await runCmd('loginctl', args, env, 5_000);
+    return true;
   } catch {
     return false;
   }
@@ -320,7 +461,10 @@ export async function getAutostartStatus(dataDir, options = {}) {
   const env = options.env ?? process.env;
   const resolved = path.resolve(dataDir);
   const external = detectExternalService(resolved, options);
-  if (external) return { state: 'external', service: external.name, kind: external.kind };
+  if (external) {
+    const active = await isExternalServiceActive(external, env);
+    return { state: 'external', service: external.name, kind: external.kind, active };
+  }
 
   const id = serviceIdentifiers(resolved, platform, env);
   const state = readCliState(resolved);
@@ -333,7 +477,7 @@ export async function getAutostartStatus(dataDir, options = {}) {
       const detail = linger
         ? 'systemd user service'
         : "starts when you sign in; run 'loginctl enable-linger' to start at boot without signing in";
-      return { state: 'enabled', kind: 'systemd', name: id.name, file: id.file, scope, detail };
+      return { state: 'enabled', kind: 'systemd', name: id.name, file: id.file, scope, lingerEnabled: linger, detail };
     }
     if (state.autostart === 'disabled') return { state: 'disabled', kind: 'systemd', name: id.name };
     const probe = await hasSystemdUserSession(env);
@@ -364,7 +508,8 @@ export async function enableAutostart({ dataDir, port, host, platform = process.
   const resolved = path.resolve(dataDir);
   const external = detectExternalService(resolved, { platform, env, systemdDirs, launchdDirs });
   if (external) {
-    return { state: 'external', service: external.name, kind: external.kind };
+    const active = await isExternalServiceActive(external, env);
+    return { state: 'external', service: external.name, kind: external.kind, active };
   }
   const id = serviceIdentifiers(resolved, platform, env);
   if (id.kind === 'unsupported') {
@@ -386,6 +531,9 @@ export async function enableAutostart({ dataDir, port, host, platform = process.
     writeFileSync(id.file, content, { mode: 0o600 });
     await runCmd('systemctl', ['--user', 'daemon-reload'], env);
     await runCmd('systemctl', ['--user', 'enable', id.name], env);
+    if (!(await isLinuxLingerEnabled(env))) {
+      await tryEnableLinuxLinger(env);
+    }
     writeCliState(resolved, { autostart: 'enabled', port: String(port), host: String(host) });
     return getAutostartStatus(resolved, { platform, env, systemdDirs });
   }
@@ -413,6 +561,28 @@ export async function enableAutostart({ dataDir, port, host, platform = process.
   return { state: 'unsupported' };
 }
 
+export async function disableManagedService(service, options = {}) {
+  const env = options.env ?? process.env;
+  if (!service?.kind) return;
+  if (service.kind === 'systemd') {
+    if (service.file && existsSync(service.file)) {
+      try { await runCmd('systemctl', ['--user', 'disable', service.name], env); } catch { /* Best effort if session gone. */ }
+      rmSync(service.file, { force: true });
+      try { await runCmd('systemctl', ['--user', 'daemon-reload'], env); } catch { /* Best effort. */ }
+    }
+  } else if (service.kind === 'launchd') {
+    if (service.file) rmSync(service.file, { force: true });
+  } else if (service.kind === 'windows-run') {
+    try {
+      await runCmd('reg', [
+        'delete', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+        '/v', service.name, '/f',
+      ], env);
+    } catch { /* Entry may already be absent. */ }
+    if (service.file) rmSync(service.file, { force: true });
+  }
+}
+
 export async function disableAutostart(dataDir, options = {}) {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
@@ -420,23 +590,7 @@ export async function disableAutostart(dataDir, options = {}) {
   const resolved = path.resolve(dataDir);
   const id = serviceIdentifiers(resolved, platform, env);
 
-  if (id.kind === 'systemd') {
-    if (existsSync(id.file)) {
-      try { await runCmd('systemctl', ['--user', 'disable', id.name], env); } catch { /* Best effort if session gone. */ }
-      rmSync(id.file, { force: true });
-      try { await runCmd('systemctl', ['--user', 'daemon-reload'], env); } catch { /* Best effort. */ }
-    }
-  } else if (id.kind === 'launchd') {
-    rmSync(id.file, { force: true });
-  } else if (id.kind === 'windows-run') {
-    try {
-      await runCmd('reg', [
-        'delete', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
-        '/v', id.name, '/f',
-      ], env);
-    } catch { /* Entry may already be absent. */ }
-    rmSync(id.file, { force: true });
-  }
+  await disableManagedService(id, { env });
 
   if (persistPreference) {
     writeCliState(resolved, { autostart: 'disabled' });
