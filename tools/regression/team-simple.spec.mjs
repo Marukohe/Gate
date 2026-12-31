@@ -570,10 +570,18 @@ test('members open beside a wide chat and in a sheet that keeps the focus on a p
   await expect(beside).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole('dialog', { name: 'Members' })).toHaveCount(0);
+  const sheet = page.getByRole('dialog', { name: 'Members' });
+  // A panel the user opened stays open when the page gets narrow, with the focus inside.
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => sheet.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  // One that was only restored does not cover the chat of a phone.
+  await page.reload();
+  await expect(chat(page)).toBeVisible();
+  await expect(sheet).toHaveCount(0);
   await toggle.focus();
   await page.keyboard.press('Enter');
-  const sheet = page.getByRole('dialog', { name: 'Members' });
   await expect(sheet).toBeVisible();
   for (let n = 0; n < 14; n++) {
     await page.keyboard.press('Tab');
