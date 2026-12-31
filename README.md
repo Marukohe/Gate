@@ -10,18 +10,22 @@
 <p align="center"><a href="#install">Install</a> · <a href="#documentation">Documentation</a> · <a href="README_CN.md">中文</a></p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/main-dark.png">
-  <img src="assets/main-light.png" alt="Gate with teams, pinned sessions and three servers on the left, and a Codex conversation on the right">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/team-small-dark.svg">
+  <source media="(max-width: 600px)" srcset="assets/team-small-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/team-dark.svg">
+  <img src="assets/team-light.svg" alt="A team chat in Gate: one request, the split between members, an approved change and a question for the user">
 </picture>
+
+<p align="center">Say it once. The team splits the work, checks each other and asks you when a decision is yours.</p>
 
 ## Why Gate
 
-- **One place for every session.** Servers, repositories and tools share one sidebar. **Needs you** and **Running** show where to look next.
-- **Teams of agents.** Describe the goal once. A lead splits the work, members on different machines and tools build it, and another member reviews each change.
-- **Your phone is enough.** Answer a question, send a screenshot or start new work from a mobile browser.
-- **The workspace comes along.** Browse files, review Git changes, work in branches and worktrees, and open a terminal beside the chat.
-- **Work that continues without you.** Schedule prompts, or queue tasks for a session to do one after another.
-- **Your machines, your logins.** Each tool runs under your own SSH account and keeps its own history. Gate has no hosted service.
+- **One place for every session.** Servers, repositories and tools share one sidebar.
+- **Teams of agents.** Say the goal once. A lead splits the work, and members check each other.
+- **Your phone is enough.** Answer questions, send screenshots or start new work.
+- **The workspace comes along.** Browse files, review Git changes or open a terminal beside the chat.
+- **Work that continues without you.** Schedule prompts, or queue tasks to be done one by one.
+- **Your machines, your logins.** Tools run under your own SSH account. No hosted service.
 
 ## Install
 
@@ -37,10 +41,10 @@ curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh 
 irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 ```
 
-This installs and starts Gate. You do not need Node.js. Later, start it with `gate` and update it with `gate update`.
+Gate starts after installing, without Node.js. Later, use `gate` to start it and `gate update` to update it.
 
 1. Open `http://localhost:3030` and sign in with the token from `~/.gate/token`.
-2. Click **+** next to **Servers** and pick a host from your SSH config, or enter one. To use agents on this computer, add it over SSH too.
+2. Click **+** next to **Servers** and pick an SSH host, or enter one. To use this computer, add it the same way.
 3. Gate finds the coding tools on that server. Install missing ones or sign in under **AI tools**.
 4. Open a saved session or start a new one.
 
@@ -50,26 +54,27 @@ See [installation and setup](docs/install.md) for npm, other ports, tool version
 
 ## A closer look
 
-### A team that checks its own work
+### Every session in one place
 
-Members ask each other questions, return work that is not ready and come to you when a decision is yours.
+Servers, tools and teams share one sidebar. Send a screenshot, and see the result in the same chat.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/team-dark.png">
-  <img src="assets/team-light.png" alt="Team chat where a reviewer returns a change, approves the fix, and the lead asks the user a question">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/sessions-small-dark.svg">
+  <source media="(max-width: 600px)" srcset="assets/sessions-small-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/sessions-dark.svg">
+  <img src="assets/sessions-light.svg" alt="The Gate sidebar with sessions from different tools, and a chat where Claude Code fixes a shop banner from a screenshot">
 </picture>
-
-### Code beside the conversation
-
-![A conversation and the source file it changed, side by side in the dark theme](assets/files.png)
 
 ### In your pocket
 
-<p align="center">
-  <img src="assets/phone-sidebar.png" width="31%" alt="Teams, pinned sessions and servers at phone width">
-  <img src="assets/phone-question.png" width="31%" alt="Answering a question from Claude Code at phone width">
-  <img src="assets/phone-team.png" width="31%" alt="Team chat at phone width">
-</p>
+Read what happened and answer with one tap, from any phone browser.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/phone-small-dark.svg">
+  <source media="(max-width: 600px)" srcset="assets/phone-small-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/phone-dark.svg">
+  <img src="assets/phone-light.svg" alt="Gate on a phone, with a question that can be answered with one tap">
+</picture>
 
 ## Supported tools and systems
 
@@ -93,12 +98,14 @@ Members ask each other questions, return work that is not ready and come to you 
 Browser ── Gate ── SSH ── small Gate on each server ── Codex, Claude Code, …
 ```
 
-Gate copies itself to every SSH account you add and runs the tools there. It opens no new network ports on those servers. Conversations stay in each tool's own history, so you can also continue them in the terminal.
+Gate copies itself to every SSH account you add and runs the tools there, without opening new network ports.
+
+Conversations stay in each tool's own history, so you can also continue them in the terminal.
 
 **Before you start**
 
-- Agents work without approval prompts, with all the rights of the SSH account. Use an account with only the access they need.
-- Signing in needs Gate's access token. Gate listens on all network interfaces. Use `gate -h 127.0.0.1` to keep it on this computer.
+- Agents act without approval prompts, so use an SSH account with only the access they need.
+- Signing in needs Gate's access token. Gate listens on all networks; `gate -h 127.0.0.1` keeps it local.
 - The tools still send your prompts and code to the model providers you set up in them.
 
 ## Documentation
