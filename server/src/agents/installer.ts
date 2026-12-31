@@ -8,6 +8,7 @@ import { log } from '../logger.js';
 import { connectSsh, execRemote, quote } from '../ssh.js';
 import type { MonitorServer, MonitorTool, Server, ToolInventory, ToolJob, ToolStatus } from '../types.js';
 import type { AgentAdapter, InstallRecipe } from './backend.js';
+import { deviceChannel } from './device-channel.js';
 import { hasProxyEnv, interactiveProxyEnv, resolveTools, toolCommand, toolShell } from './executable.js';
 import { cachedReleaseVersion, installationScript, isNewerVersion, latestRelease, refreshCachedRelease, type InstallPlan } from './install-package.js';
 import type { AgentService } from './service.js';
@@ -91,7 +92,19 @@ ${external ? `if ${external}; then printf '\\000external'; fi` : ''}`;
   return { signedIn, loginRequired };
 }
 
+async function checkStatus(agents: AgentService, ssh: Client, previous: Server | undefined, binary: Binary,
+  check: NonNullable<InstallRecipe['checkLogin']>, proxyEnv?: Record<string, string>) {
+  const native = previous && await agents.loginStatus(previous.id);
+  if (!native) return loginStatus(ssh, binary, check, proxyEnv);
+  if (native.loginRequired === true && native.signedIn === false && check.externalAuthEnv) {
+    const cli = await loginStatus(ssh, binary, check, proxyEnv);
+    if (cli.loginRequired === false) return { signedIn: false, loginRequired: false };
+  }
+  return native;
+}
+
 async function inspect(
+  agents: AgentService,
   ssh: Client,
   target: Target,
   system: string,
@@ -112,8 +125,10 @@ async function inspect(
     status.state = 'installed';
     const check = installer.checkLogin;
     if (check) {
-      status.signedIn = connected && check.connectionProvesLogin ? true : (await loginStatus(ssh, binary, check, proxyEnv)).signedIn;
-      if (!connected && check.required && status.signedIn === false) status.state = 'signin';
+      const login = connected && check.connectionProvesLogin ? { signedIn: true }
+        : await checkStatus(agents, ssh, previous, binary, check, proxyEnv);
+      Object.assign(status, login);
+      if (!connected && check.required && login.signedIn === false && login.loginRequired !== false) status.state = 'signin';
     }
   } catch {
     return { ...status, state: 'error', error: 'Could not verify the tool. Check its path and runtime.' };
@@ -290,12 +305,7 @@ export class ToolManager {
       hint: installer.hint, connectionId: previous?.id };
     const check = installer.checkLogin;
     if (!binary || !check) return status;
-    const native = previous && await this.agents.loginStatus(previous.id).catch(() => undefined);
-    if (native?.signedIn || native?.loginRequired === false) return { ...status, ...native };
-    const cli = await loginStatus(ssh, binary, check);
-    // A CLI login or an external key in either shell overrides a missing daemon account.
-    if (native && cli.signedIn === false && cli.loginRequired !== false) return { ...status, ...native };
-    return { ...status, ...cli };
+    return { ...status, ...await checkStatus(this.agents, ssh, previous, binary, check) };
   }
 
   async inventory(id: string, setupOnly = false, loginOnly = false): Promise<ToolInventory> {
@@ -314,7 +324,7 @@ export class ToolManager {
       const proxyEnv = setupOnly ? undefined : await interactiveProxyEnv(ssh);
       const live = new Map(this.agents.monitor().servers.map((server) => [server.id, server]));
       const tools = await Promise.all(targets.map(target =>
-        inspect(ssh, target, system, setupOnly, proxyEnv, target.previous ? live.get(target.previous.id) : undefined)));
+        inspect(this.agents, ssh, target, system, setupOnly, proxyEnv, target.previous ? live.get(target.previous.id) : undefined)));
       // If the user signed in from a terminal, recycle any idle backend stuck in an auth error state.
       for (const tool of tools) {
         if (tool.signedIn === true && tool.connectionId && live.get(tool.connectionId)?.state === 'error') {
@@ -328,12 +338,13 @@ export class ToolManager {
     } finally { ssh.end(); }
   }
 
-  async login(ssh: Client, account: Server, tool: string, dimensions: { rows: number; cols: number }) {
+  async login(ssh: Client, account: Server, tool: string, dimensions: { rows: number; cols: number }, signal = new AbortController().signal) {
     const adapter = this.agents.adapters.find(a => a.tool.id === tool);
     if (!adapter || !supported(adapter)) throw new Error('Unsupported login.');
     const [{ binary: cli, previous }] = await locate(ssh, [adapter], this.connections(account));
     if (!cli) throw new Error('Install the tool first.');
-    const channel = await new Promise<import('ssh2').ClientChannel>((resolve, reject) => {
+    const device = previous && this.agents.deviceLoginFor(previous.id);
+    const channel = device ? deviceChannel(device, signal) : await new Promise<import('ssh2').ClientChannel>((resolve, reject) => {
       ssh.exec(toolCommand(cli, adapter.installer.login), { pty: { term: 'xterm-256color', ...dimensions } },
         (error, stream) => error ? reject(error) : resolve(stream));
     });

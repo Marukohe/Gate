@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { sessionFilePath } from '../../session-files.js';
 import { connectCodex, type CodexRpc, type RpcMessage } from './connection.js';
+import { authorize, readLogin } from './login.js';
 import { describeRequest, decision } from './requests.js';
 import { imageInputs } from '../../images.js';
 import { connectionKey } from '../../ssh.js';
 import { readCodexUsage, sessionUsage } from './usage.js';
-import { MAX_LISTED_SESSIONS, sameSessionList } from '../shared.js';
+import { MAX_LISTED_SESSIONS, recordBounded, sameSessionList } from '../shared.js';
 import { classifyCommand, classifyToolName } from '../activity.js';
 import { SignedOutError, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
@@ -62,6 +63,7 @@ export function itemFromCodex(item: any): Item | null {
 
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
   projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; listed: boolean; error?: string; errorCode?: 'signed_out'; checkedAt: number; refreshing?: Promise<void>;
+  login?: AbortController; authFailures: Map<string, boolean>;
   settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
   subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
   // A timed-out write may still be running natively. Keep it quiet until a fresh idle observation.
@@ -91,7 +93,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       if (old?.signature === signature) { old.settings = settings; continue; }
       old?.controller.abort(); old?.rpc?.close();
       this.entries.set(settings.id, { settings, signature, controller: new AbortController(), sessions: [], hasMore: false, listed: false,
-        checkedAt: 0, projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map(), compacting: new Map(), compactRevision: 0 });
+        checkedAt: 0, authFailures: new Map(), projects: new Map(), projectsCheckedAt: 0, subscriptions: new Map(), settingsByThread: new Map(), usage: new Map(), requests: new Map(), questions: new Map(), compacting: new Map(), compactRevision: 0 });
     }
   }
   private entry(id: string) {
@@ -108,7 +110,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       rpc.on('event', (event: RpcMessage) => { if (entry.rpc === rpc) this.event(entry, event); });
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
-        entry.rpc = undefined; entry.listed = false; entry.subscriptions.clear(); entry.settingsByThread.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
+        entry.authFailures.clear(); entry.rpc = undefined; entry.listed = false; entry.subscriptions.clear(); entry.settingsByThread.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
         entry.errorCode = undefined;
         entry.error = 'Disconnected from Codex; reconnecting automatically.';
         this.publish({ serverId: entry.settings.id, type: 'disconnected' });
@@ -123,10 +125,30 @@ export class CodexService extends EventEmitter implements AgentBackend {
       ...(typeof settings.model === 'string' ? { model: settings.model } : {}),
       ...(settings.serviceTier === null || typeof settings.serviceTier === 'string' ? { serviceTier: settings.serviceTier } : {}) });
   }
+  private signedOut(entry: Entry, rpc: CodexRpc, threadId: string, turn: any) {
+    const info = turn.error?.codexErrorInfo ?? turn.error?.codex_error_info;
+    if (info === 'unauthorized') return true;
+    if (info?.httpConnectionFailed?.httpStatusCode !== 401 && info?.http_connection_failed?.http_status_code !== 401) return false;
+    // A 401 can also be a provider rejecting a key. Deliver the failure immediately, then
+    // invalidate the notice only if the same daemon confirms it needs an account.
+    if (!turn.id || entry.rpc !== rpc) return false;
+    if (!entry.authFailures.has(turn.id)) {
+      recordBounded(entry.authFailures, turn.id, false);
+      void readLogin(rpc).then(status => {
+        if (entry.rpc !== rpc || !entry.authFailures.has(turn.id) || !status?.loginRequired || status.signedIn) return;
+        entry.authFailures.set(turn.id, true);
+        this.publish({ serverId: entry.settings.id, threadId, type: 'changed' });
+      }).catch(() => {});
+    }
+    return entry.authFailures.get(turn.id);
+  }
   private event(entry: Entry, message: RpcMessage) {
     const p = message.params ?? {};
     const serverId = entry.settings.id;
     const threadId = p.threadId ?? p.thread?.id;
+    if (message.method === 'turn/started' || (message.method === 'thread/status/changed' && p.status?.type === 'active')) {
+      entry.login?.abort();
+    }
     if (message.method === 'thread/settings/updated' && typeof threadId === 'string' && p.threadSettings) {
       this.rememberSettings(entry, threadId, p.threadSettings);
     }
@@ -147,6 +169,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       entry.requests.set(request.id, { request, message });
     } else if (message.method === 'serverRequest/resolved') entry.requests.delete(String(p.requestId));
     if (message.method === 'turn/completed') {
+      if (threadId && entry.rpc && p.turn?.status === 'failed') this.signedOut(entry, entry.rpc, threadId, p.turn);
       for (const [id, value] of entry.requests) {
         if (value.request.threadId === threadId && value.request.turnId === p.turn?.id) entry.requests.delete(id);
       }
@@ -356,7 +379,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     }
     const items: Item[] = history.data.map((v: any) => itemFromCodex(v.item)).filter(Boolean).reverse();
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
-      ...(latest.error?.codexErrorInfo === 'unauthorized' && { errorCode: 'signed_out' }),
+      ...(this.signedOut(entry, rpc, threadId, latest) && { errorCode: 'signed_out' }),
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     const session = { ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) };
     if (settling && revision === entry.compactRevision && entry.compacting.get(threadId) === 'settling'
@@ -518,6 +541,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       const previousTurnId = typeof latest?.id === 'string' ? latest.id : undefined;
       entry.compacting.set(threadId, 'active');
       this.publish({ serverId, threadId, type: 'changed' });
+      entry.login?.abort();
       await requestWithin('thread/compact/start', { threadId });
       // Never interrupt Codex compaction; let the short turn finish even if a user message arrives.
       const pollMs = Math.min(COMPACT_POLL_MS, Math.max(5, Math.floor(this.compactTimeoutMs / 4)));
@@ -598,14 +622,18 @@ export class CodexService extends EventEmitter implements AgentBackend {
   }
   async loginStatus(serverId: string) {
     const rpc = this.entries.get(serverId)?.rpc;
-    if (!rpc) return;
-    const result = await rpc.request('account/read', { refreshToken: false }, 3000);
-    if (result?.account === null) return { signedIn: false,
-      loginRequired: typeof result.requiresOpenaiAuth === 'boolean' ? result.requiresOpenaiAuth : undefined };
-    const type = result?.account?.type;
-    if (type === 'apiKey') return { signedIn: true, loginRequired: false };
-    if (type === 'chatgpt' || type === 'chatgptAuthTokens') return { signedIn: true,
-      loginRequired: typeof result.requiresOpenaiAuth === 'boolean' ? result.requiresOpenaiAuth : undefined };
+    if (rpc) return readLogin(rpc);
+  }
+
+  async deviceLogin(serverId: string, signal: AbortSignal, print: (line: string) => void) {
+    const entry = this.entry(serverId);
+    if (entry.login) throw new Error('Sign-in already in progress.');
+    const login = new AbortController();
+    entry.login = login;
+    try {
+      const rpc = await this.connection(entry);
+      await authorize(rpc, AbortSignal.any([signal, entry.controller.signal, login.signal]), print);
+    } finally { entry.login = undefined; }
   }
 
   async accountUsage(serverId: string) {
@@ -622,6 +650,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (entry.compacting.has(threadId)) throw new Error('Wait for compaction to finish before sending a message.');
     // Writes are never replayed on reconnect; the native backend arbitrates concurrent clients.
     const input = [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map((url) => ({ type: 'image', url }))];
+    entry.login?.abort();
     const response = await rpc.request(turnId ? 'turn/steer' : 'turn/start', { threadId, input,
       ...(turnId ? { expectedTurnId: turnId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) });
     if (entry.questions.get(threadId)) {

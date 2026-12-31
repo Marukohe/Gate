@@ -90,16 +90,26 @@ including connected tools, without checking releases or changing connections. Ch
 and after closing sign-in. Only pause sending when `loginRequired === true` and `signedIn === false`.
 An unknown login omits `signedIn`. Missing fields on older Gates allow sending. Gate checks Codex's active
 provider via `account/read` without refreshing tokens and respects external keys and Claude cloud providers.
+For a connected Codex, both inventory views report what the app-server can use. A separate CLI login
+cannot establish that the daemon picked up the new credentials.
 
 Native authentication failures can carry `errorCode: "signed_out"` on a monitor server, a failed turn's
 `notice` item, an input error or the `{session, error}` response after a first send fails.
 Keep using the original `text` or `error` for details. Gate uses ACP authentication errors, Codex
 `unauthorized` and SDK `authentication_failed` fields. Pi only supplies text. History can restore the marker
-for the latest failed Codex turn or when an SDK preserves the typed error. ACP replay and some SDK histories
+for the latest failed Codex turn or when an SDK preserves the typed error. On a structured Codex HTTP 401,
+Gate displays the error immediately and adds the sign-in action only after the app-server confirms
+`requiresOpenaiAuth: true` and `account: null`. ACP replay and some SDK histories
 omit that information. Gate never guesses from message text.
 
 For Codex, the account Gate uses one connection to the shared app-server daemon through its native Unix socket and
 opens no public Codex port. It starts an absent daemon without restarting an existing one.
+**Sign in** uses `account/login/start` with `chatgptDeviceCode` on that connection. The login terminal
+waits for active Codex conversations to finish before showing a code, because an account change can
+interrupt their network requests. Starting new work or closing the terminal cancels only the pending
+login. Gate checks the account again after the matching completion. Send the message again yourself.
+If the daemon cannot confirm its state or does not support device login, try again when idle and update
+Codex if necessary. Gate never logs out or restarts Codex to apply a login.
 The Codex executable is resolved through the SSH login shell or an explicit path in server settings.
 
 Antigravity (`agy acp --dangerously-skip-permissions`) and OpenCode (`opencode acp`) each use a persistent ACP process.

@@ -146,8 +146,16 @@ export class AgentService extends EventEmitter implements AgentBackend {
     this.usageInFlight.set(id, pending);
     return pending;
   }
-  async loginStatus(id: string) {
-    return this.owners.get(id)?.loginStatus?.(id);
+  async loginStatus(id: string): Promise<{ signedIn?: boolean; loginRequired?: boolean } | undefined> {
+    const owner = this.owners.get(id);
+    if (!owner?.loginStatus) return;
+    // An unavailable native probe is unknown. A CLI may have credentials the running tool cannot see.
+    return (await owner.loginStatus(id).catch(() => undefined)) ?? {};
+  }
+
+  deviceLoginFor(id: string) {
+    const owner = this.owners.get(id);
+    return owner?.deviceLogin?.bind(owner, id);
   }
   async accountUsage(id: string, options?: { force?: boolean }): Promise<AccountUsage> {
     const backend = this.backend(id);
