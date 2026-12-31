@@ -329,6 +329,14 @@ test('the server menu shows one server and headings stay visible in a long list'
   const fits = (text) => peer.getByText(text, { exact: true }).evaluate((node) => node.scrollWidth <= node.clientWidth);
   expect(await fits('Production')).toBe(true);
   expect(await fits('Office gateway in the main building')).toBe(false);
+  // Hidden for want of room, it leaves one gap and not two between the name and the number of sessions.
+  const gap = () => peer.locator('.server-title').evaluate((title) => {
+    const [name, , count] = [...title.children].map((node) => node.getBoundingClientRect());
+    return Math.round(count.left - name.right);
+  });
+  await peer.locator('.server-title > .truncate').evaluate((node) => { node.style.letterSpacing = '0.1em'; });
+  expect(await gap()).toBe(9);
+  await peer.locator('.server-title > .truncate').evaluate((node) => { node.style.letterSpacing = ''; });
 
   await page.getByRole('button', { name: 'Servers', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: /^All servers/ })).toBeVisible();

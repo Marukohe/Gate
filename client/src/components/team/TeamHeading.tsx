@@ -90,7 +90,7 @@ export function TeamHeading({ paused, tasks, faces, working, order, backlog, pan
     <span aria-hidden="true" className="team-tool-wide mx-1 h-4.5 border-l" />
     <button type="button" className="team-tool team-simple team-tool-wide" aria-pressed={simple} aria-label="Simple mode" title={simple ? 'Show work details' : 'Hide work details'} disabled={savingSimple} onClick={onSimple}>
       Simple<span aria-hidden="true" className="team-switch" /></button>
-    <button type="button" className="team-tool team-tool-wide" aria-label={pause} title={pause} onClick={onPause}>{paused ? <><Play aria-hidden="true" className="size-4" />Resume</> : <Pause aria-hidden="true" className="size-4" />}</button>
+    <button type="button" className="team-tool team-tool-wide" aria-label={pause} title={pause} onClick={onPause}>{paused ? <><Play aria-hidden="true" className="size-4" /><span className="team-tool-resume">Resume</span></> : <Pause aria-hidden="true" className="size-4" />}</button>
     <button ref={(node) => setRef('settings', node)} type="button" className="team-tool team-tool-wide" aria-label={unsaved ? 'Team settings, unsaved changes' : 'Team settings'} title={unsaved ? 'Team settings · unsaved changes' : 'Team settings'} onClick={onSettings}>
       <Settings2 aria-hidden="true" className="size-4" />{unsaved && <span aria-hidden="true" className="team-unsaved" />}</button>
     <Menu open={menuOpen} onOpenChange={(open) => {

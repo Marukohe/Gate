@@ -106,7 +106,7 @@ for (const colorScheme of ['light', 'dark']) test(`the letter of a member tag st
   });
   check(await measure(page, first), 'taller line');
   for (const letters of ['W', 'QA', '设']) check(await measure(page, first, letters), letters);
-  for (const font of ['serif', 'Liberation Sans', 'Noto Sans CJK SC']) {
+  for (const font of ['serif', 'DejaVu Sans', 'Liberation Sans', 'Noto Sans CJK SC']) {
     await first.evaluate((element, family) => { element.style.fontFamily = family; }, font);
     check(await measure(page, first, 'D'), font);
   }

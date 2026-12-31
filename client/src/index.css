@@ -433,10 +433,11 @@ nav > .sidebar-note { padding-inline: 0.6875rem; }
 /* The state moves below the name when both do not fit, within the same row height. The title leaves room for two buttons. */
 .server-line { display: flex; flex: 1; flex-wrap: wrap; align-items: center; min-width: 0; column-gap: 0.5625rem; }
 .server-title { display: flex; flex: 1 1 auto; align-items: center; min-width: 0; max-width: calc(100% - 3.5625rem); gap: 0.5625rem; line-height: 1.125rem; }
-/* The Gate's name gives way first. Below 3rem it wraps out of sight instead of leaving a sliver. */
-.server-gateway { display: flex; flex: 0 9999 auto; flex-wrap: wrap; min-width: 0; height: 1rem; overflow: hidden; font-size: 0.6875rem; font-weight: 400; line-height: 1rem; color: var(--muted-foreground); }
+/* The Gate's name gives way first. Below 3rem it wraps out of sight instead of leaving a sliver.
+   The gap before it belongs to it, so a hidden one takes no room from the server's name. */
+.server-gateway { display: flex; margin-left: -0.5625rem; flex: 0 9999 auto; flex-wrap: wrap; min-width: 0; height: 1rem; overflow: hidden; font-size: 0.6875rem; font-weight: 400; line-height: 1rem; color: var(--muted-foreground); }
 .server-gateway::before { content: ''; width: 0; height: 1rem; }
-.server-gateway > span { flex: 1 1 3rem; min-width: 3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server-gateway > span { flex: 1 1 3.5625rem; min-width: 3.5625rem; padding-left: 0.5625rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-chevron { flex-shrink: 0; width: 0.875rem; height: 0.875rem; color: var(--muted-foreground); }
 /* The words on the right. Two buttons fit in the same place, so nothing moves when they take it over. */
 .row-status { flex-shrink: 0; margin-left: auto; font-size: 0.71875rem; font-weight: 400; color: var(--muted-foreground); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -637,6 +638,10 @@ button.team-mention:hover { text-decoration: underline; text-underline-offset: 2
 .team-at::before {
   content: attr(data-initial); position: absolute; top: calc(50% - 0.46875rem); left: 0.2375rem; display: block; width: 0.9375rem; height: 0.9375rem; border-radius: 9999px;
   background: oklch(0.38 0.1 var(--team-hue)); color: oklch(0.93 0.045 var(--team-hue)); font-size: 0.5625rem; font-weight: 600; line-height: 0.9375rem; text-align: center; white-space: nowrap;
+}
+/* Centre the capitals themselves where the browser can. Fonts place a line differently, and Chromium on dense screens moves some up by 1px. */
+@supports (text-box: trim-both cap alphabetic) and (width: 1cap) {
+  .team-at::before { box-sizing: border-box; padding-top: calc((0.9375rem - 1cap) / 2); text-box: trim-both cap alphabetic; }
 }
 .dark .team-at::before { background: oklch(0.88 0.07 var(--team-hue)); color: oklch(0.34 0.07 var(--team-hue)); }
 /* The member's own colour says who speaks. It is pale enough not to read as a state. */
@@ -914,6 +919,8 @@ div:has(> .team-heading) > .gate-title { display: none; }
   .team-toolbar .team-tool-wide, .gate-header[data-team]:not(:has([data-settings])) > [aria-label="Search Gate"] { display: inline-flex; }
   .team-toolbar .team-tool-more { display: none; }
 }
+/* A paused team shows only the icon until there is room for the word in every font, so the buttons never overlap. */
+@container session-heading (width < 46em) { .team-toolbar .team-tool-resume { display: none; } }
 /* Touch buttons are at least 2.75rem wide, so paused teams ("Resume") need 42.65em before expanding out of ⋯. */
 @media (pointer: coarse) {
   @container session-heading (width < 42.65em) {

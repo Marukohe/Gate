@@ -132,6 +132,17 @@ test('team heading collapses tools by rem across 100%-200% zoom and widths witho
     });
     expect(['hidden', 'hit'], `paused ${zoom}% w=${width} search hit`).toContain(searchHit);
   }
+  // System fonts differ in width. Wider letters must not push the buttons over each other where the tools just fit.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '100%';
+    document.querySelector('.team-toolbar').style.letterSpacing = '0.06em';
+  });
+  for (const width of [694, 720, 758, 780]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(page.locator('.gate-workspace .gate-header > [aria-label="Search Gate"]')).toBeVisible();
+    await expect.poll(async () => (await inspectHeader(page)).issues, { message: `paused, wide letters w=${width}` }).toEqual([]);
+  }
+  await page.evaluate(() => { document.querySelector('.team-toolbar').style.letterSpacing = ''; });
   expect((await page.request.put(`${gate.origin}/api/teams/${team.id}`, { headers: { Origin: gate.origin }, data: { paused: false } })).ok()).toBe(true);
   await expect(page.getByText('The team is paused.', { exact: false })).toHaveCount(0);
 
