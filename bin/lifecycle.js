@@ -493,35 +493,129 @@ export function validateStandaloneInstallRoot(root, { manifestPath, env = proces
   return { ok: true, resolvedRoot };
 }
 
-function removeOwnedStandaloneFiles(resolvedRoot) {
-  const knownTop = new Set(['versions', 'current', 'bin', 'gate', 'gate.cmd']);
-  const isTransient = (name) => name.startsWith('current.') || name.startsWith('gate.tmp.');
+const TOP_TEMP_RE = /^(?:current|gate)\.tmp\.\d+$|^current\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BIN_TEMP_RE = /^gate-runtime(?:\.tmp\.\d+|\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function isRegularFile(filePath) {
+  try { return lstatSync(filePath).isFile(); } catch { return false; }
+}
+
+function isRealDirectory(dirPath) {
+  try {
+    const st = lstatSync(dirPath);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch { return false; }
+}
+
+function isGateVersionDirectory(dirPath) {
+  if (!isRealDirectory(dirPath)) return false;
+  const manifestFile = path.join(dirPath, 'standalone.json');
+  if (!isRegularFile(manifestFile)) return false;
+  try {
+    const meta = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    if (typeof meta?.asset !== 'string' || !meta.asset.startsWith('gate-bun-')) return false;
+    if (typeof meta?.version !== 'string' || !/^\d+\.\d+\.\d+/.test(meta.version)) return false;
+  } catch {
+    return false;
+  }
+  return isRegularFile(path.join(dirPath, 'bin', 'gate.js'))
+    || isRegularFile(path.join(dirPath, 'runtime'))
+    || isRegularFile(path.join(dirPath, 'runtime.exe'));
+}
+
+export function planStandaloneRemoval(resolvedRoot) {
+  const removeFiles = [];
+  const removeVersionDirs = [];
   const kept = [];
+  let binAllOwned = true;
+  let versionsAllOwned = true;
 
   for (const entry of readdirSync(resolvedRoot)) {
     const full = path.join(resolvedRoot, entry);
     if (entry === 'bin') {
-      try {
-        for (const binEntry of readdirSync(full)) {
-          if (binEntry === 'gate-runtime' || binEntry.startsWith('gate-runtime.')) {
-            rmSync(path.join(full, binEntry), { force: true });
-          } else {
-            kept.push(`bin/${binEntry}`);
-          }
+      if (!isRealDirectory(full)) {
+        kept.push(entry);
+        binAllOwned = false;
+        continue;
+      }
+      for (const binEntry of readdirSync(full)) {
+        const binFull = path.join(full, binEntry);
+        if ((binEntry === 'gate-runtime' || BIN_TEMP_RE.test(binEntry)) && isRegularFile(binFull)) {
+          removeFiles.push(binFull);
+        } else {
+          kept.push(`bin/${binEntry}`);
+          binAllOwned = false;
         }
-        if (readdirSync(full).length === 0) rmdirSync(full);
-      } catch { /* ignore */ }
-    } else if (knownTop.has(entry) || isTransient(entry)) {
-      rmSync(full, { recursive: true, force: true });
+      }
+    } else if (entry === 'versions') {
+      if (!isRealDirectory(full)) {
+        kept.push(entry);
+        versionsAllOwned = false;
+        continue;
+      }
+      for (const verEntry of readdirSync(full)) {
+        const verFull = path.join(full, verEntry);
+        if (isGateVersionDirectory(verFull)) {
+          removeVersionDirs.push(verFull);
+        } else {
+          kept.push(`versions/${verEntry}`);
+          versionsAllOwned = false;
+        }
+      }
+    } else if ((entry === 'current' || entry === 'gate' || entry === 'gate.cmd' || TOP_TEMP_RE.test(entry)) && isRegularFile(full)) {
+      removeFiles.push(full);
     } else {
       kept.push(entry);
     }
   }
 
-  if (kept.length === 0) {
+  return {
+    removeFiles,
+    removeVersionDirs,
+    kept,
+    removeBinDir: binAllOwned && isRealDirectory(path.join(resolvedRoot, 'bin')),
+    removeVersionsDir: versionsAllOwned && isRealDirectory(path.join(resolvedRoot, 'versions')),
+    removeRootDir: kept.length === 0,
+  };
+}
+
+function executeStandaloneRemoval(resolvedRoot, plan) {
+  for (const file of plan.removeFiles) {
+    rmSync(file, { force: true });
+  }
+  for (const verDir of plan.removeVersionDirs) {
+    rmSync(verDir, { recursive: true, force: true });
+  }
+  if (plan.removeBinDir) {
+    try { rmdirSync(path.join(resolvedRoot, 'bin')); } catch { /* ignore */ }
+  }
+  if (plan.removeVersionsDir) {
+    try { rmdirSync(path.join(resolvedRoot, 'versions')); } catch { /* ignore */ }
+  }
+  if (plan.removeRootDir) {
     try { rmdirSync(resolvedRoot); } catch { /* ignore */ }
   }
-  return kept;
+  return plan.kept;
+}
+
+function findOverlappingDeletionTarget(protectedDirs, plan, resolvedRoot) {
+  const deletionTargets = [
+    ...plan.removeFiles,
+    ...plan.removeVersionDirs,
+    ...(plan.removeBinDir ? [path.join(resolvedRoot, 'bin')] : []),
+    ...(plan.removeVersionsDir ? [path.join(resolvedRoot, 'versions')] : []),
+    ...(plan.removeRootDir ? [resolvedRoot] : []),
+  ];
+  for (const dir of protectedDirs) {
+    const resolvedDir = path.resolve(dir);
+    const canonDir = canonicalPath(dir);
+    for (const target of deletionTargets) {
+      if (pathIsInside(canonDir, target) || pathIsInside(resolvedDir, target)) {
+        return { dataDir: dir, target };
+      }
+    }
+  }
+  return null;
 }
 
 export function npmUninstallInvocation({ platform = process.platform, execPath = process.execPath, npmPrefix }) {
@@ -562,12 +656,14 @@ export async function uninstallGate({
     try { npmPrefix = installPrefix(); } catch { /* Source checkout. */ }
   }
 
-  // Validate standalone root BEFORE stopping or mutating anything.
+  // Validate standalone root and plan exact removal BEFORE stopping or mutating anything.
   let validatedRoot = null;
+  let removalPlan = null;
   if (isStandalone) {
     const check = validateStandaloneInstallRoot(root, { manifestPath, env });
     if (!check.ok) throw new Error(check.reason);
     validatedRoot = check.resolvedRoot;
+    removalPlan = planStandaloneRemoval(validatedRoot);
   }
 
   // Find every Gate-managed autostart service pointing strictly at this installation.
@@ -576,8 +672,16 @@ export async function uninstallGate({
     serviceBelongsToInstall(svc, { isStandalone, root: validatedRoot || root, binDir: resolvedBinDir, npmPrefix, resolvedData }),
   );
 
-  // Stop every running instance owned by this installation before deleting any files.
+  // Pre-flight guard: abort BEFORE stopping any service if ANY protected dataDir overlaps a deletion target!
   const dirsToStop = [...new Set([resolvedData, ...ownedServices.map((s) => path.resolve(s.dataDir))])];
+  if (isStandalone && validatedRoot && removalPlan) {
+    const overlap = findOverlappingDeletionTarget(dirsToStop, removalPlan, validatedRoot);
+    if (overlap) {
+      throw new Error(`Refusing to uninstall: data directory ${overlap.dataDir} is inside ${overlap.target}, which would be deleted. Move your data directory outside the Gate install directory first.`);
+    }
+  }
+
+  // Stop every running instance owned by this installation before deleting any files.
   for (const dir of dirsToStop) {
     const stopRes = await stopFn(dir, { env, platform, probeOptions });
     if (stopRes?.error) {
@@ -601,7 +705,7 @@ export async function uninstallGate({
 
   let manualNote = null;
   let keptProgramFiles = [];
-  if (isStandalone && validatedRoot) {
+  if (isStandalone && validatedRoot && removalPlan) {
     if (platform === 'win32') {
       const escapedRoot = validatedRoot.replace(/'/g, "''");
       try {
@@ -610,13 +714,19 @@ export async function uninstallGate({
           `$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p) { $n=($p -split ';' | Where-Object { $_ -and $_ -ne '${escapedRoot}' }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$n,'User') }`,
         ], { env, timeout: 10_000 });
       } catch { /* Best effort Path cleanup. */ }
-      const cmdLine = `ping -n 2 127.0.0.1 >nul & rmdir /s /q "${path.join(validatedRoot, 'versions')}" 2>nul & del /f /q "${path.join(validatedRoot, 'current')}" "${path.join(validatedRoot, 'gate.cmd')}" 2>nul & rmdir "${validatedRoot}" 2>nul`;
-      const child = spawn('cmd.exe', ['/c', cmdLine], {
+      const cmds = ['ping -n 2 127.0.0.1 >nul'];
+      for (const f of removalPlan.removeFiles) cmds.push(`del /f /q "${f}" 2>nul`);
+      for (const d of removalPlan.removeVersionDirs) cmds.push(`rmdir /s /q "${d}" 2>nul`);
+      if (removalPlan.removeBinDir) cmds.push(`rmdir "${path.join(validatedRoot, 'bin')}" 2>nul`);
+      if (removalPlan.removeVersionsDir) cmds.push(`rmdir "${path.join(validatedRoot, 'versions')}" 2>nul`);
+      if (removalPlan.removeRootDir) cmds.push(`rmdir "${validatedRoot}" 2>nul`);
+      const child = spawn('cmd.exe', ['/c', cmds.join(' & ')], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
       });
       child.unref();
+      keptProgramFiles = removalPlan.kept;
     } else {
       const launcherLink = path.join(resolvedBinDir, 'gate');
       const expectedTarget = path.join(validatedRoot, 'gate');
@@ -625,7 +735,7 @@ export async function uninstallGate({
           unlinkSync(launcherLink);
         }
       } catch { /* Missing or not owned by Gate. */ }
-      keptProgramFiles = removeOwnedStandaloneFiles(validatedRoot);
+      keptProgramFiles = executeStandaloneRemoval(validatedRoot, removalPlan);
     }
   } else if (npmPrefix) {
     const inv = npmUninstallInvocation({ platform, execPath, npmPrefix });

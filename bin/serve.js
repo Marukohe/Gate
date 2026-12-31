@@ -182,6 +182,7 @@ export function serve(prefix) {
               host: bindHost,
               port,
               dataDir: path.resolve(dataDir),
+              startedAt: Date.now(),
               key: proofKey,
               service: managedService,
             }), { mode: 0o600 });

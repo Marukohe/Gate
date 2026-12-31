@@ -216,6 +216,7 @@ const started = () => {
       host,
       port,
       dataDir: path.resolve(dataDir),
+      startedAt: Date.now(),
       key: directInstanceKey,
       service: null,
       direct: true,

@@ -27,7 +27,7 @@ import {
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
 } from '../../../bin/autostart.js';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
-import { inspectRunning, isGateCommandLine, probeRunningState, runningRecordPath } from '../../../bin/standalone.js';
+import { inspectRunning, isGateCommandLine, isGateProcessArgv, probeRunningState, runningRecordPath } from '../../../bin/standalone.js';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
 import { formatAlreadyRunningConflict, formatStatus, formatUnresponsiveGate } from '../../../bin/messages.js';
 
@@ -38,6 +38,16 @@ function makeFakeCmd(dir: string, name: string, body: string) {
   writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   chmodSync(file, 0o755);
   return file;
+}
+
+function writeStandaloneVersionFixture(root: string, versionName = 'build.1') {
+  const vdir = path.join(root, 'versions', versionName);
+  mkdirSync(path.join(vdir, 'bin'), { recursive: true });
+  writeFileSync(path.join(vdir, 'standalone.json'), JSON.stringify({ asset: 'gate-bun-linux-x64', version: '1.10.8' }));
+  writeFileSync(path.join(vdir, 'runtime'), '#!/bin/sh\n', { mode: 0o755 });
+  writeFileSync(path.join(vdir, 'bin', 'gate.js'), '// stub\n');
+  writeFileSync(path.join(root, 'current'), `${versionName}\n`);
+  return vdir;
 }
 
 describe('CLI foreground vs background detection', () => {
@@ -407,12 +417,11 @@ describe('stopInstance safety and uninstallGate', () => {
       const binDir = path.join(home, '.local', 'bin');
       const dataDir = path.join(home, '.gate');
       const systemdDir = path.join(home, '.config', 'systemd', 'user');
-      mkdirSync(path.join(root, 'versions', 'build.1'), { recursive: true });
+      writeStandaloneVersionFixture(root, 'build.1');
       mkdirSync(binDir, { recursive: true });
       mkdirSync(dataDir, { recursive: true });
       mkdirSync(systemdDir, { recursive: true });
 
-      writeFileSync(path.join(root, 'current'), 'build.1\n');
       writeFileSync(path.join(root, 'gate'), '#!/bin/sh\n', { mode: 0o755 });
       symlinkSync(path.join(root, 'gate'), path.join(binDir, 'gate'));
       writeFileSync(path.join(dataDir, 'gate.db'), 'user-data');
@@ -455,13 +464,12 @@ describe('stopInstance safety and uninstallGate', () => {
       const dataDefault = path.join(home, '.gate');
       const dataWork = path.join(home, 'work');
       const systemdDir = path.join(home, '.config', 'systemd', 'user');
-      mkdirSync(path.join(root, 'versions', 'build.1'), { recursive: true });
+      writeStandaloneVersionFixture(root, 'build.1');
       mkdirSync(binDir, { recursive: true });
       mkdirSync(dataDefault, { recursive: true });
       mkdirSync(dataWork, { recursive: true });
       mkdirSync(systemdDir, { recursive: true });
 
-      writeFileSync(path.join(root, 'current'), 'build.1\n');
       const launcher = path.join(root, 'gate');
       writeFileSync(launcher, '#!/bin/sh\n', { mode: 0o755 });
       symlinkSync(launcher, path.join(binDir, 'gate'));
@@ -748,21 +756,32 @@ describe('stopInstance safety and uninstallGate', () => {
       const dataBeta = path.join(home, '.gate-beta');
       const systemdDir = path.join(home, '.config', 'systemd', 'user');
       const fakeBin = path.join(dir, 'fakebin');
-      for (const d of [path.join(rootA, 'versions', 'b1'), path.join(rootA, 'bin'), path.join(rootBeta, 'versions', 'b1'), binDir, dataA, dataBeta, systemdDir, fakeBin]) {
+      for (const d of [path.join(rootA, 'bin'), binDir, dataA, dataBeta, systemdDir, fakeBin]) {
         mkdirSync(d, { recursive: true });
       }
+      writeStandaloneVersionFixture(rootA, 'b1');
+      writeStandaloneVersionFixture(rootBeta, 'b1');
       makeFakeCmd(fakeBin, 'systemctl', 'exit 0');
       const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), PATH: `${fakeBin}:/usr/bin:/bin` };
 
-      writeFileSync(path.join(rootA, 'current'), 'b1\n');
       writeFileSync(path.join(rootA, 'gate'), '#!/bin/sh\n', { mode: 0o755 });
       writeFileSync(path.join(rootA, 'bin', 'gate-runtime'), 'rt');
-      // Extra user files mixed into custom install root must survive!
+      // Valid installer/selectDirectory temp files SHOULD be cleaned up;
+      // non-Gate files/dirs like current.notes, current.data, or dir named current.tmp.123 MUST be kept!
+      writeFileSync(path.join(rootA, 'current.tmp.42'), 'stale-temp');
+      writeFileSync(path.join(rootA, 'current.12345678-1234-1234-1234-123456789abc'), 'stale-uuid-temp');
+      writeFileSync(path.join(rootA, 'bin', 'gate-runtime.12345678-1234-1234-1234-123456789abc'), 'stale-rt-temp');
       writeFileSync(path.join(rootA, 'my-notes.txt'), 'keep-me');
+      writeFileSync(path.join(rootA, 'current.notes'), 'keep-notes');
+      mkdirSync(path.join(rootA, 'current.data'), { recursive: true });
+      writeFileSync(path.join(rootA, 'current.data', 'gate.db'), 'keep-current-data');
+      mkdirSync(path.join(rootA, 'current.tmp.999'), { recursive: true });
+      writeFileSync(path.join(rootA, 'current.tmp.999', 'keep.txt'), 'dir-never-temp');
+      mkdirSync(path.join(rootA, 'versions', 'my-custom-data'), { recursive: true });
+      writeFileSync(path.join(rootA, 'versions', 'my-custom-data', 'gate.db'), 'keep-in-versions');
       writeFileSync(path.join(rootA, 'bin', 'my-helper'), 'keep-helper');
       symlinkSync(path.join(rootA, 'gate'), path.join(binDir, 'gate'));
 
-      writeFileSync(path.join(rootBeta, 'current'), 'b1\n');
       writeFileSync(path.join(rootBeta, 'gate'), '#!/bin/sh\n', { mode: 0o755 });
       writeFileSync(path.join(dataA, 'gate.db'), 'db-a');
       writeFileSync(path.join(dataA, 'important.txt'), 'user-file');
@@ -785,7 +804,34 @@ describe('stopInstance safety and uninstallGate', () => {
       })).rejects.toThrow(/unsafe directory|Unrecognized standalone/i);
       expect(existsSync(home)).toBe(true);
 
-      // 2) Uninstalling `gate` MUST NOT touch `gate-beta`, preserves non-Gate files in root, and ALWAYS keeps user data!
+      // 2) Pre-flight guard: dataDir inside a Gate version dir (directly, via symlink, or via another managed service!) MUST abort BEFORE stopping any service!
+      const nestedData = path.join(rootA, 'versions', 'b1', 'user-data');
+      mkdirSync(nestedData, { recursive: true });
+      const symlinkData = path.join(home, 'linked-data');
+      symlinkSync(nestedData, symlinkData);
+      let stopCalledOnOverlap = false;
+      for (const dangerousDataDir of [nestedData, symlinkData]) {
+        await expect(uninstallGate({
+          dataDir: dangerousDataDir, env, platform: 'linux', isStandalone: true,
+          root: rootA, manifestPath: path.join(rootA, 'versions', 'b1', 'standalone.json'),
+          binDir, systemdDirs: [systemdDir],
+          stopFn: async () => { stopCalledOnOverlap = true; return { stopped: false }; },
+        })).rejects.toThrow(/Refusing to uninstall: data directory/i);
+      }
+      // Also when ANOTHER owned managed service points to symlinkData while uninstalling default dataA!
+      const idNested = serviceIdentifiers(symlinkData, 'linux', env);
+      writeFileSync(idNested.file, renderSystemdUnit({ command: path.join(rootA, 'gate'), args: ['--foreground', '-d', symlinkData], dataDir: symlinkData, unitName: idNested.name }));
+      await expect(uninstallGate({
+        dataDir: dataA, env, platform: 'linux', isStandalone: true,
+        root: rootA, manifestPath: path.join(rootA, 'versions', 'b1', 'standalone.json'),
+        binDir, systemdDirs: [systemdDir],
+        stopFn: async () => { stopCalledOnOverlap = true; return { stopped: false }; },
+      })).rejects.toThrow(/Refusing to uninstall: data directory/i);
+      expect(stopCalledOnOverlap).toBe(false);
+      rmSync(idNested.file, { force: true });
+      rmSync(nestedData, { recursive: true, force: true });
+
+      // 3) Uninstalling `gate` MUST NOT touch `gate-beta`, cleans strict temp files, keeps current.data / current.notes / versions/my-custom-data!
       const stoppedDirs: string[] = [];
       const res = await uninstallGate({
         dataDir: dataA, env, platform: 'linux', isStandalone: true,
@@ -797,10 +843,23 @@ describe('stopInstance safety and uninstallGate', () => {
       expect(existsSync(idA.file)).toBe(false);
       expect(existsSync(idBeta.file)).toBe(true);
       expect(existsSync(rootBeta)).toBe(true);
-      expect(existsSync(path.join(rootA, 'versions'))).toBe(false);
+      // Confirmed Gate version dir & valid temp files removed
+      expect(existsSync(path.join(rootA, 'versions', 'b1'))).toBe(false);
+      expect(existsSync(path.join(rootA, 'current'))).toBe(false);
+      expect(existsSync(path.join(rootA, 'current.tmp.42'))).toBe(false);
+      expect(existsSync(path.join(rootA, 'current.12345678-1234-1234-1234-123456789abc'))).toBe(false);
+      expect(existsSync(path.join(rootA, 'bin', 'gate-runtime'))).toBe(false);
+      expect(existsSync(path.join(rootA, 'bin', 'gate-runtime.12345678-1234-1234-1234-123456789abc'))).toBe(false);
+      // Non-Gate files/dirs preserved and listed
       expect(existsSync(path.join(rootA, 'my-notes.txt'))).toBe(true);
+      expect(existsSync(path.join(rootA, 'current.notes'))).toBe(true);
+      expect(existsSync(path.join(rootA, 'current.data', 'gate.db'))).toBe(true);
+      expect(existsSync(path.join(rootA, 'current.tmp.999', 'keep.txt'))).toBe(true);
+      expect(existsSync(path.join(rootA, 'versions', 'my-custom-data', 'gate.db'))).toBe(true);
       expect(existsSync(path.join(rootA, 'bin', 'my-helper'))).toBe(true);
-      expect(res.keptProgramFiles).toContain('my-notes.txt');
+      expect(res.keptProgramFiles).toEqual(expect.arrayContaining([
+        'my-notes.txt', 'current.notes', 'current.data', 'current.tmp.999', 'versions/my-custom-data', 'bin/my-helper',
+      ]));
       expect(existsSync(path.join(dataA, 'gate.db'))).toBe(true);
       expect(existsSync(path.join(dataA, 'important.txt'))).toBe(true);
     } finally {
@@ -819,8 +878,7 @@ describe('stopInstance safety and uninstallGate', () => {
     const fakeRoot = path.join(dir, 'install');
     mkdirSync(dataOrig, { recursive: true });
     mkdirSync(dataCopy, { recursive: true });
-    mkdirSync(path.join(fakeRoot, 'versions', 'b1'), { recursive: true });
-    writeFileSync(path.join(fakeRoot, 'current'), 'b1\n');
+    writeStandaloneVersionFixture(fakeRoot, 'b1');
 
     const probe = net.createServer();
     await once(probe.listen(0, '127.0.0.1'), 'listening');
@@ -927,12 +985,29 @@ describe('stopInstance safety and uninstallGate', () => {
     const serverEntry = path.join(repoRoot, 'server', 'dist', 'index.js');
     if (!existsSync(serverEntry)) return;
 
-    // Verify isGateCommandLine distinguishes real Gate processes from unrelated tools
-    expect(isGateCommandLine('/home/u/.local/share/gate/bin/gate-runtime --smol /home/u/.local/share/gate/versions/b1/server/dist/index.js')).toBe(true);
-    expect(isGateCommandLine('/usr/bin/node /opt/gate/bin/gate.js --foreground')).toBe(true);
-    expect(isGateCommandLine('/bin/sleep 30')).toBe(false);
-    expect(isGateCommandLine('/usr/bin/node -e setTimeout(()=>{},30000)')).toBe(false);
-    expect(isGateCommandLine('/usr/bin/sqlite3 /tmp/gate/gate.db')).toBe(false);
+    // Verify executable + entry script matching (never whole-cmdline substring matching):
+    // Non-Gate commands mentioning gate / gate.js / server/dist/index.js MUST return false!
+    expect(isGateProcessArgv(['ssh', 'gate'])).toBe(false);
+    expect(isGateProcessArgv(['tail', '-f', '/home/u/gate/server/dist/index.js'])).toBe(false);
+    expect(isGateProcessArgv(['vim', '/home/u/gate/bin/gate.js'])).toBe(false);
+    expect(isGateProcessArgv(['code', '/home/u/My Gate/bin/gate.js'])).toBe(false);
+    expect(isGateProcessArgv(['/bin/sleep', '30'])).toBe(false);
+    expect(isGateProcessArgv(['/usr/bin/node', '-e', 'console.log("bin/gate.js")'])).toBe(false);
+    expect(isGateProcessArgv(['/usr/bin/sqlite3', '/tmp/gate/gate.db'])).toBe(false);
+    expect(isGateCommandLine('ssh gate')).toBe(false);
+    expect(isGateCommandLine('tail -f /home/u/My Gate/server/dist/index.js')).toBe(false);
+    expect(isGateCommandLine('vim /home/u/My Gate/bin/gate.js')).toBe(false);
+    expect(isGateCommandLine('code /home/u/My Gate/bin/gate.js')).toBe(false);
+
+    // Genuine Gate processes (npm, standalone, direct server/dist/index.js, including paths with spaces) MUST return true!
+    expect(isGateProcessArgv(['/home/u/.local/share/gate/bin/gate-runtime', '--smol', '/home/u/.local/share/gate/versions/b1/server/dist/index.js'])).toBe(true);
+    expect(isGateProcessArgv(['/Users/me/My Apps/Gate/versions/b1/runtime', '/Users/me/My Apps/Gate/versions/b1/bin/gate.js', '--foreground'])).toBe(true);
+    expect(isGateProcessArgv(['/usr/local/bin/node', '/Users/me/My npm/lib/node_modules/@marukohe/gate/bin/gate.js', '--foreground'])).toBe(true);
+    expect(isGateProcessArgv(['/opt/tools/bun', '/home/u/My Repo/gate/server/dist/index.js'])).toBe(true);
+    expect(isGateCommandLine('/Users/me/My Apps/Gate/bin/gate-runtime --smol /Users/me/My Apps/Gate/versions/b1/server/dist/index.js')).toBe(true);
+    expect(isGateCommandLine('/usr/local/bin/node /Users/me/My Apps/gate/bin/gate.js --foreground')).toBe(true);
+    expect(isGateCommandLine('/Users/me/My Apps/tools/bun /Users/me/My Apps/gate/server/dist/index.js')).toBe(true);
+    expect(isGateCommandLine('/Users/me/My Apps/.local/share/gate/gate --foreground -p 3030')).toBe(true);
 
     const dir = mkdtempSync(joinPath(tmpdir(), 'gate-stale-recovery-'));
     const home = path.join(dir, 'home');
@@ -1001,10 +1076,22 @@ describe('stopInstance safety and uninstallGate', () => {
       writeFileSync(runningRecordPath(dataDir), JSON.stringify({ ...staleTemplate, pid: sleeper.pid, url: `http://127.0.0.1:${hangPort}`, port: hangPort }));
       // Linux: gate.db is NOT held by a live Gate process -> stale ('stopped')
       expect((await probeRunningState(dataDir, { platform: 'linux' })).state).toBe('stopped');
-      // Non-Linux: PID cmdline is NOT Gate -> stale ('stopped')
-      expect((await probeRunningState(dataDir, { platform: 'darwin', readCmdline: async () => '/bin/sleep 60' })).state).toBe('stopped');
-      // Non-Linux: PID cmdline IS Gate + hanging HTTP -> 'unresponsive' (aborts cleanly!)
-      const macHung = await probeRunningState(dataDir, { platform: 'darwin', readCmdline: async () => '/usr/local/bin/gate --foreground' });
+      // Non-Linux: PID cmdline is NOT Gate (e.g. `ssh gate` or `tail -f .../server/dist/index.js`) -> stale ('stopped')
+      expect((await probeRunningState(dataDir, { platform: 'darwin', readCmdline: async () => 'ssh gate' })).state).toBe('stopped');
+      expect((await probeRunningState(dataDir, { platform: 'darwin', readCmdline: async () => 'tail -f /srv/gate/server/dist/index.js' })).state).toBe('stopped');
+      // Non-Linux: PID cmdline IS Gate, BUT process started AFTER the running record was written (PID reused!) -> stale ('stopped')
+      const futureStart = Date.now() + 60_000;
+      expect((await probeRunningState(dataDir, {
+        platform: 'darwin',
+        readCmdline: async () => '/usr/local/bin/node /opt/gate/bin/gate.js --foreground',
+        readStartTimeMs: async () => futureStart,
+      })).state).toBe('stopped');
+      // Non-Linux: PID cmdline IS Gate AND process started BEFORE record write + hanging HTTP -> 'unresponsive'
+      const macHung = await probeRunningState(dataDir, {
+        platform: 'darwin',
+        readCmdline: async () => '/usr/local/bin/node /opt/gate/bin/gate.js --foreground',
+        readStartTimeMs: async () => Date.now() - 10_000,
+      });
       expect(macHung.state).toBe('unresponsive');
 
       // Starting Gate on a free port succeeds even with that stale record + hanging TCP server present!
@@ -1022,8 +1109,7 @@ describe('stopInstance safety and uninstallGate', () => {
       // Re-plant stale record with recycled PID + hanging port -> uninstall succeeds cleanly without blocking!
       writeFileSync(runningRecordPath(dataDir), JSON.stringify({ ...staleTemplate, pid: sleeper.pid, url: `http://127.0.0.1:${hangPort}`, port: hangPort }));
       const fakeRoot = path.join(dir, 'standalone-root');
-      mkdirSync(path.join(fakeRoot, 'versions', 'b1'), { recursive: true });
-      writeFileSync(path.join(fakeRoot, 'current'), 'b1\n');
+      writeStandaloneVersionFixture(fakeRoot, 'b1');
       await uninstallGate({
         dataDir, env, platform: 'linux', isStandalone: true,
         root: fakeRoot, manifestPath: path.join(fakeRoot, 'versions', 'b1', 'standalone.json'),
