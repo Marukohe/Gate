@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api, signIn, signInEvent } from '@/lib/api';
-import { onLinkToken, takeLinkToken } from '@/lib/token-link';
+import { onLinkToken, takeLinkToken } from '@/lib/sign-in-link';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useUIStore, watchSystemTheme } from '@/stores/ui-store';
 import App from '@/App';

@@ -124,7 +124,7 @@ keep other project workflows out.
   Login uses a frameless 304px `.gate-login` form, expired re-login a flat `.gate-expired` dialog, search `.gate-search-box` (8px corners, no shadow), and blank pages `.page-none` with `GateMark` (sidebar empty state uses an outline `Add server` button).
   Everything to touch is 44px, with a transparent margin where the drawing is smaller.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
-  A sign-in link ends in `#token=`. `token-link.ts` takes the token out of the address and the history entry before the page is drawn and hands it over once;
+  A sign-in link ends in `#token=`. `sign-in-link.ts` takes the token out of the address and the history entry before the page is drawn and hands it over once;
   an open page keeps its view. A browser that is signed in goes in whatever the link says. The sign-in page itself does not mention links.
   `ServerDialog` writes connection failures from Gate's `errorCode` (`ssh-problem.ts`): the cause in red, the next step, red fields with the focus on the first, and all input kept.
   Without a known code show Gate's own text. Ask for a key's passphrase only when it is known to have one (`encryptedKeys`, a saved passphrase, or `passphrase_required`).
