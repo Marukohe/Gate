@@ -270,7 +270,10 @@ test('what a member said is loading, unknown, empty, old or kept', async ({ page
   const team = await busy(page, gate), row = working(page).getByRole('button', { name: /^Kai is / });
   const progress = beside(page).getByRole('group', { name: 'Progress' });
   const errors = [];
-  page.on('pageerror', (error) => errors.push(error));
+  page.on('pageerror', (error) => {
+    // WebKit reports a request that a reload cancelled this way, also when the page handles it. Gate's own origin has no such checks to fail.
+    if (!(error.stack.includes(`Fetch API cannot load ${gate.origin}/`) && error.message.endsWith('due to access control checks.'))) errors.push(error);
+  });
   const start = async (answer) => {
     team.state.progress = answer;
     team.state.activity = [team.at('kai')];
