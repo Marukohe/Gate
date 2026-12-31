@@ -174,7 +174,11 @@ export async function connectSsh(settings: ConnectionSettings, signal: AbortSign
     signal.removeEventListener('abort', cancel);
     sock.destroy();
     ssh.destroy();
-    if (header && !signal.aborted) throw new SshError('not_ssh');
+    if (header && !signal.aborted) {
+      // OpenSSH can refuse a connection before sending its identification string.
+      const refused = /^(?:Not allowed at this time|Exceeded MaxStartups)\b/i.test(header);
+      throw new SshError(refused ? 'other' : 'not_ssh');
+    }
     if (signal.aborted && signal.reason?.name === 'TimeoutError') throw new SshError('timeout');
     throw sshFailure(error);
   }

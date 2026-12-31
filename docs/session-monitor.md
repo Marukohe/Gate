@@ -80,7 +80,8 @@ and system support without saving or deploying. A successful check returns `{"ok
 SSH failures include a readable `error` and an `errorCode` in the HTTP response or the account's monitor row.
 The codes are `auth_failed`, `passphrase_required`, `passphrase_incorrect`, `key_not_found` (missing file),
 `key_unreadable` (other read failures), `key_invalid`, `host_not_found`, `connection_refused`, `timeout`,
-`not_ssh` (a reply without an SSH identification), `unsupported_system` and `other`. Unsupported systems also
+`not_ssh` (a reply without an SSH identification), `unsupported_system` and `other`. OpenSSH refusals before
+identification (`Not allowed at this time` or `Exceeded MaxStartups`) use `other`. Unsupported systems also
 include short `system` and `arch` names when available. Terminal errors keep their `message` field and include
 the same code when SSH fails to connect. Older Gates may omit the code.
 
