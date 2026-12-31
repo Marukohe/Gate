@@ -19,7 +19,8 @@ import {
 } from './autostart.js';
 import { findGateDataDirHolder, inspectRunning, installRoot, probeRunningState, runningRecordPath, standalone, standaloneManifestPath } from './standalone.js';
 import { installPrefix } from './update.js';
-import { formatLoginLink, formatUnresponsiveGate } from './messages.js';
+import { formatUnresponsiveGate } from './messages.js';
+import { resolveLinkPresentation } from './network.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -197,6 +198,8 @@ export async function startBackground({
   systemdDirs,
   launchdDirs,
   probeOptions,
+  networkOptions,
+  lanIp,
 }) {
   const resolved = path.resolve(dataDir || defaultDataDir(env));
   const probed = await probeRunningState(resolved, { platform, env, ...probeOptions });
@@ -234,12 +237,24 @@ export async function startBackground({
     }
     const baseUrl = displayUrl(existing.host, existing.port);
     const verifiedToken = await resolveVerifiedToken(resolved, existing.url, env);
+    const presentation = verifiedToken
+      ? resolveLinkPresentation({
+          host: existing.host ?? '0.0.0.0',
+          port: existing.port,
+          token: verifiedToken,
+          env,
+          platform,
+          lanIp,
+          networkOptions,
+        })
+      : null;
     return {
       ok: true,
       alreadyRunning: true,
       running: existing,
       url: baseUrl,
-      loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
+      loginLink: presentation?.primaryLink ?? null,
+      presentation,
     };
   }
 
@@ -299,12 +314,24 @@ export async function startBackground({
         if (running) {
           const baseUrl = displayUrl(running.host, running.port);
           const verifiedToken = await resolveVerifiedToken(resolved, running.url, env);
+          const presentation = verifiedToken
+            ? resolveLinkPresentation({
+                host: running.host ?? host,
+                port: running.port,
+                token: verifiedToken,
+                env,
+                platform,
+                lanIp,
+                networkOptions,
+              })
+            : null;
           return {
             ok: true,
             alreadyRunning: false,
             running,
             url: baseUrl,
-            loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
+            loginLink: presentation?.primaryLink ?? null,
+            presentation,
             autostart: enabledInfo,
             logFile,
           };
@@ -380,12 +407,24 @@ export async function startBackground({
 
   const baseUrl = displayUrl(running.host ?? host, running.port);
   const verifiedToken = await resolveVerifiedToken(resolved, running.url, env);
+  const presentation = verifiedToken
+    ? resolveLinkPresentation({
+        host: running.host ?? host,
+        port: running.port,
+        token: verifiedToken,
+        env,
+        platform,
+        lanIp,
+        networkOptions,
+      })
+    : null;
   return {
     ok: true,
     alreadyRunning: false,
     running,
     url: baseUrl,
-    loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
+    loginLink: presentation?.primaryLink ?? null,
+    presentation,
     autostart: finalAutostart,
     logFile,
   };

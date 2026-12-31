@@ -47,7 +47,7 @@ irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 gate
 ```
 
-1. 打开 `gate` 打印的登录链接（勿转发他人），或打开 `http://localhost:3030` 用 `~/.gate/token` 登录。
+1. 打开 `gate` 打印的登录链接（勿转发他人；同一网络下还会给一条手机用的链接），或打开 `http://localhost:3030` 用 `~/.gate/token` 登录。
 2. 点 **Servers** 旁的 **+**，选一台 SSH 主机，或手动填写。要用本机的 agent，也这样添加本机。
 3. Gate 会找出服务器上已有的编程工具。缺少的工具可以在 **AI tools** 里安装，登录也在这里完成。
 4. 打开已有会话，或新建一个。

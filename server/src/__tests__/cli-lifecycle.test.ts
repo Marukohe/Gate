@@ -28,8 +28,35 @@ import {
 } from '../../../bin/autostart.js';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
 import { inspectRunning, isGateCommandLine, isGateProcessArgv, probeRunningState, runningRecordPath } from '../../../bin/standalone.js';
+import {
+  HELP_TEXT,
+  formatAlreadyRunningConflict,
+  formatAlreadyRunningTty,
+  formatAutostartUpdated,
+  formatLinkBlock,
+  formatPortInUse,
+  formatStartFailed,
+  formatStarted,
+  formatStatus,
+  formatStopped,
+  formatUnresponsiveGate,
+  formatUpdated,
+  supportsColor,
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
-import { formatAlreadyRunningConflict, formatStatus, formatUnresponsiveGate } from '../../../bin/messages.js';
+} from '../../../bin/messages.js';
+import {
+  detectLanIpv4,
+  isLanAddress,
+  isRfc1918Ipv4,
+  isVirtualOrVpnInterface,
+  isWsl,
+  parseDarwinDefaultRouteInterface,
+  parseLinuxDefaultRouteInterface,
+  parseSshConnection,
+  parseWindowsDefaultRouteIp,
+  resolveLinkPresentation,
+// @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
+} from '../../../bin/network.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -613,7 +640,8 @@ describe('stopInstance safety and uninstallGate', () => {
       const res = await execFileAsync(process.execPath, [path.join(repoRoot, 'bin', 'gate.js'), 'autostart', 'on', '-d', dataDir], {
         env, encoding: 'utf8', timeout: 10_000,
       });
-      expect(res.stdout).toContain('Start at boot: enabled');
+      expect(res.stdout).toContain('Gate starts with this computer.');
+      expect(res.stdout).toContain('gate autostart off');
       const unitText = readFileSync(serviceIdentifiers(dataDir, 'linux', env).file, 'utf8');
       expect(unitText).toContain(`-p ${port} -h 0.0.0.0`);
       expect(readCliState(dataDir).host).toBe('0.0.0.0');
@@ -1052,6 +1080,7 @@ describe('stopInstance safety and uninstallGate', () => {
       XDG_CONFIG_HOME: path.join(home, '.config'),
       DBUS_SESSION_BUS_ADDRESS: '',
       XDG_RUNTIME_DIR: '',
+      SSH_CONNECTION: '',
       GATE_PREVIEW_PORT: 'off',
     };
     const systemdDirs = [path.join(home, '.config', 'systemd', 'user')];
@@ -1153,6 +1182,11 @@ describe('install.sh behavior', () => {
 
     let stallArchive = false;
     const server = createServer((req, res) => {
+      if (req.url?.startsWith('/missing/')) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
       if (req.url?.endsWith('.json')) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ version: '9.9.9', sha256: sha }));
@@ -1186,8 +1220,7 @@ describe('install.sh behavior', () => {
 
       // 1) Fresh non-TTY install: does NOT auto-start, shows copyable full command
       const r1 = await execFileAsync('/bin/sh', [installSh], { env, encoding: 'utf8', timeout: 15_000 });
-      expect(r1.stdout).toContain('Installed Gate v9.9.9.');
-      expect(r1.stdout).toContain(path.join(home, '.local', 'bin', 'gate'));
+      expect(r1.stdout).toBe(`Installed Gate 9.9.9\n\nStart it with:\n  ${path.join(home, '.local', 'bin', 'gate')}\n`);
       expect(r1.stderr).toBe('');
       expect(readFileSync(path.join(home, '.bashrc'), 'utf8')).toContain('.local/bin');
       expect(readFileSync(path.join(home, '.profile'), 'utf8')).toContain('.local/bin');
@@ -1197,8 +1230,37 @@ describe('install.sh behavior', () => {
         env: { ...env, PATH: `${path.join(home, '.local', 'bin')}:${env.PATH}` },
         encoding: 'utf8', timeout: 15_000,
       });
-      expect(r2.stdout).toContain('Gate v9.9.9 is already installed.');
-      expect(r2.stdout).toContain("run 'gate'");
+      expect(r2.stdout).toBe('Gate 9.9.9 is already installed.\n\nStart it with:\n  gate\n');
+
+      // 2b) Updating from an older version prints Updated + Restart it with
+      const prevVerDir = path.join(home, '.local', 'share', 'gate', 'versions', readFileSync(path.join(home, '.local', 'share', 'gate', 'current'), 'utf8').trim());
+      writeFileSync(path.join(prevVerDir, 'runtime'), '#!/bin/sh\necho "9.9.8"\n', { mode: 0o755 });
+      chmodSync(path.join(prevVerDir, 'runtime'), 0o755);
+      const rUp = await execFileAsync('/bin/sh', [installSh], {
+        env: { ...env, PATH: `${path.join(home, '.local', 'bin')}:${env.PATH}` },
+        encoding: 'utf8', timeout: 15_000,
+      });
+      expect(rUp.stdout).toBe('Updated to Gate 9.9.9\n\nRestart it with:\n  gate stop && gate\n');
+
+      // 2c) Download failure prints friendly two-line message and leaves no build.* files behind
+      const homeFail = path.join(dir, 'home-fail');
+      mkdirSync(homeFail, { recursive: true });
+      let failErr: { code?: number; stderr?: string } | null = null;
+      try {
+        await execFileAsync('/bin/sh', [installSh], {
+          env: { ...env, HOME: homeFail, GATE_RELEASE_BASE: `${base}/missing` },
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+      } catch (err) {
+        failErr = err as { code?: number; stderr?: string };
+      }
+      expect(failErr).not.toBeNull();
+      expect(failErr?.code).not.toBe(0);
+      expect(failErr?.stderr).toContain('The download stopped.\nCheck your connection, then run the command again.');
+      const failVersionsDir = path.join(homeFail, '.local', 'share', 'gate', 'versions');
+      const failLeftover = existsSync(failVersionsDir) ? spawnSync('ls', ['-A', failVersionsDir], { encoding: 'utf8' }).stdout.trim() : '';
+      expect(failLeftover).toBe('');
 
       // 3) Interrupted download cleans up build.* directory completely
       stallArchive = true;
@@ -1247,6 +1309,7 @@ describe('Background start, login link, conflict, and safe stop integration', ()
       XDG_CONFIG_HOME: path.join(home, '.config'),
       DBUS_SESSION_BUS_ADDRESS: '',
       XDG_RUNTIME_DIR: '',
+      SSH_CONNECTION: '',
       GATE_PREVIEW_PORT: 'off',
     };
     const gateEntry = path.join(repoRoot, 'bin', 'gate.js');
@@ -1339,8 +1402,7 @@ describe('Port conflict handling in foreground mode', () => {
         timeout: 15_000,
       });
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain(`Port ${busyPort} is already in use.`);
-      expect(r.stderr).toContain(`gate -p ${busyPort + 1}`);
+      expect(r.stderr).toContain(`Port ${busyPort} is already in use by another program.\nChoose another port:\n  gate -p ${busyPort + 1}`);
       expect(r.stderr).not.toContain('emitListenErrorNextTick');
       expect(r.stderr).not.toContain('node:events');
     } finally {
@@ -1348,6 +1410,403 @@ describe('Port conflict handling in foreground mode', () => {
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+});
+
+describe('Network detection, SSH link presentation, and confirmed v4 CLI copy', () => {
+  const token = 'Yk3vQ8mTz1rLw7uXc5Hn2Ea9bJd4Sf6KpG0qRtVyWxM';
+
+  it('picks only the default-route private IPv4 and skips virtual/VPN interfaces and WSL', () => {
+    const linuxRoute = [
+      'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT',
+      'docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0',
+      'wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0',
+      'eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0',
+    ].join('\n');
+    expect(parseLinuxDefaultRouteInterface(linuxRoute)).toBe('eth0');
+    expect(parseDarwinDefaultRouteInterface('   route to: default\n  interface: en0\n')).toBe('en0');
+    expect(parseWindowsDefaultRouteIp([
+      'Network Destination        Netmask          Gateway       Interface  Metric',
+      '          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.44     35',
+      '          0.0.0.0          0.0.0.0      10.0.0.1        10.0.0.5         90',
+    ].join('\n'))).toBe('192.168.1.44');
+
+    expect(isVirtualOrVpnInterface('docker0')).toBe(true);
+    expect(isVirtualOrVpnInterface('br-1234abcd')).toBe(true);
+    expect(isVirtualOrVpnInterface('wg0')).toBe(true);
+    expect(isVirtualOrVpnInterface('tailscale0')).toBe(true);
+    expect(isVirtualOrVpnInterface('utun3')).toBe(true);
+    expect(isVirtualOrVpnInterface('virbr0')).toBe(true);
+    expect(isVirtualOrVpnInterface('eth0')).toBe(false);
+    expect(isVirtualOrVpnInterface('en0')).toBe(false);
+
+    expect(isRfc1918Ipv4('192.168.1.10')).toBe(true);
+    expect(isRfc1918Ipv4('10.20.30.40')).toBe(true);
+    expect(isRfc1918Ipv4('172.16.0.5')).toBe(true);
+    expect(isRfc1918Ipv4('172.31.255.254')).toBe(true);
+    expect(isRfc1918Ipv4('172.32.0.1')).toBe(false);
+    expect(isRfc1918Ipv4('169.254.1.10')).toBe(false);
+    expect(isRfc1918Ipv4('203.0.113.8')).toBe(false);
+
+    expect(isLanAddress('192.168.1.10')).toBe(true);
+    expect(isLanAddress('169.254.10.20')).toBe(true);
+    expect(isLanAddress('fd12:3456::1')).toBe(true);
+    expect(isLanAddress('fe80::1%eth0')).toBe(true);
+    expect(isLanAddress('127.0.0.1')).toBe(false);
+    expect(isLanAddress('203.0.113.8')).toBe(false);
+
+    const interfaces = {
+      lo: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+      docker0: [{ family: 'IPv4', internal: false, address: '172.17.0.1' }],
+      wg0: [{ family: 'IPv4', internal: false, address: '10.66.0.2' }],
+      eth0: [{ family: 'IPv4', internal: false, address: '192.168.1.10' }],
+      eth1: [{ family: 'IPv4', internal: false, address: '203.0.113.8' }],
+    };
+
+    expect(detectLanIpv4({ platform: 'linux', env: {}, osRelease: '6.8.0-generic', interfaces, defaultIface: 'eth0' })).toBe('192.168.1.10');
+    // Default route on VPN/Docker -> null (never fall back to random other interface)
+    expect(detectLanIpv4({ platform: 'linux', env: {}, osRelease: '6.8.0-generic', interfaces, defaultIface: 'wg0' })).toBeNull();
+    expect(detectLanIpv4({ platform: 'linux', env: {}, osRelease: '6.8.0-generic', interfaces, defaultIface: 'docker0' })).toBeNull();
+    // Public-only default route -> null
+    expect(detectLanIpv4({ platform: 'linux', env: {}, osRelease: '6.8.0-generic', interfaces, defaultIface: 'eth1' })).toBeNull();
+    // WSL -> always null
+    expect(isWsl({ platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' }, osRelease: '6.8.0' })).toBe(true);
+    expect(isWsl({ platform: 'linux', env: {}, osRelease: '5.15.153.1-microsoft-standard-WSL2' })).toBe(true);
+    expect(detectLanIpv4({ platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' }, osRelease: '6.8.0', interfaces, defaultIface: 'eth0' })).toBeNull();
+    expect(detectLanIpv4({ platform: 'linux', env: {}, osRelease: '5.15.153.1-microsoft-standard-WSL2', interfaces, defaultIface: 'eth0' })).toBeNull();
+    // Windows default route
+    expect(detectLanIpv4({
+      platform: 'win32',
+      env: {},
+      interfaces: {
+        'vEthernet (WSL)': [{ family: 'IPv4', internal: false, address: '172.25.0.1' }],
+        'Wi-Fi': [{ family: 'IPv4', internal: false, address: '192.168.1.44' }],
+      },
+      windowsRouteOutput: '          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.44     35',
+    })).toBe('192.168.1.44');
+  });
+
+  it('resolves local, loopback-only, specific-host, public-host, SSH LAN, and SSH remote/NAT presentations', () => {
+    // 1. Local 0.0.0.0 with private LAN IPv4 -> two links
+    const both = resolveLinkPresentation({ host: '0.0.0.0', port: 3030, token, env: {}, lanIp: '192.168.1.10' });
+    expect(both).toEqual({
+      mode: 'local-both',
+      primaryLink: `http://localhost:3030/#token=${token}`,
+      secondaryLink: `http://192.168.1.10:3030/#token=${token}`,
+      loopbackOnly: false,
+    });
+
+    // 2. Local 0.0.0.0 without private LAN IPv4 -> single localhost link, no loopback hint
+    const single = resolveLinkPresentation({ host: '0.0.0.0', port: 3030, token, env: {}, lanIp: null });
+    expect(single).toEqual({
+      mode: 'local-only',
+      primaryLink: `http://localhost:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: false,
+    });
+
+    // 3. Local -h 127.0.0.1 -> single localhost link WITH loopbackOnly hint
+    const loopback = resolveLinkPresentation({ host: '127.0.0.1', port: 3030, token, env: {}, lanIp: '192.168.1.10' });
+    expect(loopback).toEqual({
+      mode: 'local-only',
+      primaryLink: `http://localhost:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: true,
+    });
+
+    // 4. Local -h <specific private IP> -> only that IP, no localhost
+    const specific = resolveLinkPresentation({ host: '192.168.1.50', port: 3030, token, env: {}, lanIp: '192.168.1.10' });
+    expect(specific).toEqual({
+      mode: 'specific-host',
+      primaryLink: `http://192.168.1.50:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: false,
+    });
+
+    // 5. Local -h <public IP> -> NEVER include #token= on a public IP
+    const specificPub = resolveLinkPresentation({ host: '203.0.113.8', port: 3030, token, env: {}, lanIp: '192.168.1.10' });
+    expect(specificPub.mode).toBe('specific-public');
+    expect(specificPub.primaryLink).toBe('http://203.0.113.8:3030');
+    expect(specificPub.primaryLink).not.toContain('#token=');
+
+    // 6. SSH on same LAN (RFC 1918 or IPv6 ULA) -> ssh-lan single link
+    const sshLan = resolveLinkPresentation({
+      host: '0.0.0.0', port: 3030, token,
+      env: { SSH_CONNECTION: '192.168.1.5 52431 192.168.1.10 22', USER: 'dev' },
+    });
+    expect(sshLan).toEqual({
+      mode: 'ssh-lan',
+      primaryLink: `http://192.168.1.10:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: false,
+    });
+
+    const sshLanV6 = resolveLinkPresentation({
+      host: '0.0.0.0', port: 3030, token,
+      env: { SSH_CONNECTION: 'fd00::2 52431 fd00::10 22', USER: 'dev' },
+    });
+    expect(sshLanV6.mode).toBe('ssh-lan');
+    expect(sshLanV6.primaryLink).toBe(`http://[fd00::10]:3030/#token=${token}`);
+
+    // 7. SSH remote public server -> ssh-far with ssh -L and localhost link
+    const sshFar = resolveLinkPresentation({
+      host: '0.0.0.0', port: 3030, token,
+      env: { SSH_CONNECTION: '198.51.100.7 51000 203.0.113.8 22', USER: 'dev' },
+    });
+    expect(sshFar).toEqual({
+      mode: 'ssh-far',
+      sshCommand: 'ssh -L 3030:localhost:3030 dev@203.0.113.8',
+      primaryLink: `http://localhost:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: false,
+    });
+
+    // 8. SSH cloud NAT (public client, private server IP) + custom SSH port + custom Gate port
+    const sshNat = resolveLinkPresentation({
+      host: '0.0.0.0', port: 7777, token,
+      env: { SSH_CONNECTION: '198.51.100.7 51000 10.0.0.12 2222', USER: 'ubuntu' },
+    });
+    expect(sshNat.mode).toBe('ssh-far');
+    expect(sshNat.sshCommand).toBe('ssh -p 2222 -L 7777:localhost:7777 ubuntu@<this server>');
+    expect(sshNat.primaryLink).toBe(`http://localhost:7777/#token=${token}`);
+
+    // 9. SSH LAN with -h 127.0.0.1 -> ssh-far (cannot reach directly from client)
+    const sshLoopback = resolveLinkPresentation({
+      host: '127.0.0.1', port: 3030, token,
+      env: { SSH_CONNECTION: '192.168.1.5 52431 192.168.1.10 22', USER: 'dev' },
+    });
+    expect(sshLoopback.mode).toBe('ssh-far');
+    expect(sshLoopback.sshCommand).toBe('ssh -L 3030:localhost:3030 dev@192.168.1.10');
+
+    // 10. Malformed SSH_CONNECTION falls back cleanly to local
+    expect(parseSshConnection({ SSH_CONNECTION: 'broken' })).toBeNull();
+    const fallbackLocal = resolveLinkPresentation({
+      host: '0.0.0.0', port: 3030, token,
+      env: { SSH_CONNECTION: 'broken' },
+      lanIp: '192.168.1.10',
+    });
+    expect(fallbackLocal.mode).toBe('local-both');
+  });
+
+  it('formats all confirmed v4 CLI screens verbatim and respects ANSI color vs NO_COLOR/non-TTY', () => {
+    expect(HELP_TEXT).toContain('Address to listen on (default: 0.0.0.0, use 127.0.0.1 for this computer only)');
+
+    expect(supportsColor({ stdoutIsTTY: true, env: {} })).toBe(true);
+    expect(supportsColor({ stdoutIsTTY: false, env: {} })).toBe(false);
+    expect(supportsColor({ stdoutIsTTY: true, env: { NO_COLOR: '1' } })).toBe(false);
+    expect(supportsColor({ stdoutIsTTY: true, env: { NO_COLOR: '' } })).toBe(true);
+    expect(supportsColor({ stdoutIsTTY: true, env: { TERM: 'dumb' } })).toBe(false);
+
+    const bothPres = resolveLinkPresentation({ host: '0.0.0.0', port: 3030, token, env: {}, lanIp: '192.168.1.10' });
+
+    // running (boot) - plain text matches pub/term.js verbatim
+    const runningBoot = formatStarted({
+      presentation: bothPres,
+      autostart: { state: 'enabled', scope: 'boot' },
+      color: false,
+    });
+    expect(runningBoot).toBe([
+      'Open this link to sign in:',
+      `http://localhost:3030/#token=${token}`,
+      '',
+      'On your phone or another computer in this network:',
+      `http://192.168.1.10:3030/#token=${token}`,
+      '',
+      'Keep these links private. Anyone with one can control your servers.',
+      '',
+      'Gate runs in the background and starts with this computer.',
+      '  gate stop            stop Gate',
+      '  gate autostart off   turn off autostart',
+    ].join('\n'));
+    expect(runningBoot).not.toMatch(/systemd|LaunchAgent|Data directory/);
+
+    // running (color enabled) uses blue+underline links and dim descriptions
+    const runningColor = formatStarted({
+      presentation: bothPres,
+      autostart: { state: 'enabled', scope: 'boot' },
+      color: true,
+    });
+    expect(runningColor).toContain(`\x1b[34;4mhttp://localhost:3030/#token=${token}\x1b[0m`);
+    expect(runningColor).toContain(`\x1b[34;4mhttp://192.168.1.10:3030/#token=${token}\x1b[0m`);
+    expect(runningColor).toContain('\x1b[2mstop Gate\x1b[0m');
+    expect(runningColor).toContain('\x1b[2mturn off autostart\x1b[0m');
+
+    // running (login scope)
+    const runningLogin = formatStarted({
+      presentation: bothPres,
+      autostart: { state: 'enabled', scope: 'login' },
+      color: false,
+    });
+    expect(runningLogin).toContain('Gate runs in the background and starts when you log in to this computer.');
+
+    // running (disabled)
+    const runningDisabled = formatStarted({
+      presentation: bothPres,
+      autostart: { state: 'disabled' },
+      color: false,
+    });
+    expect(runningDisabled).toContain('Gate runs in the background.\n  gate stop            stop Gate\n  gate autostart on    turn on autostart');
+
+    // running (unsupported)
+    const runningUnsupported = formatStarted({
+      presentation: bothPres,
+      autostart: { state: 'unsupported' },
+      color: false,
+    });
+    expect(runningUnsupported).toContain("Gate runs in the background.\nIt can't start with this computer. After a restart, run gate again.\n  gate stop            stop Gate");
+
+    // running (external)
+    const runningExternal = formatStarted({
+      presentation: bothPres,
+      autostart: { state: 'external', service: 'gate-custom.service' },
+      color: false,
+    });
+    expect(runningExternal).toContain('Gate runs in the background. gate-custom.service starts it.');
+    expect(runningExternal).not.toContain('gate autostart');
+
+    // already running
+    const already = formatAlreadyRunningTty({ presentation: bothPres, color: false });
+    expect(already.endsWith('\n\nGate is already running.')).toBe(true);
+
+    // local (-h 127.0.0.1) on Unix and PowerShell, and also on already running
+    const localPres = resolveLinkPresentation({ host: '127.0.0.1', port: 3030, token, env: {}, lanIp: '192.168.1.10' });
+    const localUnix = formatLinkBlock(localPres, { color: false, platform: 'linux' });
+    expect(localUnix).toBe([
+      'Open this link to sign in:',
+      `http://localhost:3030/#token=${token}`,
+      '',
+      'Keep it private. Anyone with it can control your servers.',
+      '',
+      'Only this computer can open Gate. To allow other devices:',
+      '  gate stop && gate -h 0.0.0.0',
+    ].join('\n'));
+    const localWin = formatLinkBlock(localPres, { color: false, platform: 'win32' });
+    expect(localWin).toContain('  gate stop; gate -h 0.0.0.0');
+    const localAlready = formatAlreadyRunningTty({ presentation: localPres, color: false, platform: 'linux' });
+    expect(localAlready).toContain('Only this computer can open Gate. To allow other devices:');
+    expect(localAlready.endsWith('\n\nGate is already running.')).toBe(true);
+
+    // ssh-far verbatim match
+    const farPres = resolveLinkPresentation({
+      host: '0.0.0.0', port: 3030, token,
+      env: { SSH_CONNECTION: '198.51.100.7 51000 203.0.113.8 22', USER: 'dev' },
+    });
+    expect(formatLinkBlock(farPres, { color: false })).toBe([
+      'This machine is remote. On your own computer:',
+      '',
+      '1. Run this and leave it open',
+      '  ssh -L 3030:localhost:3030 dev@203.0.113.8',
+      '',
+      '2. Open this link:',
+      `http://localhost:3030/#token=${token}`,
+      '',
+      'Keep it private. Anyone with it can control your servers.',
+    ].join('\n'));
+
+    // stop screens
+    expect(formatStopped(false, { color: false })).toBe('Gate is not running.');
+    expect(formatStopped(true, { autostart: { state: 'disabled' }, color: false })).toBe('Gate stopped.');
+    expect(formatStopped(true, { autostart: { state: 'enabled', scope: 'boot' }, color: false })).toBe([
+      'Gate stopped. It starts again with this computer.',
+      '  gate                 start it now',
+      '  gate autostart off   turn off autostart',
+    ].join('\n'));
+    expect(formatStopped(true, { autostart: { state: 'enabled', scope: 'login' }, color: false })).toContain(
+      'Gate stopped. It starts again when you log in to this computer.',
+    );
+
+    // autostart off/on screens
+    expect(formatAutostartUpdated({ enabled: false, scope: 'boot', stillRunning: true, color: false })).toBe([
+      'Gate no longer starts with this computer.',
+      'It is still running now.',
+      '  gate autostart on    turn it back on',
+      '  gate stop            stop Gate',
+    ].join('\n'));
+    expect(formatAutostartUpdated({ enabled: false, scope: 'login', stillRunning: false, color: false })).toBe([
+      'Gate no longer starts when you log in to this computer.',
+      '  gate autostart on    turn it back on',
+    ].join('\n'));
+    expect(formatAutostartUpdated({ enabled: true, info: { state: 'enabled', scope: 'boot' }, color: false })).toBe([
+      'Gate starts with this computer.',
+      '  gate autostart off   turn it off',
+    ].join('\n'));
+    expect(formatAutostartUpdated({ enabled: true, info: { state: 'enabled', scope: 'login' }, color: false })).toBe([
+      'Gate starts when you log in to this computer.',
+      '  gate autostart off   turn it off',
+    ].join('\n'));
+    expect(formatAutostartUpdated({ enabled: true, info: { state: 'unsupported' }, color: false })).toBe(
+      "Gate can't start with this computer. After a restart, run gate again.",
+    );
+
+    // portbusy, start failed, updated
+    expect(formatPortInUse(3030)).toBe('Port 3030 is already in use by another program.\nChoose another port:\n  gate -p 3031');
+    expect(formatStartFailed({ reason: 'Could not bind', logFile: '/home/u/.gate/gate.log' })).toBe(
+      'Gate did not start.\nCould not bind\nDetails: /home/u/.gate/gate.log',
+    );
+    expect(formatUpdated('1.11.0', { platform: 'linux' })).toBe('Updated to Gate 1.11.0\n\nRestart it with:\n  gate stop && gate');
+    expect(formatUpdated('1.11.0', { platform: 'win32' })).toBe('Updated to Gate 1.11.0\n\nRestart it with:\n  gate stop; gate');
+  });
+
+  it('remembers chosen listen address (-h 127.0.0.1) across stop and restart', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..');
+    const serverEntry = path.join(repoRoot, 'server', 'dist', 'index.js');
+    if (!existsSync(serverEntry)) return;
+
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-host-persist-'));
+    const home = path.join(dir, 'home');
+    const dataDir = path.join(home, '.gate');
+    mkdirSync(home, { recursive: true });
+
+    const probe = net.createServer();
+    await once(probe.listen(0, '127.0.0.1'), 'listening');
+    const port = (probe.address() as AddressInfo).port;
+    probe.close();
+
+    const env = {
+      ...process.env,
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      DBUS_SESSION_BUS_ADDRESS: '',
+      XDG_RUNTIME_DIR: '',
+      SSH_CONNECTION: '',
+      GATE_PREVIEW_PORT: 'off',
+    };
+    const gateEntry = path.join(repoRoot, 'bin', 'gate.js');
+    const systemdDirs = [path.join(home, '.config', 'systemd', 'user')];
+
+    try {
+      const first = await startBackground({
+        dataDir, port: String(port), host: '127.0.0.1', explicitPort: true, explicitHost: true,
+        env, platform: 'linux', isStandalone: false, execPath: process.execPath, gateEntry, systemdDirs, lanIp: '192.168.1.10',
+      });
+      expect(first.ok).toBe(true);
+      expect(first.presentation?.mode).toBe('local-only');
+      expect(first.presentation?.loopbackOnly).toBe(true);
+      expect(readCliState(dataDir).host).toBe('127.0.0.1');
+
+      const again = await startBackground({
+        dataDir, port: String(port), host: '0.0.0.0', explicitPort: false, explicitHost: false,
+        env, platform: 'linux', isStandalone: false, execPath: process.execPath, gateEntry, systemdDirs, lanIp: '192.168.1.10',
+      });
+      expect(again.ok).toBe(true);
+      expect(again.alreadyRunning).toBe(true);
+      expect(again.presentation?.loopbackOnly).toBe(true);
+
+      await stopInstance(dataDir, { env, platform: 'linux' });
+
+      // Restart using saved cli-state (as bin/gate.js does when -h is omitted)
+      const saved = readCliState(dataDir);
+      expect(saved.host).toBe('127.0.0.1');
+      const restarted = await startBackground({
+        dataDir, port: saved.port, host: saved.host, explicitPort: false, explicitHost: false,
+        env, platform: 'linux', isStandalone: false, execPath: process.execPath, gateEntry, systemdDirs, lanIp: '192.168.1.10',
+      });
+      expect(restarted.ok).toBe(true);
+      expect(restarted.presentation?.loopbackOnly).toBe(true);
+    } finally {
+      await stopInstance(dataDir, { env, platform: 'linux' }).catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
 
 function joinPath(...parts: string[]) {
