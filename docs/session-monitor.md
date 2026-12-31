@@ -81,9 +81,13 @@ SSH failures include a readable `error` and an `errorCode` in the HTTP response 
 The codes are `auth_failed`, `passphrase_required`, `passphrase_incorrect`, `key_not_found` (missing file),
 `key_unreadable` (other read failures), `key_invalid`, `host_not_found`, `connection_refused`, `timeout`,
 `not_ssh` (a reply without an SSH identification), `unsupported_system` and `other`. OpenSSH refusals before
-identification (`Not allowed at this time` or `Exceeded MaxStartups`) use `other`. Unsupported systems also
-include short `system` and `arch` names when available. Terminal errors keep their `message` field and include
-the same code when SSH fails to connect. Older Gates may omit the code.
+identification (`Not allowed at this time` or `Exceeded MaxStartups`) use `other`.
+An unreachable host or network uses `timeout` so the user checks the address and server first.
+Bun 1.4.5 reports some unreachable hosts as refused connections. Gate treats a refusal after two seconds
+of connection time, or one with an unresolved Linux ARP entry for the destination, as `timeout` on Bun.
+A faster refusal without that evidence uses `connection_refused`. Gate makes no extra connection attempts.
+Unsupported systems also include short `system` and `arch` names when available. Terminal errors keep their
+`message` field and include the same code when SSH fails to connect. Older Gates may omit the code.
 
 `GET /api/servers/:id/ai-tools?login=1` takes the SSH account ID. It returns `platform` and installed `tools`,
 including connected tools, without checking releases or changing connections. Check this on opening a draft
