@@ -1738,33 +1738,33 @@ describe('Smart account Gate update yielding (#166)', () => {
     const infoSpy = vi.spyOn(log, 'info');
     try {
       const accId = h.accountIds[0];
-      const teamA = h.db.teams.createTeam('Gate', 'Core work', [
-        { handle: 'Claude', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
-        { handle: 'Turbo', role: 'developer', duty: 'Perf', serverId: 'srv-a', cwd: '/repo' },
-        { handle: 'Anti', role: 'developer', duty: 'Server', serverId: 'srv-a', cwd: '/repo' },
+      const teamA = h.db.teams.createTeam('Core', 'Core work', [
+        { handle: 'LeadA', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'PerfDev', role: 'developer', duty: 'Perf', serverId: 'srv-a', cwd: '/repo' },
+        { handle: 'ApiDev', role: 'developer', duty: 'Server', serverId: 'srv-a', cwd: '/repo' },
       ]);
-      const teamB = h.db.teams.createTeam('shop-app', 'App work', [
+      const teamB = h.db.teams.createTeam('Mobile', 'App work', [
         { handle: 'LeadB', role: 'lead', duty: 'Lead', serverId: 'srv-a', cwd: '/app' },
         { handle: 'IosDev', role: 'developer', duty: 'iOS', serverId: 'srv-a', cwd: '/app' },
         { handle: 'MacDev', role: 'developer', duty: 'macOS', serverId: 'srv-a', cwd: '/app' },
       ]);
-      const [, turbo, anti] = h.db.teams.members(teamA.id);
+      const [, perfDev, apiDev] = h.db.teams.members(teamA.id);
       const [, iosDev, macDev] = h.db.teams.members(teamB.id);
       const taskA = h.db.teams.createTask(teamA.id, 'Perf', 40);
       const taskB = h.db.teams.createTask(teamB.id, 'App', 40);
-      h.db.teams.saveSession(turbo.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-turbo', told: {} });
-      h.db.teams.saveSession(anti.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-anti', told: {} });
+      h.db.teams.saveSession(perfDev.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-perfDev', told: {} });
+      h.db.teams.saveSession(apiDev.id, { serverId: 'srv-a', cwd: '/repo', sessionId: 's-apiDev', told: {} });
       h.db.teams.saveSession(iosDev.id, { serverId: 'srv-a', cwd: '/app', sessionId: 's-ios', told: {} });
       h.db.teams.saveSession(macDev.id, { serverId: 'srv-a', cwd: '/app', sessionId: 's-mac', told: {} });
-      h.sessionsByServer.get('srv-a')!.set('s-anti', { id: 's-anti', state: 'idle', busy: false });
+      h.sessionsByServer.get('srv-a')!.set('s-apiDev', { id: 's-apiDev', state: 'idle', busy: false });
       h.sessionsByServer.get('srv-a')!.set('s-mac', { id: 's-mac', state: 'idle', busy: false });
 
-      // Turbo has already been working for 15 minutes; IosDev (another team on the same account) started 1 minute ago.
-      const dTurbo = h.db.teams.addDelivery({ teamId: teamA.id, taskId: taskA.id, memberId: turbo.id, purpose: 'work', event: 'long-perf' });
+      // PerfDev has already been working for 15 minutes; IosDev (another team on the same account) started 1 minute ago.
+      const dPerfDev = h.db.teams.addDelivery({ teamId: teamA.id, taskId: taskA.id, memberId: perfDev.id, purpose: 'work', event: 'long-perf' });
       const dIos = h.db.teams.addDelivery({ teamId: teamB.id, taskId: taskB.id, memberId: iosDev.id, purpose: 'work', event: 'short-ios' });
-      h.db.teams.updateDelivery(dTurbo.id, { status: 'running', serverId: 'srv-a', sessionId: 's-turbo', startedAt: Date.now() - 15 * 60_000 });
+      h.db.teams.updateDelivery(dPerfDev.id, { status: 'running', serverId: 'srv-a', sessionId: 's-perfDev', startedAt: Date.now() - 15 * 60_000 });
       h.db.teams.updateDelivery(dIos.id, { status: 'running', serverId: 'srv-a', sessionId: 's-ios', startedAt: Date.now() - 60_000 });
-      h.sessionsByServer.get('srv-a')!.set('s-turbo', { id: 's-turbo', state: 'running', busy: true, prompt: `${deliveryTag(dTurbo.id)}\nlong-perf` });
+      h.sessionsByServer.get('srv-a')!.set('s-perfDev', { id: 's-perfDev', state: 'running', busy: true, prompt: `${deliveryTag(dPerfDev.id)}\nlong-perf` });
       h.sessionsByServer.get('srv-a')!.set('s-ios', { id: 's-ios', state: 'running', busy: true, prompt: `${deliveryTag(dIos.id)}\nshort-ios` });
 
       const entry = h.internal.entries.get(accId)!;
@@ -1777,28 +1777,28 @@ describe('Smart account Gate update yielding (#166)', () => {
         release: 'newrel1111111111', restarted: true,
       });
 
-      // Update check sees outdated + Turbo running >= 10m -> skips draining (no team stall!).
+      // Update check sees outdated + PerfDev running >= 10m -> skips draining (no team stall!).
       entry.nextUpdate = 0;
       h.manager.reconcile();
       await waitUntil(() => h.deploys.get(accId)!.mock.calls.length === 1 && !entry.recovering && !entry.checkingDrain);
       expect(entry.updateYield).toBeUndefined();
       expect(entry.nextUpdate).toBeGreaterThan(Date.now() + 9 * 60_000);
 
-      // Other automatic work on both teams runs freely while Turbo continues.
-      const qAnti = h.db.teams.addDelivery({ teamId: teamA.id, taskId: taskA.id, memberId: anti.id, purpose: 'chat', event: 'secret prompt content' });
+      // Other automatic work on both teams runs freely while PerfDev continues.
+      const qApiDev = h.db.teams.addDelivery({ teamId: teamA.id, taskId: taskA.id, memberId: apiDev.id, purpose: 'chat', event: 'secret prompt content' });
       await h.engine.tick();
-      expect(h.db.teams.delivery(qAnti.id)?.status).toBe('running');
-      h.finishSession('srv-a', 's-anti', 'Done anti');
+      expect(h.db.teams.delivery(qApiDev.id)?.status).toBe('running');
+      h.finishSession('srv-a', 's-apiDev', 'Done apiDev');
       await h.engine.tick();
-      expect(h.db.teams.delivery(qAnti.id)?.status).toBe('done');
-      // Still not draining because Turbo is still active >= 10m.
+      expect(h.db.teams.delivery(qApiDev.id)?.status).toBe('done');
+      // Still not draining because PerfDev is still active >= 10m.
       expect(entry.updateYield).toBeUndefined();
 
-      // Now Turbo finishes while IosDev (1m old) is still active and nextUpdate is still ~10m away!
+      // Now PerfDev finishes while IosDev (1m old) is still active and nextUpdate is still ~10m away!
       // Event-driven notifyIdle immediately starts draining without waiting for the 10-minute timer.
-      h.finishSession('srv-a', 's-turbo', 'Done turbo');
+      h.finishSession('srv-a', 's-perfDev', 'Done perfDev');
       await h.engine.tick();
-      expect(h.db.teams.delivery(dTurbo.id)?.status).toBe('done');
+      expect(h.db.teams.delivery(dPerfDev.id)?.status).toBe('done');
       await waitUntil(() => entry.updateYield?.state === 'draining');
 
       // New automatic turn for MacDev is now deferred during draining.
@@ -1813,16 +1813,16 @@ describe('Smart account Gate update yielding (#166)', () => {
       await waitUntil(() => h.db.teams.delivery(qMac.id)?.status === 'running');
       expect(h.sent.filter((s) => s.sessionId === 's-mac')).toHaveLength(1);
 
-      // Verify structured logs: skipped (long_turn with Turbo), started, ended (updating + durationMs), finished (updated),
+      // Verify structured logs: skipped (long_turn with PerfDev), started, ended (updating + durationMs), finished (updated),
       // and zero leakage of account info, session IDs, or conversation content.
       const yieldLogs = infoSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.startsWith('Account Gate update'));
-      expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update yield skipped' && (meta as { reason?: string; busy?: string[] }).reason === 'long_turn' && (meta as { busy?: string[] }).busy?.includes('Turbo'))).toBe(true);
+      expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update yield skipped' && (meta as { reason?: string; busy?: string[] }).reason === 'long_turn' && (meta as { busy?: string[] }).busy?.includes('PerfDev'))).toBe(true);
       expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update yield started' && (meta as { busy?: string[] }).busy?.includes('IosDev'))).toBe(true);
       expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update yield ended' && (meta as { outcome?: string; durationMs?: number }).outcome === 'updating' && typeof (meta as { durationMs?: number }).durationMs === 'number')).toBe(true);
       expect(yieldLogs.some(([msg, meta]) => msg === 'Account Gate update finished' && (meta as { outcome?: string }).outcome === 'updated')).toBe(true);
       const serialized = JSON.stringify(yieldLogs);
       expect(serialized).not.toContain('box-a');
-      expect(serialized).not.toContain('s-turbo');
+      expect(serialized).not.toContain('s-perfDev');
       expect(serialized).not.toContain('secret prompt content');
       expect(serialized).not.toContain(accId);
     } finally {

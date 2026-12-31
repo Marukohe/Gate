@@ -41,7 +41,7 @@ curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh 
 irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 ```
 
-No Node.js required. Then start Gate:
+The installer includes its own runtime. No Node.js required. After installation, start Gate with
 
 ```bash
 gate
@@ -52,7 +52,9 @@ gate
 3. Gate finds the coding tools on that server. Install missing ones or sign in under **AI tools**.
 4. Open a saved session or start a new one.
 
-`gate` runs in the background, keeps running after you close the terminal, and enables start at boot/login by default. Use `gate` again to print the sign-in link, `gate stop` to stop, `gate status` to check, `gate autostart off` to turn off autostart, `gate update` to update, and `gate uninstall` to remove Gate.
+**Upgrading to 2.0.0?** On both new installs and upgrades, running `gate` in an interactive terminal now starts Gate in the background and enables autostart at boot or sign-in by default. Closing the terminal leaves Gate running. Use `gate autostart off` to disable autostart and `gate stop` to stop the running instance. To run in the foreground, start with `gate --foreground`.
+
+Run `gate` again for a sign-in link, `gate status` to check the service, `gate update` to update, or `gate uninstall` to remove Gate.
 
 To use your phone, open port 3030 of the computer that runs Gate. [Use HTTPS](docs/architecture.md#security-and-data) outside a trusted network.
 

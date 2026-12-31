@@ -645,8 +645,10 @@ and check the resulting RPC calls against the isolated peer. CI aggregates all s
 Gate is published as `@marukohe/gate` in GitHub Packages. An annotated `v<version>` tag matching `package.json` triggers
 the GitHub release workflow. Put release notes in the tag message. The workflow builds once, publishes the npm tarball,
 and attaches `gate.tgz` alongside the standalone archives, per-target checksums, manifests and installers.
-`bin/gate.js` serves the built app on port 3030. `gate update` installs the latest stable, versioned release asset with
-npm into the running CLI's global install prefix. The update command leaves server startup and restart to the caller.
+`bin/gate.js` serves the built app on port 3030. Since 2.0.0, interactive `gate` starts in the background and
+sets up user autostart by default. Use `gate autostart off` to opt out and `gate --foreground` for foreground runs.
+`gate update` asks a running standalone Gate to update when idle. Otherwise it switches the standalone release or
+installs the npm tarball into the invoked CLI's global prefix and leaves startup or restart to the caller.
 For global installations, `bin/serve.js` owns the server process and stages authenticated web updates at the same
 prefix. Wait for Gate-owned operations before restarting. Keep the port, Node executable and data directory.
 The launcher stays alive across web updates. Keep its worker readiness and update messages compatible across releases.

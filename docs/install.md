@@ -24,7 +24,24 @@ irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 gate
 ```
 
-When run in an interactive terminal, `gate` starts in the background (so closing the terminal leaves Gate running), waits until it is reachable, and prints direct sign-in links:
+### Upgrading from 1.x
+
+Run `gate update` or use **Settings → Update Gate**. A running standalone Gate handles the update when idle.
+If the command asks you to restart, stop the previous process first. For a 1.x foreground process, use Ctrl+C
+in its terminal. If you use a service manager, restart Gate through that service.
+
+Starting with 2.0.0, the next time you start `gate` in an interactive terminal it runs in the background
+and enables autostart at boot or sign-in by default. Closing the terminal leaves it running.
+
+- To keep the old foreground behavior, start with `gate --foreground`. This leaves autostart settings unchanged.
+- If you already started in the background, run `gate autostart off` to disable future automatic starts
+  and `gate stop` to stop the current instance. Then run `gate --foreground`.
+- Non-interactive launches and existing system services continue to run in the foreground. Gate skips automatic
+  service setup when you supply `GATE_TOKEN` through the environment.
+
+### Sign-in links
+
+Once Gate is reachable, the interactive background command prints sign-in links.
 
 - **Local computer (default `0.0.0.0`):** prints a `localhost` link and, when a private LAN IPv4 is available on the default network interface, a second link for your phone or another computer on the same network (allow port `3030` in your firewall if another device cannot reach it).
 - **This computer only (`gate -h 127.0.0.1`):** prints only the `localhost` link and shows how to switch back (`gate stop && gate -h 0.0.0.0`; on PowerShell use `;`). Your chosen address is remembered for future `gate` starts and autostart.
@@ -32,7 +49,7 @@ When run in an interactive terminal, `gate` starts in the background (so closing
 
 Keep sign-in links private — anyone with one can control your servers. The token is never written to logs, service files, or process arguments.
 
-**Manage Gate:**
+### Manage Gate
 
 ```bash
 gate status              # Running state, address, and autostart status
@@ -47,10 +64,10 @@ gate uninstall           # Stop Gate, remove autostart, delete program (keeps ~/
 
 ```bash
 gate -p 7777 -h 127.0.0.1 -d ~/.gate
-gate --foreground        # Run in the foreground (default when stdout is not a TTY, or under systemd/launchd/Docker/scripts)
+gate --foreground        # Run in the foreground (also the default with non-interactive input or output)
 ```
 
-> **Start at boot/login:** The first time `gate` succeeds in an interactive terminal, it sets up user-level autostart without requiring administrator privileges — a `systemd --user` service on Linux (starts at boot if lingering is enabled, otherwise at sign-in), a LaunchAgent on macOS (at sign-in), or a current-user Run entry on Windows (at sign-in). If another service already manages the same data directory, Gate will not create a duplicate. Custom `-p`, `-h`, and `-d` settings are preserved. Turning autostart off (`gate autostart off`) is remembered across restarts, updates, and reinstalls. On systems without a supported user service manager, Gate still runs in the background and lets you know.
+> **Start at boot/login:** By default, the first interactive background start sets up user-level autostart without requiring administrator privileges — a `systemd --user` service on Linux (Gate tries to enable lingering so it starts at boot, otherwise it starts at sign-in), a LaunchAgent on macOS (at sign-in), or a current-user Run entry on Windows (at sign-in). If another service already manages the same data directory, Gate will not create a duplicate. Custom `-p`, `-h`, and `-d` settings are preserved. Turning autostart off (`gate autostart off`) is remembered across restarts, updates, and reinstalls. On systems without a supported user service manager, Gate still runs in the background and lets you know.
 
 - **Web, peer & AI tool updates:** open **Settings → Update Gate**, or the download button that appears in the sidebar header when Gate or any connected AI CLI has a newer release, to check and install Gate updates, roll out updates to selected **Gateways**, or batch-update outdated **AI tools** across all servers with **Select all**, **Update selected**, per-version **Skip**, automatic post-update recheck, and busy-session guards. Account Gates on SSH servers follow this Gate's version automatically once active turns finish. Web updates restart only the worker inside the same managed service without creating duplicate instances.
 

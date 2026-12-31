@@ -41,7 +41,7 @@ curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh 
 irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 ```
 
-不需要 Node.js。装好后启动 Gate：
+安装包自带运行环境，无需安装 Node.js。安装后，输入以下命令启动 Gate。
 
 ```bash
 gate
@@ -52,7 +52,9 @@ gate
 3. Gate 会找出服务器上已有的编程工具。缺少的工具可以在 **AI tools** 里安装，登录也在这里完成。
 4. 打开已有会话，或新建一个。
 
-`gate` 会在后台运行，关掉终端也不会停，并默认开启开机／登录自启。再次输入 `gate` 可重新获取登录链接，`gate stop` 停止，`gate status` 查看状态，`gate autostart off` 关闭自启，`gate update` 更新，`gate uninstall` 卸载。
+**从 2.0.0 起**，无论是全新安装还是从旧版升级，在交互式终端输入 `gate` 都会让 Gate 在后台运行，关掉终端也不会停。默认在开机或登录系统时自动启动。用 `gate autostart off` 关闭自启，用 `gate stop` 停止当前实例。如需前台运行，用 `gate --foreground` 启动。
+
+再次输入 `gate` 可获取登录链接，`gate status` 查看状态，`gate update` 更新，`gate uninstall` 卸载。
 
 要用手机访问，打开运行 Gate 那台电脑的 3030 端口。不在可信网络里时，[请使用 HTTPS](docs/zh/architecture.md#安全和数据)。
 

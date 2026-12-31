@@ -2,7 +2,7 @@
 
 [Documentation](../README.md#documentation) · [中文](zh/development.md)
 
-Source development uses **Bun 1.4.5** for the Gate server (with Node.js 20+ compatibility verified in CI).
+Use Node.js 20.19+ on the 20.x line or Node.js 22.12+ to build from source. The development server uses **Bun 1.4.5**.
 
 **Install dependencies & run dev servers** (client `:5173`, Bun server `:3030`):
 
@@ -73,7 +73,7 @@ npx playwright show-trace <path-to-trace.zip>
 **Build and verify a local standalone Bun archive:**
 
 ```bash
-npm ci && npm run build
+npm ci
 ```
 
 ```bash
