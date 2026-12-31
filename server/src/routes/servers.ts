@@ -2,10 +2,12 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import type { Router } from 'express';
 import { publicServer } from '../db.js';
+import { accountTarget } from '../account/deploy.js';
 import { UsageError } from '../agents/usage-account.js';
 import { isRecord } from '../agents/shared.js';
 import { createRemoteFolder } from '../session-files.js';
 import { connectSsh } from '../ssh.js';
+import { sshFailure } from '../ssh-error.js';
 import type { LocalHostInfo, Server } from '../types.js';
 import { filePath, text, type RouteContext } from './helpers.js';
 
@@ -87,6 +89,9 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
     const port = Number(body.port ?? 22);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SSH port');
     if (body.authType !== 'password' && body.authType !== 'privateKey') throw new Error('Invalid authentication method');
+    if (body.passphrase != null && (typeof body.passphrase !== 'string' || body.passphrase.includes('\0'))) {
+      throw new Error('Invalid key passphrase');
+    }
     return {
       name: text(body.name, 'name', 200),
       host: text(body.host, 'host', 500),
@@ -94,6 +99,8 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
       port,
       authType: body.authType as Server['authType'],
       password: (typeof body.password === 'string' && body.password) || existing?.password || '',
+      // An empty edit keeps the saved secret. Send null explicitly to remove it.
+      passphrase: body.passphrase === null ? '' : body.passphrase || existing?.passphrase || '',
       privateKeyPath: body.privateKeyPath ? text(body.privateKeyPath, 'key path', 4096) : '',
     };
   };
@@ -157,7 +164,7 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
       if (value) manual.set(tool.id, executable);
       for (const child of children.filter((server) => server.tool === tool.id)) overrides.set(child.id, executable);
     }
-    const detected = await discover(ssh, tools);
+    const detected = await discover(ssh, tools).catch((error) => { throw sshFailure(error); });
     const executables = new Map(tools.filter((tool) => detected.includes(tool.id)).map((tool) => [tool.id, tool.executable]));
     for (const [tool, executable] of manual) executables.set(tool, executable);
     const account = db.saveSshAccount(ssh, executables, existing?.id, overrides, new Set(manual.keys()));
@@ -165,6 +172,17 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
     return publicServer(account);
   }
 
+  // Check authentication and platform support without saving, deploying or changing an existing connection.
+  router.post(['/ssh/accounts/test', '/ssh/accounts/:id/test'], async (req, res) => {
+    const account = req.params.id ? db.getServer(String(req.params.id)) : undefined;
+    if (req.params.id && account?.tool !== 'ssh') return res.status(404).json({ error: 'SSH account not found' });
+    const settings = sshSettings(req.body, account);
+    const ssh = await connectSsh(settings, AbortSignal.timeout(25_000));
+    try {
+      await accountTarget(ssh);
+      res.json({ ok: true });
+    } catch (error) { throw sshFailure(error); } finally { ssh.end(); }
+  });
   router.post('/ssh/accounts', async (req, res) => res.status(201).json(await saveAccount(req.body)));
   router.put('/ssh/accounts/:id', async (req, res) => {
     const account = db.getServer(req.params.id);
@@ -179,7 +197,10 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
   router.put('/servers/:id', (req, res) => {
     const server = db.getServer(req.params.id);
     if (!server) return res.status(404).json({ error: 'Server not found' });
-    db.updateServer(server.id, settings(req.body, server));
+    const input = settings(req.body, server);
+    // A linked tool inherits its account's credentials. Never copy them back onto the tool during an edit.
+    if (server.sshAccountId) Object.assign(input, { password: '', passphrase: '', privateKeyPath: '' });
+    db.updateServer(server.id, input);
     sync();
     res.json(publicServer(db.getServer(server.id)!));
   });

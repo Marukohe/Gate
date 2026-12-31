@@ -1,14 +1,18 @@
 export interface Server {
   id: string; name: string; host: string; port: number; username: string;
   // `local` connects to Gate's own machine without SSH (hosted directly inside GATE_ACCOUNT=1, or via AccountGates on a parent Gate).
-  authType: 'password' | 'privateKey' | 'local'; password?: string; privateKeyPath?: string;
+  authType: 'password' | 'privateKey' | 'local'; password?: string; privateKeyPath?: string; passphrase?: string;
   defaultWorkingDir?: string; tool?: string; executablePath?: string; codexPath?: string; createdAt: number;
   sshAccountId?: string;
 }
-export type PublicServer = Omit<Server, 'password'> & { hasPassword: boolean; gatewayId?: string };
+export type PublicServer = Omit<Server, 'password' | 'passphrase'> & {
+  hasPassword: boolean; hasPassphrase?: boolean; gatewayId?: string;
+};
 export interface Gateway { id: string; name: string; url: string }
 export interface GatewayStatus extends Gateway { error?: string }
 export interface SshHost { alias: string; host: string; port: number; username: string; identityFiles: string[] }
+export type SshErrorCode = 'auth_failed' | 'passphrase_required' | 'passphrase_incorrect' | 'key_unreadable' |
+  'key_invalid' | 'host_not_found' | 'connection_refused' | 'timeout' | 'unsupported_system' | 'other';
 export interface LocalHostInfo { hostname: string; username: string; added: boolean }
 export interface ToolDefinition { id: string; name: string; executable: string; description: string }
 export interface ToolInventory {
@@ -87,6 +91,7 @@ export interface MonitorServer {
   id: string; name: string; host: string; username: string;
   port?: number; createdAt?: number;
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;
+  errorCode?: SshErrorCode;
   tool?: string; toolName?: string; statusNote?: string;
   supportsSuggestions?: boolean;
   supportsUsage?: boolean;

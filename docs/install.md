@@ -74,7 +74,7 @@ gate
 Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `GATE_TOKEN`). Click **+** next to **Servers** to import a host from local `~/.ssh/config` (resolved via OpenSSH `ssh -G`, including `Include` files) or choose **Enter manually…**.
 
 - On startup, Gate automatically deploys an account Gate for each saved SSH account and migrates its tool connections. The server entry shows **Setting up Gate…** until it answers (or displays any error).
-- Gate imports an editable snapshot without modifying `~/.ssh/config`. `ProxyJump`, `ProxyCommand`, and certificate-based hosts cannot be imported directly; enter directly reachable servers manually. Passwords are always entered separately.
+- Gate imports an editable snapshot without modifying `~/.ssh/config`. `ProxyJump`, `ProxyCommand`, and certificate-based hosts cannot be imported directly; enter directly reachable servers manually. Enter passwords and private key passphrases separately. Gate saves them with the SSH account on the machine running Gate.
 - Tool discovery checks the remote login `PATH` (falling back to interactive shell startup). Set an absolute executable path in server settings if a tool lives outside `PATH` or behind an alias.
 
 ## 3. Prepare coding tools on your SSH server(s)

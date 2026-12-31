@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { ClientChannel } from 'ssh2';
 import { WebSocket, type RawData } from 'ws';
 import { connectSsh, quote } from '../ssh.js';
+import { SshError } from '../ssh-error.js';
+import type { SshErrorCode } from '../types.js';
 import type { Database } from '../db.js';
 import { ToolManager } from '../agents/installer.js';
 import type { AgentService } from '../agents/service.js';
@@ -22,8 +24,8 @@ function send(socket: WebSocket, data: RawData | string, binary = false) {
   socket.send(data, { binary });
 }
 
-function fail(socket: WebSocket, message: string) {
-  send(socket, JSON.stringify({ type: 'error', message }));
+function fail(socket: WebSocket, message: string, errorCode?: SshErrorCode) {
+  send(socket, JSON.stringify({ type: 'error', message, errorCode }));
   if (socket.readyState === WebSocket.OPEN) socket.close(1011, 'Terminal error');
 }
 
@@ -185,7 +187,7 @@ export class Terminals {
       ssh.once('close', () => terminal.end('SSH connection was lost.'));
       terminal.attach(socket, 0);
     } catch (error) {
-      fail(socket, (error as Error).message);
+      fail(socket, (error as Error).message, error instanceof SshError ? error.errorCode : undefined);
       stop.abort();
     }
   }

@@ -16,6 +16,7 @@ import { createDb } from '../db.js';
 import { Gateways } from '../gateways.js';
 import { sendCachedJson } from '../routes/helpers.js';
 import { connectSsh } from '../ssh.js';
+import { SshError } from '../ssh-error.js';
 
 // A fake SSH connection that enforces OpenSSH's default limit of 10 sessions.
 function fakeSsh() {
@@ -47,6 +48,22 @@ it('spreads channels across SSH connections below the session limit', async () =
     for (const socket of sockets) socket.destroy();
     // Extra connections close once idle; one stays for the next request.
     await vi.waitFor(() => expect(clients.filter((client) => client.end.mock.calls.length).length).toBe(2));
+  } finally { tunnel.close(); }
+});
+
+it('reports SSH authentication failure on reconnect and clears it once the tunnel connects', async () => {
+  const failure = new SshError('auth_failed');
+  const dial = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(fakeSsh());
+  const status = vi.fn();
+  const tunnel = new AccountTunnel(dial, () => '/gate.sock', vi.fn(), status);
+  const url = new URL(await tunnel.listen());
+  try {
+    const first = connect(Number(url.port), '127.0.0.1');
+    await new Promise<void>(resolve => first.once('close', () => resolve()));
+    expect(status).toHaveBeenCalledExactlyOnceWith(failure);
+    const next = connect(Number(url.port), '127.0.0.1');
+    await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith());
+    next.destroy();
   } finally { tunnel.close(); }
 });
 

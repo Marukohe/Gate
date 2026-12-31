@@ -74,7 +74,7 @@ gate
 打开 `http://localhost:3030`，输入 `~/.gate/token` 中的访问 token（或环境变量 `GATE_TOKEN`）。点击 **Servers** 旁的 **+**，可直接从本机 `~/.ssh/config` 导入主机（通过 OpenSSH `ssh -G` 解析，支持 `Include` 文件），或选择 **Enter manually…** 手动填写。
 
 - 启动时，Gate 会自动为每个已保存的 SSH 账号部署账号 Gate 并迁移工具连接；响应前显示 **Setting up Gate…**，异常时展示原因。
-- 导入保存的是可编辑副本，不会修改 `~/.ssh/config`。依赖 `ProxyJump`、`ProxyCommand` 或证书的配置无法直接导入，请手动配置可直连主机；密码需单独输入。
+- 导入保存的是可编辑副本，不会修改 `~/.ssh/config`。依赖 `ProxyJump`、`ProxyCommand` 或证书的配置无法直接导入，请手动配置可直连主机。请单独输入密码或私钥口令，Gate 会将它们和 SSH 账号一起保存在运行 Gate 的机器上。
 - 工具发现会检查远端登录 `PATH`（并回退到交互 shell 初始化）。若工具位于非标准路径或仅定义了别名，可在服务器设置中指定可执行文件的绝对路径。
 
 ## 3. 在目标 SSH 服务器准备编程工具

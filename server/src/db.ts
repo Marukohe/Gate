@@ -8,13 +8,14 @@ import { createTodoStore } from './todo-store.js';
 import { createTeamStore } from './teams/store.js';
 import type { Server, PublicServer, VisibilitySettings, ArchivedSession, Gateway, ScheduleSettings, ScheduledPrompt } from './types.js';
 export type { Server } from './types.js';
-export const publicServer = ({ password, ...server }: Server): PublicServer => ({ ...server, hasPassword: !!password });
-const sshSettings = ({ name, host, port, username, authType, password, privateKeyPath }: Server) =>
-  ({ name, host, port, username, authType, password, privateKeyPath });
-type SshSettings = Pick<Server, 'name' | 'host' | 'port' | 'username' | 'authType' | 'password' | 'privateKeyPath'>;
+export const publicServer = ({ password, passphrase, ...server }: Server): PublicServer =>
+  ({ ...server, hasPassword: !!password, hasPassphrase: !!passphrase });
+const sshSettings = ({ name, host, port, username, authType, password, privateKeyPath, passphrase }: Server) =>
+  ({ name, host, port, username, authType, password, privateKeyPath, passphrase });
+type SshSettings = Pick<Server, keyof ReturnType<typeof sshSettings>>;
 const sshEndpoint = ({ host, port, username }: SshSettings) => JSON.stringify([host.toLowerCase(), port ?? 22, username]);
 const sshProfile = (settings: SshSettings) =>
-  JSON.stringify([sshEndpoint(settings), settings.authType, settings.password || '', settings.privateKeyPath || '']);
+  JSON.stringify([sshEndpoint(settings), settings.authType, settings.password || '', settings.privateKeyPath || '', settings.passphrase || '']);
 export type Database = ReturnType<typeof createDb>;
 export type GatewayConnection = Gateway & { instanceId: string; token: string };
 
@@ -289,7 +290,7 @@ export function createDb(file: string) {
     close: () => { db.close(); },
   };
 
-  const attach = db.prepare("UPDATE servers SET sshAccountId = ?, password = '', privateKeyPath = '' WHERE id = ?");
+  const attach = db.prepare("UPDATE servers SET sshAccountId = ?, password = '', privateKeyPath = '', passphrase = '' WHERE id = ?");
   const queueDiscovery = db.prepare('INSERT OR IGNORE INTO ssh_discovery_pending (accountId) VALUES (?)');
   const finishDiscovery = db.prepare('DELETE FROM ssh_discovery_pending WHERE accountId = ?');
   function attachLegacyTools(account: Server, servers: Server[]) {
@@ -315,7 +316,7 @@ export function createDb(file: string) {
     const attached = new Set(servers.filter((server) => server.sshAccountId === account.id).map((server) => server.tool));
     for (const [tool, executablePath] of executables) {
       if (!attached.has(tool) && (!connected.has(tool) || explicit.has(tool))) {
-        store.createServer({ ...sshSettings(account), password: '', privateKeyPath: '',
+        store.createServer({ ...sshSettings(account), password: '', privateKeyPath: '', passphrase: '',
           tool, executablePath, sshAccountId: account.id });
       }
     }
@@ -372,7 +373,7 @@ export function createDb(file: string) {
           store.updateServer(current.id, { executablePath: path });
           return current.id;
         }
-        return store.createServer({ ...sshSettings(account), password: '', privateKeyPath: '',
+        return store.createServer({ ...sshSettings(account), password: '', privateKeyPath: '', passphrase: '',
           tool, executablePath: path, sshAccountId: account.id }).id;
       }).immediate();
     },

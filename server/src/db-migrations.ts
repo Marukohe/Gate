@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { GateSqlite } from './sqlite.js';
 
 export const SERVER_FIELDS = [
-  'name', 'host', 'port', 'username', 'authType', 'password', 'privateKeyPath',
+  'name', 'host', 'port', 'username', 'authType', 'password', 'privateKeyPath', 'passphrase',
   'defaultWorkingDir', 'codexPath', 'tool', 'executablePath',
 ] as const;
 
@@ -34,12 +34,12 @@ export function migrateDatabase(db: GateSqlite): string {
   )`);
   const serversSchema = `CREATE TABLE IF NOT EXISTS servers (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER DEFAULT 22,
-    username TEXT NOT NULL, authType TEXT NOT NULL, password TEXT, privateKeyPath TEXT,
+    username TEXT NOT NULL, authType TEXT NOT NULL, password TEXT, privateKeyPath TEXT, passphrase TEXT,
     defaultWorkingDir TEXT, codexPath TEXT, createdAt INTEGER NOT NULL
   )`;
   db.exec(serversSchema);
   const columns = db.prepare('PRAGMA table_info(servers)').all() as { name: string }[];
-  for (const column of ['defaultWorkingDir', 'codexPath']) {
+  for (const column of ['defaultWorkingDir', 'codexPath', 'passphrase']) {
     if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE servers ADD COLUMN ${column} TEXT`);
   }
   if (!columns.some((c) => c.name === 'tool')) db.exec("ALTER TABLE servers ADD COLUMN tool TEXT NOT NULL DEFAULT 'codex'");

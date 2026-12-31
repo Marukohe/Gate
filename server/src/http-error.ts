@@ -1,4 +1,12 @@
 import { SessionDirectoryRequired } from './agents/backend.js';
+import { SshError } from './ssh-error.js';
+
+export function httpErrorBody(error: Error) {
+  if (error instanceof SshError) return { error: error.message, errorCode: error.errorCode };
+  // JSON parser messages can quote request data, including credentials.
+  if ('type' in error && error.type === 'entity.parse.failed') return { error: 'Invalid JSON request.' };
+  return { error: error.message };
+}
 
 export class HttpError extends Error {
   constructor(readonly status: number, message: string) {
