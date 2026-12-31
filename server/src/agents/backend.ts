@@ -35,7 +35,9 @@ export interface AgentBackend {
   // Switch the native model now when its other settings depend on the active model.
   selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;
   // Use an already open native connection only. Read-only inventory must not start or recycle a backend.
-  loginStatus?(serverId: string): Promise<{ signedIn: boolean; loginRequired?: boolean } | undefined>;
+  loginStatus?(serverId: string): Promise<{ signedIn?: boolean; loginRequired?: boolean } | undefined>;
+  // Authorize the running backend itself when an independent CLI cannot refresh its credentials.
+  deviceLogin?(serverId: string, signal: AbortSignal, print: (line: string) => void): Promise<void>;
   accountUsage?(serverId: string): Promise<AccountUsage>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string): Promise<unknown>;
   // Ephemeral side question (/btw) that answers using session context without interrupting or mutating history.

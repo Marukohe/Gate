@@ -10,6 +10,7 @@ import { createDb } from '../db.js';
 import { createAgentService } from '../agents/registry.js';
 import { AgentService } from '../agents/service.js';
 import type { AgentBackend } from '../agents/backend.js';
+import { codexAdapter } from '../agents/codex/index.js';
 import { claudeAdapter } from '../agents/claude/index.js';
 import { clearReleaseCache, installationScript, isNewerVersion } from '../agents/install-package.js';
 import { ToolManager } from '../agents/installer.js';
@@ -408,6 +409,47 @@ it('limits login inventory to installed tools, without version checks, monitor r
     expect(network).not.toHaveBeenCalled();
     expect(monitor).not.toHaveBeenCalled();
     expect(reconnect).not.toHaveBeenCalled();
+  } finally { agents.close(); db.close(); }
+});
+
+it('trusts the running Codex over the CLI and uses its own sign-in channel without restarting it', async () => {
+  const db = createDb(':memory:');
+  const account = db.saveSshAccount(settings, new Map([['codex', 'codex']]));
+  const connection = db.listServers().find(server => server.tool === 'codex')!;
+  let loggedIn = false;
+  const backend = Object.assign(new EventEmitter(), {
+    sync: vi.fn(), close: vi.fn(), loginStatus: vi.fn(async () => ({ signedIn: loggedIn, loginRequired: true })),
+    deviceLogin: vi.fn(async (_id, _signal, print) => { print('Device login'); loggedIn = true; }),
+    monitor: () => ({ servers: [{ id: connection.id, state: 'connected' }] }),
+  });
+  const agents = new AgentService([{ ...codexAdapter, createBackend: () => backend as unknown as AgentBackend }], 'codex');
+  try {
+    agents.sync([connection]);
+    const manager = new ToolManager(db, agents);
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['codex', binary('/bin/codex')]]));
+    vi.stubGlobal('fetch', async () => Response.json({ version: '0.180.0' }));
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Darwin arm64';
+      if (command.includes('--version')) return '0.180.0';
+      return loginResult('Logged in', 0);
+    });
+    const status = async (loginOnly: boolean) => (await manager.inventory(account.id, false, loginOnly)).tools[0];
+    for (const loginOnly of [true, false]) {
+      expect(await status(loginOnly)).toMatchObject({ signedIn: false, loginRequired: true });
+      backend.loginStatus.mockRejectedValueOnce(new Error('Timed out'));
+      expect((await status(loginOnly)).signedIn).toBeUndefined();
+    }
+    const ssh = { exec: vi.fn() };
+    const channel = await manager.login(ssh as unknown as Client, account, 'codex', { rows: 24, cols: 80 });
+    let output = '';
+    channel.on('data', line => { output += line; });
+    expect(await new Promise(resolve => channel.once('exit', resolve))).toBe(0);
+    expect(output).toContain('Device login');
+    expect(ssh.exec).not.toHaveBeenCalled();
+    expect((await status(true)).signedIn).toBe(true);
+    expect((await status(false)).signedIn).toBe(true);
+    expect(backend.sync).toHaveBeenCalledOnce();
+    expect(backend.close).not.toHaveBeenCalled();
   } finally { agents.close(); db.close(); }
 });
 

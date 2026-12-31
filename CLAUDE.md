@@ -56,11 +56,14 @@ keep other project workflows out.
   Register installation sources and login arguments on each adapter. Only the owning Gate installs tools for a
   saved SSH account. Keep monitor polling free of installation probes. Use vendor scripts with their default paths,
   reuse existing CLIs, and verify versions before attaching. Preserve connection IDs, preferences and active work.
-  Login runs through a dedicated native PTY on the account Gate.
+  Login runs through a dedicated native PTY on the account Gate except for connected Codex. Use the sending
+  app-server's account/read and native device login in the same terminal. Wait for loaded threads to finish,
+  cancel the login if new work begins, and never log out, restart the daemon or replay a send for sign-in.
   Check provider login separately from connectivity in AI tools. Only Antigravity requires login to list sessions.
-  Accept a login from either shell. Report signed out only when both checks confirm it. Keep failed probes unknown.
+  For CLI probes accept a login from either shell. Neither shell overrides the sending daemon. Keep failed probes unknown.
   Keep `?login=1` read-only. Block only for explicit `loginRequired: true` and `signedIn: false`.
-  Use native authentication codes alone for `signed_out`, never display text.
+  Use native authentication codes for `signed_out`, never display text. A Codex HTTP 401 also requires a
+  missing account and explicit requiresOpenaiAuth. Check asynchronously without delaying the failure.
   SSH, SFTP, repository lookup and direct shell execution live outside tool-specific transports.
 - Keep each tool's metadata, native adapter, transport and protocol tests under its own directory in
   `server/src/agents/`. Export a typed factory from its `index.ts` and register it explicitly in the common registry.

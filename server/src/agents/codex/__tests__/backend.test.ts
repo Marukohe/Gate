@@ -337,6 +337,139 @@ it('reads the active provider without refreshing credentials and treats older re
   expect(connect).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  { httpConnectionFailed: { httpStatusCode: 401 } },
+  { http_connection_failed: { http_status_code: 401 } },
+])('delivers a 401 immediately and confirms missing login in the background (%j)', async codexErrorInfo => {
+  const request = peer.request.getMockImplementation()!;
+  const turn = { id: 'failed', status: 'failed', error: { message: 'Unauthorized', codexErrorInfo } };
+  let answer!: (value: unknown) => void;
+  const check = new Promise(resolve => { answer = resolve; });
+  peer.request.mockImplementation(async (method: string) => {
+    if (method === 'thread/turns/list') return { data: [turn] };
+    if (method === 'account/read') return check;
+    return request(method);
+  });
+  await service.refresh(server.id);
+  peer.emit('event', { method: 'turn/completed', params: { threadId: 'native', turn } });
+  const notice = async () => (await service.detail(server.id, 'native')).items.at(-1);
+  expect(await notice()).toEqual({ kind: 'notice', id: 'error-failed', text: 'Turn failed: Unauthorized' });
+  const changed = vi.fn();
+  service.on('event', changed);
+  answer({ account: null, requiresOpenaiAuth: true });
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ type: 'changed', serverId: server.id, threadId: 'native' }));
+  expect(await notice()).toMatchObject({ errorCode: 'signed_out', text: 'Turn failed: Unauthorized' });
+  expect(peer.request.mock.calls.filter(([method]) => method === 'account/read')).toHaveLength(1);
+});
+
+it('checks historical 401s without mistaking a custom provider, existing account or failed probe for signed out', async () => {
+  const request = peer.request.getMockImplementation()!;
+  for (const [id, account, requiresOpenaiAuth, expected] of [
+    ['custom', null, false], ['unknown', null, undefined], ['key', { type: 'apiKey' }, true],
+    ['chat', { type: 'chatgpt' }, true], ['timeout', null, true], ['out', null, true, 'signed_out'],
+  ] as const) {
+    const error = { codex_error_info: { http_connection_failed: { http_status_code: 401 } } };
+    peer.request.mockImplementation(async (method: string) => {
+      if (method === 'thread/turns/list') return { data: [{ id, status: 'failed', error }] };
+      if (method !== 'account/read') return request(method);
+      if (id === 'timeout') throw new Error('Timed out');
+      return { account, requiresOpenaiAuth };
+    });
+    await service.detail(server.id, 'native');
+    expect((await service.detail(server.id, 'native')).items.at(-1)?.errorCode, id).toBe(expected);
+  }
+});
+
+it('authorizes the same daemon without restarting and waits for its own device login', async () => {
+  await service.refresh(server.id);
+  const show = vi.fn();
+  const controller = new AbortController();
+  peer.request.mockResolvedValueOnce({ account: null, requiresOpenaiAuth: true })
+    .mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ type: 'chatgptDeviceCode', loginId: 'mine', userCode: 'ABC-123', verificationUrl: 'https://example.com/device' })
+    .mockResolvedValueOnce({ account: { type: 'chatgpt' }, requiresOpenaiAuth: true });
+  const login = service.deviceLogin(server.id, controller.signal, show);
+  await vi.waitFor(() => expect(show).toHaveBeenCalledWith('https://example.com/device'));
+  expect(peer.request).toHaveBeenLastCalledWith('account/login/start', { type: 'chatgptDeviceCode' });
+  peer.emit('event', { method: 'account/login/completed', params: { loginId: 'other', success: false } });
+  await expect(service.deviceLogin(server.id, controller.signal, show)).rejects.toThrow('already');
+  peer.emit('event', { method: 'account/login/completed', params: { loginId: 'mine', success: true } });
+  await login;
+  expect(peer.request).toHaveBeenLastCalledWith('account/read', { refreshToken: false }, 3000);
+  expect(peer.listenerCount('event')).toBe(1);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(peer.close).not.toHaveBeenCalled();
+  expect(peer.request.mock.calls.map(([method]) => method)).toEqual(['thread/list', 'account/read', 'thread/loaded/list', 'account/login/start', 'account/read']);
+});
+
+it('waits for other loaded threads before requesting a device code and cancels login if new work starts', async () => {
+  await service.refresh(server.id);
+  const print = vi.fn();
+  const request = peer.request.getMockImplementation()!;
+  let active = true;
+  peer.request.mockImplementation(async (method: string, params: any) => {
+    if (method === 'account/read') return { account: null, requiresOpenaiAuth: true };
+    if (method === 'thread/loaded/list') return params.cursor ? { data: ['external'] } : { data: [], nextCursor: 'more' };
+    if (method === 'thread/read') return { thread: { status: { type: active ? 'active' : 'idle' } } };
+    if (method === 'account/login/start') return {
+      type: 'chatgptDeviceCode', loginId: 'gate', userCode: 'TEST-123', verificationUrl: 'https://example.com/device',
+    };
+    return request(method);
+  });
+  const login = service.deviceLogin(server.id, new AbortController().signal, print);
+  await vi.waitFor(() => expect(print).toHaveBeenCalledWith(expect.stringContaining('Waiting for active')));
+  expect(peer.request).not.toHaveBeenCalledWith('account/login/start', expect.anything());
+  active = false;
+  await vi.waitFor(() => expect(print).toHaveBeenCalledWith('Enter this one-time code: TEST-123'), { timeout: 4000 });
+  peer.emit('event', { method: 'turn/started', params: { threadId: 'other' } });
+  await expect(login).rejects.toThrow();
+  expect(peer.request).toHaveBeenCalledWith('account/login/cancel', { loginId: 'gate' });
+  expect(peer.close).not.toHaveBeenCalled();
+});
+
+it('cancels just the pending device code and never overwrites an existing account or provider', async () => {
+  await service.refresh(server.id);
+  const show = vi.fn();
+  const controller = new AbortController();
+  peer.request.mockResolvedValueOnce({ account: null, requiresOpenaiAuth: false })
+    .mockResolvedValueOnce({ account: { type: 'apiKey' }, requiresOpenaiAuth: true })
+    .mockResolvedValueOnce({ account: null, requiresOpenaiAuth: true })
+    .mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ type: 'chatgptDeviceCode', loginId: 'mine', userCode: 'ABC-123', verificationUrl: 'https://example.com/device' });
+  await expect(service.deviceLogin(server.id, controller.signal, show)).rejects.toThrow('unavailable');
+  await service.deviceLogin(server.id, controller.signal, show);
+  expect(show).not.toHaveBeenCalled();
+  const login = service.deviceLogin(server.id, controller.signal, show);
+  await vi.waitFor(() => expect(show).toHaveBeenCalledWith('Enter this one-time code: ABC-123'));
+  controller.abort();
+  await expect(login).rejects.toThrow();
+  expect(peer.request).toHaveBeenLastCalledWith('account/login/cancel', { loginId: 'mine' });
+  expect(peer.listenerCount('event')).toBe(1);
+  expect(peer.close).not.toHaveBeenCalled();
+});
+
+it('never reports a completed device login as successful without an active account', async () => {
+  await service.refresh(server.id);
+  const missing = { account: null, requiresOpenaiAuth: true };
+  peer.request.mockResolvedValueOnce(missing).mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ type: 'chatgptDeviceCode', loginId: 'gate', userCode: 'ABC-123', verificationUrl: 'https://example.com/device' })
+    .mockResolvedValueOnce(missing);
+  const print = vi.fn();
+  const login = service.deviceLogin(server.id, new AbortController().signal, print);
+  await vi.waitFor(() => expect(print).toHaveBeenCalledWith('Enter this one-time code: ABC-123'));
+  peer.emit('event', { method: 'account/login/completed', params: { loginId: 'gate', success: true } });
+  await expect(login).rejects.toThrow('no active account');
+  expect(peer.close).not.toHaveBeenCalled();
+});
+
+it('leaves the daemon alone when an older version cannot confirm idle threads', async () => {
+  await service.refresh(server.id);
+  peer.request.mockResolvedValueOnce({ account: null, requiresOpenaiAuth: true }).mockRejectedValueOnce(new Error('Method not found'));
+  await expect(service.deviceLogin(server.id, new AbortController().signal, vi.fn())).rejects.toThrow('Method not found');
+  expect(peer.request).toHaveBeenLastCalledWith('thread/loaded/list', { cursor: null, limit: 20 });
+  expect(peer.close).not.toHaveBeenCalled();
+});
+
 it('restores signed_out from failed native turns only for unauthorized', async () => {
   const request = peer.request.getMockImplementation()!;
   for (const codexErrorInfo of ['unauthorized', 'usageLimitExceeded', 'modelNotFound', { httpConnectionFailed: { httpStatusCode: 403 } }, undefined]) {

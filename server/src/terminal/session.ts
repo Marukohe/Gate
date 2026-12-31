@@ -176,7 +176,7 @@ export class Terminals {
       // The PTY owns a separate SSH connection so closing it cannot stop the AI backend.
       const ssh = await connectSsh(server, stop.signal);
       const command = `sh -c ${quote('cd -- ' + quote(cwd) + ' && exec "${SHELL:-/bin/sh}" -il')}`;
-      const channel = login ? await this.manager.login(ssh, server, login, dimensions) : await new Promise<ClientChannel>((resolve, reject) => {
+      const channel = login ? await this.manager.login(ssh, server, login, dimensions, stop.signal) : await new Promise<ClientChannel>((resolve, reject) => {
         ssh.exec(command, { pty: { term: 'xterm-256color', ...dimensions } }, (error, stream) => error ? reject(error) : resolve(stream));
       });
       if (stop.signal.aborted || socket.readyState !== WebSocket.OPEN) { stop.abort(); return; }
