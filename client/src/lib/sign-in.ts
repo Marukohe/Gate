@@ -5,9 +5,8 @@ import { toolName } from '@/lib/server-groups';
 /** Gate marks a failure caused by a missing sign-in. Never guess it from the text: an older Gate does not mark it. */
 export const signedOut = (value: unknown) => (value as { errorCode?: unknown } | null | undefined)?.errorCode === 'signed_out';
 
-export type LoginStatus = ToolStatus & { loginRequired?: boolean };
 /** Only a tool that needs a sign-in and certainly has none keeps a message from being sent. */
-export const mustSignIn = (status?: LoginStatus) => status?.loginRequired === true && status.signedIn === false;
+export const mustSignIn = (status?: ToolStatus) => status?.loginRequired === true && status.signedIn === false;
 
 /** A conversation can be prepared with this connection, even when its tool still waits for a sign-in. */
 export const canStart = (connection: MonitorServer) => connection.state === 'connected' || signedOut(connection);
@@ -25,4 +24,4 @@ export const toolNames = (connections: MonitorServer[]) =>
 
 /** The sign-in states of one account's tools, without looking for updates. Read once when it matters, never while polling. */
 export const readLogins = (accountId: string, signal?: AbortSignal) =>
-  api<ToolInventory>(`/servers/${encodeURIComponent(accountId)}/ai-tools?login=1`, { signal }).then((result) => result.tools as LoginStatus[]);
+  api<ToolInventory>(`/servers/${encodeURIComponent(accountId)}/ai-tools?login=1`, { signal }).then((result) => result.tools as ToolStatus[]);

@@ -11,7 +11,7 @@ import type { ConversationDraft } from '@/stores/session-view-store';
 import { absoluteDirectory, readFolders } from '@/lib/folders';
 import { api } from '@/lib/api';
 import { useToolLogin } from '@/hooks/use-tool-login';
-import { mustSignIn, readLogins, signedOut, type LoginStatus } from '@/lib/sign-in';
+import { mustSignIn, readLogins, signedOut } from '@/lib/sign-in';
 import type { ToolInventory, ToolStatus } from '@shared/types';
 import { FolderPicker } from './FolderPicker';
 import { BranchPicker } from '@/components/git/BranchPicker';
@@ -84,7 +84,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     return () => controller.abort();
   }, [accountIds, setup]);
   // Read once when the draft opens and again after a sign-in, never while polling. Until then, or without an answer, sending stays possible.
-  const [logins, setLogins] = useState<Record<string, LoginStatus[]>>({});
+  const [logins, setLogins] = useState<Record<string, ToolStatus[]>>({});
   const owners = new Map(accounts.flatMap(({ catalog }) => catalog.flatMap(({ tool, current, accountId }) =>
     current ? [[current.id, { accountId, toolId: tool.id }] as const] : [])));
   const loginIds = [...new Set([...owners.values()].map((owner) => owner.accountId))].sort().join(',');

@@ -51,7 +51,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
     return path && path !== tool.executable ? path : '';
   };
   const savedPassphrase = !!editServer?.hasPassphrase && fields.privateKeyPath === (editServer.privateKeyPath ?? '');
-  const encryptedKeys = (profile as (SshHost & { encryptedKeys?: string[] }) | null)?.encryptedKeys ?? [];
+  const encryptedKeys = profile?.encryptedKeys ?? [];
   const asksPassphrase = auth === 'privateKey' && !!fields.privateKeyPath &&
     (savedPassphrase || lockedKey === fields.privateKeyPath || encryptedKeys.includes(fields.privateKeyPath));
   useEffect(() => {
@@ -122,7 +122,7 @@ export function ServerDialog({ open, onOpenChange, editServer, onSaved, connecti
         host: host.host, port: String(host.port), username: host.username, privateKeyPath: host.identityFiles[0] || '' }));
       setConnectionOpen(!host.identityFiles.length);
       // With a mouse the only thing left to type is ready for it. A keyboard on the screen would cover the sheet.
-      if ((host as SshHost & { encryptedKeys?: string[] }).encryptedKeys?.includes(host.identityFiles[0]) &&
+      if (host.encryptedKeys?.includes(host.identityFiles[0]) &&
         matchMedia('(pointer: fine)').matches) {
         // The closing list of machines first returns the focus to its button.
         await new Promise((done) => setTimeout(done, 80));
