@@ -37,7 +37,10 @@ export async function authorize(rpc: CodexRpc, signal: AbortSignal, print: (line
     if (status?.signedIn) return;
     if (!status?.loginRequired) throw new Error('Device sign-in is unavailable.');
     if (!await busy(rpc, signal)) break;
-    if (!waiting) print('Waiting for active Codex conversations to finish before signing in…');
+    if (!waiting) {
+      print('Waiting for active Codex');
+      print('conversations to finish…');
+    }
     waiting = true;
     await delay(2000, undefined, { signal });
   }
@@ -75,10 +78,12 @@ export async function authorize(rpc: CodexRpc, signal: AbortSignal, print: (line
       rpc.on('event', onEvent);
       rpc.once('disconnected', cancel);
       signal.addEventListener('abort', cancel, { once: true });
-      print('Open this link in your browser:');
+      print('Open this link in a browser');
       print(verificationUrl);
-      print('Enter this one-time code: ' + userCode);
-      print('Do not share the code. Waiting for sign-in…');
+      print('Enter this one-time code');
+      print(userCode);
+      print('Do not share this code.');
+      print('Waiting for sign-in…');
     });
   } finally {
     cancelLogin();
