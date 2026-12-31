@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { Router, type RequestHandler } from 'express';
 import { WebSocket } from 'ws';
+import { SignedOutError } from './agents/backend.js';
 import { validToken } from './auth.js';
 import type { Database, GatewayConnection } from './db.js';
 import type { Gateway, GatewayStatus, GateUpdateStatus, MonitorServer, MonitorTool, PublicServer, ScheduledPrompt, Server, ServerEvent, ToolInventory } from './types.js';
@@ -284,7 +285,10 @@ export class Gateways {
       });
     } catch { throw new Error(`Could not reach ${link.peer.name}.`); }
     if (response.ok) return { value: (response.status === 204 ? null : await response.json()) as T };
-    const failure = await response.json().catch(() => null) as { error?: unknown } | null;
+    const failure = await response.json().catch(() => null) as { error?: unknown; errorCode?: unknown } | null;
+    if (failure?.errorCode === 'signed_out' && typeof failure.error === 'string' && response.status !== 401 && response.status !== 403) {
+      throw new SignedOutError(failure.error);
+    }
     throw new Error(typeof failure?.error === 'string' && response.status !== 401 && response.status !== 403
       ? failure.error : new PeerApiError(response.status).message);
   }
@@ -371,12 +375,12 @@ export class Gateways {
       if (link.account) {
         // The account Gate's own local account row is replaced by the parent's SSH account.
         return snapshot.filter((server) => server.tool !== 'ssh').map((server) => asAccount(link, {
-          ...server, ...(error ? { state: 'error' as const, error: `${peer.name}: ${error}` } : {}),
+          ...server, ...(error ? { state: 'error' as const, errorCode: undefined, error: `${peer.name}: ${error}` } : {}),
         }));
       }
       return snapshot.map((server) => ({
         ...server, id: qualified(peer, server.id), gatewayId: peer.id, gatewayName: peer.name,
-        ...(error ? { state: 'error' as const, error: undefined } : {}),
+        ...(error ? { state: 'error' as const, errorCode: undefined, error: undefined } : {}),
       }));
     });
     return { servers, gateways };
@@ -449,7 +453,7 @@ export class Gateways {
   private forward(family: 'servers' | 'ssh/accounts' | 'teams'): RequestHandler {
     return async (req, res, next) => {
       const id = String(req.params.id);
-      if (family === 'servers' && /^\/usage\/?$/i.test(req.path)) res.set('Cache-Control', 'no-store');
+      if (family === 'servers' && /^\/(usage|ai-tools)\/?$/i.test(req.path)) res.set('Cache-Control', 'no-store');
       // Teams live on their owning Gate, never on account Gates. Only route
       // explicitly qualified checked updates to a direct peer.
       if (family === 'teams') {

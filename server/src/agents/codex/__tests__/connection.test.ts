@@ -36,6 +36,16 @@ it('correlates concurrent responses and forwards approvals instead of confusing 
   expect(JSON.parse((await reply)[0].toString())).toEqual({ id: 9, result: { decision: 'decline' } });
 });
 
+it('distinguishes structured authorization failures from other RPC errors with identical text', async () => {
+  for (const codexErrorInfo of ['unauthorized', 'usageLimitExceeded', 'modelNotFound', undefined]) {
+    const request = once(peer, 'message');
+    const result = rpc.request('turn/start').catch(error => error);
+    const id = JSON.parse((await request)[0].toString()).id;
+    peer.send(JSON.stringify({ id, error: { message: 'Sign in', data: { codexErrorInfo } } }));
+    expect((await result).errorCode).toBe(codexErrorInfo === 'unauthorized' ? 'signed_out' : undefined);
+  }
+});
+
 it('does not replay a turn after timeout or disconnection', async () => {
   const messages: unknown[] = [];
   peer.on('message', (data) => messages.push(JSON.parse(data.toString())));

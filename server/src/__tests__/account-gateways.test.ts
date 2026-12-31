@@ -72,6 +72,62 @@ it('shows account Gate connections as the parent SSH account and routes their re
   } finally { gateways.close(); db.close(); }
 });
 
+it('forwards login queries, failures and notices through a Gateway and an account Gate, including legacy replies', async () => {
+  const remote = express();
+  const servers: HttpServer[] = [];
+  const serve = async (app: express.Express) => {
+    const server = createServer(app);
+    servers.push(server);
+    new WebSocketServer({ server });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  };
+  const db = createDb(':memory:');
+  const front = createDb(':memory:');
+  const account = db.createServer({ name: 'Test', host: 'box.test', port: 22, username: 'dev', authType: 'privateKey', tool: 'ssh' });
+  const middle = new Gateways(db, () => {});
+  let gateway: Gateways | undefined;
+  let legacy = false;
+  const error = () => legacy ? { error: 'Login' } : { error: 'Login', errorCode: 'signed_out' };
+  remote.get('/api/monitor', (_req, res) => res.json({ servers: [
+    { id: 'local', tool: 'ssh', state: 'connected', sessions: [] },
+    { id: 'tool', tool: 'agy', state: 'error', sessions: [], ...error() },
+  ] }));
+  remote.get('/api/servers/local/ai-tools', (req, res) => {
+    if (req.query.login !== '1') return res.sendStatus(400);
+    res.json({ tools: [{ id: 'agy', signedIn: false, ...(!legacy && { loginRequired: true }) }] });
+  });
+  remote.get('/api/servers/tool/sessions/s', (_req, res) => res.json({ items: [{ kind: 'notice', text: 'Login', ...(!legacy && { errorCode: 'signed_out' }) }] }));
+  remote.post('/api/servers/tool/sessions/s/input', (_req, res) => res.status(400).json(error()));
+  try {
+    middle.attachAccount({ id: account.id, name: 'Test', url: await serve(remote), instanceId: 'r', token: 'test' }, () => account);
+    const parent = express();
+    parent.use('/api', middle.router());
+    parent.get('/api/monitor', async (_req, res) => res.json(await middle.monitor(true)));
+    front.saveGateway({ id: 'g', name: 'Gateway', url: await serve(parent), instanceId: 'p', token: 'test' });
+    gateway = new Gateways(front, () => {});
+    const app = express();
+    app.use('/api', gateway.router());
+    const base = await serve(app) + '/api/servers/g~';
+    for (legacy of [false, true]) {
+      const { servers: snapshot } = await gateway.monitor();
+      expect(snapshot[0]).toMatchObject({ id: 'g~tool', ...error() });
+      expect(snapshot[0].errorCode).toBe(legacy ? undefined : 'signed_out');
+      const info = await (await fetch(base + account.id + '/ai-tools?login=1')).json();
+      expect(info).toEqual({ tools: [{ id: 'agy', signedIn: false, ...(!legacy && { loginRequired: true }) }] });
+      const url = base + 'tool/sessions/s';
+      expect(await (await fetch(url)).json()).toEqual({ items: [{ kind: 'notice', text: 'Login', ...(!legacy && { errorCode: 'signed_out' }) }] });
+      const response = await fetch(url + '/input', { method: 'POST' });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual(error());
+    }
+  } finally {
+    gateway?.close(); middle.close();
+    for (const server of servers) server.close();
+    db.close(); front.close();
+  }
+});
+
 it('qualifies and deduplicates unavailable schedule sources while keeping schedules from older Gates', async () => {
   const db = createDb(':memory:');
   const servers: HttpServer[] = [];

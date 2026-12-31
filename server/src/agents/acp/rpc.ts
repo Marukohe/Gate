@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Duplex } from 'node:stream';
 import type { ClientChannel } from 'ssh2';
 import type { DirectoryListing, FolderListing, ShellResult } from '../../types.js';
+import { SignedOutError } from '../backend.js';
 import { isRecord } from '../shared.js';
 
 export interface AcpCapabilities {
@@ -47,8 +48,9 @@ export class AcpRpc extends EventEmitter {
         const pending = this.pending.get(String(message.id));
         if (!pending) continue;
         clearTimeout(pending.timer); this.pending.delete(String(message.id));
-        if (message.error) pending.reject(new Error(message.error.code === -32000
-          ? 'Sign in to the tool on this SSH server, then reconnect.' : nativeError(message.error)));
+        if (message.error) pending.reject(message.error.code === -32000
+          ? new SignedOutError(nativeError(message.error) || 'Sign in to the tool on this SSH server, then reconnect.')
+          : new Error(nativeError(message.error)));
         else pending.resolve(message.result);
       }
       if (!this.closed) {

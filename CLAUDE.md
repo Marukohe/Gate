@@ -19,7 +19,8 @@ keep other project workflows out.
   the remote platform over SFTP (Linux and macOS, x64 and arm64), verifies the checksum and starts it on a user-private
   Unix socket under `~/.gate/account-v1`. Remote hosts need no JavaScript runtime or internet access. Linux uses a
   detached process; macOS uses a per-user LaunchAgent in the signed-in desktop session for keychain access.
-  Unsupported systems stay visible with an error; there is no direct SSH fallback. Reuse a running account Gate, move
+  Check platform support on new or changed SSH endpoints. Keep existing unsupported entries visible and editable.
+  There is no direct SSH fallback. Reuse a running account Gate, move
   it to the parent's build only while none of its conversations is running or waiting, and keep one previous release.
   Check each account Gate's build once per parent start and retry while it is busy (backing off 10->20->40->60 minutes
   after failed drains, resetting on upgrade, new target release, or parent restart). When an update is pending and only
@@ -58,6 +59,8 @@ keep other project workflows out.
   Login runs through a dedicated native PTY on the account Gate.
   Check provider login separately from connectivity in AI tools. Only Antigravity requires login to list sessions.
   Accept a login from either shell. Report signed out only when both checks confirm it. Keep failed probes unknown.
+  Keep `?login=1` read-only. Block only for explicit `loginRequired: true` and `signedIn: false`.
+  Use native authentication codes alone for `signed_out`, never display text.
   SSH, SFTP, repository lookup and direct shell execution live outside tool-specific transports.
 - Keep each tool's metadata, native adapter, transport and protocol tests under its own directory in
   `server/src/agents/`. Export a typed factory from its `index.ts` and register it explicitly in the common registry.
@@ -655,7 +658,7 @@ Data defaults to `~/.gate/gate.db`. Preserve existing user data when removing ol
 - Gate archives are display preferences, not native archives. Filtering/archiving must not mutate native tool sessions.
 - Never kill a shared backend to test reconnection. Close only Gate's own connection or an isolated test fixture.
 - Preserve SSH passwords and key passphrases on an unchanged edit. Keep both out of responses, events and logs.
-  A null `passphrase` explicitly clears it. Return `hasPassphrase` and use `errorCode` for SSH failures.
+  A null `passphrase` or a different key path clears the old value. Return `hasPassphrase` and SSH `errorCode`.
 - Keep `README.md`, `README_CN.md`, and these instructions consistent with shipped behavior.
 - Keep the READMEs short: what Gate is, screenshots, install, tools, safety and links. Put details in the user pages under `docs/`
   (`install`, `guide`, `teams`, `gateways`, `architecture`, `development`) and the same pages in `docs/zh/`. `docs/session-monitor.md` is the

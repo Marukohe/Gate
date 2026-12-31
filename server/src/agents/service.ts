@@ -146,6 +146,9 @@ export class AgentService extends EventEmitter implements AgentBackend {
     this.usageInFlight.set(id, pending);
     return pending;
   }
+  async loginStatus(id: string) {
+    return this.owners.get(id)?.loginStatus?.(id);
+  }
   async accountUsage(id: string, options?: { force?: boolean }): Promise<AccountUsage> {
     const backend = this.backend(id);
     const read = backend.accountUsage?.bind(backend);

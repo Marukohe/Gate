@@ -19,8 +19,8 @@ per connection; combining the display never combines or overwrites stored rules.
 A Gate runs native tools only for its own local account. For every saved SSH account, the parent uploads its standalone
 build for the remote platform (Linux or macOS, x64 or arm64) over SFTP, verifies the checksum and starts it under
 `~/.gate/account-v1` with `GATE_ACCOUNT=1` and a user-private Unix socket. Linux runs it as a detached process; macOS
-runs it as a LaunchAgent in the signed-in desktop session so tools keep keychain access. Other systems show the reason
-on the server entry; there is no direct SSH mode.
+runs it as a LaunchAgent in the signed-in desktop session so tools keep keychain access. Gate rejects unsupported
+systems when adding an account or changing its host or port. Existing entries stay visible and can still be renamed.
 
 The parent reaches the socket through a loopback tunnel over one SSH connection and joins the account Gate as an
 account peer. Unlike Gateways peers, account peers keep connection IDs unqualified and display the parent's account
@@ -65,19 +65,38 @@ The imported connection summary is collapsed unless a password is needed. Saving
 executables using the remote login PATH, then tries interactive shell initialization for missing tools. Native
 protocols launch without a terminal and receive the PATH from the lookup. An account can be saved before tools are
 installed. Server settings allow absolute executable paths, and saving checks for newly installed tools.
-Selecting a host alias only reads local SSH config.
+Selecting a host alias does not connect to the server. `GET /api/ssh/hosts/:alias` may include `encryptedKeys`,
+the paths in `identityFiles` that the local SSH key parser identifies as needing a passphrase.
+Unreadable and unrecognized files are omitted from this subset.
 
 For a private key, send `privateKeyPath` and optionally `passphrase` to `POST /api/ssh/accounts` or
-`PUT /api/ssh/accounts/:id`. An omitted or empty passphrase keeps the saved value. Send `null` to clear it.
+`PUT /api/ssh/accounts/:id`. An omitted or empty passphrase keeps the saved value only for an unchanged key path.
+Send `null` to clear it. Changing the path drops the previous passphrase, including during a connection test.
 The owning Gate stores the passphrase alongside the SSH settings, just like a password. Responses expose
 only `hasPassword` and `hasPassphrase`. Linked tools inherit these credentials without copying them to the account Gate.
 Use the same SSH fields with `POST /api/ssh/accounts/test` or `POST /api/ssh/accounts/:id/test` to check authentication
 and system support without saving or deploying. A successful check returns `{"ok":true}`.
 
 SSH failures include a readable `error` and an `errorCode` in the HTTP response or the account's monitor row.
-The possible codes are `auth_failed`, `passphrase_required`, `passphrase_incorrect`, `key_unreadable`, `key_invalid`,
-`host_not_found`, `connection_refused`, `timeout`, `unsupported_system` and `other`. Terminal errors keep their
-`message` field and include the same code when SSH fails to connect. Older Gates may omit the code.
+The codes are `auth_failed`, `passphrase_required`, `passphrase_incorrect`, `key_not_found` (missing file),
+`key_unreadable` (other read failures), `key_invalid`, `host_not_found`, `connection_refused`, `timeout`,
+`not_ssh` (a reply without an SSH identification), `unsupported_system` and `other`. OpenSSH refusals before
+identification (`Not allowed at this time` or `Exceeded MaxStartups`) use `other`. Unsupported systems also
+include short `system` and `arch` names when available. Terminal errors keep their `message` field and include
+the same code when SSH fails to connect. Older Gates may omit the code.
+
+`GET /api/servers/:id/ai-tools?login=1` takes the SSH account ID. It returns `platform` and installed `tools`,
+including connected tools, without checking releases or changing connections. Check this on opening a draft
+and after closing sign-in. Only pause sending when `loginRequired === true` and `signedIn === false`.
+An unknown login omits `signedIn`. Missing fields on older Gates allow sending. Gate checks Codex's active
+provider via `account/read` without refreshing tokens and respects external keys and Claude cloud providers.
+
+Native authentication failures can carry `errorCode: "signed_out"` on a monitor server, a failed turn's
+`notice` item, an input error or the `{session, error}` response after a first send fails.
+Keep using the original `text` or `error` for details. Gate uses ACP authentication errors, Codex
+`unauthorized` and SDK `authentication_failed` fields. Pi only supplies text. History can restore the marker
+for the latest failed Codex turn or when an SDK preserves the typed error. ACP replay and some SDK histories
+omit that information. Gate never guesses from message text.
 
 For Codex, the account Gate uses one connection to the shared app-server daemon through its native Unix socket and
 opens no public Codex port. It starts an absent daemon without restarting an existing one.

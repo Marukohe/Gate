@@ -18,7 +18,7 @@ it('discovers concrete aliases across includes, ignores patterns and comments, a
   expect(await listSshHosts(join(dir, 'missing'))).toEqual([]);
 });
 
-it('imports OpenSSH-resolved fields with defaults and includes, never reads or returns key contents', async () => {
+it('imports OpenSSH-resolved fields with defaults and includes, never returns key contents', async () => {
   const key = join(dir, 'private key'); await writeFile(key, 'private-key-marker');
   const included = join(dir, 'included.conf');
   await writeFile(included, `Host actual alias\n HostName 127.0.0.1\n User fixture\n Port 22022\n IdentityFile "${key}"\n`);

@@ -319,6 +319,7 @@ it('checks logins independently of live connections and keeps failed probes unkn
 if [ "$1" = -ilc ]; then
   echo "Welcome"
   if [ "$MODE" = interactive ]; then export MODE=in; fi
+  if [ "$MODE" = external ]; then export OPENAI_API_KEY=test-secret; fi
 fi
 exec /bin/sh -c "$2"
 `, { mode: 0o700 });
@@ -344,6 +345,10 @@ esac
     });
     const manager = new ToolManager(db, agents);
     expect(servers).toHaveLength(5);
+    mode = 'external';
+    const external = await manager.inventory(account.id, false, true);
+    expect(external.tools.find(t => t.id === 'codex')?.loginRequired).toBe(false);
+    expect(JSON.stringify(external)).not.toContain('test-secret');
     for (mode of ['out', 'in', 'interactive', 'error', 'timeout']) {
       const { tools } = await manager.inventory(account.id);
       for (const server of servers) {
@@ -355,6 +360,55 @@ esac
     }
     expect(reconnect).not.toHaveBeenCalled();
   } finally { agents.close(); db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('limits login inventory to installed tools, without version checks, monitor refresh or reconnect', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  const manager = new ToolManager(db, agents);
+  try {
+    const account = db.saveSshAccount(settings, new Map([['claude', 'claude'], ['codex', 'codex']]));
+    const files = new Map(['claude', 'codex', 'agy', 'opencode'].map(name => [name, binary('/bin/' + name)]));
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(files);
+    const monitor = vi.spyOn(agents, 'monitor');
+    const reconnect = vi.spyOn(agents, 'signedIn');
+    const native = vi.spyOn(agents, 'loginStatus').mockImplementation(async id =>
+      db.getServer(id)?.tool === 'codex' ? { signedIn: false, loginRequired: true } : undefined);
+    const network = vi.fn();
+    vi.stubGlobal('fetch', network);
+    let claude = { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' };
+    let external = false;
+    const commands = vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Darwin arm64';
+      if (command.includes('/bin/claude')) return loginResult(JSON.stringify(claude), claude.loggedIn ? 0 : 1);
+      if (command.includes('/bin/codex')) return loginResult('Not logged in', 1) + (external ? '\0external' : '');
+      if (command.includes('/bin/agy')) return loginResult('Not signed in', 1);
+      if (command.includes('/bin/opencode')) return loginResult('[]');
+      throw new Error('unexpected probe');
+    });
+    const read = async () => (await manager.inventory(account.id, false, true)).tools;
+    const installed = await read();
+    expect(installed).toHaveLength(4);
+    for (const tool of installed) {
+      expect(tool).toMatchObject({ state: 'installed', signedIn: false, loginRequired: tool.id !== 'opencode' });
+      if (['codex', 'claude'].includes(tool.id)) expect(tool.connectionId).toBeTruthy();
+    }
+    external = true;
+    expect((await read()).find(t => t.id === 'codex')?.loginRequired).toBe(false);
+    external = false;
+    native.mockResolvedValue(undefined);
+    expect((await read()).find(t => t.id === 'codex')?.loginRequired).toBeUndefined();
+    for (const [authMethod, apiProvider] of [['api_key', 'firstParty'], ['third_party', 'bedrock'], ['third_party', 'vertex'], ['third_party', 'foundry']]) {
+      claude = { loggedIn: true, authMethod, apiProvider };
+      expect((await read()).find(t => t.id === 'claude')).toMatchObject({ signedIn: true, loginRequired: false });
+    }
+    claude = { loggedIn: false, authMethod: '', apiProvider: '' };
+    expect((await read()).find(t => t.id === 'claude')?.loginRequired).toBeUndefined();
+    expect(commands.mock.calls.some(([, command]) => command.includes('--version'))).toBe(false);
+    expect(network).not.toHaveBeenCalled();
+    expect(monitor).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+  } finally { agents.close(); db.close(); }
 });
 
 it('refreshes Claude login and usage on terminal success without restarting a busy backend', async () => {

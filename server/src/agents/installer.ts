@@ -61,25 +61,34 @@ async function loginStatus(ssh: Client, binary: Binary, check: NonNullable<Insta
   const command = [binary.file, ...check.args].map(quote).join(' ');
   // Separate shell startup messages from the native response. Some CLIs use exit 1 for both
   // signed-out and command errors, so the adapter needs the response and the exit code.
+  // Only export the presence of an alternative credential, never its value.
+  const external = check.externalAuthEnv?.map(name => '[ -n "${' + name + ':-}" ]').join(' || ');
   const script = `${envExports(proxyEnv)}
 printf '\\000'
 ${command} </dev/null ${check.includeStderr ? '2>&1' : '2>/dev/null'}
-printf '\\000%d' "$?"`;
+printf '\\000%d' "$?"
+${external ? `if ${external}; then printf '\\000external'; fi` : ''}`;
   const probe = async (interactive: boolean) => {
     try {
       const raw = await execRemote(ssh, toolShell(binary, script, interactive), 10_000);
-      const [, output, status] = raw.split('\0');
+      const [, output, status, mode] = raw.split('\0');
       if (!status || !/^\d+$/.test(status)) return;
       const code = Number(status);
-      return check.signedIn(output.trim(), code);
+      const signedIn = check.signedIn(output.trim(), code);
+      const loginRequired = mode === 'external' ? false
+        : check.loginRequired ? check.loginRequired(output.trim()) : !!check.required;
+      return { signedIn, loginRequired };
     } catch { return undefined; }
   };
   const first = await probe(false);
-  if (first === true) return true;
+  if (first?.signedIn) return first;
   // Credentials can be set only in ~/.bashrc or ~/.zshrc. Both shells must confirm a missing login.
   const fallback = await probe(true);
-  if (fallback === true) return true;
-  if (first === false && fallback === false) return false;
+  if (fallback?.signedIn) return fallback;
+  const signedIn = first?.signedIn === false && fallback?.signedIn === false ? false : undefined;
+  const loginRequired = first?.loginRequired === false || fallback?.loginRequired === false ? false
+    : first?.loginRequired && fallback?.loginRequired;
+  return { signedIn, loginRequired };
 }
 
 async function inspect(
@@ -103,7 +112,7 @@ async function inspect(
     status.state = 'installed';
     const check = installer.checkLogin;
     if (check) {
-      status.signedIn = connected && check.connectionProvesLogin ? true : await loginStatus(ssh, binary, check, proxyEnv);
+      status.signedIn = connected && check.connectionProvesLogin ? true : (await loginStatus(ssh, binary, check, proxyEnv)).signedIn;
       if (!connected && check.required && status.signedIn === false) status.state = 'signin';
     }
   } catch {
@@ -276,15 +285,32 @@ export class ToolManager {
     return () => { closed = true; clearTimeout(initial); clearInterval(interval); };
   }
 
-  async inventory(id: string, setupOnly = false): Promise<ToolInventory> {
+  private async loginOnly(ssh: Client, { adapter: { tool, installer }, previous, binary }: Target): Promise<ToolStatus> {
+    const status: ToolStatus = { id: tool.id, name: tool.name, state: 'installed', source: installer.source,
+      hint: installer.hint, connectionId: previous?.id };
+    const check = installer.checkLogin;
+    if (!binary || !check) return status;
+    const native = previous && await this.agents.loginStatus(previous.id).catch(() => undefined);
+    if (native?.signedIn || native?.loginRequired === false) return { ...status, ...native };
+    const cli = await loginStatus(ssh, binary, check);
+    // A CLI login or an external key in either shell overrides a missing daemon account.
+    if (native && cli.signedIn === false && cli.loginRequired !== false) return { ...status, ...native };
+    return { ...status, ...cli };
+  }
+
+  async inventory(id: string, setupOnly = false, loginOnly = false): Promise<ToolInventory> {
     const account = this.account(id);
     const ssh = await connectSsh(account, AbortSignal.timeout(65_000));
     try {
       const system = await platform(ssh);
       const connections = this.connections(account);
       const adapters = this.agents.adapters.filter(supported).filter(adapter =>
-        !setupOnly || !connections.some(server => server.tool === adapter.tool.id));
+        loginOnly || !setupOnly || !connections.some(server => server.tool === adapter.tool.id));
       const targets = await locate(ssh, adapters, connections);
+      if (loginOnly) {
+        const tools = await Promise.all(targets.filter(t => t.binary).map(t => this.loginOnly(ssh, t)));
+        return { platform: system, tools };
+      }
       const proxyEnv = setupOnly ? undefined : await interactiveProxyEnv(ssh);
       const live = new Map(this.agents.monitor().servers.map((server) => [server.id, server]));
       const tools = await Promise.all(targets.map(target =>

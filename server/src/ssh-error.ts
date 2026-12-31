@@ -6,6 +6,8 @@ const messages: Record<SshErrorCode, string> = {
   auth_failed: 'SSH authentication failed. Check the username and password or key.',
   passphrase_required: 'This SSH key needs a passphrase.',
   passphrase_incorrect: 'Could not unlock the SSH key. Check its passphrase.',
+  key_not_found: 'The SSH key file was not found. Check its path on the machine running Gate.',
+  not_ssh: 'This port did not respond with SSH. Check the SSH port.',
   key_unreadable: 'Gate could not read the SSH key file. Check its path and permissions.',
   key_invalid: 'Gate could not use this file as an SSH private key. Check the file and key format.',
   host_not_found: 'Could not find the SSH host. Check its name or IP address.',
@@ -16,7 +18,7 @@ const messages: Record<SshErrorCode, string> = {
 };
 
 export class SshError extends Error {
-  constructor(readonly errorCode: SshErrorCode) {
+  constructor(readonly errorCode: SshErrorCode, readonly platform?: { system: string; arch: string }) {
     super(messages[errorCode]);
   }
 }

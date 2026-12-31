@@ -3,6 +3,8 @@ import type { ClientChannel } from 'ssh2';
 import { connectSsh, execRemote, quote, projectPathsCommand, runShell, type ConnectionSettings } from '../../ssh.js';
 import WebSocket from 'ws';
 import { listRemoteDirectory, listRemoteFolders, readRemoteFile } from '../../session-files.js';
+import { SignedOutError } from '../backend.js';
+import { isRecord } from '../shared.js';
 import { resolveTool, toolCommand } from '../executable.js';
 import type { DirectoryListing, FolderListing, ShellResult } from '../../types.js';
 
@@ -28,7 +30,10 @@ export class CodexRpc extends EventEmitter {
       const request = this.pending.get(String(message.id));
       if (!request) return;
       clearTimeout(request.timer); this.pending.delete(String(message.id));
-      if (message.error) request.reject(new Error(message.error.message));
+      if (message.error) {
+        const { data, message: text } = message.error;
+        request.reject(isRecord(data) && data.codexErrorInfo === 'unauthorized' ? new SignedOutError(text) : new Error(text));
+      }
       else request.resolve(message.result);
     });
     socket.on('error', () => socket.terminate());

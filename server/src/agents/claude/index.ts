@@ -45,6 +45,14 @@ export const claudeAdapter: AgentAdapter = {
     login: ['auth', 'login'],
     checkLogin: {
       args: ['auth', 'status'], required: true,
+      externalAuthEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN',
+        'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'],
+      loginRequired(output) {
+        const status = JSON.parse(output);
+        if (status?.apiProvider && status.apiProvider !== 'firstParty') return false;
+        if (['api_key', 'api_key_helper', 'third_party', 'oauth_token'].includes(status?.authMethod)) return false;
+        if (status?.apiProvider === 'firstParty' && ['none', 'claudeai', 'oauth'].includes(status.authMethod)) return true;
+      },
       signedIn(output, code) {
         // Claude also returns JSON on exit 1 when signed out.
         const status = JSON.parse(output);

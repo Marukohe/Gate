@@ -1,4 +1,5 @@
 import type { Router } from 'express';
+import { httpErrorBody } from '../http-error.js';
 import { inputTurnId } from '../agents/service.js';
 import type { Item, ServerEvent, Session, SessionDetail, SideQuestionTurn } from '../types.js';
 import { fastEtag, fastHash, filePath, sendCachedJson, text, type RouteContext } from './helpers.js';
@@ -10,7 +11,7 @@ const DETAIL_CACHE_TTL = 2 * 60_000;
 
 // Compact immutable fingerprint so backends/fixtures mutating objects in place never cause false cache hits,
 // without retaining a duplicate full copy of every item's text and base64 images in memory.
-type ItemSnap = readonly [string, Item['kind'], number, string, string | undefined, string | undefined, string | undefined];
+type ItemSnap = readonly [string, Item['kind'], Item['errorCode'], number, string, string | undefined, string | undefined, string | undefined];
 type DetailSnap = {
   session: Session;
   items: ItemSnap[];
@@ -44,6 +45,7 @@ function snapshotDetail(detail: SessionDetail, displayName: string | undefined, 
       return [
         item.id,
         item.kind,
+        item.errorCode,
         content.length,
         fastHash(content),
         item.title,
@@ -81,7 +83,7 @@ function sameSnap(a: DetailSnap, b: DetailSnap): boolean {
   for (let i = 0; i < a.items.length; i++) {
     const x = a.items[i], y = b.items[i];
     if (x[0] !== y[0] || x[1] !== y[1] || x[2] !== y[2] || x[3] !== y[3] ||
-        x[4] !== y[4] || x[5] !== y[5] || x[6] !== y[6]) return false;
+        x[4] !== y[4] || x[5] !== y[5] || x[6] !== y[6] || x[7] !== y[7]) return false;
   }
   return true;
 }
@@ -129,7 +131,7 @@ export function registerSessionRoutes(router: Router, { db, agents }: RouteConte
     try {
       const result = await agents.input(req.params.id, session.id, prompt, undefined, model, effort, images, serviceTier);
       res.status(201).json({ session, turnId: inputTurnId(result) });
-    } catch (error) { res.status(201).json({ session, error: (error as Error).message }); }
+    } catch (error) { res.status(201).json({ session, ...httpErrorBody(error as Error) }); }
   });
   router.get('/servers/:id/sessions/:thread', async (req, res) => {
     const { id, thread } = req.params;
