@@ -41,16 +41,22 @@ curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh 
 irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 ```
 
-Gate starts after installing, without Node.js. Later, use `gate` to start it and `gate update` to update it.
+No Node.js required. Then start Gate:
 
-1. Open `http://localhost:3030` and sign in with the token from `~/.gate/token`.
+```bash
+gate
+```
+
+1. Open the sign-in link `gate` prints (keep it private), or open `http://localhost:3030` and sign in with `~/.gate/token`.
 2. Click **+** next to **Servers** and pick an SSH host, or enter one. To use this computer, add it the same way.
 3. Gate finds the coding tools on that server. Install missing ones or sign in under **AI tools**.
 4. Open a saved session or start a new one.
 
+`gate` runs in the background, keeps running after you close the terminal, and enables start at boot/login by default. Use `gate` again to print the sign-in link, `gate stop` to stop, `gate status` to check, `gate autostart off` to turn off autostart, `gate update` to update, and `gate uninstall` to remove Gate.
+
 To use your phone, open port 3030 of the computer that runs Gate. [Use HTTPS](docs/architecture.md#security-and-data) outside a trusted network.
 
-See [installation and setup](docs/install.md) for npm, other ports, tool versions and updates.
+See [installation and setup](docs/install.md) for npm, other ports, foreground mode, autostart details, tool versions, updates and uninstalling.
 
 ## A closer look
 

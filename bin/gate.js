@@ -1,18 +1,47 @@
 #!/usr/bin/env node
 
 import { parseArgs } from 'node:util';
+import path from 'node:path';
 import { installedVersion, installPrefix, update } from './update.js';
 import { serve } from './serve.js';
-
-import { runningInstance, standalone } from './standalone.js';
-import { homedir } from 'node:os';
-import path from 'node:path';
+import { inspectRunning } from './standalone.js';
+import {
+  defaultDataDir,
+  disableAutostart,
+  enableAutostart,
+  getAutostartStatus,
+  readCliState,
+} from './autostart.js';
+import {
+  displayUrl,
+  shouldRunForeground,
+  startBackground,
+  stopInstance,
+  uninstallGate,
+} from './lifecycle.js';
+import {
+  HELP_TEXT,
+  formatAlreadyRunningConflict,
+  formatAlreadyRunningPlain,
+  formatAlreadyRunningTty,
+  formatAutostartLine,
+  formatAutostartUpdated,
+  formatPortInUse,
+  formatStartFailed,
+  formatStarted,
+  formatStatus,
+  formatStopFailed,
+  formatStopped,
+  formatUninstallResult,
+} from './messages.js';
 
 const { values, positionals } = parseArgs({
   options: {
-    port: { type: 'string', short: 'p', default: '3030' },
-    host: { type: 'string', short: 'h', default: '0.0.0.0' },
+    port: { type: 'string', short: 'p' },
+    host: { type: 'string', short: 'h' },
     'data-dir': { type: 'string', short: 'd' },
+    foreground: { type: 'boolean', short: 'f', default: false },
+    purge: { type: 'boolean', default: false },
     help: { type: 'boolean', default: false },
     version: { type: 'boolean', short: 'v', default: false },
   },
@@ -21,41 +50,119 @@ const { values, positionals } = parseArgs({
 });
 
 if (values['data-dir']) process.env.GATE_DATA_DIR = values['data-dir'];
+const dataDir = path.resolve(values['data-dir'] || defaultDataDir());
+
 if (values.help) {
-  console.log(`
-Usage: gate [options]
-       gate update
-
-Commands:
-  update                  Install the latest Gate release from GitHub
-
-Options:
-  -p, --port <port>        Port to listen on (default: 3030)
-  -h, --host <host>        Host to bind to (default: 0.0.0.0)
-  -d, --data-dir <path>    Data directory for database (default: ~/.gate)
-  -v, --version           Show the installed version
-      --help               Show this help message
-`);
+  console.log(HELP_TEXT);
   process.exit(0);
 }
 
 if (values.version) {
   console.log(installedVersion());
-} else if (positionals[0] === 'update') {
+  process.exit(0);
+}
+
+const command = positionals[0];
+
+if (command === 'update') {
   try {
     await update();
   } catch (error) {
     console.error(`Gate update failed: ${error.message}`);
     process.exitCode = 1;
   }
+} else if (command === 'stop') {
+  const result = await stopInstance(dataDir);
+  if (result.error) {
+    console.error(formatStopFailed(result.error));
+    process.exitCode = 1;
+  } else {
+    console.log(formatStopped(result.stopped));
+  }
+} else if (command === 'status') {
+  const running = await inspectRunning(dataDir);
+  const autostart = await getAutostartStatus(dataDir);
+  console.log(formatStatus({
+    running: Boolean(running),
+    url: running ? displayUrl(running.host, running.port) : '',
+    dataDir,
+    autostart,
+  }));
+} else if (command === 'autostart') {
+  const action = positionals[1];
+  if (!action || action === 'status') {
+    const info = await getAutostartStatus(dataDir);
+    console.log(formatAutostartLine(info));
+  } else if (action === 'on' || action === 'enable') {
+    const running = await inspectRunning(dataDir);
+    const saved = readCliState(dataDir);
+    const port = values.port || (running ? String(running.port) : saved.port) || process.env.PORT || '3030';
+    const host = values.host || (running ? running.host : saved.host) || process.env.HOST || '0.0.0.0';
+    const info = await enableAutostart({ dataDir, port, host });
+    console.log(formatAutostartUpdated({ enabled: true, info }));
+    if (info.state === 'unsupported') process.exitCode = 1;
+  } else if (action === 'off' || action === 'disable') {
+    const running = await inspectRunning(dataDir);
+    await disableAutostart(dataDir);
+    console.log(formatAutostartUpdated({ enabled: false, stillRunning: Boolean(running) }));
+  } else {
+    console.error("Usage: gate autostart [on|off]");
+    process.exitCode = 1;
+  }
+} else if (command === 'uninstall') {
+  try {
+    const result = await uninstallGate({ dataDir, purge: Boolean(values.purge) });
+    console.log(formatUninstallResult(result));
+  } catch (error) {
+    console.error(`Gate uninstall failed: ${error.message}`);
+    process.exitCode = 1;
+  }
+} else if (command) {
+  console.error(`Unknown command: ${command}\n`);
+  console.error(HELP_TEXT);
+  process.exitCode = 1;
 } else {
-  process.env.PORT = values.port;
-  process.env.HOST = values.host;
+  const explicitPort = values.port !== undefined;
+  const explicitHost = values.host !== undefined;
+  const saved = readCliState(dataDir);
+  const port = values.port || process.env.PORT || saved.port || '3030';
+  const host = values.host || process.env.HOST || saved.host || '0.0.0.0';
 
-  let prefix;
-  try { prefix = installPrefix(); } catch { /* Source and local installations can still run Gate. */ }
-  const existing = standalone && await runningInstance(process.env.GATE_DATA_DIR || path.join(homedir(), '.gate'));
-  if (existing) console.log('Gate is already running on ' + existing);
-  else if (prefix) serve(prefix);
-  else await import(new URL('../server/dist/index.js', import.meta.url).href);
+  const foreground = shouldRunForeground({ foreground: Boolean(values.foreground) });
+
+  if (!foreground) {
+    const result = await startBackground({
+      dataDir,
+      port,
+      host,
+      explicitPort,
+      explicitHost,
+    });
+    if (!result.ok) {
+      if (result.conflict) console.error(formatAlreadyRunningConflict(result));
+      else if (result.portInUse) console.error(formatPortInUse(result.port));
+      else console.error(formatStartFailed(result));
+      process.exitCode = 1;
+    } else if (result.alreadyRunning) {
+      console.log(formatAlreadyRunningTty({ loginLink: result.loginLink }));
+    } else {
+      const autostartNote = result.autostart ? formatAutostartLine(result.autostart) : '';
+      console.log(formatStarted({ loginLink: result.loginLink, autostartNote }));
+    }
+  } else {
+    process.env.PORT = String(port);
+    process.env.HOST = String(host);
+    process.env.GATE_DATA_DIR = dataDir;
+
+    let prefix;
+    try { prefix = installPrefix(); } catch { /* Source and local installations can still run Gate. */ }
+    const existing = await inspectRunning(dataDir);
+    if (existing) {
+      console.log(formatAlreadyRunningPlain(existing.url));
+    } else if (process.env.GATE_ACCOUNT === '1' || process.env.GATE_SOCKET) {
+      await import(new URL('../server/dist/index.js', import.meta.url).href);
+    } else {
+      serve(prefix);
+    }
+  }
 }

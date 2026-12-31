@@ -200,9 +200,27 @@ const writePidFile = (file: string) => {
 const started = () => {
   console.log(`Gate running on ${socketPath ?? `http://${host}:${port}`}\nAccess token: ${source}`);
   updates.ready();
+  if (process.env.GATE_UPDATE_WORKER !== '1' && process.connected) {
+    process.send?.({ type: 'gate:ready' }, () => {});
+  }
   apns?.start();
   checkTasks();
 };
+http.on('error', (error: NodeJS.ErrnoException) => {
+  if (!socketPath) {
+    const inUse = error.code === 'EADDRINUSE' || /port\s+\d+\s+in\s+use/i.test(error.message);
+    if (inUse) {
+      const nextPort = port < 65535 ? port + 1 : 3031;
+      console.error(`Port ${port} is already in use.\nRun 'gate -p ${nextPort}' to use another port.`);
+      process.exit(1);
+    }
+    if (error.code === 'EACCES' || error.code === 'EADDRNOTAVAIL') {
+      console.error(`Could not listen on ${host}:${port}: ${error.message}`);
+      process.exit(1);
+    }
+  }
+  throw error;
+});
 if (socketPath) {
   await removeStaleSocket(socketPath);
   const umask = process.umask(0o077);

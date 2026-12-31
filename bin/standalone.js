@@ -271,19 +271,40 @@ export async function unpackRelease(release, signal) {
   }
 }
 
-export async function runningInstance(dataDir) {
+export function runningRecordPath(dataDir) {
+  return path.join(path.resolve(dataDir), 'standalone-running.json');
+}
+
+export async function inspectRunning(dataDir) {
   try {
-    const { pid, url, key } = JSON.parse(readFileSync(path.join(dataDir, 'standalone-running.json'), 'utf8'));
-    if (!Number.isInteger(pid) || pid <= 0 || !/^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(url)) return;
+    const raw = JSON.parse(readFileSync(runningRecordPath(dataDir), 'utf8'));
+    const { pid, url, key } = raw;
+    if (!Number.isInteger(pid) || pid <= 0 || !/^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(url)) return null;
     process.kill(pid, 0);
-    if (!/^[a-f0-9]{64}$/.test(key)) return;
+    if (!/^[a-f0-9]{64}$/.test(key)) return null;
     const challenge = randomUUID();
     const response = await fetch(url + '/api/auth', {
       headers: { 'X-Gate-Challenge': challenge }, redirect: 'error', signal: AbortSignal.timeout(1500),
     });
     const proof = createHmac('sha256', key).update(challenge).digest('hex');
-    if (response.headers.get('X-Gate-Proof') === proof) return url;
+    if (response.headers.get('X-Gate-Proof') === proof) {
+      const parsed = new URL(url);
+      return {
+        pid,
+        url,
+        host: typeof raw.host === 'string' ? raw.host : parsed.hostname,
+        port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
+        key,
+        service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+      };
+    }
   } catch { /* A clean shutdown or a stale PID leaves no running Gate. */ }
+  return null;
+}
+
+export async function runningInstance(dataDir) {
+  const info = await inspectRunning(dataDir);
+  return info?.url;
 }
 
 export async function updateRunning(url, token) {
