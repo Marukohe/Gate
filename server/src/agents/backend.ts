@@ -58,8 +58,14 @@ export type InstallRecipe = {
   source: string;
   login: string[];
   legacyExecutables?: string[];
-  checkLogin?: string[];
-  optionalLogin?: { args: string[]; signedIn: (output: string) => boolean | undefined };
+  checkLogin?: {
+    args: string[];
+    // Require sign-in before connecting a new tool. Existing connections stay usable.
+    required?: boolean;
+    connectionProvesLogin?: boolean;
+    includeStderr?: boolean;
+    signedIn: (output: string, exitCode: number) => boolean | undefined;
+  };
   hint?: string;
 } & (
   | { script: CliInstaller; npm: string | ((current: string) => string); manifest?: never }

@@ -37,9 +37,10 @@ export const qoderAdapter: AgentAdapter = {
   installer: {
     source: 'Qoder', login: ['login'], npm: '@qoder-ai/qodercli',
     script: { url: 'https://qoder.com/install', shell: 'bash', update: ['update'] },
-    optionalLogin: {
+    checkLogin: {
       args: ['status', '--output', 'json'],
-      signedIn(output) {
+      signedIn(output, code) {
+        if (code !== 0) return;
         const status = JSON.parse(output);
         return typeof status?.logged_in === 'boolean' ? status.logged_in : undefined;
       },

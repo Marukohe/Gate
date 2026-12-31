@@ -17,9 +17,10 @@ export const openCodeAdapter: AgentAdapter = {
     script: { url: 'https://opencode.ai/v2/install', shell: 'bash', update: ['upgrade'], brew: 'opencode' },
     login: ['auth', 'login'],
     // Local models can work without a provider account. Older versions may lack JSON output.
-    optionalLogin: {
+    checkLogin: {
       args: ['auth', 'list', '--format', 'json'],
-      signedIn(output) {
+      signedIn(output, code) {
+        if (code !== 0) return;
         const providers: unknown = JSON.parse(output);
         if (!Array.isArray(providers) || !providers.every(item => Array.isArray(item?.connections))) return undefined;
         return providers.some(item => item.connections.length > 0);

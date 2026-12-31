@@ -1,9 +1,16 @@
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Client } from 'ssh2';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { platformKey } from '../node-release.js';
 import { createDb } from '../db.js';
 import { createAgentService } from '../agents/registry.js';
+import { AgentService } from '../agents/service.js';
+import type { AgentBackend } from '../agents/backend.js';
+import { claudeAdapter } from '../agents/claude/index.js';
 import { clearReleaseCache, installationScript, isNewerVersion } from '../agents/install-package.js';
 import { ToolManager } from '../agents/installer.js';
 import * as transport from '../ssh.js';
@@ -21,6 +28,7 @@ afterEach(() => {
 
 const settings = { name: 'Dev', host: 'dev', username: 'me', port: 22, authType: 'privateKey' as const };
 const binary = (file: string) => ({ file, path: '/bin' });
+const loginResult = (output: string, code = 0) => `\0${output}\0${code}`;
 
 it('runs each vendor script in its recommended shell without changing the destination', () => {
   const agents = createAgentService();
@@ -146,7 +154,7 @@ it.each([
     vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
       if (command === 'uname -sm') return 'Darwin arm64';
       if (command.includes('--version')) return 'opencode v2.4.4';
-      return output;
+      return loginResult(output);
     });
     const release = vi.fn();
     vi.stubGlobal('fetch', release);
@@ -247,7 +255,7 @@ it('resolves native claude instead of legacy claude-agent-acp during inventory a
     vi.stubGlobal('fetch', async () => Response.json({ version: '2.1.347' }));
     vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
       if (command === 'uname -sm') return 'Darwin arm64';
-      if (command.includes('auth') && command.includes('status')) return 'yes';
+      if (command.includes('auth') && command.includes('status')) return loginResult('{"loggedIn":true}');
       return '2.1.333 (Claude Code)';
     });
     const inv = await manager.inventory(account.id);
@@ -270,9 +278,9 @@ it('detects Antigravity login via login --status and Pi login via --list-models'
     vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
       if (command === 'uname -sm') return 'Linux x86_64';
       if (command.includes('agy') && command.includes('--version')) return '1.5.31';
-      if (command.includes('agy') && command.includes('--status')) return 'yes';
+      if (command.includes('agy') && command.includes('--status')) return loginResult('Signed in');
       if (command.includes('pi') && command.includes('--version')) return '1.10.0';
-      if (command.includes('pi') && command.includes('--list-models')) return 'provider  model\ndeepseek  deepseek-flash';
+      if (command.includes('pi') && command.includes('--list-models')) return loginResult('provider  model\ndeepseek  deepseek-flash');
       return '';
     });
     const inv = await manager.inventory(account.id, true);
@@ -282,9 +290,9 @@ it('detects Antigravity login via login --status and Pi login via --list-models'
     vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
       if (command === 'uname -sm') return 'Linux x86_64';
       if (command.includes('agy') && command.includes('--version')) return '1.5.31';
-      if (command.includes('agy') && command.includes('--status')) return 'no';
+      if (command.includes('agy') && command.includes('--status')) return loginResult('Not signed in', 1);
       if (command.includes('pi') && command.includes('--version')) return '1.10.0';
-      if (command.includes('pi') && command.includes('--list-models')) return 'No models available. Use /login to log into a provider.';
+      if (command.includes('pi') && command.includes('--list-models')) return loginResult('No models available. Use /login to log into a provider.');
       return '';
     });
     const signedOut = await manager.inventory(account.id, true);
@@ -293,7 +301,98 @@ it('detects Antigravity login via login --status and Pi login via --list-models'
   } finally { agents.close(); db.close(); }
 });
 
-it('falls back to interactive shell env for login checks, trusts live connected tools, and reconnects errored tools after terminal login', async () => {
+it('checks logins independently of live connections and keeps failed probes unknown', async () => {
+  const db = createDb(':memory:');
+  const agents = createAgentService();
+  const dir = mkdtempSync(join(tmpdir(), 'gate-login-'));
+  try {
+    const files = new Map(['claude', 'qodercli', 'codex', 'opencode', 'pi'].map(name => [name, binary(join(dir, name))]));
+    const account = db.saveSshAccount(settings, new Map([...files.keys()].map(name => [name === 'qodercli' ? 'qoder' : name, name])));
+    const servers = db.listServers().filter(server => server.tool !== 'ssh')
+      .map(server => ({ ...server, state: 'connected' as const, sessions: [], hasMore: false, supportsUsage: true }));
+    vi.spyOn(agents, 'monitor').mockReturnValue({ servers });
+    const reconnect = vi.spyOn(agents, 'signedIn');
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(files);
+    vi.stubGlobal('fetch', async () => Response.json({ version: '2.1.333' }));
+    const shell = join(dir, 'shell');
+    writeFileSync(shell, `#!/bin/sh
+if [ "$1" = -ilc ]; then
+  echo "Welcome"
+  if [ "$MODE" = interactive ]; then export MODE=in; fi
+fi
+exec /bin/sh -c "$2"
+`, { mode: 0o700 });
+    for (const { file } of files.values()) writeFileSync(file, `#!/bin/sh
+if [ "$1" = --version ]; then echo 2.1.333; exit; fi
+if [ "$MODE" = error ]; then echo "Read failed" >&2; exit 1; fi
+case "$*" in
+  "auth status") if [ "$MODE" = in ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; exit 1; fi ;;
+  "status --output json") if [ "$MODE" = in ]; then echo '{"logged_in":true}'; else echo '{"logged_in":false}'; fi ;;
+  "login status") if [ "$MODE" = in ]; then exit 0; else echo "Not logged in" >&2; exit 1; fi ;;
+  "auth list --format json") if [ "$MODE" = in ]; then echo '[{"connections":[{}]}]'; else echo '[]'; fi ;;
+  "--list-models") if [ "$MODE" = in ]; then echo "provider  model"; else echo "No models available"; fi ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+    let mode = 'out';
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Darwin arm64';
+      if (mode === 'timeout' && command.includes('-ilc')) throw new Error('Remote command timed out');
+      return execFileSync('/bin/sh', ['-c', command], {
+        encoding: 'utf8', env: { SHELL: shell, MODE: mode, HOME: dir, PATH: '/bin:/usr/bin' }, stdio: 'pipe',
+      }).trim();
+    });
+    const manager = new ToolManager(db, agents);
+    expect(servers).toHaveLength(5);
+    for (mode of ['out', 'in', 'interactive', 'error', 'timeout']) {
+      const { tools } = await manager.inventory(account.id);
+      for (const server of servers) {
+        const tool = tools.find(t => t.id === server.tool);
+        expect(tool, mode).toMatchObject({ state: 'installed', connectionId: server.id });
+        expect(tool?.signedIn, mode + ' ' + server.tool).toBe(
+          mode === 'timeout' || mode === 'error' ? undefined : mode !== 'out');
+      }
+    }
+    expect(reconnect).not.toHaveBeenCalled();
+  } finally { agents.close(); db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('refreshes Claude login and usage on terminal success without restarting a busy backend', async () => {
+  const db = createDb(':memory:');
+  const account = db.saveSshAccount(settings, new Map([['claude', 'claude']]));
+  const connection = db.listServers().find(server => server.tool === 'claude')!;
+  const backend = Object.assign(new EventEmitter(), {
+    sync: vi.fn(), close: vi.fn(), hasActiveWork: () => true, signedIn: vi.fn(),
+    accountUsage: vi.fn().mockResolvedValueOnce({ buckets: [] }).mockResolvedValueOnce({ buckets: [{ id: 'claude' }] }),
+    monitor: () => ({ servers: [{ id: connection.id, state: 'connected' }] }),
+  });
+  const agents = new AgentService([{ ...claudeAdapter, createBackend: () => backend as unknown as AgentBackend }], 'claude');
+  try {
+    agents.sync([connection]);
+    const manager = new ToolManager(db, agents);
+    vi.spyOn(executables, 'resolveTools').mockResolvedValue(new Map([['claude', binary('/bin/claude')]]));
+    vi.stubGlobal('fetch', async () => Response.json({ version: '2.1.333' }));
+    let loggedIn = false;
+    vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
+      if (command === 'uname -sm') return 'Darwin arm64';
+      if (command.includes('--version')) return '2.1.333';
+      return loginResult(JSON.stringify({ loggedIn }), loggedIn ? 0 : 1);
+    });
+    expect((await manager.inventory(account.id)).tools[0].signedIn).toBe(false);
+    expect((await agents.accountUsage(connection.id)).buckets).toEqual([]);
+    const channel = new EventEmitter();
+    const ssh = { exec: (_cmd: string, _opts: object, done: (err: null, stream: EventEmitter) => void) => done(null, channel) };
+    await manager.login(ssh as unknown as Client, account, 'claude', { rows: 24, cols: 80 });
+    loggedIn = true;
+    channel.emit('exit', 0);
+    expect((await manager.inventory(account.id)).tools[0].signedIn).toBe(true);
+    expect((await agents.accountUsage(connection.id)).buckets).toEqual([{ id: 'claude' }]);
+    expect(backend.signedIn).not.toHaveBeenCalled();
+    expect(backend.sync).toHaveBeenCalledOnce();
+  } finally { agents.close(); db.close(); }
+});
+
+it('falls back to interactive login, trusts connected Antigravity and reconnects errored tools after terminal login', async () => {
   const db = createDb(':memory:');
   const agents = createAgentService();
   try {
@@ -311,7 +410,7 @@ it('falls back to interactive shell env for login checks, trusts live connected 
     vi.spyOn(transport, 'execRemote').mockImplementation(async (_ssh, command) => {
       if (command === 'uname -sm') return 'Linux x86_64';
       if (command.includes('--version')) return '1.6.4';
-      if (command.includes('--status')) return command.includes('-ilc') ? 'yes' : 'no';
+      if (command.includes('--status')) return command.includes('-ilc') ? loginResult('Signed in') : loginResult('Not signed in', 1);
       return '';
     });
     const recovered = await manager.inventory(account.id);

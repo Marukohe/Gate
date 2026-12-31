@@ -46,6 +46,15 @@ it('falls back to usage alone if the CLI rejects combined control input', async 
 });
 
 it('distinguishes unavailable plan limits from an incompatible CLI response', async () => {
+  for (const apiKeySource of [undefined, 'none']) {
+    await expect(readClaudeUsage(cli({ rate_limits_available: false }, 'success', { tokenSource: 'none', apiKeySource })))
+      .rejects.toThrow('Claude Code is not signed in. Open AI tools and choose Sign in.');
+  }
+  await expect(readClaudeUsage(cli({ rate_limits_available: false }, 'success', {
+    tokenSource: 'none', apiKeySource: 'ANTHROPIC_API_KEY',
+  }))).rejects.toThrow('unavailable for this login');
+  await expect(readClaudeUsage(cli({ rate_limits_available: false }, 'success', { tokenSource: 'oauth' })))
+    .rejects.toThrow('unavailable for this login');
   await expect(readClaudeUsage(cli({ rate_limits_available: false }))).rejects.toThrow('unavailable for this login');
   await expect(readClaudeUsage(cli(null, 'error'))).rejects.toThrow('Update the Claude CLI');
   await expect(readClaudeUsage(cli({ rate_limits_available: true, rate_limits: null }))).rejects.toThrow('Try again shortly');

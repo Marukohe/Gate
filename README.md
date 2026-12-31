@@ -107,6 +107,7 @@ Open `http://localhost:3030` and sign in with the token in `~/.gate/token` (or `
 
 Open **Edit server → AI tools** (or **Install AI tool** on an empty server) to check versions, connect existing CLIs, install missing tools, update them, or sign in through the embedded terminal (in Pi, run `/login` then `/quit`).
 
+- A connected tool can still need a login. Choose **Sign in** beside the tool, then refresh **Usage** to see its limits.
 - Account Gates run each tool's official installer as that SSH user, reuse existing CLIs, verify executables before switching paths, and keep previous installations on disk.
 - You can close the dialog while an installation runs and reopen **AI tools** anytime to check progress.
 

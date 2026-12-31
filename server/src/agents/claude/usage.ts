@@ -40,6 +40,12 @@ async function controls(rpc: Pick<AcpRpc, 'runTool'>, identify: boolean) {
 
 export async function readClaudeUsage(rpc: Pick<AcpRpc, 'runTool'>): Promise<AccountUsage> {
   let result = await controls(rpc, true).catch(() => undefined);
+  // API-key logins also report tokenSource "none", but lack subscription limits.
+  const keySource = result?.account?.apiKeySource;
+  if (result?.account?.tokenSource === 'none' && (!keySource || keySource === 'none') &&
+      !result.reply?.response?.rate_limits_available) {
+    throw new UsageError('Claude Code is not signed in. Open AI tools and choose Sign in.');
+  }
   // An older CLI may reject the combined input. Retry the original usage-only request.
   if (!result?.reply) result = await controls(rpc, false).catch(() => undefined);
   if (!result) throw new UsageError('Could not read Claude Code usage. Check that the claude CLI runs on this account.');

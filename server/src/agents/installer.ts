@@ -56,6 +56,32 @@ async function version(ssh: Client, binary: Binary) {
 const envExports = (env?: Record<string, string>) =>
   env ? Object.entries(env).map(([name, value]) => `export ${name}=${quote(value)}`).join('\n') : '';
 
+async function loginStatus(ssh: Client, binary: Binary, check: NonNullable<InstallRecipe['checkLogin']>,
+  proxyEnv?: Record<string, string>) {
+  const command = [binary.file, ...check.args].map(quote).join(' ');
+  // Separate shell startup messages from the native response. Some CLIs use exit 1 for both
+  // signed-out and command errors, so the adapter needs the response and the exit code.
+  const script = `${envExports(proxyEnv)}
+printf '\\000'
+${command} </dev/null ${check.includeStderr ? '2>&1' : '2>/dev/null'}
+printf '\\000%d' "$?"`;
+  const probe = async (interactive: boolean) => {
+    try {
+      const raw = await execRemote(ssh, toolShell(binary, script, interactive), 10_000);
+      const [, output, status] = raw.split('\0');
+      if (!status || !/^\d+$/.test(status)) return;
+      const code = Number(status);
+      return check.signedIn(output.trim(), code);
+    } catch { return undefined; }
+  };
+  const first = await probe(false);
+  if (first === true) return true;
+  // Credentials can be set only in ~/.bashrc or ~/.zshrc. Both shells must confirm a missing login.
+  const fallback = await probe(true);
+  if (fallback === true) return true;
+  if (first === false && fallback === false) return false;
+}
+
 async function inspect(
   ssh: Client,
   target: Target,
@@ -75,33 +101,10 @@ async function inspect(
     if (!binary) return status;
     status.version = await version(ssh, binary);
     status.state = 'installed';
-    if (installer.checkLogin) {
-      if (connected) {
-        status.signedIn = true;
-      } else {
-        const command = [binary.file, ...installer.checkLogin].map(quote).join(' ');
-        const prefix = envExports(proxyEnv);
-        const script = `${prefix ? `${prefix}\n` : ''}${command} </dev/null >/dev/null 2>&1 && echo yes || echo no`;
-        const first = await execRemote(ssh, toolShell(binary, script));
-        let signedIn = first.split('\n').at(-1) === 'yes';
-        if (!signedIn) {
-          // Retry with the user's interactive shell environment (~/.bashrc, ~/.zshrc) to match their terminal.
-          const fallback = await execRemote(ssh, toolShell(binary, script, true), 10_000).catch(() => '');
-          signedIn = fallback.split('\n').at(-1) === 'yes';
-        }
-        status.signedIn = signedIn;
-        if (!status.signedIn) status.state = 'signin';
-      }
-    } else if (installer.optionalLogin) {
-      if (connected) {
-        status.signedIn = true;
-      } else {
-        const { args, signedIn } = installer.optionalLogin;
-        const prefix = envExports(proxyEnv);
-        const cmd = prefix ? toolShell(binary, `${prefix}\n${[binary.file, ...args].map(quote).join(' ')}`) : toolCommand(binary, args);
-        status.signedIn = await execRemote(ssh, cmd, 10_000)
-          .then(signedIn).catch(() => undefined);
-      }
+    const check = installer.checkLogin;
+    if (check) {
+      status.signedIn = connected && check.connectionProvesLogin ? true : await loginStatus(ssh, binary, check, proxyEnv);
+      if (!connected && check.required && status.signedIn === false) status.state = 'signin';
     }
   } catch {
     return { ...status, state: 'error', error: 'Could not verify the tool. Check its path and runtime.' };

@@ -56,6 +56,8 @@ keep other project workflows out.
   saved SSH account. Keep monitor polling free of installation probes. Use vendor scripts with their default paths,
   reuse existing CLIs, and verify versions before attaching. Preserve connection IDs, preferences and active work.
   Login runs through a dedicated native PTY on the account Gate.
+  Check provider login separately from connectivity in AI tools. Only Antigravity requires login to list sessions.
+  Accept a login from either shell. Report signed out only when both checks confirm it. Keep failed probes unknown.
   SSH, SFTP, repository lookup and direct shell execution live outside tool-specific transports.
 - Keep each tool's metadata, native adapter, transport and protocol tests under its own directory in
   `server/src/agents/`. Export a typed factory from its `index.ts` and register it explicitly in the common registry.
