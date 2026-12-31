@@ -112,6 +112,28 @@ it('runs only on the account Gate that owns the sessions', async () => {
   } finally { backend.close(); }
 });
 
+it('preserves SDK authentication errors without tagging subsequent billing, network or model failures', async () => {
+  let error: string | undefined;
+  const { sdk } = fakeSdk(async function* () {
+    yield { type: 'assistant', error, uuid: 'a', message: { content: [{ type: 'text', text: 'Sign in' }] } };
+    yield { type: 'result', subtype: 'success', is_error: true, result: 'Sign in' };
+  });
+  sdk.getSessionMessages = async () => [{ type: 'assistant', uuid: 'saved', error: 'authentication_failed',
+    message: { content: [{ type: 'text', text: 'Expired' }] } }];
+  const backend = backendWith(sdk, () => []);
+  try {
+    await backend.refresh('c');
+    expect((await backend.detail('c', 's1')).items.at(-1)).toMatchObject({ kind: 'notice', errorCode: 'signed_out', text: 'Turn failed: Expired' });
+    for (error of ['authentication_failed', 'billing_error', 'server_error', 'model_not_found', undefined]) {
+      const { turnId } = await backend.input('c', 's1', 'hi');
+      await vi.waitFor(async () => expect((await backend.turnProgress('c', 's1', turnId))?.status).toBe('failed'));
+      const notice = (await backend.detail('c', 's1')).items.at(-1);
+      expect(notice).toMatchObject({ kind: 'notice', text: 'Turn failed: Sign in' });
+      expect(notice?.errorCode).toBe(error === 'authentication_failed' ? 'signed_out' : undefined);
+    }
+  } finally { backend.close(); }
+});
+
 it('explains Qoder credit failures and auto-approves tool requests while keeping questions interactive', async () => {
   const { sdk } = fakeSdk(async function* (_message, options) {
     const decision = await options.canUseTool('Edit', { file_path: '/work/a' }, { signal: new AbortController().signal,

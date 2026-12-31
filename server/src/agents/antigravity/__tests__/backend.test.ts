@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SignedOutError } from '../../backend.js';
 import { AgyService } from '../backend.js';
 import type { AcpRpc } from '../../acp/connection.js';
 import type { Server } from '../../../types.js';
@@ -34,6 +35,25 @@ beforeEach(() => {
   service = new AgyService(async () => peer as unknown as AcpRpc); service.sync([server]);
 });
 afterEach(() => service.close());
+
+it('marks ACP authentication failures in the monitor and the failed prompt, clearing on recovery', async () => {
+  await service.refresh(server.id);
+  const failure = new SignedOutError('Native reason');
+  peer.request.mockRejectedValueOnce(failure);
+  await service.refresh(server.id);
+  expect(service.monitor().servers[0]).toMatchObject({ state: 'error', error: failure.message, errorCode: 'signed_out' });
+  peer.request.mockRejectedValueOnce(new Error(failure.message));
+  await service.refresh(server.id);
+  expect(service.monitor().servers[0].errorCode).toBeUndefined();
+  await service.refresh(server.id);
+  await service.detail(server.id, 'native');
+  peer.request.mockRejectedValueOnce(failure);
+  await service.input(server.id, 'native', 'Work');
+  await vi.waitFor(() => expect(service.hasActiveWork()).toBe(false));
+  expect((await service.detail(server.id, 'native')).items.at(-1)).toMatchObject({
+    kind: 'notice', text: 'Turn failed: Native reason', errorCode: 'signed_out',
+  });
+});
 
 it('picks up a new login only when the ACP process is idle', async () => {
   await service.refresh(server.id);

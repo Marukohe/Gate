@@ -5,6 +5,9 @@ import type { Server as HttpServer } from 'node:http';
 import { createDb } from '../db.js';
 import { routes } from '../routes.js';
 import type { AgentService } from '../agents/service.js';
+import { ToolManager } from '../agents/installer.js';
+import { SignedOutError } from '../agents/backend.js';
+import { httpErrorBody } from '../http-error.js';
 import { INPUT_BODY_LIMIT } from '../images.js';
 
 let db: ReturnType<typeof createDb>;
@@ -22,7 +25,7 @@ beforeEach(async () => {
   vi.resetAllMocks(); db = createDb(':memory:');
   codex.supportsNativeRename.mockReturnValue(true);
   const app = express(); app.use(express.json({ limit: INPUT_BODY_LIMIT })); app.use(routes(db, codex as unknown as AgentService, hosts, discover));
-  app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(400).json({ error: error.message }));
+  app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(400).json(httpErrorBody(error)));
   http = app.listen(0, '127.0.0.1'); await new Promise<void>((resolve) => http.once('listening', resolve));
   const address = http.address(); origin = `http://127.0.0.1:${typeof address === 'object' && address?.port}`;
 });
@@ -387,6 +390,29 @@ it.each([{ turnId: 'first-turn' }, { turn: { id: 'first-turn' } }])('returns the
   const response = await send('/servers/server/sessions', { cwd: '/repo', prompt: 'Work' });
   expect(response.status).toBe(201);
   expect(await response.json()).toEqual({ session: { id: 'native' }, turnId: 'first-turn' });
+});
+
+it('selects read-only login inventory while retaining legacy setup mode', async () => {
+  const inventory = vi.spyOn(ToolManager.prototype, 'inventory').mockResolvedValue({ platform: 'linux-x64', tools: [] });
+  try {
+    for (const [query, setup, login] of [['?login=1', false, true], ['?setup=1', true, false], ['', false, false]] as const) {
+      const response = await fetch(origin + '/servers/account/ai-tools' + query);
+      expect(response.status).toBe(200);
+      expect(inventory).toHaveBeenLastCalledWith('account', setup, login);
+      expect(response.headers.get('cache-control')).toContain('no-store');
+    }
+  } finally { inventory.mockRestore(); }
+});
+
+it('preserves typed authentication errors on first input and later sends', async () => {
+  codex.create.mockResolvedValue({ id: 'native' });
+  codex.input.mockRejectedValue(new SignedOutError('Expired'));
+  const created = await send('/servers/server/sessions', { cwd: '/repo', prompt: 'Work' });
+  expect(created.status).toBe(201);
+  expect(await created.json()).toEqual({ session: { id: 'native' }, error: 'Expired', errorCode: 'signed_out' });
+  const sent = await send('/servers/server/sessions/native/input', { text: 'Work' });
+  expect(sent.status).toBe(400);
+  expect(await sent.json()).toEqual({ error: 'Expired', errorCode: 'signed_out' });
 });
 
 it('validates before creation and returns the created native thread when its first input fails', async () => {

@@ -4,6 +4,11 @@ import type { DirectoryListing, FolderListing, ModelOption, MonitorServer, Serve
 export type ShellTarget = string | { cwd: string };
 export type TurnProgress = { status: 'running' | 'done' | 'failed'; error?: string };
 
+// Only native, structured authentication failures qualify. Never infer this from display text.
+export class SignedOutError extends Error {
+  readonly errorCode = 'signed_out';
+}
+
 export class SessionDirectoryRequired extends Error {}
 
 // Each backend owns its tool's connections and translates its sessions, actions, and events into Gate types.
@@ -29,6 +34,8 @@ export interface AgentBackend {
   models(serverId: string, sessionId?: string): Promise<ModelOption[]>;
   // Switch the native model now when its other settings depend on the active model.
   selectModel?(serverId: string, sessionId: string, model: string): Promise<ModelOption[]>;
+  // Use an already open native connection only. Read-only inventory must not start or recycle a backend.
+  loginStatus?(serverId: string): Promise<{ signedIn: boolean; loginRequired?: boolean } | undefined>;
   accountUsage?(serverId: string): Promise<AccountUsage>;
   input(serverId: string, sessionId: string, text: string, turnId?: string, model?: string, effort?: string, images?: unknown, serviceTier?: string): Promise<unknown>;
   // Ephemeral side question (/btw) that answers using session context without interrupting or mutating history.
@@ -63,6 +70,9 @@ export type InstallRecipe = {
     // Require sign-in before connecting a new tool. Existing connections stay usable.
     required?: boolean;
     connectionProvesLogin?: boolean;
+    // The setup policy alone cannot decide whether a provider requires interactive login.
+    loginRequired?: (output: string) => boolean | undefined;
+    externalAuthEnv?: string[];
     includeStderr?: boolean;
     signedIn: (output: string, exitCode: number) => boolean | undefined;
   };

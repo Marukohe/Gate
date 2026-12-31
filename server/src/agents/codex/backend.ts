@@ -7,7 +7,7 @@ import { connectionKey } from '../../ssh.js';
 import { readCodexUsage, sessionUsage } from './usage.js';
 import { MAX_LISTED_SESSIONS, sameSessionList } from '../shared.js';
 import { classifyCommand, classifyToolName } from '../activity.js';
-import type { AgentBackend, ShellTarget, TurnProgress } from '../backend.js';
+import { SignedOutError, type AgentBackend, type ShellTarget, type TurnProgress } from '../backend.js';
 import type { Server, Session, MonitorServer, Item, Request, SessionDetail, ServerEvent, ModelOption, SessionUsage } from '../../types.js';
 
 const compact = (text: unknown, length = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
@@ -61,7 +61,7 @@ export function itemFromCodex(item: any): Item | null {
 }
 
 type Entry = { settings: Server; signature: string; controller: AbortController; rpc?: CodexRpc; connecting?: Promise<CodexRpc>;
-  projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; listed: boolean; error?: string; checkedAt: number; refreshing?: Promise<void>;
+  projects: Map<string, string>; projectsCheckedAt: number; sessions: Session[]; hasMore: boolean; listed: boolean; error?: string; errorCode?: 'signed_out'; checkedAt: number; refreshing?: Promise<void>;
   settingsByThread: Map<string, Pick<Session, 'model' | 'serviceTier'>>;
   subscriptions: Map<string, Promise<void>>; usage: Map<string, SessionUsage>; questions: Map<string, boolean | 'reading'>;
   // A timed-out write may still be running natively. Keep it quiet until a fresh idle observation.
@@ -104,11 +104,12 @@ export class CodexService extends EventEmitter implements AgentBackend {
     if (entry.connecting) return entry.connecting;
     entry.connecting = this.connector(entry.settings, entry.controller.signal).then((rpc) => {
       if (entry.controller.signal.aborted) { rpc.close(); throw new Error('Connection canceled'); }
-      entry.rpc = rpc; entry.error = undefined; this.rev++;
+      entry.rpc = rpc; entry.error = undefined; entry.errorCode = undefined; this.rev++;
       rpc.on('event', (event: RpcMessage) => { if (entry.rpc === rpc) this.event(entry, event); });
       rpc.once('disconnected', () => {
         if (entry.rpc !== rpc) return;
         entry.rpc = undefined; entry.listed = false; entry.subscriptions.clear(); entry.settingsByThread.clear(); entry.requests.clear(); entry.usage.clear(); entry.questions.clear();
+        entry.errorCode = undefined;
         entry.error = 'Disconnected from Codex; reconnecting automatically.';
         this.publish({ serverId: entry.settings.id, type: 'disconnected' });
       });
@@ -250,11 +251,14 @@ export class CodexService extends EventEmitter implements AgentBackend {
         }
         const changed = !sameSessionList(entry.sessions, nextSessions) || entry.hasMore !== nextHasMore || entry.error !== undefined || questionsCleared || settled || !entry.listed;
         entry.sessions = nextSessions;
-        entry.hasMore = nextHasMore; entry.error = undefined; entry.listed = true;
+        entry.hasMore = nextHasMore; entry.error = undefined; entry.errorCode = undefined; entry.listed = true;
         if (changed) this.rev++;
       } catch (error) {
         const message = (error as Error).message;
-        if (entry.error !== message) { entry.error = message; this.rev++; }
+        const errorCode = error instanceof SignedOutError ? error.errorCode : undefined;
+        if (entry.error !== message || entry.errorCode !== errorCode) {
+          entry.error = message; entry.errorCode = errorCode; this.rev++;
+        }
       }
       finally { entry.checkedAt = revision === entry.compactRevision ? Date.now() : 0; entry.refreshing = undefined; }
     })();
@@ -271,7 +275,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
       return { id: entry.settings.id, name: entry.settings.name, host: entry.settings.host, username: entry.settings.username,
         port: entry.settings.port, createdAt: entry.settings.createdAt,
         tool: 'codex', toolName: 'Codex', ...(entry.compacting.size > 0 && { compacting: true }),
-        state: entry.error ? 'error' : entry.rpc && entry.listed ? 'connected' : 'connecting', error: entry.error, hasMore: entry.hasMore,
+        state: entry.error ? 'error' : entry.rpc && entry.listed ? 'connected' : 'connecting', error: entry.error, errorCode: entry.errorCode, hasMore: entry.hasMore,
         sessions: entry.sessions.map(s => entry.error ? { ...s, state: 'unknown' as const } : this.sessionStatus(entry, s)) };
     }) };
   }
@@ -352,6 +356,7 @@ export class CodexService extends EventEmitter implements AgentBackend {
     }
     const items: Item[] = history.data.map((v: any) => itemFromCodex(v.item)).filter(Boolean).reverse();
     if (latest?.status === 'failed') items.push({ id: `error-${latest.id}`, kind: 'notice',
+      ...(latest.error?.codexErrorInfo === 'unauthorized' && { errorCode: 'signed_out' }),
       text: `Turn failed: ${latest.error?.message ?? 'Codex could not finish this turn.'}` });
     const session = { ...entry.settingsByThread.get(threadId), ...sessionFromThread(thread.thread) };
     if (settling && revision === entry.compactRevision && entry.compacting.get(threadId) === 'settling'
@@ -591,6 +596,18 @@ export class CodexService extends EventEmitter implements AgentBackend {
     } while (cursor);
     return models;
   }
+  async loginStatus(serverId: string) {
+    const rpc = this.entries.get(serverId)?.rpc;
+    if (!rpc) return;
+    const result = await rpc.request('account/read', { refreshToken: false }, 3000);
+    if (result?.account === null) return { signedIn: false,
+      loginRequired: typeof result.requiresOpenaiAuth === 'boolean' ? result.requiresOpenaiAuth : undefined };
+    const type = result?.account?.type;
+    if (type === 'apiKey') return { signedIn: true, loginRequired: false };
+    if (type === 'chatgpt' || type === 'chatgptAuthTokens') return { signedIn: true,
+      loginRequired: typeof result.requiresOpenaiAuth === 'boolean' ? result.requiresOpenaiAuth : undefined };
+  }
+
   async accountUsage(serverId: string) {
     const rpc = await this.connection(this.entry(serverId));
     return readCodexUsage(rpc);

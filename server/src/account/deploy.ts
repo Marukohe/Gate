@@ -29,7 +29,10 @@ const newer = (a: string, b: string) => {
   return false;
 };
 export class AccountGateUnsupported extends SshError {
-  constructor() { super('unsupported_system'); }
+  constructor(system = '', arch = '') {
+    const token = /^[a-zA-Z0-9_.-]{1,48}$/;
+    super('unsupported_system', token.test(system) && token.test(arch) ? { system, arch } : undefined);
+  }
 }
 export interface AccountGate {
   socket: string; token: string; instanceId: string; release: string;
@@ -308,7 +311,7 @@ export async function accountTarget(ssh: Client) {
   const [system, machine] = (await execRemote(ssh, 'uname -s; uname -m')).split('\n').map((line) => line.trim());
   if (!system || !machine) throw new SshError('other');
   const target = targets[system]?.[machine];
-  if (!target) throw new AccountGateUnsupported();
+  if (!target) throw new AccountGateUnsupported(system, machine);
   return target;
 }
 

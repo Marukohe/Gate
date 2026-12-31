@@ -10,9 +10,11 @@ export type PublicServer = Omit<Server, 'password' | 'passphrase'> & {
 };
 export interface Gateway { id: string; name: string; url: string }
 export interface GatewayStatus extends Gateway { error?: string }
-export interface SshHost { alias: string; host: string; port: number; username: string; identityFiles: string[] }
+export interface SshHost {
+  alias: string; host: string; port: number; username: string; identityFiles: string[]; encryptedKeys?: string[];
+}
 export type SshErrorCode = 'auth_failed' | 'passphrase_required' | 'passphrase_incorrect' | 'key_unreadable' |
-  'key_invalid' | 'host_not_found' | 'connection_refused' | 'timeout' | 'unsupported_system' | 'other';
+  'key_invalid' | 'key_not_found' | 'host_not_found' | 'connection_refused' | 'timeout' | 'not_ssh' | 'unsupported_system' | 'other';
 export interface LocalHostInfo { hostname: string; username: string; added: boolean }
 export interface ToolDefinition { id: string; name: string; executable: string; description: string }
 export interface ToolInventory {
@@ -20,6 +22,7 @@ export interface ToolInventory {
   tools: ToolStatus[];
 }
 export interface ToolStatus {
+  loginRequired?: boolean;
   id: string; name: string; source: string; hint?: string;
   signedIn?: boolean;
   version?: string; latest?: string;
@@ -91,7 +94,8 @@ export interface MonitorServer {
   id: string; name: string; host: string; username: string;
   port?: number; createdAt?: number;
   state: 'connecting' | 'connected' | 'error'; error?: string; hasFilters?: boolean; sessions: Session[]; hasMore: boolean;
-  errorCode?: SshErrorCode;
+  errorCode?: SshErrorCode | 'signed_out';
+  system?: string; arch?: string;
   tool?: string; toolName?: string; statusNote?: string;
   supportsSuggestions?: boolean;
   supportsUsage?: boolean;
@@ -101,6 +105,7 @@ export interface MonitorServer {
 export type TeamActivityDoing = 'reading' | 'editing' | 'searching' | 'testing' | 'running' | 'browsing' | 'thinking' | 'compacting';
 
 export interface Item {
+  errorCode?: 'signed_out';
   id: string; kind: 'user' | 'assistant' | 'tool' | 'notice'; text: string; title?: string; status?: string;
   activity?: TeamActivityDoing;
   images?: string[];

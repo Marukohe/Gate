@@ -29,6 +29,19 @@ it('fails timed-out operations and closes a malformed stream without replay', as
   expect(count).toBe(2); await expect(rpc.request('session/list')).rejects.toThrow('disconnected');
 });
 
+it('uses only the ACP authentication code, retaining native details', async () => {
+  const stream = new Duplex({ read() {}, write(_chunk, _encoding, done) { done(); } });
+  const rpc = new AcpRpc(stream);
+  for (const [id, code] of [[1, -32000], [2, -32603]]) {
+    const result = rpc.request('session/prompt').catch(error => error);
+    stream.push(JSON.stringify({ id: 'gate-' + id, error: { code, message: 'Sign in', data: { details: 'provider' } } }) + '\n');
+    const failure = await result;
+    expect(failure.message).toBe('Sign in: provider');
+    expect(failure.errorCode).toBe(code === -32000 ? 'signed_out' : undefined);
+  }
+  stream.destroy();
+});
+
 it('keeps the native reason from generic JSON-RPC errors', async () => {
   const stream = new Duplex({ read() {}, write(_chunk, _encoding, done) { done(); } });
   const rpc = new AcpRpc(stream);

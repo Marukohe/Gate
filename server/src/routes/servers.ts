@@ -14,7 +14,10 @@ import { filePath, text, type RouteContext } from './helpers.js';
 const { version } = createRequire(import.meta.url)('../../../package.json');
 
 export function registerServerRoutes(router: Router, { db, agents, hosts, discover, gateways, manager, sync }: RouteContext) {
-  router.get('/servers/:id/ai-tools', async (req, res) => res.json(await manager.inventory(req.params.id, req.query.setup === '1')));
+  router.get('/servers/:id/ai-tools', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await manager.inventory(req.params.id, req.query.setup === '1', req.query.login === '1'));
+  });
   router.post('/servers/:id/ai-tools/:tool', (req, res) => {
     res.status(202).json(manager.start(req.params.id, req.params.tool, req.body?.action));
   });
@@ -92,6 +95,7 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
     if (body.passphrase != null && (typeof body.passphrase !== 'string' || body.passphrase.includes('\0'))) {
       throw new Error('Invalid key passphrase');
     }
+    const privateKeyPath = body.privateKeyPath ? text(body.privateKeyPath, 'key path', 4096) : '';
     return {
       name: text(body.name, 'name', 200),
       host: text(body.host, 'host', 500),
@@ -99,9 +103,9 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
       port,
       authType: body.authType as Server['authType'],
       password: (typeof body.password === 'string' && body.password) || existing?.password || '',
-      // An empty edit keeps the saved secret. Send null explicitly to remove it.
-      passphrase: body.passphrase === null ? '' : body.passphrase || existing?.passphrase || '',
-      privateKeyPath: body.privateKeyPath ? text(body.privateKeyPath, 'key path', 4096) : '',
+      // An empty edit keeps the secret only for the same key. Null explicitly clears it.
+      passphrase: body.passphrase === null ? '' : body.passphrase || (privateKeyPath === existing?.privateKeyPath && existing.passphrase) || '',
+      privateKeyPath,
     };
   };
 
@@ -164,7 +168,8 @@ export function registerServerRoutes(router: Router, { db, agents, hosts, discov
       if (value) manual.set(tool.id, executable);
       for (const child of children.filter((server) => server.tool === tool.id)) overrides.set(child.id, executable);
     }
-    const detected = await discover(ssh, tools).catch((error) => { throw sshFailure(error); });
+    const changed = !existing || ssh.host !== existing.host || ssh.port !== existing.port;
+    const detected = await discover(ssh, tools, changed && ssh.authType !== 'local' ? accountTarget : undefined).catch((error) => { throw sshFailure(error); });
     const executables = new Map(tools.filter((tool) => detected.includes(tool.id)).map((tool) => [tool.id, tool.executable]));
     for (const [tool, executable] of manual) executables.set(tool, executable);
     const account = db.saveSshAccount(ssh, executables, existing?.id, overrides, new Set(manual.keys()));

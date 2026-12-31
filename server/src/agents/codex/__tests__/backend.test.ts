@@ -322,6 +322,32 @@ it('clears async questions on final_answer, turn/completed, input, idle refresh,
   expect(session().attentionReason).toBeUndefined();
 });
 
+it('reads the active provider without refreshing credentials and treats older responses as unknown', async () => {
+  await service.refresh(server.id);
+  for (const [account, requiresOpenaiAuth, loginRequired] of [
+    [null, true, true], [null, false, false], [null, undefined, undefined],
+    [{ type: 'apiKey' }, true, false], [{ type: 'chatgpt' }, true, true],
+  ] as const) {
+    peer.request.mockResolvedValueOnce({ account, requiresOpenaiAuth });
+    expect(await service.loginStatus(server.id)).toEqual({ signedIn: !!account, loginRequired });
+    expect(peer.request).toHaveBeenLastCalledWith('account/read', { refreshToken: false }, 3000);
+  }
+  peer.emit('disconnected');
+  expect(await service.loginStatus(server.id)).toBeUndefined();
+  expect(connect).toHaveBeenCalledTimes(1);
+});
+
+it('restores signed_out from failed native turns only for unauthorized', async () => {
+  const request = peer.request.getMockImplementation()!;
+  for (const codexErrorInfo of ['unauthorized', 'usageLimitExceeded', 'modelNotFound', { httpConnectionFailed: { httpStatusCode: 403 } }, undefined]) {
+    peer.request.mockImplementation(async (method: string) => method === 'thread/turns/list'
+      ? { data: [{ id: 'turn', status: 'failed', error: { message: 'Login', codexErrorInfo } }] } : request(method));
+    const notice = (await service.detail(server.id, 'native')).items.at(-1);
+    expect(notice?.errorCode).toBe(codexErrorInfo === 'unauthorized' ? 'signed_out' : undefined);
+    expect(notice?.text).toBe('Turn failed: Login');
+  }
+});
+
 it('shows native turn failures instead of leaving an unexplained empty response', async () => {
   const request = peer.request.getMockImplementation()!;
   peer.request.mockImplementation(async (method: string) => method === 'thread/turns/list'

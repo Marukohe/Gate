@@ -7,6 +7,9 @@ export const codexAdapter: AgentAdapter = {
     login: ['login', '--device-auth'],
     checkLogin: {
       args: ['login', 'status'], required: true, includeStderr: true,
+      // Only account/read can distinguish a custom provider from a missing ChatGPT account.
+      loginRequired: () => undefined,
+      externalAuthEnv: ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL'],
       signedIn: (output, code) => code === 0 ? true : code === 1 && /not logged in/i.test(output) ? false : undefined,
     } },
   tool: {
