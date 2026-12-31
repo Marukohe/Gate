@@ -41,16 +41,22 @@ curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh 
 irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 ```
 
-装好后 Gate 会直接启动，不需要 Node.js。以后用 `gate` 启动，用 `gate update` 更新。
+不需要 Node.js。装好后启动 Gate：
 
-1. 打开 `http://localhost:3030`，用 `~/.gate/token` 里的 token 登录。
+```bash
+gate
+```
+
+1. 打开 `gate` 打印的登录链接（勿转发他人），或打开 `http://localhost:3030` 用 `~/.gate/token` 登录。
 2. 点 **Servers** 旁的 **+**，选一台 SSH 主机，或手动填写。要用本机的 agent，也这样添加本机。
 3. Gate 会找出服务器上已有的编程工具。缺少的工具可以在 **AI tools** 里安装，登录也在这里完成。
 4. 打开已有会话，或新建一个。
 
+`gate` 会在后台运行，关掉终端也不会停，并默认开启开机／登录自启。再次输入 `gate` 可重新获取登录链接，`gate stop` 停止，`gate status` 查看状态，`gate autostart off` 关闭自启，`gate update` 更新，`gate uninstall` 卸载。
+
 要用手机访问，打开运行 Gate 那台电脑的 3030 端口。不在可信网络里时，[请使用 HTTPS](docs/zh/architecture.md#安全和数据)。
 
-用 npm 安装、更换端口、工具版本要求和更新方法，见[安装和设置](docs/zh/install.md)。
+用 npm 安装、更换端口、前台运行、自启说明、工具版本要求、更新和卸载方法，见[安装和设置](docs/zh/install.md)。
 
 ## 看看界面
 

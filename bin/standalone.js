@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const manifest = fileURLToPath(new URL('../standalone.json', import.meta.url));
+export const standaloneManifestPath = manifest;
 export const standalone = existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8'));
 export const installRoot = path.resolve(path.dirname(manifest), '../..');
 export const binary = process.platform === 'win32' ? 'runtime.exe' : 'runtime';
@@ -271,19 +272,426 @@ export async function unpackRelease(release, signal) {
   }
 }
 
-export async function runningInstance(dataDir) {
+function canonicalPath(p) {
+  try { return realpathSync(p); } catch { return path.resolve(p); }
+}
+
+const JS_RUNTIMES = new Set(['node', 'nodejs', 'bun', 'runtime', 'gate-runtime']);
+const DIRECT_GATE_BINS = new Set(['gate', 'gate.cmd', 'gate.exe']);
+const FLAGS_WITH_VALUE = new Set([
+  '-r', '--require', '--import', '--loader', '--conditions', '-C',
+  '--env-file', '--env-file-if-exists', '--preload', '--cwd',
+  '--max-old-space-size', '--inspect-port', '--title', '-c',
+]);
+const INLINE_CODE_FLAGS = new Set(['-e', '--eval', '-p', '--print']);
+
+function baseNameLower(token) {
+  if (!token) return '';
+  const norm = String(token).replace(/\\/g, '/');
+  const slash = norm.lastIndexOf('/');
+  return (slash >= 0 ? norm.slice(slash + 1) : norm).toLowerCase();
+}
+
+function stripExe(name) {
+  return name.endsWith('.exe') ? name.slice(0, -4) : name;
+}
+
+function isGatePackageDir(dir) {
+  if (!dir) return false;
+  const standaloneFile = path.join(dir, 'standalone.json');
+  if (existsSync(standaloneFile)) {
+    try {
+      const meta = JSON.parse(readFileSync(standaloneFile, 'utf8'));
+      if (typeof meta?.asset === 'string' && meta.asset.startsWith('gate-bun-')) return true;
+    } catch { /* ignore */ }
+  }
+  const pkgFile = path.join(dir, 'package.json');
+  if (existsSync(pkgFile)) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'));
+      return pkg?.name === '@marukohe/gate';
+    } catch { return false; }
+  }
+  return null; // directory not on local disk (e.g. unit test fixture path)
+}
+
+function isGateEntryScript(scriptPath) {
+  if (!scriptPath) return false;
+  const norm = String(scriptPath).replace(/\\/g, '/');
+  if (norm === 'bin/gate.js' || norm.endsWith('/bin/gate.js') || norm.endsWith('/bin/gate')) {
+    const pkgDir = path.dirname(path.dirname(scriptPath));
+    const verified = isGatePackageDir(pkgDir);
+    return verified !== false;
+  }
+  if (norm === 'server/dist/index.js' || norm.endsWith('/server/dist/index.js')) {
+    const pkgDir = path.dirname(path.dirname(path.dirname(scriptPath)));
+    const verified = isGatePackageDir(pkgDir);
+    return verified !== false;
+  }
+  return false;
+}
+
+function findEntryScript(args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg) continue;
+    if (arg === '--') return args[i + 1] || null;
+    if (INLINE_CODE_FLAGS.has(arg)) return null;
+    if (FLAGS_WITH_VALUE.has(arg)) { i++; continue; }
+    if (arg.startsWith('-')) continue;
+    return arg;
+  }
+  return null;
+}
+
+function splitQuotedArgs(line) {
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < line.length) cur += line[++i];
+      else if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+/**
+ * Determine whether a process (given its argv array and optional resolved executable path)
+ * is actually a Gate process — based strictly on executable + entry script, never whole-cmdline substring match.
+ */
+export function isGateProcessArgv(argv, exePath = '') {
+  if (!Array.isArray(argv) || argv.length === 0) return false;
+  const bin0 = baseNameLower(argv[0]);
+  const exeBin = exePath ? baseNameLower(exePath) : '';
+
+  // Direct Gate launcher binary (ONLY as argv[0], never as an argument like `ssh gate`).
+  if (DIRECT_GATE_BINS.has(bin0)) {
+    return true;
+  }
+
+  // Must be a recognized JS runtime (checking argv[0] and/or resolved /proc/<pid>/exe).
+  const isRuntime = JS_RUNTIMES.has(stripExe(bin0)) || JS_RUNTIMES.has(stripExe(exeBin));
+  if (!isRuntime) return false;
+
+  const entry = findEntryScript(argv.slice(1));
+  if (!entry) return false;
+  return isGateEntryScript(entry);
+}
+
+/**
+ * Parse a flat command line string (such as macOS `ps -o args=` or Windows CommandLine,
+ * including unquoted paths with spaces) into executable + entry script and check if it is Gate.
+ */
+export function isGateCommandLine(cmdline, exePath = '') {
+  if (!cmdline || typeof cmdline !== 'string') return false;
+  const trimmed = cmdline.trim();
+  if (!trimmed) return false;
+
+  // 1) Quoted / normal tokenized argv
+  const tokens = splitQuotedArgs(trimmed);
+  if (isGateProcessArgv(tokens, exePath)) return true;
+
+  // 2) Fallback for macOS `ps -o args=` when unquoted paths contain spaces.
+  const nonGateLeader = /\s-\S|\b(?:ssh|scp|tail|head|cat|less|more|vim|nvim|vi|nano|emacs|code|subl|grep|rg|awk|sed|open|stat|ls|rm|mv|cp|chmod|chown|python\d*|ruby|perl)\s/i;
+  const directMatch = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|([^\s].*?[/\\]gate(?:\.cmd|\.exe)?))(?=$|\s--?(?:foreground|port|host|data-dir|[phdf])\b|\s*$)/i);
+  if (directMatch) {
+    const exeTok = directMatch[1] || directMatch[2] || directMatch[3] || '';
+    if (!nonGateLeader.test(exeTok)) {
+      return isGateProcessArgv([exeTok], exePath);
+    }
+  }
+
+  const runtimeMatch = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|(\S.*?(?:^|[/\\])(?:node|nodejs|bun|runtime|gate-runtime)(?:\.exe)?))(?:\s+([\s\S]+))$/i);
+  if (runtimeMatch) {
+    const exeTok = runtimeMatch[1] || runtimeMatch[2] || runtimeMatch[3] || '';
+    const rest = (runtimeMatch[4] || '').trim();
+    if (!nonGateLeader.test(exeTok)) {
+      const restNoFlags = rest.replace(/^(?:--?(?:smol|no-warnings|enable-source-maps|inspect(?:=[^\s]+)?)\s+)+/, '');
+      const entryMatch = restNoFlags.match(/^(?:"([^"]+)"|'([^']+)'|([^\s].*?(?:[/\\](?:bin[/\\]gate(?:\.js)?|server[/\\]dist[/\\]index\.js))))(?=$|\s--?(?:foreground|port|host|data-dir|[phdf])\b|\s*$)/i);
+      if (entryMatch) {
+        const script = entryMatch[1] || entryMatch[2] || entryMatch[3] || '';
+        return isGateProcessArgv([exeTok, script], exePath);
+      }
+    }
+  }
+
+  return false;
+}
+
+export function readLinuxArgv(pid) {
   try {
-    const { pid, url, key } = JSON.parse(readFileSync(path.join(dataDir, 'standalone-running.json'), 'utf8'));
-    if (!Number.isInteger(pid) || pid <= 0 || !/^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(url)) return;
-    process.kill(pid, 0);
-    if (!/^[a-f0-9]{64}$/.test(key)) return;
-    const challenge = randomUUID();
-    const response = await fetch(url + '/api/auth', {
-      headers: { 'X-Gate-Challenge': challenge }, redirect: 'error', signal: AbortSignal.timeout(1500),
-    });
-    const proof = createHmac('sha256', key).update(challenge).digest('hex');
-    if (response.headers.get('X-Gate-Proof') === proof) return url;
-  } catch { /* A clean shutdown or a stale PID leaves no running Gate. */ }
+    const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+    if (!raw) return [];
+    const parts = raw.split('\0');
+    if (parts.length && parts[parts.length - 1] === '') parts.pop();
+    return parts;
+  } catch {
+    return [];
+  }
+}
+
+export function readLinuxExe(pid) {
+  try {
+    return readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    return '';
+  }
+}
+
+let cachedBootTimeSec = null;
+function linuxBootTimeSec() {
+  if (cachedBootTimeSec !== null) return cachedBootTimeSec;
+  try {
+    const stat = readFileSync('/proc/stat', 'utf8');
+    const match = stat.match(/^btime\s+(\d+)/m);
+    if (match) cachedBootTimeSec = Number(match[1]);
+  } catch { /* ignore */ }
+  return cachedBootTimeSec;
+}
+
+export function readLinuxProcessStartMs(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // Field 2 (comm) is enclosed in parentheses and may contain spaces/parens; take the last ')'.
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen < 0) return null;
+    const fields = stat.slice(closeParen + 2).trim().split(/\s+/);
+    // After ')': index 0 is field 3 (state), so field 22 (starttime) is index 19.
+    const startTicks = Number(fields[19]);
+    const btime = linuxBootTimeSec();
+    if (!Number.isFinite(startTicks) || btime === null) return null;
+    const clkTck = 100; // USER_HZ on Linux x86_64/arm64
+    return (btime + startTicks / clkTck) * 1000;
+  } catch {
+    return null;
+  }
+}
+
+export async function readProcessStartMs(pid, { platform = process.platform, env = process.env, readStartTimeMs } = {}) {
+  if (readStartTimeMs) return readStartTimeMs(pid);
+  if (platform === 'linux') return readLinuxProcessStartMs(pid);
+  if (platform === 'darwin') {
+    try {
+      const { stdout } = await run('ps', ['-p', String(pid), '-o', 'lstart='], { env, timeout: 3_000 });
+      const parsed = Date.parse(stdout.trim());
+      return Number.isFinite(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (platform === 'win32') {
+    try {
+      const { stdout } = await run('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `(Get-Process -Id ${Number(pid)}).StartTime.ToUniversalTime().ToString('o')`,
+      ], { env, timeout: 3_000 });
+      const parsed = Date.parse(stdout.trim());
+      return Number.isFinite(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function processLooksLikeGate(pid, { platform = process.platform, env = process.env, readArgv, readCmdline } = {}) {
+  if (readArgv) {
+    return isGateProcessArgv(await readArgv(pid));
+  }
+  if (readCmdline) {
+    return isGateCommandLine(await readCmdline(pid));
+  }
+  if (platform === 'linux') {
+    return isGateProcessArgv(readLinuxArgv(pid), readLinuxExe(pid));
+  }
+  if (platform === 'darwin') {
+    try {
+      const { stdout } = await run('ps', ['-p', String(pid), '-o', 'args='], { env, timeout: 3_000 });
+      return isGateCommandLine(stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+  if (platform === 'win32') {
+    try {
+      const { stdout } = await run('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`,
+      ], { env, timeout: 3_000 });
+      return isGateCommandLine(stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * On Linux, check whether another live Gate process owned by the current user
+ * actually holds `<dataDir>/gate.db` open, using the exact same executable/entry check.
+ */
+export function findGateDataDirHolder(dataDir, { platform = process.platform, selfPid = process.pid } = {}) {
+  if (platform !== 'linux') return null;
+  const targetDb = canonicalPath(path.join(path.resolve(dataDir), 'gate.db'));
+  if (!existsSync(targetDb)) return null;
+  let procs;
+  try { procs = readdirSync('/proc'); } catch { return null; }
+  for (const entry of procs) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === selfPid) continue;
+    let fds;
+    try { fds = readdirSync(`/proc/${entry}/fd`); } catch { continue; }
+    for (const fd of fds) {
+      try {
+        if (readlinkSync(`/proc/${entry}/fd/${fd}`) === targetDb) {
+          if (isGateProcessArgv(readLinuxArgv(pid), readLinuxExe(pid))) return pid;
+          break;
+        }
+      } catch { /* fd closed or unreadable */ }
+    }
+  }
+  return null;
+}
+
+export function runningRecordPath(dataDir) {
+  return path.join(path.resolve(dataDir), 'standalone-running.json');
+}
+
+export async function probeRunningState(dataDir, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const selfPid = options.selfPid ?? process.pid;
+  const killCheck = options.killCheck ?? ((pid) => process.kill(pid, 0));
+  const fetchFn = options.fetchFn ?? fetch;
+  const readArgv = options.readArgv;
+  const readCmdline = options.readCmdline;
+  const readStartTimeMs = options.readStartTimeMs;
+  const findHolder = options.findHolder ?? ((dir) => findGateDataDirHolder(dir, { platform, selfPid }));
+  const targetDir = canonicalPath(dataDir);
+  const recordFile = runningRecordPath(dataDir);
+
+  let raw = null;
+  let recordWrittenMs = 0;
+  try {
+    raw = JSON.parse(readFileSync(recordFile, 'utf8'));
+    const st = statSync(recordFile);
+    recordWrittenMs = Math.max(Number(raw?.startedAt) || 0, st.mtimeMs || 0);
+  } catch { /* no record */ }
+
+  const validRecord = raw
+    && Number.isInteger(raw.pid) && raw.pid > 0
+    && typeof raw.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(raw.url)
+    && typeof raw.key === 'string' && /^[a-f0-9]{64}$/.test(raw.key)
+    && !(typeof raw.dataDir === 'string' && raw.dataDir && canonicalPath(raw.dataDir) !== targetDir);
+
+  if (validRecord) {
+    const { pid, url, key } = raw;
+    let pidAlive = false;
+    try {
+      killCheck(pid);
+      pidAlive = true;
+    } catch {
+      // Both ESRCH (dead) and EPERM (PID recycled by another user's process) mean this record is stale.
+      pidAlive = false;
+    }
+
+    if (pidAlive) {
+      const challenge = randomUUID();
+      let response = null;
+      let timedOut = false;
+      try {
+        response = await fetchFn(url + '/api/auth', {
+          headers: { 'X-Gate-Challenge': challenge }, redirect: 'error', signal: AbortSignal.timeout(1500),
+        });
+      } catch (error) {
+        const code = error?.cause?.code || error?.code;
+        if (code !== 'ECONNREFUSED') timedOut = true;
+      }
+
+      if (response) {
+        const proof = createHmac('sha256', key).update(challenge).digest('hex');
+        const proofOk = response.headers.get('X-Gate-Proof') === proof;
+        const dataProofHeader = response.headers.get('X-Gate-Data-Proof');
+        const dataProofOk = !dataProofHeader
+          || dataProofHeader === createHmac('sha256', key).update(`datadir:${challenge}:${targetDir}`).digest('hex');
+
+        if (proofOk && dataProofOk) {
+          const parsed = new URL(url);
+          return {
+            state: 'running',
+            info: {
+              pid,
+              url,
+              // Legacy records omitted `host` and wrote 127.0.0.1 in `url` even when bound to 0.0.0.0.
+              host: typeof raw.host === 'string' && raw.host ? raw.host : null,
+              port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
+              key,
+              service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+            },
+          };
+        }
+        // A different server or copied dataDir responded on that port -> record is stale.
+      } else if (timedOut) {
+        // Distinguish a truly paused/unresponsive Gate from a stale record whose PID & port were reused.
+        if (platform === 'linux') {
+          const holderPid = findHolder(dataDir);
+          if (holderPid !== null) {
+            return {
+              state: 'unresponsive',
+              pid: holderPid,
+              url,
+              service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+            };
+          }
+          // On Linux, no live Gate process holds gate.db -> stale record.
+        } else {
+          // On platforms without /proc fd inspection, verify BOTH process identity AND start time.
+          // If the process started after the running record was written, its PID was reused.
+          const procStartMs = await readProcessStartMs(pid, { platform, env, readStartTimeMs });
+          const pidReused = procStartMs !== null && recordWrittenMs > 0 && procStartMs > recordWrittenMs + 2_000;
+          if (!pidReused && await processLooksLikeGate(pid, { platform, env, readArgv, readCmdline })) {
+            return {
+              state: 'unresponsive',
+              pid,
+              url,
+              service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback on Linux: check whether a live Gate process still holds gate.db even without a valid responsive record
+  // (e.g. an older direct `server/dist/index.js`, or a paused Gate after record deletion).
+  const holderPid = findHolder(dataDir);
+  if (holderPid !== null) {
+    return { state: 'holder', pid: holderPid };
+  }
+
+  return { state: 'stopped' };
+}
+
+export async function inspectRunning(dataDir, options = {}) {
+  const probed = await probeRunningState(dataDir, options);
+  return probed.state === 'running' ? probed.info : null;
+}
+
+export async function runningInstance(dataDir, options = {}) {
+  const info = await inspectRunning(dataDir, options);
+  return info?.url;
 }
 
 export async function updateRunning(url, token) {

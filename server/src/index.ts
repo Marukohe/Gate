@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import express from 'express';
 import compression from 'compression';
 import { createServer } from 'node:http';
@@ -42,7 +43,13 @@ db.migrateSshAccounts();
 // An account Gate listens only on a user-private Unix socket that its parent Gate reaches over SSH.
 const socketPath = process.env.GATE_SOCKET;
 if (process.env.GATE_ACCOUNT === '1') db.ensureLocalAccount(os.hostname(), os.userInfo().username);
-const access = gateAuth(token, db.instanceId);
+// Direct invocations (e.g. external services running server/dist/index.js without bin/serve.js)
+// still publish a verified running record so CLI status/start recognize this data directory.
+const directInstanceKey = !socketPath && process.env.GATE_ACCOUNT !== '1' && !process.env.GATE_INSTANCE_KEY
+  ? randomBytes(32).toString('hex')
+  : undefined;
+if (directInstanceKey) process.env.GATE_INSTANCE_KEY = directInstanceKey;
+const access = gateAuth(token, db.instanceId, dataDir);
 app.use('/api', access.router);
 app.use(express.json({ limit: INPUT_BODY_LIMIT }));
 const agents = createAgentService(db);
@@ -197,12 +204,55 @@ const writePidFile = (file: string) => {
     throw error;
   }
 };
+let directRecordCleanupRegistered = false;
 const started = () => {
+  if (directInstanceKey) {
+    const record = path.join(dataDir, 'standalone-running.json');
+    const probeHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host;
+    const url = 'http://' + (probeHost.includes(':') ? '[' + probeHost + ']' : probeHost) + ':' + port;
+    fs.writeFileSync(record, JSON.stringify({
+      pid: process.pid,
+      url,
+      host,
+      port,
+      dataDir: path.resolve(dataDir),
+      startedAt: Date.now(),
+      key: directInstanceKey,
+      service: null,
+      direct: true,
+    }), { mode: 0o600 });
+    if (!directRecordCleanupRegistered) {
+      directRecordCleanupRegistered = true;
+      process.once('exit', () => {
+        try {
+          if (JSON.parse(fs.readFileSync(record, 'utf8')).pid === process.pid) fs.unlinkSync(record);
+        } catch { /* gone */ }
+      });
+    }
+  }
   console.log(`Gate running on ${socketPath ?? `http://${host}:${port}`}\nAccess token: ${source}`);
   updates.ready();
+  if (process.env.GATE_UPDATE_WORKER !== '1' && process.connected) {
+    process.send?.({ type: 'gate:ready' }, () => {});
+  }
   apns?.start();
   checkTasks();
 };
+http.on('error', (error: NodeJS.ErrnoException) => {
+  if (!socketPath) {
+    const inUse = error.code === 'EADDRINUSE' || /port\s+\d+\s+in\s+use/i.test(error.message);
+    if (inUse) {
+      const nextPort = port < 65535 ? port + 1 : 3031;
+      console.error(`Port ${port} is already in use.\nRun 'gate -p ${nextPort}' to use another port.`);
+      process.exit(1);
+    }
+    if (error.code === 'EACCES' || error.code === 'EADDRNOTAVAIL') {
+      console.error(`Could not listen on ${host}:${port}: ${error.message}`);
+      process.exit(1);
+    }
+  }
+  throw error;
+});
 if (socketPath) {
   await removeStaleSocket(socketPath);
   const umask = process.umask(0o077);

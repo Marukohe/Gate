@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as tmp:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     args = [runtime, app / "bin/gate.js", "-h", "127.0.0.1", "-p", str(port)]
-    process = subprocess.Popen(args, env=env)
+    process = subprocess.Popen(args + ["--foreground"], env=env, stdin=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:

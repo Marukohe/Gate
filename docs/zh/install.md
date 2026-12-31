@@ -4,41 +4,49 @@
 
 ## 1. 安装并启动 Gate
 
-无需提前安装 Node.js、Bun 或 npm，也不用区分 Intel 还是 ARM——安装脚本会自动识别系统与架构（`x64`／`arm64`）、校验 SHA-256、安装自带私有 Bun 运行时的独立版 Gate，并立即启动。
+无需提前安装 Node.js、Bun 或 npm，也不用区分 Intel 还是 ARM——安装脚本会自动识别系统与架构（`x64`／`arm64`）、在终端里显示下载进度、校验 SHA-256，并安装自带私有 Bun 运行时的独立版 Gate。安装完成后不会自动启动，而是提示下一步命令。
 
-**macOS / Linux（首次安装并启动）：**
+**macOS / Linux（安装）：**
 
 ```bash
 curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh | sh
 ```
 
-**Windows PowerShell（首次安装并启动）：**
+**Windows PowerShell（安装）：**
 
 ```powershell
 irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 ```
 
-**安装后再次启动：**
+**启动 Gate（若已在运行，则重新输出登录链接）：**
 
 ```bash
 gate
 ```
 
-**指定端口、监听地址或数据目录：**
+在交互式终端中运行 `gate` 时，它会在后台启动（关闭终端窗口也不会停止）、确认服务真正可访问后输出直接登录链接（`http://localhost:3030/#token=...`）。请勿将该链接转发给他人，拿到链接即可操作你的服务器；口令不会写入日志、系统服务文件或进程参数。
+
+**常用管理命令：**
+
+```bash
+gate status              # 查看运行状态、访问地址与开机自启状态
+gate stop                # 仅停止当前数据目录对应的 Gate
+gate autostart off       # 关闭开机／登录自启（更新或重装后保持关闭）
+gate autostart on        # 重新开启开机／登录自启
+gate update              # 更新 Gate（或在侧栏打开 Settings → Update Gate）
+gate uninstall           # 停止 Gate、移除自启并删除程序（默认保留 ~/.gate 数据）
+```
+
+**指定端口、监听地址、数据目录或前台运行：**
 
 ```bash
 gate -p 7777 -h 127.0.0.1 -d ~/.gate
+gate --foreground        # 强制前台运行（非终端输出、systemd、launchd、Docker 或脚本启动时默认前台运行）
 ```
 
-**更新 Gate**（或在侧栏打开 **Settings → Update Gate**）：
+> **开机／登录自启：** 首次在交互式终端成功启动 `gate` 时，会以当前用户权限自动配置自启（无需管理员密码）——Linux 使用 `systemd --user` 用户服务（启用 linger 时开机启动，否则登录后启动），macOS 使用 LaunchAgent（登录后启动），Windows 使用当前用户登录启动项（登录后启动）。若检测到已有其他服务在管理同一数据目录，不会重复创建。自定义的 `-p`、`-h`、`-d` 参数会自动保留；执行 `gate autostart off` 关闭后，再次运行、更新或重装都不会重新打开。在不支持用户服务的系统上，Gate 仍会正常在后台运行并提示原因。
 
-```bash
-gate update
-```
-
-> 第一条命令即可完成安装并启动，终端会显示访问地址（默认 `http://localhost:3030`）与 token 文件路径（`~/.gate/token`）。重复执行 `gate` 时，如果 Gate 已在运行，会直接显示现有地址，不再启动第二个实例。
-
-- **网页更新、节点与 AI 工具批量升级**：打开侧栏 **Settings → Update Gate**，或点击侧栏顶部的下载按钮（只在 Gate 本体或任意已连接 AI CLI 有新版本时出现），即可检查并安装 Gate 新版、在 **Gateways** 中勾选并逐节点升级对端 Gate，以及在 **AI tools** 区块按服务器统一查看并批量更新全部过期的 AI 工具（支持 **Select all** 全选、同账号自动串行/跨账号并发升级、按版本 **Skip** 忽略、活跃会话 `Busy` 保护以及更新完成后自动重查并移出列表）。各 SSH 服务器上的账号 Gate 会在活跃轮次结束后自动同步到相同版本。
+- **网页更新、节点与 AI 工具批量升级**：打开侧栏 **Settings → Update Gate**，或点击侧栏顶部的下载按钮（只在 Gate 本体或任意已连接 AI CLI 有新版本时出现），即可检查并安装 Gate 新版、在 **Gateways** 中勾选并逐节点升级对端 Gate，以及在 **AI tools** 区块按服务器统一查看并批量更新全部过期的 AI 工具（支持 **Select all** 全选、同账号自动串行/跨账号并发升级、按版本 **Skip** 忽略、活跃会话 `Busy` 保护以及更新完成后自动重查并移出列表）。各 SSH 服务器上的账号 Gate 会在活跃轮次结束后自动同步到相同版本；网页更新只在同一托管服务内重启工作进程，不会重复拉起第二个实例。
 
 <details>
 <summary>备选方式：通过 npm / GitHub Packages 安装（需要 Node.js 20+）</summary>

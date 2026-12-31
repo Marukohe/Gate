@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import express, { Router } from 'express';
@@ -33,8 +33,13 @@ function sameOrigin(req: IncomingMessage) {
   } catch { return false; }
 }
 
+function canonicalDir(dir: string) {
+  try { return realpathSync(dir); } catch { return path.resolve(dir); }
+}
+
 const hash = (text: string) => createHash('sha256').update(text).digest();
-export function gateAuth(token: string, instanceId: string) {
+export function gateAuth(token: string, instanceId: string, dataDir?: string) {
+  const canonicalDataDir = dataDir ? canonicalDir(dataDir) : undefined;
   const digest = hash(token);
   const matches = (value: unknown) => validToken(value) && timingSafeEqual(hash(value), digest);
   const cookie = `gate_session_${hash(instanceId).toString('hex').slice(0, 16)}`;
@@ -59,6 +64,9 @@ export function gateAuth(token: string, instanceId: string) {
     const key = process.env.GATE_INSTANCE_KEY;
     if (key && challenge && /^[a-f0-9-]{36}$/.test(challenge)) {
       res.set('X-Gate-Proof', createHmac('sha256', key).update(challenge).digest('hex'));
+      if (canonicalDataDir) {
+        res.set('X-Gate-Data-Proof', createHmac('sha256', key).update(`datadir:${challenge}:${canonicalDataDir}`).digest('hex'));
+      }
     }
     res.json({ authenticated: auth(req) });
   });

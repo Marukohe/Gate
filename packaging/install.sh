@@ -1,25 +1,33 @@
 #!/bin/sh
 set -eu
 umask 077
+
+# User-facing messages (kept together for easy wording updates).
+msg_next_start="Next: run 'gate' to start Gate and get your sign-in link."
+msg_next_restart="Next: run 'gate stop && gate' to restart, or 'gate' to start."
+msg_path_next="Gate will be on PATH in new terminals. In this terminal, run:"
+
 root=${GATE_INSTALL_ROOT:-"$HOME/.local/share/gate"}
 bindir=${GATE_BIN_DIR:-"$HOME/.local/bin"}
 base=${GATE_RELEASE_BASE:-https://github.com/Marukohe/Gate/releases/latest/download}
 case $(uname -s) in Linux) os=linux;; Darwin) os=darwin;; *) echo "Unsupported OS" >&2; exit 1;; esac
 case $(uname -m) in x86_64) arch=x64;; aarch64|arm64) arch=arm64;; *) echo "Unsupported CPU" >&2; exit 1;; esac
 target=gate-bun-$os-$arch
+is_tty=0
+if [ -t 2 ]; then is_tty=1; fi
+
 mkdir -p "$root/versions" "$bindir"
-was_installed=0
 updated=0
 prev_name=""
 prev_ver=""
 if [ -f "$root/current" ]; then
-    was_installed=1
     prev_name=$(cat "$root/current" 2>/dev/null || true)
     prev_dir="$root/versions/$prev_name"
     if [ -n "$prev_name" ] && [ -x "$prev_dir/runtime" ]; then
         prev_ver=$("$prev_dir/runtime" "$prev_dir/bin/gate.js" --version 2>/dev/null | tr -d '\r\n' || true)
     fi
 fi
+
 meta=$(curl -fLsS "$base/$target.json" 2>/dev/null || true)
 target_ver=$(printf '%s' "$meta" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 expected=$(printf '%s' "$meta" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
@@ -31,8 +39,21 @@ else
         expected=${expected%% *}
     fi
     dir=$(mktemp -d "$root/versions/build.XXXXXXXX")
-    trap 'rm -rf "$dir" "$root/current.tmp.$$"' EXIT
-    curl -fLsS "$base/$target.tar.gz" -o "$dir/archive"
+    cleanup() { rm -rf "$dir" "$root/current.tmp.$$"; }
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+    trap 'cleanup; exit 129' HUP
+    trap 'cleanup' EXIT
+    if [ "$is_tty" -eq 1 ]; then
+        if [ -n "$target_ver" ]; then
+            echo "Downloading Gate v$target_ver..."
+        else
+            echo "Downloading Gate..."
+        fi
+        curl -fL --progress-bar "$base/$target.tar.gz" -o "$dir/archive"
+    else
+        curl -fLsS "$base/$target.tar.gz" -o "$dir/archive"
+    fi
     if command -v sha256sum >/dev/null; then actual=$(sha256sum "$dir/archive"); else actual=$(shasum -a 256 "$dir/archive"); fi
     [ "${actual%% *}" = "$expected" ] || { echo "Checksum mismatch" >&2; exit 1; }
     tar -xzf "$dir/archive" -C "$dir"
@@ -41,12 +62,12 @@ else
     new_name=$(basename "$dir")
     printf '%s\n' "$new_name" > "$root/current.tmp.$$"
     mv -f "$root/current.tmp.$$" "$root/current"
-    trap - EXIT
+    trap - INT TERM HUP EXIT
     if [ -n "$prev_ver" ]; then
         updated=1
-        echo "Updated Gate v$prev_ver -> v$installed_ver"
+        echo "Updated Gate v$prev_ver -> v$installed_ver."
     else
-        echo "Installed Gate v$installed_ver"
+        echo "Installed Gate v$installed_ver."
     fi
     # Keep the previous release for rollback and remove older unused versions.
     for entry in "$root/versions"/*; do
@@ -57,6 +78,7 @@ else
         fi
     done
 fi
+
 # Keep a stable runtime path so macOS privacy permissions persist across Gate updates.
 active_dir="$root/versions/$(cat "$root/current")"
 if [ -x "$active_dir/runtime" ]; then
@@ -73,6 +95,7 @@ if [ -x "$active_dir/runtime" ]; then
         mv -f "$dst.tmp.$$" "$dst"
     fi
 fi
+
 # The stable launcher resolves the active version after each update.
 cat > "$root/gate.tmp.$$" <<'LAUNCH'
 #!/bin/sh
@@ -89,22 +112,45 @@ if [ -e "$bindir/gate" ] && [ "$(readlink "$bindir/gate" || true)" != "$root/gat
     echo "Existing gate at $bindir/gate; choose another GATE_BIN_DIR." >&2; exit 1
 fi
 ln -sf "$root/gate" "$bindir/gate"
+
+add_path_line() {
+    profile="$1"
+    if ! grep -Fqx "$line" "$profile" 2>/dev/null; then
+        printf '\n%s\n' "$line" >> "$profile"
+    fi
+}
+
+on_path=0
 case ":$PATH:" in
-    *":$bindir:"*) ;;
+    *":$bindir:"*) on_path=1;;
     *) if [ "$bindir" = "$HOME/.local/bin" ]; then
-           case "${SHELL:-}" in
-               */zsh) profile="$HOME/.zshrc";;
-               */bash) profile="$HOME/.bashrc";;
-               *) profile="$HOME/.profile";;
-           esac
            line='export PATH="$HOME/.local/bin:$PATH"'
-           if ! grep -Fqx "$line" "$profile" 2>/dev/null; then printf '\n%s\n' "$line" >> "$profile"; fi
-           echo "Gate will be on PATH in your next shell. In this shell use $bindir/gate."
-       else echo "Launcher: $bindir/gate"; fi;;
+           case "${SHELL:-}" in
+               */zsh) add_path_line "$HOME/.zshrc";;
+               */bash)
+                   add_path_line "$HOME/.bashrc"
+                   if [ -f "$HOME/.bash_profile" ]; then
+                       add_path_line "$HOME/.bash_profile"
+                   else
+                       add_path_line "$HOME/.profile"
+                   fi
+                   ;;
+               *) add_path_line "$HOME/.profile";;
+           esac
+       fi;;
 esac
-if [ "$was_installed" -eq 0 ] || [ "$#" -gt 0 ]; then
-    exec "$bindir/gate" "$@"
-fi
-if [ "$updated" -eq 1 ]; then
-    echo "Restart Gate if it is already running, or run 'gate' to start."
+
+if [ "$on_path" -eq 1 ]; then
+    if [ "$updated" -eq 1 ]; then
+        echo "$msg_next_restart"
+    else
+        echo "$msg_next_start"
+    fi
+else
+    echo "$msg_path_next"
+    if [ "$updated" -eq 1 ]; then
+        echo "  $bindir/gate stop && $bindir/gate"
+    else
+        echo "  $bindir/gate"
+    fi
 fi

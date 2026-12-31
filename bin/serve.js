@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { compareVersions, installRelease, installedVersion, latestRelease, packageDir } from './update.js';
 
 import { randomBytes } from 'node:crypto';
-import { standalone, unpackRelease, selectDirectory, activeDirectory, stableRuntimePath, syncStableRuntime } from './standalone.js';
-import { writeFileSync, readFileSync, unlinkSync } from 'node:fs';
+import { standalone, unpackRelease, selectDirectory, activeDirectory, stableRuntimePath, syncStableRuntime, runningRecordPath } from './standalone.js';
+import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 
 const entry = fileURLToPath(new URL('../server/dist/index.js', import.meta.url));
 const clean = (candidate) => rm(candidate.root, { recursive: true, force: true }).catch(console.error);
@@ -45,7 +45,12 @@ export function serve(prefix) {
   let installation;
   let stopping = false;
   let recorded = false;
-  const proofKey = standalone && randomBytes(32).toString('hex');
+  const proofKey = randomBytes(32).toString('hex');
+  const managedRaw = process.env.GATE_MANAGED_SERVICE || '';
+  const managedColon = managedRaw.indexOf(':');
+  const managedService = managedColon > 0
+    ? { kind: managedRaw.slice(0, managedColon), name: managedRaw.slice(managedColon + 1) }
+    : null;
   function send(message) {
     if (worker?.connected) worker.send(message, () => {});
   }
@@ -149,7 +154,11 @@ export function serve(prefix) {
     const child = fork(directory ? path.join(directory, 'server/dist/index.js') : entry, [], {
       ...(directory ? { execPath: stableRuntimePath(directory), execArgv: ['--smol'] } : isBun ? { execArgv: ['--smol'] } : {}),
       cwd,
-      env: { ...process.env, GATE_UPDATE_WORKER: '1', ...(proofKey ? { GATE_INSTANCE_KEY: proofKey } : {}) },
+      env: {
+        ...process.env,
+        ...(prefix ? { GATE_UPDATE_WORKER: '1' } : {}),
+        GATE_INSTANCE_KEY: proofKey,
+      },
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     });
     worker = child;
@@ -159,15 +168,28 @@ export function serve(prefix) {
       switch (message?.type) {
         case 'gate:ready':
           if (startup) clearTimeout(startup);
-          if (standalone) {
-            const record = path.join(process.env.GATE_DATA_DIR || path.join(homedir(), '.gate'), 'standalone-running.json');
-            const host = process.env.HOST === '0.0.0.0' ? '127.0.0.1' : process.env.HOST === '::' ? '::1' : process.env.HOST;
-            const url = 'http://' + (host.includes(':') ? '[' + host + ']' : host) + ':' + process.env.PORT;
-            writeFileSync(record, JSON.stringify({ pid: process.pid, url, key: proofKey }), { mode: 0o600 });
+          {
+            const dataDir = process.env.GATE_DATA_DIR || path.join(homedir(), '.gate');
+            mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+            const record = runningRecordPath(dataDir);
+            const bindHost = process.env.HOST || '0.0.0.0';
+            const port = Number(process.env.PORT || '3030');
+            const probeHost = bindHost === '0.0.0.0' ? '127.0.0.1' : bindHost === '::' ? '::1' : bindHost;
+            const url = 'http://' + (probeHost.includes(':') ? '[' + probeHost + ']' : probeHost) + ':' + port;
+            writeFileSync(record, JSON.stringify({
+              pid: process.pid,
+              url,
+              host: bindHost,
+              port,
+              dataDir: path.resolve(dataDir),
+              startedAt: Date.now(),
+              key: proofKey,
+              service: managedService,
+            }), { mode: 0o600 });
             if (!recorded) {
               recorded = true;
               process.once('exit', () => {
-                try { if (JSON.parse(readFileSync(record)).pid === process.pid) unlinkSync(record); } catch { /* gone */ }
+                try { if (JSON.parse(readFileSync(record, 'utf8')).pid === process.pid) unlinkSync(record); } catch { /* gone */ }
               });
             }
           }
