@@ -2,7 +2,7 @@
 
 [文档](../../README_CN.md#文档) · [English](../development.md)
 
-源码开发使用 **Bun 1.4.5** 运行 Gate 后端（CI 同时验证 Node.js 20+ 兼容性）。
+从源码构建需要 Node.js 20.19 及以上的 20.x 版本，或 Node.js 22.12 及以上版本。开发时用 **Bun 1.4.5** 运行后端。
 
 **安装依赖并启动开发服务**（前端 `:5173`，Bun 后端 `:3030`）：
 
@@ -73,7 +73,7 @@ npx playwright show-trace <trace.zip 路径>
 **本地打包并校验当前系统／架构的独立 Bun 分发包：**
 
 ```bash
-npm ci && npm run build
+npm ci
 ```
 
 ```bash
