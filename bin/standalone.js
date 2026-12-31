@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const manifest = fileURLToPath(new URL('../standalone.json', import.meta.url));
+export const standaloneManifestPath = manifest;
 export const standalone = existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8'));
 export const installRoot = path.resolve(path.dirname(manifest), '../..');
 export const binary = process.platform === 'win32' ? 'runtime.exe' : 'runtime';
@@ -271,37 +272,92 @@ export async function unpackRelease(release, signal) {
   }
 }
 
+function canonicalPath(p) {
+  try { return realpathSync(p); } catch { return path.resolve(p); }
+}
+
 export function runningRecordPath(dataDir) {
   return path.join(path.resolve(dataDir), 'standalone-running.json');
 }
 
-export async function inspectRunning(dataDir) {
+export async function probeRunningState(dataDir) {
+  const targetDir = canonicalPath(dataDir);
+  let raw;
   try {
-    const raw = JSON.parse(readFileSync(runningRecordPath(dataDir), 'utf8'));
-    const { pid, url, key } = raw;
-    if (!Number.isInteger(pid) || pid <= 0 || !/^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(url)) return null;
+    raw = JSON.parse(readFileSync(runningRecordPath(dataDir), 'utf8'));
+  } catch {
+    return { state: 'stopped' };
+  }
+  const { pid, url, key } = raw;
+  if (!Number.isInteger(pid) || pid <= 0 || !/^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(url) || !/^[a-f0-9]{64}$/.test(key)) {
+    return { state: 'stopped' };
+  }
+  // If the record explicitly names another data directory (e.g. copied dataDir), it is not this directory's instance.
+  if (typeof raw.dataDir === 'string' && raw.dataDir && canonicalPath(raw.dataDir) !== targetDir) {
+    return { state: 'stopped' };
+  }
+  try {
     process.kill(pid, 0);
-    if (!/^[a-f0-9]{64}$/.test(key)) return null;
-    const challenge = randomUUID();
-    const response = await fetch(url + '/api/auth', {
+  } catch (error) {
+    if (error.code === 'ESRCH') return { state: 'stopped' };
+    return { state: 'unresponsive', pid, url, service: raw.service && typeof raw.service === 'object' ? raw.service : null, reason: error.message };
+  }
+
+  const challenge = randomUUID();
+  let response;
+  try {
+    response = await fetch(url + '/api/auth', {
       headers: { 'X-Gate-Challenge': challenge }, redirect: 'error', signal: AbortSignal.timeout(1500),
     });
-    const proof = createHmac('sha256', key).update(challenge).digest('hex');
-    if (response.headers.get('X-Gate-Proof') === proof) {
-      const parsed = new URL(url);
-      return {
-        pid,
-        url,
-        // Legacy records omitted `host` and wrote 127.0.0.1 in `url` even when bound to 0.0.0.0.
-        // Keep unknown bind host as null instead of misreporting it as 127.0.0.1.
-        host: typeof raw.host === 'string' && raw.host ? raw.host : null,
-        port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
-        key,
-        service: raw.service && typeof raw.service === 'object' ? raw.service : null,
-      };
+  } catch (error) {
+    const code = error?.cause?.code || error?.code;
+    // Nothing is listening on that port (e.g. stale record whose PID was recycled by an unrelated process).
+    if (code === 'ECONNREFUSED') {
+      return { state: 'stopped' };
     }
-  } catch { /* A clean shutdown or a stale PID leaves no running Gate. */ }
-  return null;
+    // PID is still alive, record matches this dataDir, and HTTP probe timed out / hung.
+    // Distinguish this from cleanly stopped so stop/uninstall never deletes files while Gate is paused.
+    return {
+      state: 'unresponsive',
+      pid,
+      url,
+      service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+      reason: error?.message || 'HTTP verification timed out',
+    };
+  }
+
+  const proof = createHmac('sha256', key).update(challenge).digest('hex');
+  if (response.headers.get('X-Gate-Proof') !== proof) {
+    return { state: 'stopped' };
+  }
+
+  const dataProofHeader = response.headers.get('X-Gate-Data-Proof');
+  if (dataProofHeader) {
+    const expectedDataProof = createHmac('sha256', key).update(`datadir:${challenge}:${targetDir}`).digest('hex');
+    if (dataProofHeader !== expectedDataProof) {
+      return { state: 'stopped' };
+    }
+  }
+
+  const parsed = new URL(url);
+  return {
+    state: 'running',
+    info: {
+      pid,
+      url,
+      // Legacy records omitted `host` and wrote 127.0.0.1 in `url` even when bound to 0.0.0.0.
+      // Keep unknown bind host as null instead of misreporting it as 127.0.0.1.
+      host: typeof raw.host === 'string' && raw.host ? raw.host : null,
+      port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
+      key,
+      service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+    },
+  };
+}
+
+export async function inspectRunning(dataDir) {
+  const probed = await probeRunningState(dataDir);
+  return probed.state === 'running' ? probed.info : null;
 }
 
 export async function runningInstance(dataDir) {

@@ -49,7 +49,7 @@ const directInstanceKey = !socketPath && process.env.GATE_ACCOUNT !== '1' && !pr
   ? randomBytes(32).toString('hex')
   : undefined;
 if (directInstanceKey) process.env.GATE_INSTANCE_KEY = directInstanceKey;
-const access = gateAuth(token, db.instanceId);
+const access = gateAuth(token, db.instanceId, dataDir);
 app.use('/api', access.router);
 app.use(express.json({ limit: INPUT_BODY_LIMIT }));
 const agents = createAgentService(db);
@@ -215,6 +215,7 @@ const started = () => {
       url,
       host,
       port,
+      dataDir: path.resolve(dataDir),
       key: directInstanceKey,
       service: null,
       direct: true,

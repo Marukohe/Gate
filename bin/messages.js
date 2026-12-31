@@ -45,6 +45,14 @@ export function formatAlreadyRunningTty({ loginLink }) {
   ].join('\n');
 }
 
+export function formatAlreadyRunningNoToken(url) {
+  return [
+    `Gate is already running on ${url}.`,
+    'Could not verify a sign-in token for this running instance (it may have been started with a different GATE_TOKEN).',
+    `Open ${url} and sign in with that token, or restart Gate.`,
+  ].join('\n');
+}
+
 export function formatAlreadyRunningPlain(url) {
   return `Gate is already running on ${url}`;
 }
@@ -144,15 +152,22 @@ export function formatAutostartUpdated({ enabled, info, stillRunning }) {
   return lines.join('\n');
 }
 
-export function formatUninstallResult({ dataDir, purged, externalService, removedServices = [], manualNote }) {
+export function formatUninstallResult({ dataDir, purged, externalService, removedServices = [], keptProgramFiles = [], keptDataFiles = [], manualNote }) {
   const lines = [];
   if (manualNote) lines.push(manualNote);
   else lines.push('Gate has been uninstalled.');
   if (removedServices.length > 0) {
     lines.push(`Removed autostart services: ${removedServices.join(', ')}`);
   }
+  if (keptProgramFiles.length > 0) {
+    lines.push(`Kept non-Gate files in the install directory: ${keptProgramFiles.join(', ')}`);
+  }
   if (purged) {
-    lines.push(`Removed data directory: ${dataDir}`);
+    if (keptDataFiles.length > 0) {
+      lines.push(`Removed Gate data in ${dataDir} (kept non-Gate files: ${keptDataFiles.join(', ')}).`);
+    } else {
+      lines.push(`Removed data directory: ${dataDir}`);
+    }
   } else {
     lines.push(`Your data in ${dataDir} was kept. Remove it manually or pass '--purge' to delete it.`);
   }

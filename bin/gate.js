@@ -22,6 +22,7 @@ import {
 import {
   HELP_TEXT,
   formatAlreadyRunningConflict,
+  formatAlreadyRunningNoToken,
   formatAlreadyRunningPlain,
   formatAlreadyRunningTty,
   formatAutostartLine,
@@ -150,10 +151,12 @@ if (command === 'update') {
       else console.error(formatStartFailed(result));
       process.exitCode = 1;
     } else if (result.alreadyRunning) {
-      console.log(formatAlreadyRunningTty({ loginLink: result.loginLink }));
+      if (result.loginLink) console.log(formatAlreadyRunningTty({ loginLink: result.loginLink }));
+      else console.log(formatAlreadyRunningNoToken(result.url));
     } else {
       const autostartNote = result.autostart ? formatAutostartLine(result.autostart) : '';
-      console.log(formatStarted({ loginLink: result.loginLink, autostartNote }));
+      if (result.loginLink) console.log(formatStarted({ loginLink: result.loginLink, autostartNote }));
+      else console.log([formatAlreadyRunningNoToken(result.url), autostartNote].filter(Boolean).join('\n'));
     }
   } else {
     process.env.PORT = String(port);

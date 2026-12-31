@@ -181,6 +181,7 @@ export function serve(prefix) {
               url,
               host: bindHost,
               port,
+              dataDir: path.resolve(dataDir),
               key: proofKey,
               service: managedService,
             }), { mode: 0o600 });

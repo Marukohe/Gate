@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -17,11 +17,37 @@ import {
   stopManagedService,
   writeCliState,
 } from './autostart.js';
-import { inspectRunning, installRoot, runningRecordPath, standalone } from './standalone.js';
+import { inspectRunning, installRoot, probeRunningState, runningRecordPath, standalone, standaloneManifestPath } from './standalone.js';
 import { installPrefix } from './update.js';
 import { formatLoginLink } from './messages.js';
 
 const execFileAsync = promisify(execFile);
+
+function canonicalPath(p) {
+  try { return realpathSync(p); } catch { return path.resolve(p); }
+}
+
+function pathIsInside(candidate, baseDir) {
+  if (!candidate || !baseDir) return false;
+  const rel = path.relative(canonicalPath(baseDir), canonicalPath(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isDangerousDirectory(dir, env = process.env) {
+  const canon = canonicalPath(dir);
+  if (path.dirname(canon) === canon) return true; // filesystem root
+  const home = env.HOME || env.USERPROFILE || '';
+  if (home) {
+    const canonHome = canonicalPath(home);
+    if (canon === canonHome) return true;
+    for (const sub of ['Downloads', 'Desktop', 'Documents', 'Library', 'AppData']) {
+      if (canon === path.join(canonHome, sub)) return true;
+    }
+  }
+  const sysDirs = ['/tmp', '/var', '/usr', '/opt', '/etc', '/home', '/Users', '/root', '/bin', '/sbin'];
+  if (sysDirs.includes(canon)) return true;
+  return false;
+}
 
 export function displayUrl(host, port) {
   const h = !host || host === '0.0.0.0' || host === '127.0.0.1' || host === '::' || host === '::1'
@@ -72,13 +98,44 @@ export function readAccessToken(dataDir, env = process.env) {
   }
 }
 
+async function verifyAccessToken(probeUrl, token) {
+  if (!probeUrl || !token) return false;
+  try {
+    const res = await fetch(probeUrl + '/api/auth', {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (!res.ok) return false;
+    const body = await res.json();
+    return body?.authenticated === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveVerifiedToken(dataDir, probeUrl, env = process.env) {
+  const candidates = [];
+  try {
+    const fileToken = readFileSync(path.join(path.resolve(dataDir), 'token'), 'utf8').trim();
+    if (fileToken) candidates.push(fileToken);
+  } catch { /* no token file */ }
+  if (env.GATE_TOKEN && !candidates.includes(env.GATE_TOKEN)) {
+    candidates.push(env.GATE_TOKEN);
+  }
+  for (const candidate of candidates) {
+    if (await verifyAccessToken(probeUrl, candidate)) return candidate;
+  }
+  return null;
+}
+
 /**
  * Fallback detection on Linux: check whether another live process owned by the current user
- * already has `<dataDir>/gate.db` open (e.g. an older direct `server/dist/index.js` run).
+ * already has `<dataDir>/gate.db` open (e.g. an older direct `server/dist/index.js` run or paused Gate).
  */
 export function findDataDirHolder(dataDir, { platform = process.platform, selfPid = process.pid } = {}) {
   if (platform !== 'linux') return null;
-  const targetDb = path.resolve(dataDir, 'gate.db');
+  const targetDb = canonicalPath(path.join(path.resolve(dataDir), 'gate.db'));
   if (!existsSync(targetDb)) return null;
   let procs;
   try { procs = readdirSync('/proc'); } catch { return null; }
@@ -163,10 +220,18 @@ export async function startBackground({
   launchdDirs,
 }) {
   const resolved = path.resolve(dataDir || defaultDataDir(env));
-  const existing = await inspectRunning(resolved);
-  if (existing) {
+  const probed = await probeRunningState(resolved);
+  if (probed.state === 'unresponsive') {
+    return {
+      ok: false,
+      dataDirInUse: true,
+      pid: probed.pid,
+      dataDir: resolved,
+    };
+  }
+  if (probed.state === 'running') {
+    const existing = probed.info;
     const portMismatch = explicitPort && Number(port) !== existing.port;
-    // If the running record is from an older Gate without `host`, treat host as unknown instead of conflicting.
     const hostMismatch = explicitHost && existing.host !== null && host !== existing.host;
     if (portMismatch || hostMismatch) {
       return {
@@ -180,14 +245,14 @@ export async function startBackground({
         requestedHost: explicitHost ? host : undefined,
       };
     }
-    const token = readAccessToken(resolved, env);
     const baseUrl = displayUrl(existing.host, existing.port);
+    const verifiedToken = await resolveVerifiedToken(resolved, existing.url, env);
     return {
       ok: true,
       alreadyRunning: true,
       running: existing,
       url: baseUrl,
-      loginLink: token ? formatLoginLink(baseUrl, token) : baseUrl,
+      loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
     };
   }
 
@@ -244,9 +309,6 @@ export async function startBackground({
     }
     autostartAfterSetup = enabledInfo;
 
-    // On Linux without linger, systemd stops user@.service when the last SSH session closes.
-    // Only supervise the live process through systemd when linger is enabled (scope === 'boot');
-    // otherwise keep the login service enabled and start THIS session detached so closing SSH leaves Gate running.
     const canSuperviseLive = enabledInfo.state === 'enabled'
       && (enabledInfo.kind === 'launchd' || (enabledInfo.kind === 'systemd' && enabledInfo.scope === 'boot'));
 
@@ -255,14 +317,14 @@ export async function startBackground({
         await startManagedService(enabledInfo, { env });
         const running = await waitForReady(resolved, { timeoutMs: 15_000 });
         if (running) {
-          const token = readAccessToken(resolved, env);
           const baseUrl = displayUrl(running.host, running.port);
+          const verifiedToken = await resolveVerifiedToken(resolved, running.url, env);
           return {
             ok: true,
             alreadyRunning: false,
             running,
             url: baseUrl,
-            loginLink: token ? formatLoginLink(baseUrl, token) : baseUrl,
+            loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
             autostart: enabledInfo,
             logFile,
           };
@@ -336,14 +398,14 @@ export async function startBackground({
     }
   }
 
-  const token = readAccessToken(resolved, env);
   const baseUrl = displayUrl(running.host ?? host, running.port);
+  const verifiedToken = await resolveVerifiedToken(resolved, running.url, env);
   return {
     ok: true,
     alreadyRunning: false,
     running,
     url: baseUrl,
-    loginLink: token ? formatLoginLink(baseUrl, token) : baseUrl,
+    loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
     autostart: finalAutostart,
     logFile,
   };
@@ -353,12 +415,28 @@ export async function stopInstance(dataDir, options = {}) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const resolved = path.resolve(dataDir || defaultDataDir(env));
-  const running = await inspectRunning(resolved);
-  if (!running) {
+  const probed = await probeRunningState(resolved);
+
+  if (probed.state === 'unresponsive') {
+    return {
+      stopped: false,
+      error: `Gate (PID ${probed.pid}) did not respond and could not be confirmed stopped.`,
+    };
+  }
+
+  if (probed.state === 'stopped') {
+    const holderPid = findDataDirHolder(resolved, { platform });
+    if (holderPid !== null) {
+      return {
+        stopped: false,
+        error: `Process ${holderPid} is still using ${path.join(resolved, 'gate.db')}; stop it manually first.`,
+      };
+    }
     cleanupStaleRecord(resolved);
     return { stopped: false };
   }
 
+  const running = probed.info;
   if (running.service) {
     await stopManagedService(running.service, { dataDir: resolved, env });
     if (await waitForExit(running.pid, 6_000)) {
@@ -392,18 +470,108 @@ export async function stopInstance(dataDir, options = {}) {
 }
 
 function serviceBelongsToInstall(service, { isStandalone, root, binDir, npmPrefix, resolvedData }) {
-  if (path.resolve(service.dataDir) === resolvedData) return true;
-  const execText = `${service.command || ''} ${service.execLine || ''}`;
+  const candidates = [service.command, ...(service.args || []).slice(0, 1)].filter(Boolean);
   if (isStandalone) {
-    const resolvedRoot = path.resolve(root);
-    if (execText.includes(resolvedRoot)) return true;
-    if (binDir && execText.includes(path.join(path.resolve(binDir), 'gate'))) return true;
+    for (const candidate of candidates) {
+      if (pathIsInside(candidate, root)) return true;
+      if (binDir) {
+        const expectedBin = path.join(path.resolve(binDir), 'gate');
+        if (path.resolve(candidate) === expectedBin && pathIsInside(candidate, root)) return true;
+      }
+    }
     return false;
   }
   if (npmPrefix) {
-    return execText.includes(path.resolve(npmPrefix));
+    return candidates.some((candidate) => pathIsInside(candidate, npmPrefix));
   }
-  return false;
+  return path.resolve(service.dataDir) === resolvedData;
+}
+
+export function validateStandaloneInstallRoot(root, { manifestPath, env = process.env } = {}) {
+  if (!root) return { ok: false, reason: 'Install root is empty.' };
+  const resolvedRoot = path.resolve(root);
+  if (isDangerousDirectory(resolvedRoot, env)) {
+    return { ok: false, reason: `Refusing to delete unsafe directory: ${resolvedRoot}` };
+  }
+  if (manifestPath) {
+    const versionDir = path.dirname(path.resolve(manifestPath));
+    const versionsDir = path.dirname(versionDir);
+    const derivedRoot = path.dirname(versionsDir);
+    if (path.basename(versionsDir) !== 'versions' || canonicalPath(derivedRoot) !== canonicalPath(resolvedRoot)) {
+      return {
+        ok: false,
+        reason: `Unrecognized standalone install layout at ${resolvedRoot} (manually extracted archive?). Remove it manually.`,
+      };
+    }
+  }
+  if (!existsSync(path.join(resolvedRoot, 'versions')) || !existsSync(path.join(resolvedRoot, 'current'))) {
+    return {
+      ok: false,
+      reason: `Directory ${resolvedRoot} does not look like a Gate standalone installation (missing versions/current). Remove it manually.`,
+    };
+  }
+  return { ok: true, resolvedRoot };
+}
+
+function removeOwnedStandaloneFiles(resolvedRoot) {
+  const knownTop = new Set(['versions', 'current', 'bin', 'gate', 'gate.cmd']);
+  const isTransient = (name) => name.startsWith('current.') || name.startsWith('gate.tmp.');
+  const kept = [];
+
+  for (const entry of readdirSync(resolvedRoot)) {
+    const full = path.join(resolvedRoot, entry);
+    if (entry === 'bin') {
+      try {
+        for (const binEntry of readdirSync(full)) {
+          if (binEntry === 'gate-runtime' || binEntry.startsWith('gate-runtime.')) {
+            rmSync(path.join(full, binEntry), { force: true });
+          } else {
+            kept.push(`bin/${binEntry}`);
+          }
+        }
+        if (readdirSync(full).length === 0) rmdirSync(full);
+      } catch { /* ignore */ }
+    } else if (knownTop.has(entry) || isTransient(entry)) {
+      rmSync(full, { recursive: true, force: true });
+    } else {
+      kept.push(entry);
+    }
+  }
+
+  if (kept.length === 0) {
+    try { rmdirSync(resolvedRoot); } catch { /* ignore */ }
+  }
+  return kept;
+}
+
+function purgeOwnedDataFiles(resolvedData, env = process.env) {
+  if (isDangerousDirectory(resolvedData, env)) {
+    throw new Error(`Refusing to purge unsafe directory: ${resolvedData}`);
+  }
+  if (!existsSync(resolvedData)) return [];
+  const entries = readdirSync(resolvedData);
+  const markers = ['gate.db', 'token', 'standalone-running.json', 'cli-state.json'];
+  if (entries.length > 0 && !entries.some((e) => markers.includes(e))) {
+    throw new Error(`Refusing to purge ${resolvedData}: it does not appear to be a Gate data directory.`);
+  }
+  const known = new Set([
+    'gate.db', 'gate.db-wal', 'gate.db-shm',
+    'token', 'gate.log', 'standalone-running.json', 'cli-state.json',
+    'cache', 'attachments', 'apns', 'account-v1', 'apns-key.p8', 'vapid.json',
+  ]);
+  const isOwned = (name) => known.has(name) || /^autostart(?:-[a-f0-9]{8})?\.vbs$/i.test(name);
+  const kept = [];
+  for (const entry of entries) {
+    if (isOwned(entry)) {
+      rmSync(path.join(resolvedData, entry), { recursive: true, force: true });
+    } else {
+      kept.push(entry);
+    }
+  }
+  if (kept.length === 0) {
+    try { rmdirSync(resolvedData); } catch { /* ignore */ }
+  }
+  return kept;
 }
 
 export function npmUninstallInvocation({ platform = process.platform, execPath = process.execPath, npmPrefix }) {
@@ -426,6 +594,7 @@ export async function uninstallGate({
   platform = process.platform,
   isStandalone = Boolean(standalone),
   root = installRoot,
+  manifestPath = standalone ? standaloneManifestPath : undefined,
   binDir,
   execPath = process.execPath,
   npmPrefixOverride,
@@ -443,10 +612,28 @@ export async function uninstallGate({
     try { npmPrefix = installPrefix(); } catch { /* Source checkout. */ }
   }
 
-  // Find every Gate-managed autostart service pointing at this installation (across all data dirs).
+  // Validate standalone root and --purge target BEFORE stopping or mutating anything!
+  let validatedRoot = null;
+  if (isStandalone) {
+    const check = validateStandaloneInstallRoot(root, { manifestPath, env });
+    if (!check.ok) throw new Error(check.reason);
+    validatedRoot = check.resolvedRoot;
+  }
+  if (purge && isDangerousDirectory(resolvedData, env)) {
+    throw new Error(`Refusing to purge unsafe directory: ${resolvedData}`);
+  }
+  if (purge && existsSync(resolvedData)) {
+    const entries = readdirSync(resolvedData);
+    const markers = ['gate.db', 'token', 'standalone-running.json', 'cli-state.json'];
+    if (entries.length > 0 && !entries.some((e) => markers.includes(e))) {
+      throw new Error(`Refusing to purge ${resolvedData}: it does not appear to be a Gate data directory.`);
+    }
+  }
+
+  // Find every Gate-managed autostart service pointing strictly at this installation.
   const allManaged = await listManagedServices({ platform, env, systemdDirs, launchdDirs });
   const ownedServices = allManaged.filter((svc) =>
-    serviceBelongsToInstall(svc, { isStandalone, root, binDir: resolvedBinDir, npmPrefix, resolvedData }),
+    serviceBelongsToInstall(svc, { isStandalone, root: validatedRoot || root, binDir: resolvedBinDir, npmPrefix, resolvedData }),
   );
 
   // Stop every running instance owned by this installation before deleting any files.
@@ -460,25 +647,33 @@ export async function uninstallGate({
 
   const external = detectExternalService(resolvedData, { platform, env, systemdDirs, launchdDirs });
 
-  // Remove all managed autostart services belonging to this installation (never touching external services).
+  // Remove all managed autostart services belonging strictly to this installation.
   const removedServices = [];
   for (const svc of ownedServices) {
-    await disableManagedService(svc, { env });
-    removedServices.push(svc.name);
+    if (await disableManagedService(svc, { env })) {
+      removedServices.push(svc.name);
+    }
   }
-  await disableAutostart(resolvedData, { platform, env, persistPreference: false });
+  // Only disable the requested dataDir's own service if it wasn't already removed AND belongs to this install (or has no conflicting install).
+  const ownConflict = allManaged.some((svc) => path.resolve(svc.dataDir) === resolvedData && !ownedServices.includes(svc));
+  if (!ownConflict) {
+    await disableAutostart(resolvedData, { platform, env, persistPreference: false });
+  }
 
   let manualNote = null;
-  if (isStandalone) {
+  let keptProgramFiles = [];
+  if (isStandalone && validatedRoot) {
     if (platform === 'win32') {
-      const escapedRoot = root.replace(/'/g, "''");
+      const escapedRoot = validatedRoot.replace(/'/g, "''");
       try {
         await runCmd('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-Command',
           `$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p) { $n=($p -split ';' | Where-Object { $_ -and $_ -ne '${escapedRoot}' }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$n,'User') }`,
         ], { env, timeout: 10_000 });
       } catch { /* Best effort Path cleanup. */ }
-      const child = spawn('cmd.exe', ['/c', `ping -n 2 127.0.0.1 >nul & rmdir /s /q "${root}"`], {
+      // Only remove known Gate subdirectories/files in the delayed Windows cleanup, then rmdir if empty.
+      const cmdLine = `ping -n 2 127.0.0.1 >nul & rmdir /s /q "${path.join(validatedRoot, 'versions')}" 2>nul & del /f /q "${path.join(validatedRoot, 'current')}" "${path.join(validatedRoot, 'gate.cmd')}" 2>nul & rmdir "${validatedRoot}" 2>nul`;
+      const child = spawn('cmd.exe', ['/c', cmdLine], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
@@ -486,13 +681,13 @@ export async function uninstallGate({
       child.unref();
     } else {
       const launcherLink = path.join(resolvedBinDir, 'gate');
-      const expectedTarget = path.join(root, 'gate');
+      const expectedTarget = path.join(validatedRoot, 'gate');
       try {
         if (lstatSync(launcherLink).isSymbolicLink() && path.resolve(resolvedBinDir, readlinkSync(launcherLink)) === path.resolve(expectedTarget)) {
           unlinkSync(launcherLink);
         }
       } catch { /* Missing or not owned by Gate. */ }
-      rmSync(root, { recursive: true, force: true });
+      keptProgramFiles = removeOwnedStandaloneFiles(validatedRoot);
     }
   } else if (npmPrefix) {
     const inv = npmUninstallInvocation({ platform, execPath, npmPrefix });
@@ -501,8 +696,9 @@ export async function uninstallGate({
     manualNote = 'Stopped Gate and removed autostart. Remove your source checkout directory manually to finish uninstalling.';
   }
 
+  let keptDataFiles = [];
   if (purge) {
-    rmSync(resolvedData, { recursive: true, force: true });
+    keptDataFiles = purgeOwnedDataFiles(resolvedData, env);
   }
 
   return {
@@ -510,6 +706,8 @@ export async function uninstallGate({
     purged: Boolean(purge),
     externalService: external?.name || null,
     removedServices,
+    keptProgramFiles,
+    keptDataFiles,
     manualNote,
   };
 }
