@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import type { Client, ClientChannel } from 'ssh2';
 import type { ShellResult } from './types.js';
 import { connectLocal } from './local.js';
-import { keyFailure, SshError, sshFailure } from './ssh-error.js';
+import { keyFailure, sshConnectFailure, SshError } from './ssh-error.js';
 
 export interface ConnectionSettings {
   host: string; port: number; username: string; authType: 'password' | 'privateKey' | 'local';
@@ -145,7 +145,10 @@ export async function connectSsh(settings: ConnectionSettings, signal: AbortSign
   const ssh = new Client();
   // ssh2 treats non-SSH replies as a possible preamble. Observe only the identification
   // lines, and distinguish a reply without an SSH banner from a silent timeout.
+  let started = performance.now();
   const sock = createConnection({ host: settings.host, port: settings.port });
+  // Exclude DNS time when the host is a name. Literal addresses may start synchronously.
+  sock.on('connectionAttempt', () => { started = performance.now(); });
   let header = '';
   const identify = (chunk: Buffer) => {
     header += chunk.subarray(0, 8192 - header.length).toString('latin1');
@@ -180,6 +183,6 @@ export async function connectSsh(settings: ConnectionSettings, signal: AbortSign
       throw new SshError(refused ? 'other' : 'not_ssh');
     }
     if (signal.aborted && signal.reason?.name === 'TimeoutError') throw new SshError('timeout');
-    throw sshFailure(error);
+    throw await sshConnectFailure(error, performance.now() - started);
   }
 }

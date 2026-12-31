@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs';
+import { isIPv4 } from 'node:net';
 import type { SshErrorCode } from './types.js';
 
 // Only these messages may cross the SSH connection boundary. Parser diagnostics can
@@ -23,14 +25,38 @@ export class SshError extends Error {
   }
 }
 
+const unreachable = new Set(['ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN']);
+
 export function sshFailure(error: unknown): SshError {
   if (error instanceof SshError) return error;
   const { code, level } = (error ?? {}) as { code?: unknown; level?: unknown };
   if (level === 'client-authentication') return new SshError('auth_failed');
-  if (level === 'client-timeout' || code === 'ETIMEDOUT') return new SshError('timeout');
+  if (level === 'client-timeout' || (typeof code === 'string' && unreachable.has(code))) return new SshError('timeout');
+  // Node may combine failures for all the addresses of a single host.
+  if (error instanceof AggregateError && error.errors.some(e => unreachable.has(e?.code))) return new SshError('timeout');
   if (code === 'ENOTFOUND') return new SshError('host_not_found');
   if (code === 'ECONNREFUSED') return new SshError('connection_refused');
   return new SshError('other');
+}
+
+// Bun 1.4.5 also reports ECONNREFUSED when a LAN host never answers. Allow for a slow
+// round trip, but prefer address guidance near the usual three-second resolution timeout.
+export async function sshConnectFailure(error: unknown, elapsedMs: number): Promise<SshError> {
+  const failure = sshFailure(error);
+  if (!process.versions.bun || failure.errorCode !== 'connection_refused') return failure;
+  if (elapsedMs >= 2000) return new SshError('timeout');
+
+  // Concurrent connections can share an ARP lookup and fail together, even if one
+  // just started. Check for an unresolved destination without probing it again.
+  const address = (error as { address?: string }).address;
+  if (process.platform === 'linux' && address && isIPv4(address) && !address.startsWith('127.')) {
+    const arp = await fs.readFile('/proc/net/arp', 'utf8').catch(() => '');
+    if (arp.split('\n').some(row => {
+      const [ip, , flags] = row.split(/\s+/);
+      return ip === address && flags === '0x0';
+    })) return new SshError('timeout');
+  }
+  return failure;
 }
 
 // Only classify synchronous ssh2 key parsing failures, never server-supplied text.

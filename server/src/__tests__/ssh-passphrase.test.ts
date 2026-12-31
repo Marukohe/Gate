@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, promises as fs, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { log } from '../logger.js';
 import { routes } from '../routes.js';
 import { connectionKey, connectSsh } from '../ssh.js';
 import { resolveSshHost } from '../ssh-config.js';
-import { sshFailure } from '../ssh-error.js';
+import { sshConnectFailure, sshFailure } from '../ssh-error.js';
 
 it('tests, saves and edits an imported encrypted SSH key without returning credentials', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-ssh-'));
@@ -181,11 +181,56 @@ it.each(['Not allowed at this time', 'Exceeded MaxStartups'])(
     } finally { server.close(); }
   });
 
+it('keeps a closed local port distinct from unreachable addresses', async () => {
+  const listener = createServer();
+  await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+  const { port } = listener.address() as AddressInfo;
+  await new Promise<void>(resolve => listener.close(() => resolve()));
+  const settings = { host: '127.0.0.1', port, username: 'test', authType: 'password' as const, password: 'test' };
+  await expect(connectSsh(settings, AbortSignal.timeout(3000))).rejects.toMatchObject({
+    errorCode: 'connection_refused',
+  });
+
+  const mixed = Object.assign(new AggregateError([{ code: 'ECONNREFUSED' }, { code: 'ENETUNREACH' }]),
+    { code: 'ECONNREFUSED' });
+  expect(sshFailure(mixed).errorCode).toBe('timeout');
+});
+
+it('allows for slow port refusals and handles ambiguous Bun timeouts without retrying', async () => {
+  const refused = { code: 'ECONNREFUSED' };
+  for (const ms of [2, 650, 1500]) {
+    expect((await sshConnectFailure(refused, ms)).errorCode).toBe('connection_refused');
+  }
+  const slowCode = process.versions.bun ? 'timeout' : 'connection_refused';
+  for (const ms of [2000, 3054]) {
+    expect((await sshConnectFailure(refused, ms)).errorCode).toBe(slowCode);
+  }
+  expect((await sshConnectFailure({ level: 'client-authentication' }, 3200)).errorCode).toBe('auth_failed');
+});
+
+it.runIf(process.platform === 'linux' && !!process.versions.bun)('detects a shared ARP failure', async () => {
+  const refused = { code: 'ECONNREFUSED', address: '192.0.2.10' };
+  const arp = vi.spyOn(fs, 'readFile');
+  try {
+    arp.mockResolvedValueOnce('192.0.2.10   0x1  0x0  00:00:00:00:00:00  *  eth0\n');
+    expect((await sshConnectFailure(refused, 780)).errorCode).toBe('timeout');
+    expect(arp).toHaveBeenCalledWith('/proc/net/arp', 'utf8');
+    arp.mockResolvedValueOnce('192.0.2.100  0x1  0x0  00:00:00:00:00:00  *  eth0\n' +
+      '192.0.2.10 0x1 0x2  00:01:02:03:04:05  *  eth0\n');
+    expect((await sshConnectFailure(refused, 780)).errorCode).toBe('connection_refused');
+    arp.mockRejectedValueOnce(new Error('Unavailable'));
+    expect((await sshConnectFailure(refused, 780)).errorCode).toBe('connection_refused');
+  } finally { arp.mockRestore(); }
+});
+
 it('uses SSH and socket diagnostics, not untrusted message text, for connection failures', () => {
   for (const [cause, code] of [
     [{ code: 'ENOTFOUND' }, 'host_not_found'],
     [{ code: 'ECONNREFUSED' }, 'connection_refused'],
     [{ code: 'ETIMEDOUT' }, 'timeout'],
+    [{ code: 'EHOSTUNREACH' }, 'timeout'],
+    [{ code: 'ENETUNREACH' }, 'timeout'],
+    [{ code: 'EHOSTDOWN' }, 'timeout'],
     [{ level: 'client-timeout' }, 'timeout'],
     [{ code: 'ECONNRESET' }, 'other'],
   ] as const) {
