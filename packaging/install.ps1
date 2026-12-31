@@ -120,12 +120,35 @@ $userPath = [Environment]::GetEnvironmentVariable('Path','User')
 if (($userPath -split ';') -notcontains $root) { [Environment]::SetEnvironmentVariable('Path',"$root;$userPath",'User') }
 if (($env:Path -split ';') -notcontains $root) { $env:Path = "$root;$env:Path" }
 
-Write-Host $statusLine
-Write-Host ''
+$installStatus = 'installed'
+$finalVer = if ($installedVer) { $installedVer } else { $prevVer }
 if ($updated) {
-    Write-Host 'Restart it with:'
-    Write-Host '  gate stop; gate'
+    $installStatus = 'updated'
+} elseif ($prevVer -and $targetVer -and ($prevVer -eq $targetVer)) {
+    $installStatus = 'already'
+}
+
+$activeName = (Get-Content "$root\current" -ErrorAction SilentlyContinue | Select-Object -First 1)
+$activeDir = if ($activeName) { "$root\versions\$activeName" } else { '' }
+$postMsg = ''
+if ($activeDir -and (Test-Path "$activeDir\runtime.exe") -and (Test-Path "$activeDir\bin\post-install.js")) {
+    try {
+        $lines = & "$activeDir\runtime.exe" "$activeDir\bin\post-install.js" --status $installStatus --version $finalVer --cmd gate --root $root 2>$null
+        if ($LASTEXITCODE -eq 0 -and $lines) {
+            $postMsg = ($lines -join "`n").TrimEnd()
+        }
+    } catch {}
+}
+
+if ($postMsg) {
+    Write-Host $postMsg
 } else {
-    Write-Host 'Start it with:'
-    Write-Host '  gate'
+    Write-Host $statusLine
+    Write-Host ''
+    if ($updated) {
+        Write-Host 'Restart Gate with the same options or service you used to start it.'
+    } else {
+        Write-Host 'Start it with:'
+        Write-Host '  gate'
+    }
 }

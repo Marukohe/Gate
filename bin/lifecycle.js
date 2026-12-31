@@ -17,7 +17,7 @@ import {
   stopManagedService,
   writeCliState,
 } from './autostart.js';
-import { findGateDataDirHolder, inspectRunning, installRoot, probeRunningState, runningRecordPath, standalone, standaloneManifestPath } from './standalone.js';
+import { findGateDataDirHolder, findOwnedGateProcesses, inspectRunning, installRoot, probeRunningState, runningRecordPath, standalone, standaloneManifestPath } from './standalone.js';
 import { installPrefix } from './update.js';
 import { formatUnresponsiveGate } from './messages.js';
 import { resolveLinkPresentation } from './network.js';
@@ -688,6 +688,121 @@ export function windowsUninstallInvocation(validatedRoot, removalPlan) {
       windowsHide: true,
       windowsVerbatimArguments: true,
     },
+  };
+}
+
+export async function inspectUpdateRestartState({
+  dataDir,
+  env = process.env,
+  platform = process.platform,
+  isStandalone = Boolean(standalone),
+  root = installRoot,
+  packageDir,
+  systemdDirs,
+  launchdDirs,
+  probeOptions,
+  findOwnedFn = findOwnedGateProcesses,
+} = {}) {
+  const defaultDir = path.resolve(defaultDataDir({ HOME: env.HOME, USERPROFILE: env.USERPROFILE }));
+  const targetDir = path.resolve(dataDir || defaultDataDir(env));
+  const ownedRoot = isStandalone ? root : packageDir;
+
+  // Map canonical dataDir -> { dataDir, probed, autostart } for every running/active instance found
+  const byDir = new Map();
+  let unknownRunning = false;
+
+  const inspectDir = async (dir) => {
+    const resolved = path.resolve(dir);
+    const canon = canonicalPath(resolved);
+    if (byDir.has(canon)) return byDir.get(canon);
+    const probed = await probeRunningState(resolved, { platform, env, ...probeOptions });
+    const autostart = await getAutostartStatus(resolved, { platform, env, systemdDirs, launchdDirs });
+    const entry = { dataDir: resolved, probed, autostart };
+    byDir.set(canon, entry);
+    return entry;
+  };
+
+  // 1) Always check the target data directory (GATE_DATA_DIR or ~/.gate).
+  const targetEntry = await inspectDir(targetDir);
+
+  // 2) Check any Gate-managed autostart services owned by this installation.
+  const allManaged = await listManagedServices({ platform, env, systemdDirs, launchdDirs });
+  const ownedManaged = allManaged.filter((svc) =>
+    serviceBelongsToInstall(svc, {
+      isStandalone,
+      root: root || '',
+      binDir: env.GATE_BIN_DIR || '',
+      npmPrefix: !isStandalone ? packageDir : null,
+      resolvedData: targetDir,
+    }),
+  );
+  for (const svc of ownedManaged) {
+    if (svc.dataDir) await inspectDir(svc.dataDir);
+  }
+
+  // 3) Scan live Gate processes belonging strictly to this installation (catches custom -d without GATE_DATA_DIR).
+  const scan = await findOwnedFn({ ownedRoot, platform, env });
+  const scanUncertain = !scan?.ok;
+  for (const proc of scan?.processes || []) {
+    if (proc.dataDir) {
+      const entry = await inspectDir(proc.dataDir);
+      // Even if standalone-running.json wasn't written/readable yet, a live owned server process means Gate is running there.
+      if (entry.probed.state === 'stopped') {
+        entry.liveProcessFound = true;
+      }
+    } else {
+      unknownRunning = true;
+    }
+  }
+
+  const activeEntries = [...byDir.values()].filter((entry) =>
+    entry.probed.state !== 'stopped'
+    || entry.liveProcessFound
+    || (entry.autostart?.state === 'external' && entry.autostart.active),
+  );
+
+  if (activeEntries.length === 0) {
+    if (unknownRunning || scanUncertain) {
+      return { kind: 'restart-generic' };
+    }
+    return {
+      kind: 'not-running',
+      dataDir: canonicalPath(targetDir) === canonicalPath(defaultDir) ? null : targetDir,
+    };
+  }
+
+  if (unknownRunning || activeEntries.length > 1) {
+    return { kind: 'restart-generic' };
+  }
+
+  const only = activeEntries[0];
+  if (only.autostart?.state === 'external') {
+    return { kind: 'external-service', service: only.autostart.service };
+  }
+  if (only.probed.state !== 'running') {
+    return { kind: 'restart-generic' };
+  }
+
+  const info = only.probed.info;
+  // Legacy 1.10.8 records with 127.0.0.1 / ::1 have unknown host (could be 0.0.0.0 or 127.0.0.1):
+  // never guess a bare start command that could drop -h 127.0.0.1.
+  if (!info.host) {
+    return { kind: 'restart-generic' };
+  }
+
+  const isDefaultDir = canonicalPath(only.dataDir) === canonicalPath(defaultDir);
+  const envOverridesPort = Boolean(env.PORT && String(env.PORT) !== String(info.port));
+  const envOverridesHost = Boolean(env.HOST && env.HOST !== info.host);
+
+  if (isDefaultDir && info.port === 3030 && info.host === '0.0.0.0' && !envOverridesPort && !envOverridesHost && !targetEntry.liveProcessFound) {
+    return { kind: 'restart-default' };
+  }
+
+  return {
+    kind: 'restart-explicit',
+    dataDir: isDefaultDir ? null : only.dataDir,
+    port: info.port,
+    host: info.host,
   };
 }
 

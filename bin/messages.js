@@ -221,9 +221,82 @@ export function formatStopFailed(reason) {
   return `Could not stop Gate: ${reason}`;
 }
 
-export function formatUpdated(version, { platform = process.platform } = {}) {
+export function quoteShellArg(arg, platform = process.platform) {
+  const s = String(arg);
+  if (platform === 'win32') {
+    if (/^[a-zA-Z0-9_.:/\\@%+=,-]+$/.test(s)) return s;
+    return `'${s.replace(/'/g, "''")}'`;
+  }
+  if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+export const RESTART_GENERIC_HINT = 'Restart Gate with the same options or service you used to start it.';
+
+export function formatPostUpdateNextStep(restart, { cmd = 'gate', platform = process.platform, env = process.env } = {}) {
   const joiner = commandJoiner(platform);
-  return `Updated to Gate ${version}\n\nRestart it with:\n  gate stop${joiner}gate`;
+  if (!restart || restart.kind === 'restart-generic') {
+    return RESTART_GENERIC_HINT;
+  }
+  if (restart.kind === 'external-service') {
+    return `Gate is managed by ${restart.service}. Restart it through that service to use the new version.`;
+  }
+  if (restart.kind === 'not-running') {
+    const startCmd = restart.dataDir
+      ? `${cmd} -d ${quoteShellArg(restart.dataDir, platform)}`
+      : cmd;
+    return `Start it with:\n  ${startCmd}`;
+  }
+  if (restart.kind === 'restart-default') {
+    return `Restart it with:\n  ${cmd} stop${joiner}${cmd}`;
+  }
+  if (restart.kind === 'restart-explicit') {
+    const stopParts = [cmd, 'stop'];
+    const startParts = [cmd];
+    const port = Number(restart.port);
+    const host = restart.host;
+    const needPort = (Number.isInteger(port) && port !== 3030)
+      || (env?.PORT && String(env.PORT) !== String(port));
+    const needHost = (host && host !== '0.0.0.0')
+      || (env?.HOST && env.HOST !== host);
+    if (needPort && Number.isInteger(port)) {
+      startParts.push('-p', String(port));
+    }
+    if (needHost && host) {
+      startParts.push('-h', quoteShellArg(host, platform));
+    }
+    if (restart.dataDir) {
+      const quotedDir = quoteShellArg(restart.dataDir, platform);
+      stopParts.push('-d', quotedDir);
+      startParts.push('-d', quotedDir);
+    }
+    return `Restart it with:\n  ${stopParts.join(' ')}${joiner}${startParts.join(' ')}`;
+  }
+  return RESTART_GENERIC_HINT;
+}
+
+export function formatUpdated(version, { platform = process.platform, cmd = 'gate', restart, env = process.env } = {}) {
+  const next = formatPostUpdateNextStep(restart, { cmd, platform, env });
+  return `Updated to Gate ${version}\n\n${next}`;
+}
+
+export function formatInstallOutcome({ status, version, cmd = 'gate', restart, platform = process.platform, env = process.env }) {
+  if (status === 'updated') {
+    return formatUpdated(version, { platform, cmd, restart, env });
+  }
+  const header = status === 'already'
+    ? `Gate ${version} is already installed.`
+    : `Installed Gate ${version}`;
+  if (status === 'already' && restart && restart.kind !== 'not-running') {
+    if (restart.kind === 'external-service') {
+      return `${header}\n\nGate is already running (managed by ${restart.service}).`;
+    }
+    return `${header}\n\nGate is already running.`;
+  }
+  const startCmd = restart?.dataDir
+    ? `${cmd} -d ${quoteShellArg(restart.dataDir, platform)}`
+    : cmd;
+  return `${header}\n\nStart it with:\n  ${startCmd}`;
 }
 
 export function formatAutostartLine(info) {
