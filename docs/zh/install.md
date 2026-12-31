@@ -1,0 +1,94 @@
+# 安装和设置
+
+[文档](../../README_CN.md#文档) · [English](../install.md)
+
+## 1. 安装并启动 Gate
+
+无需提前安装 Node.js、Bun 或 npm，也不用区分 Intel 还是 ARM——安装脚本会自动识别系统与架构（`x64`／`arm64`）、校验 SHA-256、安装自带私有 Bun 运行时的独立版 Gate，并立即启动。
+
+**macOS / Linux（首次安装并启动）：**
+
+```bash
+curl -fsSL https://github.com/Marukohe/Gate/releases/latest/download/install.sh | sh
+```
+
+**Windows PowerShell（首次安装并启动）：**
+
+```powershell
+irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
+```
+
+**安装后再次启动：**
+
+```bash
+gate
+```
+
+**指定端口、监听地址或数据目录：**
+
+```bash
+gate -p 7777 -h 127.0.0.1 -d ~/.gate
+```
+
+**更新 Gate**（或在侧栏打开 **Settings → Update Gate**）：
+
+```bash
+gate update
+```
+
+> 第一条命令即可完成安装并启动，终端会显示访问地址（默认 `http://localhost:3030`）与 token 文件路径（`~/.gate/token`）。重复执行 `gate` 时，如果 Gate 已在运行，会直接显示现有地址，不再启动第二个实例。
+
+- **网页更新、节点与 AI 工具批量升级**：打开侧栏 **Settings → Update Gate**，或点击侧栏顶部的下载按钮（只在 Gate 本体或任意已连接 AI CLI 有新版本时出现），即可检查并安装 Gate 新版、在 **Gateways** 中勾选并逐节点升级对端 Gate，以及在 **AI tools** 区块按服务器统一查看并批量更新全部过期的 AI 工具（支持 **Select all** 全选、同账号自动串行/跨账号并发升级、按版本 **Skip** 忽略、活跃会话 `Busy` 保护以及更新完成后自动重查并移出列表）。各 SSH 服务器上的账号 Gate 会在活跃轮次结束后自动同步到相同版本。
+
+<details>
+<summary>备选方式：通过 npm / GitHub Packages 安装（需要 Node.js 20+）</summary>
+
+从最新的 [GitHub Release](https://github.com/Marukohe/Gate/releases/latest) 安装：
+
+```bash
+npm install -g https://github.com/Marukohe/Gate/releases/latest/download/gate.tgz
+```
+
+```bash
+gate
+```
+
+或通过 [GitHub Packages](https://github.com/Marukohe/Gate/packages) 按包名安装（需带 `read:packages` 权限的 classic token）：
+
+```bash
+npm login --scope=@marukohe --registry=https://npm.pkg.github.com --auth-type=legacy
+```
+
+```bash
+npm install -g @marukohe/gate
+```
+
+```bash
+gate
+```
+
+</details>
+
+## 2. 登录并添加服务器
+
+打开 `http://localhost:3030`，输入 `~/.gate/token` 中的访问 token（或环境变量 `GATE_TOKEN`）。点击 **Servers** 旁的 **+**，可直接从本机 `~/.ssh/config` 导入主机（通过 OpenSSH `ssh -G` 解析，支持 `Include` 文件），或选择 **Enter manually…** 手动填写。
+
+- 启动时，Gate 会自动为每个已保存的 SSH 账号部署账号 Gate 并迁移工具连接；响应前显示 **Setting up Gate…**，异常时展示原因。
+- 导入保存的是可编辑副本，不会修改 `~/.ssh/config`。依赖 `ProxyJump`、`ProxyCommand` 或证书的配置无法直接导入，请手动配置可直连主机；密码需单独输入。
+- 工具发现会检查远端登录 `PATH`（并回退到交互 shell 初始化）。若工具位于非标准路径或仅定义了别名，可在服务器设置中指定可执行文件的绝对路径。
+
+## 3. 在目标 SSH 服务器准备编程工具
+
+打开 **Edit server → AI tools**（空服务器也会显示 **Install AI tool**），可以查看版本、连接已有 CLI、一键安装、更新，或在内置终端中完成登录（Pi 用户输入 `/login`，完成后输入 `/quit`）。已连接的工具也可能尚未登录：点它旁边的 **Sign in**，完成后回到 **Usage** 刷新额度。
+
+- 账号 Gate 以该 SSH 用户身份运行各工具的官方安装脚本，自动复用已有 CLI、验证新可执行文件后再切换，并在磁盘保留旧版本。
+- 安装期间可关闭弹窗，随时重新打开 **AI tools** 查看进度。
+
+如需手动安装与登录，支持的工具及要求如下：
+
+- **Codex CLI**（`0.171.0+`）— 需支持 `codex app-server daemon` 且 SSH 允许 Unix socket 转发。
+- **[Antigravity CLI（`agy`）](https://antigravity.google/docs/ide/extensions/acp/)**（`1.5.16+`）— 在目标 SSH 账号下运行 `agy acp --login`（[macOS 钥匙串说明](https://antigravity.google/docs/cli/troubleshooting/)）。
+- **[OpenCode CLI](https://opencode.ai/docs/cli/acp/)**（`1.1.51+` / `1.19.6+`）— 配置模型提供商或运行 `opencode auth login`（本地模型支持免登录直接连接）。
+- **[Claude Code](https://code.claude.com/docs)**（`2.1.333+`，SDK `0.3.337`）— 在目标 SSH 账号下运行 `claude auth login`（无需 ACP 适配器或 Node.js）。
+- **[Qoder CLI](https://docs.qoder.com/cli/quickstart)**（`1.1.107+`，SDK `1.0.61`）— 在目标 SSH 账号下运行 `qodercli login`。
+- **[Pi 编程助手](https://docs.pi.dev/latest/quickstart)**（`1.7.0+`）— 在服务器配置模型提供商（从 Gate 续聊前请等待原终端轮次结束）。
