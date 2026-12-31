@@ -7,6 +7,10 @@ export const sessionKey = (serverId: string, threadId: string) => JSON.stringify
 export interface ConversationDraft {
   serverId?: string; directory?: string; text: string; error?: string; busy?: boolean;
   sending?: PendingMessage;
+  /** The user picked the tool, so Gate does not change it. */
+  toolChosen?: boolean;
+  /** The connection whose tool refused the last send because nobody is signed in. */
+  signedOut?: string;
   previousFolder?: { serverId: string; path: string };
 }
 export const emptyDraft: ConversationDraft = { text: '' };
@@ -34,6 +38,14 @@ interface ViewState {
   scrollAnchor?: ScrollAnchor;
   interrupted?: ReadonlySet<string>;
   shellRuns: ShellRun[];
+  /** Raw error of a send that the tool refused because nobody is signed in. */
+  signInError?: string;
+  /** Signed in from this conversation since the last send. */
+  signedIn?: boolean;
+  /** The last accepted message, until the tool begins to answer. */
+  sent?: { text: string; images: ImageAttachment[]; attachedFiles: FileAttachment[] };
+  /** The failed turn whose message is back in the composer. */
+  returnedTurn?: string;
   sideChatAvailable: boolean;
   sideChatDisabled: boolean;
   sideChatAsking: boolean;

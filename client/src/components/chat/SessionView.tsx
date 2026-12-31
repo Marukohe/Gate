@@ -20,6 +20,10 @@ import { SessionHeader } from './SessionHeader';
 import { applyDeltas, mergeItems, withShellRuns } from './session-items';
 import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
+import { SignInNotice } from './SignInNotice';
+import { SignInContext } from './sign-in-context';
+import { signedOut } from '@/lib/sign-in';
+import { useToolLogin } from '@/hooks/use-tool-login';
 import { ApprovalRequest } from './ApprovalRequest';
 import { needsAttention } from '@/lib/attention';
 import { pendingMessage, reconcileMessages, simpleMessages } from '@/lib/session';
@@ -136,7 +140,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
 }) {
   const base = `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
   const key = sessionKey(serverId, threadId);
-  const { model, effort, serviceTier, busy, shellRuns, sideChatAsking, interrupted, pending, images, attachedFiles, isShell, isBtwCommand, hasInput } = useSessionViewStore(useShallow(state => {
+  const { model, effort, serviceTier, busy, shellRuns, sideChatAsking, interrupted, pending, images, attachedFiles, isShell, isBtwCommand, hasInput, signInError, signedIn, returnedTurn } = useSessionViewStore(useShallow(state => {
     const view = state.views[key] ?? emptyView;
     const text = view.text.trim();
     const isShell = text.startsWith('!');
@@ -144,6 +148,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     return { model: view.model, effort: view.effort, serviceTier: view.serviceTier, busy: view.busy, shellRuns: view.shellRuns,
       sideChatAsking: view.sideChatAsking, interrupted: view.interrupted,
       pending: view.pending, images: view.images, attachedFiles: view.attachedFiles,
+      signInError: view.signInError, signedIn: !!view.signedIn, returnedTurn: view.returnedTurn,
       isShell, isBtwCommand, hasInput: isShell ? !!text.slice(1).trim() : !!text };
   }));
   const hasAttachments = images.length > 0 || attachedFiles.length > 0;
@@ -167,6 +172,24 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [offline, setOffline] = useState(!!saved.detail);
   const [directoryError, setDirectoryError] = useState('');
   const timeline = useMemo(() => reconcileMessages(detail?.items ?? [], pending), [detail?.items, pending]);
+  const lastItem = timeline.items.at(-1);
+  const failedTurn = lastItem && signedOut(lastItem) ? lastItem.id : undefined;
+  useEffect(() => {
+    if (!detail) return;
+    const view = useSessionViewStore.getState().views[key] ?? emptyView;
+    if (failedTurn) {
+      if (returnedTurn === failedTurn) return;
+      // The message comes back once, and never over something the user has written since.
+      const items = timeline.items;
+      const text = view.sent?.text ?? items.filter((item) => item.kind === 'user').at(-1)?.text ?? '';
+      const free = !view.text && !view.images.length && !view.attachedFiles.length;
+      update(key, { returnedTurn: failedTurn, signedIn: false, signInError: undefined, sent: undefined, ...(free && { text, images: view.sent?.images ?? [], attachedFiles: view.sent?.attachedFiles ?? [] }) });
+    } else if (view.sent && lastItem?.kind === 'assistant') update(key, { sent: undefined });
+  }, [detail, failedTurn, returnedTurn, key, lastItem, timeline, update]);
+  const login = useToolLogin(serverId, (status) => { if (status?.signedIn) update(key, { signedIn: true }); });
+  const { open: openLogin, checking: checkingLogin } = login;
+  const signInState = useMemo(() => ({ toolName: detail?.toolName ?? 'The tool', serverName, signedIn, checking: checkingLogin, open: openLogin, current: failedTurn }),
+    [detail?.toolName, serverName, signedIn, checkingLogin, openLogin, failedTurn]);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const turns = useMemo(() => {
     if (!simpleMode || waitForMode) return undefined;
@@ -771,7 +794,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     cancelAnchorRestore();
     follow.current = true;
     clearSpace();
-    update(key, { text: '', images: [], attachedFiles: [], pending: [...pending, message] });
+    update(key, { text: '', images: [], attachedFiles: [], pending: [...pending, message], signInError: undefined, signedIn: false, sent: { text, images, attachedFiles } });
     try {
       await post(`${base}/input`, { text: promptText, images: urls,
         turnId: detail?.turnId, ...(!detail?.turnId && model ? { model } : {}),
@@ -779,10 +802,12 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         ...(!detail?.turnId && speedOverride ? { serviceTier: speedOverride } : {}) });
       update(key, { model: '', effort: '', serviceTier: '' });
     } catch (e) {
+      update(key, { sent: undefined });
       const current = useSessionViewStore.getState().views[key].pending;
       const remaining = current.filter(entry => entry.item !== message.item);
       if (remaining.length < current.length) update(key, { text, images, attachedFiles, pending: remaining });
-      setError((e as Error).message);
+      if (e instanceof ApiError && signedOut(e.body)) update(key, { signInError: e.message });
+      else setError((e as Error).message);
     } finally {
       await refresh();
       setBusy(false);
@@ -958,9 +983,10 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle className={`size-3.5 ${loadingOlder ? 'motion-safe:animate-spin' : ''}`} />
         </span>Earlier messages</Button>
         {historyError && <p role="alert" className="mt-1 break-words text-xs text-destructive">{historyError}</p>}</div>}
-      <ConversationItems items={waitForMode ? undefined : timeline.items} toolName={detail?.toolName} shellRuns={shellRuns}
+      <SignInContext value={signInState}><ConversationItems items={waitForMode ? undefined : timeline.items} toolName={detail?.toolName} shellRuns={shellRuns}
         turns={turns} opened={opened} controls={controls}
         streaming={!offline && (detail?.session.state === 'running' || !!detail?.turnId)} fileEndpoint={`/api${base}/file`} />
+      {signInError && !failedTurn && <SignInNotice text={signInError} />}</SignInContext>
       {showWorking &&
         <div role="status" aria-label="AI is working" className="my-3 flex items-center gap-2 px-4 text-xs text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin motion-safe:[animation-timing-function:steps(8)]" />
@@ -1031,6 +1057,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
         {composerNote && <p className="compose-note">{composerNote}</p>}
       </form>
     </div></div>
+    {login.dialog}
     {showTodos && <Suspense fallback={null}><TodoDialog path={`${base}/todos`} uploadPath={`${base}/files/upload`} supportsImages={capabilities?.images !== false} waiting={detail?.session.state === 'waiting'} onClose={() => setShowTodos(false)} /></Suspense>}
     <RenameSessionDialog
       open={renaming} onOpenChange={setRenaming} name={name} onNameChange={setName}

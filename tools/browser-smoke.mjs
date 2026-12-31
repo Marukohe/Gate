@@ -2509,14 +2509,14 @@ try {
   await newMessage.fill('Keep my draft.');
   const draftTool = page.getByLabel('Tool', { exact: true });
   await page.waitForFunction(() => document.querySelector('button[aria-label="Working directory"]')?.title === '/home/alex');
-  await chooseOption(draftTool, 'OpenCode · Sign in');
+  await chooseOption(draftTool, 'OpenCode Sign in');
   await toolDialog.getByText('v2.4.4 · Not signed in', { exact: true }).waitFor();
   await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   await toolDialog.getByRole('button', { name: 'Connect', exact: true }).waitFor();
   assert.equal(await toolDialog.getByRole('button', { name: 'Install', exact: true }).count(), 0);
   await page.keyboard.press('Escape');
   await toolDialog.waitFor({ state: 'hidden' });
-  await chooseOption(draftTool, 'Antigravity · Install');
+  await chooseOption(draftTool, 'Antigravity Install');
   await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.equal(await draftTool.textContent(), 'Antigravity');

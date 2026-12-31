@@ -1,13 +1,14 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Frame } from '@/components/ui/frame';
 import { api, post } from '@/lib/api';
 import { endpointLabel } from '@/lib/server-groups';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { signedOut } from '@/lib/sign-in';
+import { LoginTerminal } from './ToolLogin';
 import type { ToolInventory, ToolJob, ToolStatus } from '@shared/types';
 
-const TerminalPane = lazy(() => import('@/components/terminal/TerminalPane'));
 const progress = { checking: 'Checking…', installing: 'Installing…', verifying: 'Verifying…', done: '', failed: '' };
 
 const toolsPath = (id: string) => `/servers/${encodeURIComponent(id)}/ai-tools`;
@@ -30,9 +31,6 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
   const [login, setLogin] = useState<ToolStatus>();
   const owner = (id: string) => owners?.get(id) ?? accountId;
   const loginAccount = login && owner(login.id);
-  const terminal = useMemo(() => login && loginAccount && ({
-    key: loginAccount + ':' + login.id, serverId: loginAccount, threadId: 'login:' + login.id, cwd: login.name,
-  }), [loginAccount, login]);
   const accountIds = useMemo(() => owners ? [...new Set(owners.values())] : [accountId], [accountId, owners]);
   const jobs = servers?.filter(server => accountIds.includes(server.id)).flatMap(server =>
     server.installableTools?.filter(tool => tool.job && owner(tool.id) === server.id) ?? []) ?? [];
@@ -98,14 +96,7 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
   return <Frame title={login ? `Sign in to ${login.name}` : 'AI tools'} note={where} about={[where, account?.gatewayName, inventory?.platform].filter(Boolean).join(' · ')}
     view={login ? `login:${login.id}` : 'list'} size={login ? 'lg' : 'md'} error={error} onClose={onClose}
     actions={!login && !unavailable && <Button variant="ghost" size="icon-sm" aria-label="Check again" title="Check again" disabled={busy || !inventory && !error} onClick={refresh}><RefreshCw /></Button>}>
-      {unavailable ? <p role="alert" className="frame-error py-3">This SSH account is unavailable.</p> : login && terminal ? <>
-        {login.hint && <p className="field-help py-2">{login.hint}</p>}
-        <div className="my-2 flex h-[min(55dvh,28rem)] min-w-0 overflow-hidden rounded-md border">
-          <Suspense fallback={<p role="status">Opening terminal…</p>}>
-            <TerminalPane open target={terminal} onEnd={refresh} onHide={refresh} onExit={signedIn} />
-          </Suspense>
-        </div>
-      </> : <>
+      {unavailable ? <p role="alert" className="frame-error py-3">This SSH account is unavailable.</p> : login && loginAccount ? <LoginTerminal accountId={loginAccount} tool={login} onClose={refresh} onExit={signedIn} /> : <>
         {!inventory && !error && <p role="status" className="field-help flex items-center justify-center gap-2 py-8">
           <LoaderCircle className="size-4 motion-safe:animate-spin" />Checking tools…</p>}
         {inventory && <ul className="gate-rows">
@@ -114,7 +105,7 @@ export function AiTools({ accountId, toolId, owners, onSelect, onClose }: {
             const job = jobs.find(item => item.id === tool.id)?.job;
             const phase = pending === tool.id ? 'Checking…' : job && progress[job.phase];
             const installed = tool.state === 'installed' || tool.state === 'signin';
-            const needsLogin = tool.state === 'signin' || (tool.signedIn !== true && /sign in|authenticate/i.test(current?.error ?? ''));
+            const needsLogin = tool.state === 'signin' || (tool.signedIn !== true && (signedOut(current) || /sign in|authenticate/i.test(current?.error ?? '')));
             const showLogin = installed && (needsLogin || tool.signedIn === false ||
               (tool.signedIn === undefined && (!tool.connectionId || current?.state === 'error')));
             const failure = !phase && (job?.error || !needsLogin && current?.error);

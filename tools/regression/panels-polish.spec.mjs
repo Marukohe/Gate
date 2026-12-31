@@ -41,7 +41,7 @@ test('login, blank pages, and search box use flat styling and preserve copy', as
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.locator('main.page-none')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'No conversation open', exact: true })).toBeVisible();
-  await expect(page.getByText('Choose one in the sidebar, or start a new one with the plus beside a server.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Choose one in the sidebar, or start a new one.', { exact: true })).toBeVisible();
 
   // GlobalSearch uses flat gate-search-box styling (8px radius, no shadow) while keeping search functional.
   await page.getByRole('button', { name: 'Search Gate', exact: true }).click();

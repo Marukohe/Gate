@@ -5,11 +5,13 @@ import { GateMark } from '@/components/GateMark';
 import { AiTools } from '@/components/server/AiTools';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { useScheduleSupport } from '@/hooks/use-schedule-support';
-import { connectionLabel, serverLabel, type ServerGroup } from '@/lib/server-groups';
+import { connectionLabel, serverLabel, toolName, type ServerGroup } from '@/lib/server-groups';
 import { useServerStore } from '@/stores/server-store';
 import type { ConversationDraft } from '@/stores/session-view-store';
 import { absoluteDirectory, readFolders } from '@/lib/folders';
 import { api } from '@/lib/api';
+import { useToolLogin } from '@/hooks/use-tool-login';
+import { mustSignIn, readLogins, signedOut, type LoginStatus } from '@/lib/sign-in';
 import type { ToolInventory, ToolStatus } from '@shared/types';
 import { FolderPicker } from './FolderPicker';
 import { BranchPicker } from '@/components/git/BranchPicker';
@@ -30,7 +32,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
   onSchedule: (serverId: string, directory: string, text: string) => void;
 }) {
   const busy = !!draft.busy;
-  const [initialTool] = useState(() => group.connections.find((tool) => tool.state === 'connected')?.id ?? group.connections[0]?.id);
+  const [initialTool] = useState(() => group.connections.find((tool) => tool.state === 'connected')?.id ?? group.connections.find(signedOut)?.id ?? group.connections[0]?.id);
   const serverId = draft.serverId ?? initialTool ?? '';
   const connection = group.connections.find((tool) => tool.id === serverId);
   const connected = connection?.state === 'connected';
@@ -81,13 +83,45 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     }
     return () => controller.abort();
   }, [accountIds, setup]);
+  // Read once when the draft opens and again after a sign-in, never while polling. Until then, or without an answer, sending stays possible.
+  const [logins, setLogins] = useState<Record<string, LoginStatus[]>>({});
+  const owners = new Map(accounts.flatMap(({ catalog }) => catalog.flatMap(({ tool, current, accountId }) =>
+    current ? [[current.id, { accountId, toolId: tool.id }] as const] : [])));
+  const loginIds = [...new Set([...owners.values()].map((owner) => owner.accountId))].sort().join(',');
+  useEffect(() => {
+    if (!loginIds || setup) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    for (const id of loginIds.split(',')) {
+      void readLogins(id, signal).then((tools) => { if (!signal.aborted) setLogins((previous) => ({ ...previous, [id]: tools })); })
+        .catch(() => { if (!signal.aborted) setLogins((previous) => ({ ...previous, [id]: [] })); });
+    }
+    return () => controller.abort();
+  }, [loginIds, setup]);
+  const loginOf = (id: string) => {
+    const owner = owners.get(id);
+    return owner && logins[owner.accountId]?.find((tool) => tool.id === owner.toolId);
+  };
+  const needsLogin = (tool?: ServerGroup['connections'][number]) => !!tool && (signedOut(tool) || mustSignIn(loginOf(tool.id)));
+  const blocked = connection?.state === 'connected' ? mustSignIn(loginOf(serverId)) : false;
+  const refused = draft.signedOut === serverId;
+  const signIn = useToolLogin(serverId, (status) => {
+    const owner = owners.get(serverId);
+    if (owner) setLogins((previous) => ({ ...previous, [owner.accountId]: [
+      ...(previous[owner.accountId] ?? []).filter((tool) => tool.id !== owner.toolId), ...(status ? [status] : [])] }));
+    if (!mustSignIn(status)) onChange({ signedOut: undefined });
+  });
+  // Prefer a tool that is ready, but only while nothing was typed or chosen here.
+  const ready = connection && needsLogin(connection) && !draft.toolChosen && !draft.text && !busy && !signIn.dialog && !signIn.checking
+    ? group.connections.find((tool) => tool.state === 'connected' && !needsLogin(tool) && loginOf(tool.id)?.signedIn === true)?.id : undefined;
+  useEffect(() => { if (ready) onChange({ serverId: ready }); }, [ready, onChange]);
   const setupOptions = accounts.flatMap(({ account, catalog }) => {
     const suffix = accounts.length > 1 ? ' · ' + account.username : '';
     const missing = catalog.flatMap(({ tool, current, accountId }) => {
-      if (current && current.state !== 'error') return [];
+      if (current && (current.state !== 'error' || signedOut(current))) return [];
       const status = inventories[accountId]?.find(item => item.id === tool.id);
       const action = current ? (/sign in|authenticate/i.test(current.error ?? '') ? 'Sign in' : 'Manage') : setupAction(status);
-      return [{ value: 'setup:' + accountId + ':' + tool.id, label: tool.name + suffix + ' · ' + action,
+      return [{ value: 'setup:' + accountId + ':' + tool.id, label: tool.name + suffix, hint: action,
         accountId, toolId: tool.id, connectionId: current?.id }];
     });
     const owners = new Map(catalog.map(({ tool, accountId }) => [tool.id, accountId]));
@@ -95,8 +129,9 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
       owners, toolId: undefined, connectionId: undefined }];
   });
   const tools = group.connections.filter(tool => !setupOptions.some(option => option.connectionId === tool.id))
-    .map(tool => ({ value: tool.id, label: connectionLabel(tool, group.connections), disabled: tool.state !== 'connected' }));
-  const canSend = connected && absoluteDirectory(directory) && !!draft.text.trim() && !busy;
+    .map(tool => ({ value: tool.id, label: connectionLabel(tool, group.connections), hint: needsLogin(tool) ? 'Sign in' : undefined,
+      disabled: tool.state !== 'connected' && !signedOut(tool) }));
+  const canSend = connected && absoluteDirectory(directory) && !!draft.text.trim() && !busy && !blocked;
   return <main className="flex h-full min-h-0 flex-col" aria-label="New conversation">
     {draft.sending ? <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl px-4 py-4 sm:px-6"><MessageBubble item={draft.sending.item} /></div>
@@ -108,7 +143,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
     <div className="bg-background px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
       <div className="mx-auto max-w-3xl space-y-2">
         {draft.error && <p role="alert" className="frame-error">{draft.error}</p>}
-        {!connected && <p role="status" className="field-help">Choose a connected tool.</p>}
+        {!connected && !signedOut(connection) && <p role="status" className="field-help">Choose a connected tool.</p>}
         <form className="chat-compose" onSubmit={(event) => {
           // React also passes on submits from the folder and branch popovers, which are drawn elsewhere but belong to this form.
           if (event.target !== event.currentTarget) return;
@@ -123,7 +158,7 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
                 onValueChange={value => {
                   const option = setupOptions.find(item => item.value === value);
                   if (option) setSetup(option);
-                  else onChange({ serverId: value, error: undefined });
+                  else onChange({ serverId: value, toolChosen: true, error: undefined });
                 }}
                 options={[...tools, ...setupOptions]} />
               <FolderPicker key={serverId} serverId={serverId} path={directory} recent={recent.filter((path) => path !== directory).slice(0, 12)}
@@ -140,9 +175,14 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
             </span>
           </div>
         </form>
+        {connection && (needsLogin(connection) || refused) && <div role="status" className="sign-line">
+          <i aria-hidden="true" /><span>{toolName(connection)} is not signed in on {serverLabel(group)}{refused ? ', so it did not start' : ''}.</span>
+          {signIn.open && <Button type="button" size="sm" variant="outline" disabled={signIn.checking} onClick={signIn.open}>{signIn.checking ? 'Checking…' : 'Sign in'}</Button>}
+        </div>}
+        {signIn.dialog}
         {setup && <AiTools accountId={setup.accountId} toolId={setup.toolId} owners={setup.owners} onClose={() => setSetup(undefined)}
           onSelect={id => {
-            onChange({ serverId: id, directory: directory || undefined, error: undefined });
+            onChange({ serverId: id, toolChosen: true, directory: directory || undefined, error: undefined });
             setSetup(undefined);
           }} />}
       </div>

@@ -2,7 +2,10 @@ import { StrictMode, Component, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import { GateAccess } from './components/layout/GateAccess.tsx';
+import { watchTokenLinks } from './lib/token-link';
 import { isChunkLoadError, reloadForStaleChunk } from './lib/chunk-reload';
+
+watchTokenLinks();
 
 window.addEventListener('vite:preloadError', (event) => {
   if (reloadForStaleChunk()) event.preventDefault();

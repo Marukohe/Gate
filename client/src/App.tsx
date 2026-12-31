@@ -4,8 +4,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { parseRoute } from '@/hooks/use-hash-route';
 import { useEvents } from '@/hooks/use-events';
 import { useViewport } from '@/hooks/use-viewport';
-import { ArrowLeft, CalendarClock, Gauge, LogOut, Network, PanelLeftClose, Plus, Settings } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Gauge, LogOut, Network, PanelLeftClose, Settings } from 'lucide-react';
 import { GateMark } from '@/components/GateMark';
+import { StartPage } from '@/components/layout/StartPage';
+import { canStart, signedOut } from '@/lib/sign-in';
 import { Button } from '@/components/ui/button';
 import { Segments } from '@/components/ui/frame';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -18,7 +20,7 @@ import { SessionView } from '@/components/chat/SessionView';
 import type { ScheduleTarget } from '@/components/chat/SchedulesDialog';
 import { useUIStore } from '@/stores/ui-store';
 import { useServerStore, type Server } from '@/stores/server-store';
-import { api, post } from '@/lib/api';
+import { api, ApiError, post } from '@/lib/api';
 import { TeamList } from '@/components/team/TeamList';
 import { loadTeamPage } from '@/components/team/load-page';
 import { TeamPage } from '@/components/team/TeamPage';
@@ -35,7 +37,7 @@ import {
 import { groupServers, serverLabel } from '@/lib/server-groups';
 import { fitSidebarWidths, sidebarLimits, type SidebarWidths } from '@/lib/sidebar-widths';
 import { findSession } from '@/lib/team-sessions';
-import { emptyDraft, emptyView, sessionKey, useSessionViewStore } from '@/stores/session-view-store';
+import { emptyDraft, emptyView, sessionKey, useSessionViewStore, type ConversationDraft } from '@/stores/session-view-store';
 import { askSideQuestion } from '@/lib/side-chat';
 import { pendingMessage } from '@/lib/session';
 import type { TerminalTarget } from '@/components/terminal/TerminalPane';
@@ -49,6 +51,7 @@ const SchedulesDialog = lazy(() => import('@/components/chat/SchedulesDialog').t
 const UsageDialog = lazy(() => import('@/components/layout/UsageDialog').then((m) => ({ default: m.UsageDialog })));
 const GatewayDialog = lazy(() => import('@/components/server/GatewayDialog').then((m) => ({ default: m.GatewayDialog })));
 const ServerDialog = lazy(() => import('@/components/server/ServerDialog').then((m) => ({ default: m.ServerDialog })));
+const AiTools = lazy(() => import('@/components/server/AiTools').then((m) => ({ default: m.AiTools })));
 const NewTeam = lazy(() => import('@/components/team/NewTeam').then((m) => ({ default: m.NewTeam })));
 const LeadTeam = lazy(() => import('@/components/team/NewTeam').then((m) => ({ default: m.LeadTeam })));
 const NewConversation = lazy(() => import('@/components/chat/NewConversation').then((m) => ({ default: m.NewConversation })));
@@ -115,6 +118,7 @@ export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
   const [returnTo, setReturnTo] = useState<SessionTarget | null>(null);
   const [sessionTitleTarget, setSessionTitleTarget] = useState<HTMLDivElement | null>(null);
   const [dialog, setDialog] = useState(false);
+  const [installAccount, setInstallAccount] = useState<string>();
   const [showUpdate, setShowUpdate] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [updateNote, setUpdateNote] = useState('');
@@ -251,7 +255,7 @@ export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
   const startConversationRef = useRef<(key: string, directory?: string) => void>(() => {});
   startConversationRef.current = (key: string, directory?: string) => {
     const group = groups.find((group) => group.key === key);
-    const connected = group?.connections.filter((tool) => tool.state === 'connected') ?? [];
+    const connected = group?.connections.filter(canStart).sort((a, b) => Number(signedOut(a)) - Number(signedOut(b))) ?? [];
     const tool = connected.find((tool) => tool.id === selected?.serverId) ?? connected[0];
     if (!tool) return;
     const store = useSessionViewStore.getState();
@@ -264,22 +268,29 @@ export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
     if (draftKey !== key) history.pushState(null, '', `#new/${encodeURIComponent(key)}`);
     setView({ draft: key }); setMobileOpen(false); setWorkspacePane(null); setTerminalKey(null); setReturnTo(null);
   };
+  const changeDraft = useCallback((patch: Partial<ConversationDraft>) => {
+    if (draftKey) useSessionViewStore.getState().updateDraft(draftKey, patch);
+  }, [draftKey]);
   const startConversation = useCallback((key: string, directory?: string) => startConversationRef.current(key, directory), []);
   const sendFirstMessage = async (key: string, serverId: string, directory: string, prompt: string) => {
     const store = useSessionViewStore.getState();
     if (store.drafts[key]?.busy) return;
     const sending = pendingMessage(prompt);
-    store.updateDraft(key, { busy: true, sending, text: '', error: undefined });
+    store.updateDraft(key, { busy: true, sending, text: '', error: undefined, signedOut: undefined });
     try {
-      const { session, error } = await post<{ session: Session; error?: string }>(
+      const result = await post<{ session: Session; error?: string }>(
         `/servers/${encodeURIComponent(serverId)}/sessions`, { cwd: directory, prompt });
-      store.update(sessionKey(serverId, session.id), error ? { text: prompt } : { pending: [sending] });
+      const { session } = result;
+      const refused = signedOut(result) ? result.error : undefined;
+      const error = refused ? undefined : result.error;
+      store.update(sessionKey(serverId, session.id), result.error ? { text: prompt, signInError: refused } : { pending: [sending] });
       store.clearDraft(key);
       const current = parseRoute();
       if (current && 'draft' in current && current.draft === key) open(serverId, session.id, error, true);
       void useMonitorStore.getState().refresh();
     } catch (error) {
-      store.updateDraft(key, { busy: false, sending: undefined, text: prompt, error: (error as Error).message });
+      const refused = error instanceof ApiError && signedOut(error.body);
+      store.updateDraft(key, { busy: false, sending: undefined, text: prompt, ...(refused ? { signedOut: serverId } : { error: (error as Error).message }) });
     }
   };
   const sessionPath = (serverId: string, threadId: string) => `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;
@@ -489,23 +500,11 @@ export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
               history.replaceState(null, '', location.pathname + location.search); setView(null); setMobileOpen(true);
             }} />
           : draftKey ? draftGroup ? <Suspense fallback={null}><NewConversation key={draftKey} group={draftGroup} draft={draft}
-            onChange={(patch) => useSessionViewStore.getState().updateDraft(draftKey, patch)}
+            onChange={changeDraft}
             onSchedule={(serverId, cwd, prompt) => setSchedules({ serverId, cwd, prompt })}
             onSend={(...args) => void sendFirstMessage(draftKey, ...args)} /></Suspense>
             : <p role="status" className="p-6 text-sm text-muted-foreground">{snapshot ? 'Server unavailable.' : 'Connecting to your server…'}</p>
-          : snapshot?.length === 0 ? <main className="page-none">
-            <GateMark variant="full" />
-            <h1 className="mt-4">Add your first server</h1>
-            <p>Use this machine, or connect another one over SSH.</p>
-            <Button size="sm" onClick={add}><Plus />Add server</Button>
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          </main>
-          : <main className="page-none">
-            <GateMark variant="full" />
-            <h1 className="mt-4">No conversation open</h1>
-            <p>Choose one in the sidebar, or start a new one with the plus beside a server.</p>
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          </main>}
+          : <StartPage groups={snapshot ? groups : undefined} error={error} onAddServer={add} onNew={startConversation} onInstall={setInstallAccount} />}
       </div>
     </div>
     {!mobile && rightSidebarOpen && resizeHandle('files')}
@@ -546,6 +545,7 @@ export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
         setMobileOpen(false); setWorkspacePane('files'); setShowSearch(false);
         focusTool('Close files');
       }} />}
+    {installAccount && <Suspense fallback={null}><AiTools accountId={installAccount} onClose={() => setInstallAccount(undefined)} /></Suspense>}
     {showUsage && <Suspense fallback={null}><UsageDialog groups={groups} onClose={() => setShowUsage(false)} /></Suspense>}
     {showGateways && <Suspense fallback={null}><GatewayDialog gateways={gateways}
       onClose={() => setShowGateways(false)} onSaved={gatewaysChanged} /></Suspense>}

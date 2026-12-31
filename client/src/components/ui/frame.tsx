@@ -18,7 +18,7 @@ function focusBody(body: HTMLElement | null) {
  */
 export function Frame({ open = true, title, note, about, hasDescription, view, trigger, actions, footer, error, size = 'md', busy = false, onClose, onOpenAutoFocus, onCloseAutoFocus, onPaste, onDragOver, onDrop, children }: {
   open?: boolean; title: React.ReactNode; note?: React.ReactNode; about?: string; hasDescription?: boolean; view?: string; trigger?: React.ReactNode; actions?: React.ReactNode;
-  footer?: React.ReactNode; error?: string; size?: 'sm' | 'md' | 'lg'; busy?: boolean; onClose: () => void;
+  footer?: React.ReactNode; error?: React.ReactNode; size?: 'sm' | 'md' | 'lg'; busy?: boolean; onClose: () => void;
   onOpenAutoFocus?: (event: Event) => void; onCloseAutoFocus?: (event: Event) => void;
   onPaste?: React.ClipboardEventHandler<HTMLDivElement>; onDragOver?: React.DragEventHandler<HTMLDivElement>; onDrop?: React.DragEventHandler<HTMLDivElement>;
   children: React.ReactNode;
@@ -52,7 +52,7 @@ export function Frame({ open = true, title, note, about, hasDescription, view, t
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" title="Close" disabled={busy} onClick={onClose}><X /></Button></div>
       </div>
       <div ref={body} tabIndex={-1} className="frame-body">{children}</div>
-      {(footer || error) && <div className="frame-foot">{error && <p role="alert" className="frame-error">{error}</p>}{footer}</div>}
+      {(footer || error) && <div className="frame-foot">{error && <div role="alert" className="frame-error">{error}</div>}{footer}</div>}
     </DialogContent>
   </Dialog>;
 }

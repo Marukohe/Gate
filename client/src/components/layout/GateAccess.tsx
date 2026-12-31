@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api, signIn, signInEvent } from '@/lib/api';
+import { onLinkToken, takeLinkToken } from '@/lib/token-link';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { useUIStore, watchSystemTheme } from '@/stores/ui-store';
 import App from '@/App';
@@ -43,10 +44,39 @@ export function GateAccess() {
     const controller = new AbortController();
     const lock = () => setState((current) => current === 'open' ? 'expired' : current);
     window.addEventListener(signInEvent, lock);
-    void api<{ authenticated: boolean }>('/auth', { signal: controller.signal })
-      .then(({ authenticated }) => { if (!controller.signal.aborted) setState(authenticated ? 'open' : 'locked'); })
-      .catch(() => { if (!controller.signal.aborted) { setError('Could not reach Gate.'); setState('locked'); } });
-    return () => { controller.abort(); window.removeEventListener(signInEvent, lock); };
+    // A sign-in link opens Gate directly. A browser that is already signed in goes in with any link.
+    const enter = async () => {
+      try {
+        let { authenticated } = await api<{ authenticated: boolean }>('/auth', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const token = takeLinkToken();
+        if (!authenticated && token) {
+          setError('');
+          // An open page stays in place while the link signs it in again.
+          setState((current) => current === 'locked' ? 'checking' : current);
+          try {
+            await signIn(token);
+            authenticated = true;
+          } catch (failure) {
+            // Only Gate's own answer is worth repeating. The browser reports a lost connection in its own words.
+            if (failure instanceof TypeError) throw failure;
+            setError((failure as Error).message);
+          }
+          if (controller.signal.aborted) return;
+          if (authenticated) useMonitorStore.getState().reset();
+        }
+        setState((current) => authenticated ? 'open' : current === 'open' || current === 'expired' ? 'expired' : 'locked');
+      } catch {
+        if (controller.signal.aborted) return;
+        takeLinkToken();
+        setError('Could not reach Gate.');
+        // An open page keeps trying on its own.
+        setState((current) => current === 'checking' ? 'locked' : current);
+      }
+    };
+    void enter();
+    const unsubscribe = onLinkToken(() => void enter());
+    return () => { controller.abort(); unsubscribe(); window.removeEventListener(signInEvent, lock); };
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
