@@ -1,4 +1,4 @@
-// Centralized user-facing CLI text (easy to swap once @Ink finalizes copy).
+// Centralized user-facing CLI text matching confirmed spec v4 (SPEC-newuser.md & pub/term.js).
 
 export const HELP_TEXT = `
 Usage: gate [options]
@@ -13,36 +13,132 @@ Commands:
 
 Options:
   -p, --port <port>        Port to listen on (default: 3030)
-  -h, --host <host>        Host to bind to (default: 0.0.0.0)
+  -h, --host <host>        Address to listen on (default: 0.0.0.0, use 127.0.0.1 for this computer only)
   -d, --data-dir <path>    Data directory for database (default: ~/.gate)
   -f, --foreground         Run in the foreground instead of the background
   -v, --version            Show the installed version
       --help               Show this help message
 `.trimStart();
 
+const OPEN = 'Open this link to sign in:';
+const KEEP_ONE = 'Keep it private. Anyone with it can control your servers.';
+const KEEP_TWO = 'Keep these links private. Anyone with one can control your servers.';
+
+export function supportsColor({ stdoutIsTTY = Boolean(process.stdout.isTTY), env = process.env } = {}) {
+  if (!stdoutIsTTY) return false;
+  if (env.NO_COLOR !== undefined && env.NO_COLOR !== '') return false;
+  if (env.TERM === 'dumb') return false;
+  return true;
+}
+
+function styleLink(url, color) {
+  return color ? `\x1b[34;4m${url}\x1b[0m` : url;
+}
+
+function styleDim(text, color) {
+  return color ? `\x1b[2m${text}\x1b[0m` : text;
+}
+
+function twoColumns(rows, color) {
+  return rows.map(([cmd, desc]) => `  ${cmd.padEnd(20)} ${styleDim(desc, color)}`).join('\n');
+}
+
+function whenPhrase(scope) {
+  return scope === 'login' ? 'when you log in to this computer' : 'with this computer';
+}
+
+function commandJoiner(platform = process.platform) {
+  return platform === 'win32' ? '; ' : ' && ';
+}
+
 export function formatLoginLink(baseUrl, token) {
   return `${baseUrl}/#token=${encodeURIComponent(token)}`;
 }
 
-export function formatStarted({ loginLink, autostartNote }) {
-  const lines = [
-    'Gate is running in the background.',
-    'Open to sign in:',
-    `  ${loginLink}`,
-    'Keep this link private — anyone with it can access your servers.',
-  ];
-  if (autostartNote) lines.push(autostartNote);
-  lines.push("Run 'gate stop' to stop it.");
-  return lines.join('\n');
+export function formatLinkBlock(presentation, { color = supportsColor(), platform = process.platform } = {}) {
+  const link = (url) => styleLink(url, color);
+  const joiner = commandJoiner(platform);
+  const sections = [];
+
+  if (presentation.mode === 'ssh-far') {
+    sections.push('This machine is remote. On your own computer:');
+    sections.push(`1. Run this and leave it open\n  ${presentation.sshCommand}`);
+    sections.push(`2. Open this link:\n${link(presentation.primaryLink)}`);
+    sections.push(KEEP_ONE);
+    return sections.join('\n\n');
+  }
+
+  if (presentation.mode === 'specific-public') {
+    sections.push(`Open this address to sign in with your access token:\n${link(presentation.primaryLink)}`);
+    return sections.join('\n\n');
+  }
+
+  if (presentation.mode === 'local-both' && presentation.secondaryLink) {
+    sections.push(`${OPEN}\n${link(presentation.primaryLink)}`);
+    sections.push(`On your phone or another computer in this network:\n${link(presentation.secondaryLink)}`);
+    sections.push(KEEP_TWO);
+    return sections.join('\n\n');
+  }
+
+  sections.push(`${OPEN}\n${link(presentation.primaryLink)}`);
+  sections.push(KEEP_ONE);
+
+  if (presentation.loopbackOnly) {
+    sections.push(`Only this computer can open Gate. To allow other devices:\n  gate stop${joiner}gate -h 0.0.0.0`);
+  }
+
+  return sections.join('\n\n');
 }
 
-export function formatAlreadyRunningTty({ loginLink }) {
-  return [
-    'Gate is already running.',
-    'Open to sign in:',
-    `  ${loginLink}`,
-    'Keep this link private — anyone with it can access your servers.',
-  ].join('\n');
+function formatRunningFooter(autostart, color) {
+  if (!autostart) {
+    return ['Gate runs in the background.', twoColumns([['gate stop', 'stop Gate']], color)].join('\n');
+  }
+  switch (autostart.state) {
+    case 'enabled':
+      return [
+        `Gate runs in the background and starts ${whenPhrase(autostart.scope)}.`,
+        twoColumns([
+          ['gate stop', 'stop Gate'],
+          ['gate autostart off', 'turn off autostart'],
+        ], color),
+      ].join('\n');
+    case 'disabled':
+      return [
+        'Gate runs in the background.',
+        twoColumns([
+          ['gate stop', 'stop Gate'],
+          ['gate autostart on', 'turn on autostart'],
+        ], color),
+      ].join('\n');
+    case 'external':
+      return `Gate runs in the background. ${autostart.service} starts it.`;
+    case 'unsupported':
+      return [
+        'Gate runs in the background.',
+        "It can't start with this computer. After a restart, run gate again.",
+        twoColumns([['gate stop', 'stop Gate']], color),
+      ].join('\n');
+    default:
+      return [
+        'Gate runs in the background.',
+        twoColumns([['gate stop', 'stop Gate']], color),
+      ].join('\n');
+  }
+}
+
+export function formatStarted({ presentation, loginLink, autostart, color = supportsColor(), platform = process.platform }) {
+  const linkSection = presentation
+    ? formatLinkBlock(presentation, { color, platform })
+    : `${OPEN}\n${styleLink(loginLink, color)}\n\n${KEEP_ONE}`;
+  return `${linkSection}\n\n${formatRunningFooter(autostart, color)}`;
+}
+
+export function formatAlreadyRunningTty({ presentation, loginLink, color = supportsColor(), platform = process.platform }) {
+  const linkSection = presentation
+    ? formatLinkBlock(presentation, { color, platform })
+    : `${OPEN}\n${styleLink(loginLink, color)}\n\n${KEEP_ONE}`;
+  return `${linkSection}\n\nGate is already running.`;
 }
 
 export function formatAlreadyRunningNoToken(url) {
@@ -94,24 +190,40 @@ export function formatDataDirInUse({ pid, dataDir }) {
 export function formatPortInUse(port) {
   const next = Number(port) < 65535 ? Number(port) + 1 : 3031;
   return [
-    `Port ${port} is already in use.`,
-    `Run 'gate -p ${next}' to use another port.`,
+    `Port ${port} is already in use by another program.`,
+    'Choose another port:',
+    `  gate -p ${next}`,
   ].join('\n');
 }
 
 export function formatStartFailed({ reason, logFile }) {
-  const lines = ['Gate failed to start.'];
+  const lines = ['Gate did not start.'];
   if (reason) lines.push(reason);
-  if (logFile) lines.push(`Log file: ${logFile}`);
+  if (logFile) lines.push(`Details: ${logFile}`);
   return lines.join('\n');
 }
 
-export function formatStopped(stopped) {
-  return stopped ? 'Gate stopped.' : 'Gate is not running.';
+export function formatStopped(stopped, { autostart, color = supportsColor() } = {}) {
+  if (!stopped) return 'Gate is not running.';
+  if (autostart?.state === 'enabled') {
+    return [
+      `Gate stopped. It starts again ${whenPhrase(autostart.scope)}.`,
+      twoColumns([
+        ['gate', 'start it now'],
+        ['gate autostart off', 'turn off autostart'],
+      ], color),
+    ].join('\n');
+  }
+  return 'Gate stopped.';
 }
 
 export function formatStopFailed(reason) {
   return `Could not stop Gate: ${reason}`;
+}
+
+export function formatUpdated(version, { platform = process.platform } = {}) {
+  const joiner = commandJoiner(platform);
+  return `Updated to Gate ${version}\n\nRestart it with:\n  gate stop${joiner}gate`;
 }
 
 export function formatAutostartLine(info) {
@@ -151,19 +263,37 @@ export function formatStatus({ state, url, pid, externalRunning, dataDir, autost
   ].join('\n');
 }
 
-export function formatAutostartUpdated({ enabled, info, stillRunning }) {
+export function formatAutostartUpdated({ enabled, info, scope, stillRunning, color = supportsColor() }) {
   if (enabled) {
     if (info.state === 'external') {
       return `Gate is already managed by ${info.service}. No duplicate service was created.`;
     }
     if (info.state === 'unsupported') {
-      return `Could not enable autostart: ${info.reason || 'unsupported system'}.`;
+      return "Gate can't start with this computer. After a restart, run gate again.";
     }
-    return formatAutostartLine(info);
+    return [
+      `Gate starts ${whenPhrase(info.scope)}.`,
+      twoColumns([['gate autostart off', 'turn it off']], color),
+    ].join('\n');
   }
-  const lines = ['Start at boot/login disabled.'];
-  if (stillRunning) lines.push("Gate is still running; run 'gate stop' to stop it now.");
-  return lines.join('\n');
+  if (info?.state === 'external') {
+    return `Gate's own autostart is off. External service ${info.service} was not modified.`;
+  }
+  const phrase = whenPhrase(scope);
+  if (stillRunning) {
+    return [
+      `Gate no longer starts ${phrase}.`,
+      'It is still running now.',
+      twoColumns([
+        ['gate autostart on', 'turn it back on'],
+        ['gate stop', 'stop Gate'],
+      ], color),
+    ].join('\n');
+  }
+  return [
+    `Gate no longer starts ${phrase}.`,
+    twoColumns([['gate autostart on', 'turn it back on']], color),
+  ].join('\n');
 }
 
 export function formatUninstallResult({ dataDir, externalService, removedServices = [], keptProgramFiles = [], manualNote }) {

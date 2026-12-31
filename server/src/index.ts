@@ -243,7 +243,7 @@ http.on('error', (error: NodeJS.ErrnoException) => {
     const inUse = error.code === 'EADDRINUSE' || /port\s+\d+\s+in\s+use/i.test(error.message);
     if (inUse) {
       const nextPort = port < 65535 ? port + 1 : 3031;
-      console.error(`Port ${port} is already in use.\nRun 'gate -p ${nextPort}' to use another port.`);
+      console.error(`Port ${port} is already in use by another program.\nChoose another port:\n  gate -p ${nextPort}`);
       process.exit(1);
     }
     if (error.code === 'EACCES' || error.code === 'EADDRNOTAVAIL') {

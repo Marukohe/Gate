@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 
-# User-facing messages (kept together for easy wording updates).
-$msgNextStart = "Next: run 'gate' to start Gate and get your sign-in link."
-$msgNextRestart = "Next: run 'gate stop; gate' to restart, or 'gate' to start."
+# User-facing messages (matching confirmed spec v4 / pub/term.js).
+$msgDlFailed1 = 'The download stopped.'
+$msgDlFailed2 = 'Check your connection, then run the command again.'
 
 $root = if ($env:GATE_INSTALL_ROOT) { $env:GATE_INSTALL_ROOT } else { "$env:LOCALAPPDATA\Gate" }
 $base = if ($env:GATE_RELEASE_BASE) { $env:GATE_RELEASE_BASE } else { 'https://github.com/Marukohe/Gate/releases/latest/download' }
@@ -33,34 +33,54 @@ $ProgressPreference = 'SilentlyContinue'
 $targetVer = $null
 $expected = $null
 try {
-    $meta = Invoke-RestMethod "$base/$target.json"
+    $meta = Invoke-RestMethod -UseBasicParsing "$base/$target.json"
     if ($meta.version) { $targetVer = [string]$meta.version }
     if ($meta.sha256) { $expected = [string]$meta.sha256 }
 } catch {}
 
+$statusLine = ''
 if ($prevVer -and $targetVer -and ($prevVer -eq $targetVer)) {
-    Write-Host "Gate v$prevVer is already installed."
+    $statusLine = "Gate $prevVer is already installed."
 } else {
     if (-not $expected) {
-        $expected = ((Invoke-RestMethod "$base/$target.tar.gz.sha256") -split '\s+')[0]
+        try {
+            $expected = ((Invoke-RestMethod -UseBasicParsing "$base/$target.tar.gz.sha256") -split '\s+')[0]
+        } catch {
+            $ProgressPreference = $prevProgress
+            throw "$msgDlFailed1`n$msgDlFailed2"
+        }
     }
     $name = [guid]::NewGuid().ToString()
     $dir = "$root\versions\$name"
     New-Item -ItemType Directory $dir | Out-Null
     $committed = $false
     try {
-        if ($isTty) {
-            if ($targetVer) { Write-Host "Downloading Gate v$targetVer..." } else { Write-Host "Downloading Gate..." }
-            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-                & curl.exe -fL --progress-bar "$base/$target.tar.gz" -o "$dir\archive"
-                if ($LASTEXITCODE) { throw "Download failed (exit $LASTEXITCODE)" }
+        try {
+            if ($isTty) {
+                $sizeLabel = ''
+                try {
+                    $head = Invoke-WebRequest -UseBasicParsing -Method Head "$base/$target.tar.gz"
+                    $bytes = [int64]($head.Headers['Content-Length'] | Select-Object -First 1)
+                    if ($bytes -gt 0) {
+                        $mb = [math]::Round($bytes / 1MB)
+                        if ($mb -ge 1) { $sizeLabel = " ($mb MB)" }
+                    }
+                } catch {}
+                if ($targetVer) { Write-Host "Downloading Gate $targetVer$sizeLabel" } else { Write-Host "Downloading Gate$sizeLabel" }
+                if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+                    & curl.exe -fL --progress-bar "$base/$target.tar.gz" -o "$dir\archive"
+                    if ($LASTEXITCODE) { throw "curl failed with code $LASTEXITCODE" }
+                } else {
+                    $ProgressPreference = 'Continue'
+                    Invoke-WebRequest -UseBasicParsing "$base/$target.tar.gz" -OutFile "$dir\archive"
+                    $ProgressPreference = 'SilentlyContinue'
+                }
             } else {
-                $ProgressPreference = 'Continue'
-                Invoke-WebRequest "$base/$target.tar.gz" -OutFile "$dir\archive"
-                $ProgressPreference = 'SilentlyContinue'
+                Invoke-WebRequest -UseBasicParsing "$base/$target.tar.gz" -OutFile "$dir\archive"
             }
-        } else {
-            Invoke-WebRequest "$base/$target.tar.gz" -OutFile "$dir\archive"
+        } catch {
+            if ($isTty) { Write-Host '' }
+            throw "$msgDlFailed1`n$msgDlFailed2"
         }
         if ((Get-FileHash "$dir\archive").Hash -ne $expected) { throw 'Checksum mismatch' }
         tar.exe -xzf "$dir\archive" -C $dir
@@ -73,9 +93,9 @@ if ($prevVer -and $targetVer -and ($prevVer -eq $targetVer)) {
         $committed = $true
         if ($prevVer) {
             $updated = $true
-            Write-Host "Updated Gate v$prevVer -> v$installedVer."
+            $statusLine = "Updated to Gate $installedVer"
         } else {
-            Write-Host "Installed Gate v$installedVer."
+            $statusLine = "Installed Gate $installedVer"
         }
         Get-ChildItem "$root\versions" -Directory | Where-Object { $_.Name -ne $name -and $_.Name -ne $prevName } | ForEach-Object {
             Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
@@ -100,10 +120,12 @@ $userPath = [Environment]::GetEnvironmentVariable('Path','User')
 if (($userPath -split ';') -notcontains $root) { [Environment]::SetEnvironmentVariable('Path',"$root;$userPath",'User') }
 if (($env:Path -split ';') -notcontains $root) { $env:Path = "$root;$env:Path" }
 
+Write-Host $statusLine
+Write-Host ''
 if ($updated) {
-    Write-Host $msgNextRestart
+    Write-Host 'Restart it with:'
+    Write-Host '  gate stop; gate'
 } else {
-    Write-Host $msgNextStart
+    Write-Host 'Start it with:'
+    Write-Host '  gate'
 }
-Write-Host "If 'gate' is not found in this shell, run:"
-Write-Host "  & `"$root\gate.cmd`""

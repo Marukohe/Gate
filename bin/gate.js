@@ -88,7 +88,8 @@ if (command === 'update') {
     console.error(formatStopFailed(result.error));
     process.exitCode = 1;
   } else {
-    console.log(formatStopped(result.stopped));
+    const autostart = result.stopped ? await getAutostartStatus(dataDir) : undefined;
+    console.log(formatStopped(result.stopped, { autostart }));
   }
 } else if (command === 'status') {
   const probed = await probeRunningState(dataDir);
@@ -116,9 +117,11 @@ if (command === 'update') {
     console.log(formatAutostartUpdated({ enabled: true, info }));
     if (info.state === 'unsupported') process.exitCode = 1;
   } else if (action === 'off' || action === 'disable') {
+    const before = await getAutostartStatus(dataDir);
     const running = await inspectRunning(dataDir);
     await disableAutostart(dataDir);
-    console.log(formatAutostartUpdated({ enabled: false, stillRunning: Boolean(running) }));
+    const scope = before.scope ?? (process.platform === 'linux' ? 'boot' : 'login');
+    console.log(formatAutostartUpdated({ enabled: false, info: before, scope, stillRunning: Boolean(running) }));
   } else {
     console.error('Usage: gate autostart [on|off]');
     process.exitCode = 1;
@@ -166,12 +169,11 @@ if (command === 'update') {
       else console.error(formatStartFailed(result));
       process.exitCode = 1;
     } else if (result.alreadyRunning) {
-      if (result.loginLink) console.log(formatAlreadyRunningTty({ loginLink: result.loginLink }));
+      if (result.presentation) console.log('\n' + formatAlreadyRunningTty({ presentation: result.presentation }));
       else console.log(formatAlreadyRunningNoToken(result.url));
     } else {
-      const autostartNote = result.autostart ? formatAutostartLine(result.autostart) : '';
-      if (result.loginLink) console.log(formatStarted({ loginLink: result.loginLink, autostartNote }));
-      else console.log([formatAlreadyRunningNoToken(result.url), autostartNote].filter(Boolean).join('\n'));
+      if (result.presentation) console.log('\n' + formatStarted({ presentation: result.presentation, autostart: result.autostart }));
+      else console.log(formatAlreadyRunningNoToken(result.url));
     }
   } else {
     process.env.PORT = String(port);

@@ -47,7 +47,7 @@ No Node.js required. Then start Gate:
 gate
 ```
 
-1. Open the sign-in link `gate` prints (keep it private), or open `http://localhost:3030` and sign in with `~/.gate/token`.
+1. Open the sign-in link `gate` prints (keep links private; on the same network it also prints a link for your phone), or open `http://localhost:3030` and sign in with `~/.gate/token`.
 2. Click **+** next to **Servers** and pick an SSH host, or enter one. To use this computer, add it the same way.
 3. Gate finds the coding tools on that server. Install missing ones or sign in under **AI tools**.
 4. Open a saved session or start a new one.

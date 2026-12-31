@@ -24,15 +24,21 @@ irm https://github.com/Marukohe/Gate/releases/latest/download/install.ps1 | iex
 gate
 ```
 
-When run in an interactive terminal, `gate` starts in the background (so closing the terminal leaves Gate running), waits until it is reachable, and prints a direct sign-in link (`http://localhost:3030/#token=...`). Keep that link private — anyone with it can access your servers. The token is never written to logs, service files, or process arguments.
+When run in an interactive terminal, `gate` starts in the background (so closing the terminal leaves Gate running), waits until it is reachable, and prints direct sign-in links:
+
+- **Local computer (default `0.0.0.0`):** prints a `localhost` link and, when a private LAN IPv4 is available on the default network interface, a second link for your phone or another computer on the same network (allow port `3030` in your firewall if another device cannot reach it).
+- **This computer only (`gate -h 127.0.0.1`):** prints only the `localhost` link and shows how to switch back (`gate stop && gate -h 0.0.0.0`; on PowerShell use `;`). Your chosen address is remembered for future `gate` starts and autostart.
+- **Over SSH:** on the same local network, prints a direct link to the server's LAN address; from a remote/public network (or when bound to `127.0.0.1`), prints an `ssh -L` port-forwarding command and a `localhost` link so the token is never sent in plain HTTP across the internet.
+
+Keep sign-in links private — anyone with one can control your servers. The token is never written to logs, service files, or process arguments.
 
 **Manage Gate:**
 
 ```bash
 gate status              # Running state, address, and autostart status
 gate stop                # Stop Gate for this data directory
-gate autostart off       # Disable start at boot/login (stays off across updates)
-gate autostart on        # Re-enable start at boot/login
+gate autostart off       # Disable start with this computer (stays off across updates)
+gate autostart on        # Re-enable start with this computer
 gate update              # Update Gate (or use Settings → Update Gate in the web UI)
 gate uninstall           # Stop Gate, remove autostart, delete program (keeps ~/.gate)
 ```

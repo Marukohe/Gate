@@ -2,10 +2,9 @@
 set -eu
 umask 077
 
-# User-facing messages (kept together for easy wording updates).
-msg_next_start="Next: run 'gate' to start Gate and get your sign-in link."
-msg_next_restart="Next: run 'gate stop && gate' to restart, or 'gate' to start."
-msg_path_next="Gate will be on PATH in new terminals. In this terminal, run:"
+# User-facing messages (matching confirmed spec v4 / pub/term.js).
+msg_dl_failed_1="The download stopped."
+msg_dl_failed_2="Check your connection, then run the command again."
 
 root=${GATE_INSTALL_ROOT:-"$HOME/.local/share/gate"}
 bindir=${GATE_BIN_DIR:-"$HOME/.local/bin"}
@@ -31,12 +30,18 @@ fi
 meta=$(curl -fLsS "$base/$target.json" 2>/dev/null || true)
 target_ver=$(printf '%s' "$meta" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 expected=$(printf '%s' "$meta" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+installed_ver="$prev_ver"
+
 if [ -n "$prev_ver" ] && [ -n "$target_ver" ] && [ "$prev_ver" = "$target_ver" ]; then
-    echo "Gate v$prev_ver is already installed."
+    status_line="Gate $prev_ver is already installed."
 else
     if [ -z "$expected" ]; then
-        expected=$(curl -fLsS "$base/$target.tar.gz.sha256")
+        expected=$(curl -fLsS "$base/$target.tar.gz.sha256" 2>/dev/null || true)
         expected=${expected%% *}
+        if [ -z "$expected" ]; then
+            printf '%s\n%s\n' "$msg_dl_failed_1" "$msg_dl_failed_2" >&2
+            exit 1
+        fi
     fi
     dir=$(mktemp -d "$root/versions/build.XXXXXXXX")
     cleanup() { rm -rf "$dir" "$root/current.tmp.$$"; }
@@ -45,14 +50,29 @@ else
     trap 'cleanup; exit 129' HUP
     trap 'cleanup' EXIT
     if [ "$is_tty" -eq 1 ]; then
+        size_bytes=$(curl -fLsSI "$base/$target.tar.gz" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:" { v=$2 } END { print v }')
+        size_label=""
+        case "$size_bytes" in
+            ''|*[!0-9]*) ;;
+            *) if [ "$size_bytes" -gt 0 ]; then
+                   size_mb=$(( (size_bytes + 524288) / 1048576 ))
+                   [ "$size_mb" -ge 1 ] && size_label=" ($size_mb MB)"
+               fi;;
+        esac
         if [ -n "$target_ver" ]; then
-            echo "Downloading Gate v$target_ver..."
+            echo "Downloading Gate $target_ver$size_label"
         else
-            echo "Downloading Gate..."
+            echo "Downloading Gate$size_label"
         fi
-        curl -fL --progress-bar "$base/$target.tar.gz" -o "$dir/archive"
+        if ! curl -fL --progress-bar "$base/$target.tar.gz" -o "$dir/archive"; then
+            printf '\n%s\n%s\n' "$msg_dl_failed_1" "$msg_dl_failed_2" >&2
+            exit 1
+        fi
     else
-        curl -fLsS "$base/$target.tar.gz" -o "$dir/archive"
+        if ! curl -fLsS "$base/$target.tar.gz" -o "$dir/archive" 2>/dev/null; then
+            printf '%s\n%s\n' "$msg_dl_failed_1" "$msg_dl_failed_2" >&2
+            exit 1
+        fi
     fi
     if command -v sha256sum >/dev/null; then actual=$(sha256sum "$dir/archive"); else actual=$(shasum -a 256 "$dir/archive"); fi
     [ "${actual%% *}" = "$expected" ] || { echo "Checksum mismatch" >&2; exit 1; }
@@ -65,9 +85,9 @@ else
     trap - INT TERM HUP EXIT
     if [ -n "$prev_ver" ]; then
         updated=1
-        echo "Updated Gate v$prev_ver -> v$installed_ver."
+        status_line="Updated to Gate $installed_ver"
     else
-        echo "Installed Gate v$installed_ver."
+        status_line="Installed Gate $installed_ver"
     fi
     # Keep the previous release for rollback and remove older unused versions.
     for entry in "$root/versions"/*; do
@@ -140,17 +160,26 @@ case ":$PATH:" in
        fi;;
 esac
 
+shell_quote() {
+    case "$1" in
+        ''|*[!A-Za-z0-9_./:@%+=,-]*)
+            printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+            ;;
+        *)
+            printf '%s' "$1"
+            ;;
+    esac
+}
+
 if [ "$on_path" -eq 1 ]; then
-    if [ "$updated" -eq 1 ]; then
-        echo "$msg_next_restart"
-    else
-        echo "$msg_next_start"
-    fi
+    cmd="gate"
 else
-    echo "$msg_path_next"
-    if [ "$updated" -eq 1 ]; then
-        echo "  $bindir/gate stop && $bindir/gate"
-    else
-        echo "  $bindir/gate"
-    fi
+    cmd=$(shell_quote "$bindir/gate")
+fi
+
+printf '%s\n\n' "$status_line"
+if [ "$updated" -eq 1 ]; then
+    printf 'Restart it with:\n  %s stop && %s\n' "$cmd" "$cmd"
+else
+    printf 'Start it with:\n  %s\n' "$cmd"
 fi

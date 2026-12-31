@@ -19,7 +19,8 @@ import {
 } from './autostart.js';
 import { findGateDataDirHolder, inspectRunning, installRoot, probeRunningState, runningRecordPath, standalone, standaloneManifestPath } from './standalone.js';
 import { installPrefix } from './update.js';
-import { formatLoginLink, formatUnresponsiveGate } from './messages.js';
+import { formatUnresponsiveGate } from './messages.js';
+import { resolveLinkPresentation } from './network.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -197,6 +198,8 @@ export async function startBackground({
   systemdDirs,
   launchdDirs,
   probeOptions,
+  networkOptions,
+  lanIp,
 }) {
   const resolved = path.resolve(dataDir || defaultDataDir(env));
   const probed = await probeRunningState(resolved, { platform, env, ...probeOptions });
@@ -234,12 +237,24 @@ export async function startBackground({
     }
     const baseUrl = displayUrl(existing.host, existing.port);
     const verifiedToken = await resolveVerifiedToken(resolved, existing.url, env);
+    const presentation = verifiedToken
+      ? resolveLinkPresentation({
+          host: existing.host,
+          port: existing.port,
+          token: verifiedToken,
+          env,
+          platform,
+          lanIp,
+          networkOptions,
+        })
+      : null;
     return {
       ok: true,
       alreadyRunning: true,
       running: existing,
       url: baseUrl,
-      loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
+      loginLink: presentation?.primaryLink ?? null,
+      presentation,
     };
   }
 
@@ -299,12 +314,24 @@ export async function startBackground({
         if (running) {
           const baseUrl = displayUrl(running.host, running.port);
           const verifiedToken = await resolveVerifiedToken(resolved, running.url, env);
+          const presentation = verifiedToken
+            ? resolveLinkPresentation({
+                host: running.host ?? host,
+                port: running.port,
+                token: verifiedToken,
+                env,
+                platform,
+                lanIp,
+                networkOptions,
+              })
+            : null;
           return {
             ok: true,
             alreadyRunning: false,
             running,
             url: baseUrl,
-            loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
+            loginLink: presentation?.primaryLink ?? null,
+            presentation,
             autostart: enabledInfo,
             logFile,
           };
@@ -380,12 +407,24 @@ export async function startBackground({
 
   const baseUrl = displayUrl(running.host ?? host, running.port);
   const verifiedToken = await resolveVerifiedToken(resolved, running.url, env);
+  const presentation = verifiedToken
+    ? resolveLinkPresentation({
+        host: running.host ?? host,
+        port: running.port,
+        token: verifiedToken,
+        env,
+        platform,
+        lanIp,
+        networkOptions,
+      })
+    : null;
   return {
     ok: true,
     alreadyRunning: false,
     running,
     url: baseUrl,
-    loginLink: verifiedToken ? formatLoginLink(baseUrl, verifiedToken) : null,
+    loginLink: presentation?.primaryLink ?? null,
+    presentation,
     autostart: finalAutostart,
     logFile,
   };
@@ -631,6 +670,27 @@ export function npmUninstallInvocation({ platform = process.platform, execPath =
   return { command: 'npm', args };
 }
 
+export function windowsUninstallInvocation(validatedRoot, removalPlan) {
+  const join = validatedRoot.includes('\\') ? path.win32.join : path.join;
+  const quote = (p) => `"${String(p).replace(/"/g, '')}"`;
+  const cmds = ['ping -n 2 127.0.0.1 >nul'];
+  for (const f of removalPlan.removeFiles) cmds.push(`del /f /q ${quote(f)} 2>nul`);
+  for (const d of removalPlan.removeVersionDirs) cmds.push(`rmdir /s /q ${quote(d)} 2>nul`);
+  if (removalPlan.removeBinDir) cmds.push(`rmdir ${quote(join(validatedRoot, 'bin'))} 2>nul`);
+  if (removalPlan.removeVersionsDir) cmds.push(`rmdir ${quote(join(validatedRoot, 'versions'))} 2>nul`);
+  if (removalPlan.removeRootDir) cmds.push(`rmdir ${quote(validatedRoot)} 2>nul`);
+  return {
+    command: 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${cmds.join(' & ')}"`],
+    options: {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    },
+  };
+}
+
 export async function uninstallGate({
   dataDir,
   env = process.env,
@@ -646,6 +706,7 @@ export async function uninstallGate({
   stopFn = stopInstance,
   probeOptions,
   runCmd = execFileAsync,
+  spawnCmd = spawn,
 } = {}) {
   const resolvedData = path.resolve(dataDir || defaultDataDir(env));
   const home = env.HOME || env.USERPROFILE || '';
@@ -714,18 +775,9 @@ export async function uninstallGate({
           `$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p) { $n=($p -split ';' | Where-Object { $_ -and $_ -ne '${escapedRoot}' }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$n,'User') }`,
         ], { env, timeout: 10_000 });
       } catch { /* Best effort Path cleanup. */ }
-      const cmds = ['ping -n 2 127.0.0.1 >nul'];
-      for (const f of removalPlan.removeFiles) cmds.push(`del /f /q "${f}" 2>nul`);
-      for (const d of removalPlan.removeVersionDirs) cmds.push(`rmdir /s /q "${d}" 2>nul`);
-      if (removalPlan.removeBinDir) cmds.push(`rmdir "${path.join(validatedRoot, 'bin')}" 2>nul`);
-      if (removalPlan.removeVersionsDir) cmds.push(`rmdir "${path.join(validatedRoot, 'versions')}" 2>nul`);
-      if (removalPlan.removeRootDir) cmds.push(`rmdir "${validatedRoot}" 2>nul`);
-      const child = spawn('cmd.exe', ['/c', cmds.join(' & ')], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      child.unref();
+      const inv = windowsUninstallInvocation(validatedRoot, removalPlan);
+      const child = spawnCmd(inv.command, inv.args, inv.options);
+      child?.unref?.();
       keptProgramFiles = removalPlan.kept;
     } else {
       const launcherLink = path.join(resolvedBinDir, 'gate');
