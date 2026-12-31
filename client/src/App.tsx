@@ -290,7 +290,7 @@ export default function App({ onSignOut }: { onSignOut: () => Promise<void> }) {
       void useMonitorStore.getState().refresh();
     } catch (error) {
       const refused = error instanceof ApiError && signedOut(error.body);
-      store.updateDraft(key, { busy: false, sending: undefined, text: prompt, ...(refused ? { signedOut: serverId } : { error: (error as Error).message }) });
+      store.updateDraft(key, { busy: false, sending: undefined, text: prompt, ...(refused ? { signedOut: { serverId, error: error.message } } : { error: (error as Error).message }) });
     }
   };
   const sessionPath = (serverId: string, threadId: string) => `/servers/${encodeURIComponent(serverId)}/sessions/${encodeURIComponent(threadId)}`;

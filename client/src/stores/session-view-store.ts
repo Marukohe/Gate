@@ -9,8 +9,8 @@ export interface ConversationDraft {
   sending?: PendingMessage;
   /** The user picked the tool, so Gate does not change it. */
   toolChosen?: boolean;
-  /** The connection whose tool refused the last send because nobody is signed in. */
-  signedOut?: string;
+  /** The last send was refused because nobody is signed in to the tool of this connection. */
+  signedOut?: { serverId: string; error: string; signedIn?: boolean };
   previousFolder?: { serverId: string; path: string };
 }
 export const emptyDraft: ConversationDraft = { text: '' };

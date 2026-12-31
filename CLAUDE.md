@@ -133,6 +133,8 @@ keep other project workflows out.
   Without a known code show Gate's own text. Ask for a key's passphrase only when it is known to have one (`encryptedKeys`, a saved passphrase, or `passphrase_required`).
   `StartPage` leads from the first server to the first conversation; an empty server has a `New conversation` button in the sidebar until it has a session.
   Tell a missing sign-in only from `errorCode: 'signed_out'` or the tool status, never from text. A new conversation reads `ai-tools?login=1` when it opens and after a sign-in, never while polling.
+  `withoutSignInEchoes` hides an answer directly before a marked notice only when its native ID or its whole text is the same; Details keeps the text.
+  A refused first send keeps its error in the draft (`signedOut`) for Details, and after the sign-in asks to send again.
   Only `loginRequired` with `signedIn: false` blocks sending. After such a failure the message returns once to an empty composer and is never sent again by itself.
   Never call native `window.confirm()`, `window.alert()`, or `window.prompt()` (enforced by ESLint; keep browser `beforeunload` warnings native). Confirmations use the shared `ConfirmDialog` (`components/ui/frame.tsx`), which focuses the safe button first (with a focus ring only after keyboard input), labels actions explicitly (red ghost text for destructive or discard actions), guards against double-clicks and stale targets, locks while slow requests run, and keeps failures inside the dialog. Show action failures inline instead of in alerts.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter

@@ -415,7 +415,7 @@ test('the draft starts with a tool that is signed in, but never replaces a choic
   await expect(picker).toHaveText('Codex');
 });
 
-test('a first message refused for a missing sign-in keeps the text', async ({ page, gate }) => {
+test('a first message refused for a missing sign-in keeps the text', async ({ page, gate }, info) => {
   await signIn(page, gate);
   const state = await machine(page, [account(), tool('codex', 'Codex')]);
   state.create = { status: 400, json: { error: '401 Unauthorized', errorCode: 'signed_out' } };
@@ -424,9 +424,31 @@ test('a first message refused for a missing sign-in keeps the text', async ({ pa
   const message = page.getByLabel('Message', { exact: true });
   await message.fill('Add a usage section');
   await message.press('Enter');
-  await expect(page.locator('.sign-line')).toContainText('Codex is not signed in on Dev box, so it did not start.');
+  const failure = page.locator('.sign-fail');
+  await expect(failure).toContainText('Codex is not signed in on Dev box, so it did not start.');
+  await expect(page.locator('.sign-line')).toHaveCount(0);
   await expect(message).toHaveValue('Add a usage section');
   await expect(page.getByText('401 Unauthorized')).toHaveCount(0);
+  await failure.getByRole('button', { name: 'Details', exact: true }).click();
+  await expect(failure.locator('pre')).toHaveText('401 Unauthorized');
+  await shot(page, 'first-refused', info);
+  // Without a sign-in, or without an answer, the failure and its details stay.
+  const login = async (logins) => {
+    state.exit = undefined;
+    await failure.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect.poll(() => typeof state.exit).toBe('function');
+    await page.waitForTimeout(300);
+    state.logins = logins;
+    state.exit();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  };
+  await login({ codex: {} });
+  await expect(failure.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
+  await expect(failure.locator('pre')).toHaveText('401 Unauthorized');
+  await login({ codex: signedInTool });
+  await expect(failure).toHaveText('Codex is signed in. Send your message again.');
+  await expect(message).toHaveValue('Add a usage section');
+  await shot(page, 'first-refused-signed-in', info);
   expect(state.created).toHaveLength(1);
 });
 
@@ -436,6 +458,7 @@ test('a turn that failed for a missing sign-in offers it and gives the message b
   const state = await machine(page, [account(), tool('codex', 'Codex', { sessions: [work] })]);
   state.logins = { codex: signedOut };
   const detail = { session: work, items: [], requests: [], toolName: 'Codex', turnId: null, capabilities: { rename: true, images: true, steer: true, models: false, effort: false, interrupt: true } };
+  detail.items = [{ id: 'user-0', kind: 'user', text: 'Hello' }, { id: 'reply-0', kind: 'assistant', text: 'A normal reply' }];
   const inputs = [];
   await page.route('**/api/servers/box-codex/sessions/one*', (route) => route.fulfill({ json: detail }));
   await page.route('**/api/servers/box-codex/sessions/one/**', (route) => route.fulfill({ json: [] }));
@@ -443,11 +466,11 @@ test('a turn that failed for a missing sign-in offers it and gives the message b
     const { text, images } = route.request().postDataJSON();
     inputs.push(text);
     const n = inputs.length;
-    const before = [...detail.items.filter((item) => item.kind === 'user'), { id: 'user-' + n, kind: 'user', text, images }];
+    const before = [...detail.items, { id: 'user-' + n, kind: 'user', text, images }];
     // Some tools answer in their own words first.
-    detail.items = [...before, { id: 'words-' + n, kind: 'assistant', text: 'Not logged in' }];
+    detail.items = [...before, { id: 'words-' + n, kind: 'assistant', text: 'Not logged in · Please run /login' }];
     detail.session = { ...work, state: 'running' };
-    setTimeout(() => { detail.items = [...before, { id: 'error-' + n, kind: 'notice', text: 'Turn failed: unexpected status 401 Unauthorized', errorCode: 'signed_out' }];
+    setTimeout(() => { detail.items = [...detail.items, { id: 'error-' + n, kind: 'notice', text: 'Turn failed: Not logged in · Please run /login', errorCode: 'signed_out' }];
       detail.session = { ...work, state: 'error' }; }, 1500);
     return route.fulfill({ json: { turnId: 't' + n } });
   });
@@ -461,12 +484,13 @@ test('a turn that failed for a missing sign-in offers it and gives the message b
   await message.press('Enter');
   const failure = page.locator('.sign-fail');
   await expect(failure).toContainText('Codex is not signed in on Dev box, so it did not start.');
-  await expect(failure).not.toContainText('401');
+  await expect(page.getByText('/login')).toHaveCount(0);
+  await expect(page.getByText('A normal reply', { exact: true })).toBeVisible();
   await expect(message).toHaveValue('Add a usage section');
   await expect(page.getByLabel('Attachments').getByRole('img')).toHaveCount(1);
   await shot(page, 'failed', info);
   await failure.getByRole('button', { name: 'Details', exact: true }).click();
-  await expect(failure.locator('pre')).toHaveText('unexpected status 401 Unauthorized');
+  await expect(failure.locator('pre')).toHaveText('Not logged in · Please run /login');
   // Text the user clears or writes afterwards stays theirs.
   await message.fill('');
   await page.waitForTimeout(3300);
@@ -479,6 +503,7 @@ test('a turn that failed for a missing sign-in offers it and gives the message b
   state.logins = { codex: signedInTool };
   state.exit();
   await expect(failure).toHaveText('Codex is signed in. Send your message again.');
+  await expect(page.getByText('Not logged in')).toHaveCount(0);
   await expect(message).toHaveValue('Something new');
   await shot(page, 'failed-signed-in', info);
   expect(inputs).toHaveLength(1);

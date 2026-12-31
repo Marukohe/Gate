@@ -22,7 +22,7 @@ import { UsagePopover } from './UsagePopover';
 import type { ScheduleTarget } from './SchedulesDialog';
 import { SignInNotice } from './SignInNotice';
 import { SignInContext } from './sign-in-context';
-import { signedOut } from '@/lib/sign-in';
+import { signedOut, withoutSignInEchoes } from '@/lib/sign-in';
 import { useToolLogin } from '@/hooks/use-tool-login';
 import { ApprovalRequest } from './ApprovalRequest';
 import { needsAttention } from '@/lib/attention';
@@ -172,6 +172,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
   const [offline, setOffline] = useState(!!saved.detail);
   const [directoryError, setDirectoryError] = useState('');
   const timeline = useMemo(() => reconcileMessages(detail?.items ?? [], pending), [detail?.items, pending]);
+  const shownItems = useMemo(() => withoutSignInEchoes(timeline.items), [timeline.items]);
   const lastItem = timeline.items.at(-1);
   const failedTurn = lastItem && signedOut(lastItem) ? lastItem.id : undefined;
   useEffect(() => {
@@ -195,15 +196,15 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     if (!simpleMode || waitForMode) return undefined;
     const state = detail?.turnId || detail?.requests.length || detail?.session.attentionReason
       ? 'waiting' : detail?.session.state ?? 'unknown';
-    return simpleTurns(timeline.items, detail?.toolName, state, !!detail?.nextCursor, interrupted);
-  }, [detail, timeline, simpleMode, waitForMode, interrupted]);
+    return simpleTurns(shownItems, detail?.toolName, state, !!detail?.nextCursor, interrupted);
+  }, [detail, shownItems, simpleMode, waitForMode, interrupted]);
   // An error is sometimes only reported as session state. Remember it when
   // the next prompt changes that state, just as for a local Stop.
   const errorItem = detail?.session.state === 'error' ? detail.items.at(-1)?.id : undefined;
   useEffect(() => {
     if (errorItem && !interrupted?.has(errorItem)) update(key, { interrupted: new Set(interrupted).add(errorItem) });
   }, [errorItem, interrupted, key, update]);
-  const visibleCount = turns ? simpleRowCount(turns, opened) : timeline.items.length;
+  const visibleCount = turns ? simpleRowCount(turns, opened) : shownItems.length;
   useLayoutEffect(() => {
     if (!detail || timeline.pending.length === pending.length || useSessionViewStore.getState().views[key]?.pending !== pending) return;
     // Keep the native ID at the original send position even if a reply arrived first.
@@ -649,11 +650,11 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
     else if (modeChanged && lastScrollAnchor.current) {
       // Keep the original anchor until the user scrolls, even if this mode hides it.
       const anchor = lastScrollAnchor.current;
-      restoreModeAnchor(node, anchor, withShellRuns(timeline.items, shellRuns), controls.place);
+      restoreModeAnchor(node, anchor, withShellRuns(shownItems, shellRuns), controls.place);
       lastScrollAnchor.current = anchor;
     } else return;
     lastScrollTop.current = node.scrollTop;
-  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode, timeline.items, clearSpace, controls]);
+  }, [detail, pending, shellRuns, visible, simpleMode, offline, refreshError, restoringAnchor, waitForMode, shownItems, clearSpace, controls]);
   useEffect(() => {
     const target = restoringAnchor?.anchor;
     if (!target || !detail || !visible || offline || anchorRestoreInFlight.current) return;
@@ -983,7 +984,7 @@ export function SessionView({ serverId, threadId, serverName, initialError, head
           <LoaderCircle className={`size-3.5 ${loadingOlder ? 'motion-safe:animate-spin' : ''}`} />
         </span>Earlier messages</Button>
         {historyError && <p role="alert" className="mt-1 break-words text-xs text-destructive">{historyError}</p>}</div>}
-      <SignInContext value={signInState}><ConversationItems items={waitForMode ? undefined : timeline.items} toolName={detail?.toolName} shellRuns={shellRuns}
+      <SignInContext value={signInState}><ConversationItems items={waitForMode ? undefined : shownItems} toolName={detail?.toolName} shellRuns={shellRuns}
         turns={turns} opened={opened} controls={controls}
         streaming={!offline && (detail?.session.state === 'running' || !!detail?.turnId)} fileEndpoint={`/api${base}/file`} />
       {signInError && !failedTurn && <SignInNotice text={signInError} />}</SignInContext>

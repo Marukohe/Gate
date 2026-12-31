@@ -1,9 +1,18 @@
-import type { MonitorServer, ToolInventory, ToolStatus } from '@shared/types';
+import type { Item, MonitorServer, ToolInventory, ToolStatus } from '@shared/types';
 import { api } from '@/lib/api';
 import { toolName } from '@/lib/server-groups';
 
 /** Gate marks a failure caused by a missing sign-in. Never guess it from the text: an older Gate does not mark it. */
 export const signedOut = (value: unknown) => (value as { errorCode?: unknown } | null | undefined)?.errorCode === 'signed_out';
+
+const failure = (item: Item) => item.text.replace(/^Turn failed: /, '');
+
+/** Claude Code also reports a missing sign-in as an answer of its own. The notice after it says the same and keeps it behind Details. */
+export function withoutSignInEchoes(items: Item[]) {
+  const echo = (item: Item, next?: Item) => item.kind === 'assistant' && next?.kind === 'notice' && signedOut(next) &&
+    (next.id === `error-${item.id.replace(/:\d+$/, '')}` || item.text.trim() === failure(next).trim());
+  return items.some((item, i) => echo(item, items[i + 1])) ? items.filter((item, i) => !echo(item, items[i + 1])) : items;
+}
 
 /** Only a tool that needs a sign-in and certainly has none keeps a message from being sent. */
 export const mustSignIn = (status?: ToolStatus) => status?.loginRequired === true && status.signedIn === false;

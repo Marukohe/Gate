@@ -17,6 +17,8 @@ import { FolderPicker } from './FolderPicker';
 import { BranchPicker } from '@/components/git/BranchPicker';
 import { MessageInput } from './MessageInput';
 import { MessageBubble } from './MessageBubble';
+import { SignInNotice } from './SignInNotice';
+import { SignInContext } from './sign-in-context';
 
 function setupAction(status?: ToolStatus) {
   if (status?.state === 'missing') return 'Install';
@@ -104,12 +106,12 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
   };
   const needsLogin = (tool?: ServerGroup['connections'][number]) => !!tool && (signedOut(tool) || mustSignIn(loginOf(tool.id)));
   const blocked = connection?.state === 'connected' ? mustSignIn(loginOf(serverId)) : false;
-  const refused = draft.signedOut === serverId;
+  const refused = draft.signedOut?.serverId === serverId ? draft.signedOut : undefined;
   const signIn = useToolLogin(serverId, (status) => {
     const owner = owners.get(serverId);
     if (owner) setLogins((previous) => ({ ...previous, [owner.accountId]: [
       ...(previous[owner.accountId] ?? []).filter((tool) => tool.id !== owner.toolId), ...(status ? [status] : [])] }));
-    if (!mustSignIn(status)) onChange({ signedOut: undefined });
+    if (refused && status?.signedIn) onChange({ signedOut: { ...refused, signedIn: true } });
   });
   // Prefer a tool that is ready, but only while nothing was typed or chosen here.
   const ready = connection && needsLogin(connection) && !draft.toolChosen && !draft.text && !busy && !signIn.dialog && !signIn.checking
@@ -144,6 +146,8 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
       <div className="mx-auto max-w-3xl space-y-2">
         {draft.error && <p role="alert" className="frame-error">{draft.error}</p>}
         {!connected && !signedOut(connection) && <p role="status" className="field-help">Choose a connected tool.</p>}
+        {connection && refused && <SignInContext value={{ toolName: toolName(connection), serverName: serverLabel(group), signedIn: !!refused.signedIn,
+          checking: signIn.checking, open: signIn.open }}><SignInNotice text={refused.error} /></SignInContext>}
         <form className="chat-compose" onSubmit={(event) => {
           // React also passes on submits from the folder and branch popovers, which are drawn elsewhere but belong to this form.
           if (event.target !== event.currentTarget) return;
@@ -175,8 +179,8 @@ export function NewConversation({ group, draft, onChange, onSend, onSchedule }: 
             </span>
           </div>
         </form>
-        {connection && (needsLogin(connection) || refused) && <div role="status" className="sign-line">
-          <i aria-hidden="true" /><span>{toolName(connection)} is not signed in on {serverLabel(group)}{refused ? ', so it did not start' : ''}.</span>
+        {connection && !refused && needsLogin(connection) && <div role="status" className="sign-line">
+          <i aria-hidden="true" /><span>{toolName(connection)} is not signed in on {serverLabel(group)}.</span>
           {signIn.open && <Button type="button" size="sm" variant="outline" disabled={signIn.checking} onClick={signIn.open}>{signIn.checking ? 'Checking…' : 'Sign in'}</Button>}
         </div>}
         {signIn.dialog}
