@@ -177,9 +177,29 @@ else
     cmd=$(shell_quote "$bindir/gate")
 fi
 
-printf '%s\n\n' "$status_line"
+install_status="installed"
 if [ "$updated" -eq 1 ]; then
-    printf 'Restart it with:\n  %s stop && %s\n' "$cmd" "$cmd"
+    install_status="updated"
+elif [ -n "$prev_ver" ] && [ -n "$target_ver" ] && [ "$prev_ver" = "$target_ver" ]; then
+    install_status="already"
+fi
+
+post_msg=""
+if [ -x "$active_dir/runtime" ] && [ -f "$active_dir/bin/post-install.js" ]; then
+    post_msg=$("$active_dir/runtime" "$active_dir/bin/post-install.js" \
+        --status "$install_status" \
+        --version "$installed_ver" \
+        --cmd "$cmd" \
+        --root "$root" 2>/dev/null || true)
+fi
+
+if [ -n "$post_msg" ]; then
+    printf '%s\n' "$post_msg"
 else
-    printf 'Start it with:\n  %s\n' "$cmd"
+    printf '%s\n\n' "$status_line"
+    if [ "$updated" -eq 1 ]; then
+        printf 'Restart Gate with the same options or service you used to start it.\n'
+    else
+        printf 'Start it with:\n  %s\n' "$cmd"
+    fi
 fi

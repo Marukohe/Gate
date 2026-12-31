@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 
 import { standalone, installRoot, releaseInfo, runningInstance, updateRunning, unpackRelease, selectDirectory, hasProxyEnv, resolveProxyEnv } from './standalone.js';
 import { formatUpdated } from './messages.js';
+import { inspectUpdateRestartState } from './lifecycle.js';
 import { devNull, homedir } from 'node:os';
 
 const run = promisify(execFile);
@@ -127,11 +128,13 @@ export async function update() {
   if (standalone) {
     const candidate = await unpackRelease(release, AbortSignal.timeout(300_000));
     await selectDirectory(candidate.installed);
-    console.log(formatUpdated(latest));
+    const restart = await inspectUpdateRestartState({ isStandalone: true, root: installRoot });
+    console.log(formatUpdated(latest, { restart }));
     return;
   }
   await installRelease(prefix, release);
   if (installedVersion() !== latest) throw new Error(`npm finished but Gate ${latest} was not found at ${prefix}.`);
 
-  console.log(formatUpdated(latest));
+  const restart = await inspectUpdateRestartState({ isStandalone: false, packageDir });
+  console.log(formatUpdated(latest, { restart }));
 }

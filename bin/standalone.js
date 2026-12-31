@@ -616,7 +616,7 @@ export async function probeRunningState(dataDir, options = {}) {
 
   const validRecord = raw
     && Number.isInteger(raw.pid) && raw.pid > 0
-    && typeof raw.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(raw.url)
+    && typeof raw.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[[0-9a-fA-F:]+\]|[\w.-]+):\d+$/.test(raw.url)
     && typeof raw.key === 'string' && /^[a-f0-9]{64}$/.test(raw.key)
     && !(typeof raw.dataDir === 'string' && raw.dataDir && canonicalPath(raw.dataDir) !== targetDir);
 
@@ -653,13 +653,21 @@ export async function probeRunningState(dataDir, options = {}) {
 
         if (proofOk && dataProofOk) {
           const parsed = new URL(url);
+          const urlHost = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
+            ? parsed.hostname.slice(1, -1)
+            : parsed.hostname;
+          // Legacy records omitted `host` and mapped 0.0.0.0 -> 127.0.0.1 (:: -> ::1) in `url`.
+          // Preserve explicit non-default addresses (e.g. 127.0.0.2 or a LAN IP) from the verified URL,
+          // while treating 127.0.0.1 / ::1 / localhost in legacy records as unknown host.
+          const inferredHost = (urlHost && urlHost !== '127.0.0.1' && urlHost !== '::1' && urlHost !== 'localhost')
+            ? urlHost
+            : null;
           return {
             state: 'running',
             info: {
               pid,
               url,
-              // Legacy records omitted `host` and wrote 127.0.0.1 in `url` even when bound to 0.0.0.0.
-              host: typeof raw.host === 'string' && raw.host ? raw.host : null,
+              host: typeof raw.host === 'string' && raw.host ? raw.host : inferredHost,
               port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
               key,
               service: raw.service && typeof raw.service === 'object' ? raw.service : null,
@@ -716,6 +724,239 @@ export async function inspectRunning(dataDir, options = {}) {
 export async function runningInstance(dataDir, options = {}) {
   const info = await inspectRunning(dataDir, options);
   return info?.url;
+}
+
+function pathWithinRoot(candidate, rootDir, caseInsensitive = false) {
+  if (!candidate || !rootDir) return false;
+  const c = caseInsensitive ? canonicalPath(candidate).toLowerCase() : canonicalPath(candidate);
+  const r = caseInsensitive ? canonicalPath(rootDir).toLowerCase() : canonicalPath(rootDir);
+  if (c === r) return true;
+  const sep = r.endsWith(path.sep) ? '' : path.sep;
+  if (c.startsWith(r + sep)) return true;
+  // Also handle Windows backslashes when running unit tests on POSIX
+  const cNorm = (caseInsensitive ? String(candidate).toLowerCase() : String(candidate)).replace(/\\/g, '/').replace(/\/+$/, '');
+  const rNorm = (caseInsensitive ? String(rootDir).toLowerCase() : String(rootDir)).replace(/\\/g, '/').replace(/\/+$/, '');
+  return cNorm === rNorm || cNorm.startsWith(rNorm + '/');
+}
+
+function isShortLivedGateCommand(argv) {
+  if (!Array.isArray(argv) || argv.length === 0) return true;
+  const subcommands = new Set(['stop', 'status', 'autostart', 'update', 'uninstall']);
+  const flagsWithVal = new Set(['-p', '--port', '-h', '--host', '-d', '--data-dir']);
+  const bin0 = baseNameLower(argv[0]);
+  let start = 1;
+  if (!DIRECT_GATE_BINS.has(bin0)) {
+    const entry = findEntryScript(argv.slice(1));
+    if (!entry) return true;
+    const norm = String(entry).replace(/\\/g, '/').toLowerCase();
+    if (norm === 'server/dist/index.js' || norm.endsWith('/server/dist/index.js')) return false;
+    const idx = argv.indexOf(entry, 1);
+    start = idx >= 0 ? idx + 1 : argv.length;
+  }
+  for (let i = start; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--help' || a === '--version' || a === '-v') return true;
+    if (flagsWithVal.has(a)) { i++; continue; }
+    if (a.startsWith('-')) continue;
+    return subcommands.has(a);
+  }
+  return false;
+}
+
+function extractDataDirFromArgv(argv) {
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if ((a === '-d' || a === '--data-dir') && argv[i + 1]) return argv[i + 1];
+    if (a.startsWith('--data-dir=')) return a.slice('--data-dir='.length);
+  }
+  return null;
+}
+
+function readLinuxEnvironMap(pid) {
+  try {
+    const raw = readFileSync(`/proc/${pid}/environ`, 'utf8');
+    const map = {};
+    for (const entry of raw.split('\0')) {
+      const eq = entry.indexOf('=');
+      if (eq > 0) map[entry.slice(0, eq)] = entry.slice(eq + 1);
+    }
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+function readLinuxAncestorPids(startPid = process.pid) {
+  const set = new Set([startPid]);
+  let cur = startPid;
+  for (let depth = 0; depth < 12; depth++) {
+    try {
+      const stat = readFileSync(`/proc/${cur}/stat`, 'utf8');
+      const rp = stat.lastIndexOf(')');
+      if (rp < 0) break;
+      const fields = stat.slice(rp + 2).trim().split(/\s+/);
+      const ppid = Number(fields[1]);
+      if (!Number.isInteger(ppid) || ppid <= 1 || set.has(ppid)) break;
+      set.add(ppid);
+      cur = ppid;
+    } catch {
+      break;
+    }
+  }
+  return set;
+}
+
+function findLinuxProcessGateDbDir(pid) {
+  let fds;
+  try { fds = readdirSync(`/proc/${pid}/fd`); } catch { return null; }
+  for (const fd of fds) {
+    try {
+      const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+      if (target.endsWith('/gate.db')) return path.dirname(target);
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+/**
+ * Find live Gate server processes belonging strictly to this installation (`ownedRoot`),
+ * excluding current process/ancestors, short-lived CLI commands, and account Gates.
+ * Returns `{ ok: boolean, processes: Array<{ pid: number, dataDir: string | null }> }`.
+ */
+export async function findOwnedGateProcesses({
+  ownedRoot,
+  platform = process.platform,
+  env = process.env,
+  selfPid = process.pid,
+} = {}) {
+  if (!ownedRoot) return { ok: false, processes: [] };
+
+  if (platform === 'linux') {
+    let entries;
+    try { entries = readdirSync('/proc'); } catch { return { ok: false, processes: [] }; }
+    const skipPids = readLinuxAncestorPids(selfPid);
+    const processes = [];
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (skipPids.has(pid)) continue;
+      const argv = readLinuxArgv(pid);
+      if (argv.length === 0) continue;
+      const exe = readLinuxExe(pid);
+      if (!isGateProcessArgv(argv, exe)) continue;
+      if (isShortLivedGateCommand(argv)) continue;
+
+      const entryScript = findEntryScript(argv.slice(1));
+      const owned = pathWithinRoot(exe, ownedRoot)
+        || pathWithinRoot(argv[0], ownedRoot)
+        || pathWithinRoot(entryScript, ownedRoot);
+      if (!owned) continue;
+
+      const procEnv = readLinuxEnvironMap(pid);
+      if (procEnv && (procEnv.GATE_ACCOUNT === '1' || Boolean(procEnv.GATE_SOCKET))) continue;
+
+      let dataDir = procEnv?.GATE_DATA_DIR || extractDataDirFromArgv(argv) || null;
+      if (dataDir && !path.isAbsolute(dataDir)) {
+        try { dataDir = path.resolve(readlinkSync(`/proc/${pid}/cwd`), dataDir); } catch { dataDir = null; }
+      }
+      if (!dataDir) dataDir = findLinuxProcessGateDbDir(pid);
+      if (!dataDir && procEnv?.HOME) dataDir = path.join(procEnv.HOME, '.gate');
+
+      processes.push({ pid, dataDir: dataDir ? path.resolve(dataDir) : null });
+    }
+    return { ok: true, processes };
+  }
+
+  if (platform === 'darwin') {
+    try {
+      const uid = typeof process.getuid === 'function' ? String(process.getuid()) : '';
+      const psArgs = uid ? ['-ww', '-u', uid, '-o', 'pid=,ppid=,args='] : ['-ww', '-o', 'pid=,ppid=,args='];
+      const { stdout } = await run('ps', psArgs, { env, timeout: 2_000, maxBuffer: 4 * 1024 * 1024 });
+      const rows = [];
+      const ppidMap = new Map();
+      for (const line of stdout.split(/\r?\n/)) {
+        const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const ppid = Number(m[2]);
+        ppidMap.set(pid, ppid);
+        rows.push({ pid, cmdline: m[3].trim() });
+      }
+      const skipPids = new Set([selfPid]);
+      let cur = selfPid;
+      for (let depth = 0; depth < 12; depth++) {
+        const parent = ppidMap.get(cur);
+        if (!parent || parent <= 1 || skipPids.has(parent)) break;
+        skipPids.add(parent);
+        cur = parent;
+      }
+      const processes = [];
+      for (const row of rows) {
+        if (skipPids.has(row.pid)) continue;
+        if (!isGateCommandLine(row.cmdline)) continue;
+        const tokens = splitQuotedArgs(row.cmdline);
+        if (isShortLivedGateCommand(tokens)) continue;
+        const entryScript = findEntryScript(tokens.slice(1));
+        const owned = pathWithinRoot(tokens[0], ownedRoot)
+          || pathWithinRoot(entryScript, ownedRoot)
+          || row.cmdline.includes(ownedRoot);
+        if (!owned) continue;
+        if (/\bGATE_ACCOUNT=1\b|\bGATE_SOCKET=/.test(row.cmdline)) continue;
+        const argDir = extractDataDirFromArgv(tokens);
+        processes.push({ pid: row.pid, dataDir: argDir && path.isAbsolute(argDir) ? path.resolve(argDir) : null });
+      }
+      return { ok: true, processes };
+    } catch {
+      return { ok: false, processes: [] };
+    }
+  }
+
+  if (platform === 'win32') {
+    try {
+      const { stdout } = await run('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine } | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CommandLine)\" }",
+      ], { env, timeout: 4_000, maxBuffer: 4 * 1024 * 1024 });
+      const rows = [];
+      const ppidMap = new Map();
+      for (const line of stdout.split(/\r?\n/)) {
+        const parts = line.split('\t');
+        if (parts.length < 3) continue;
+        const pid = Number(parts[0]);
+        const ppid = Number(parts[1]);
+        const cmdline = parts.slice(2).join('\t').trim();
+        if (!Number.isInteger(pid) || !cmdline) continue;
+        ppidMap.set(pid, ppid);
+        rows.push({ pid, cmdline });
+      }
+      const skipPids = new Set([selfPid]);
+      let cur = selfPid;
+      for (let depth = 0; depth < 12; depth++) {
+        const parent = ppidMap.get(cur);
+        if (!parent || parent <= 0 || skipPids.has(parent)) break;
+        skipPids.add(parent);
+        cur = parent;
+      }
+      const processes = [];
+      for (const row of rows) {
+        if (skipPids.has(row.pid)) continue;
+        if (!isGateCommandLine(row.cmdline)) continue;
+        const tokens = splitQuotedArgs(row.cmdline);
+        if (isShortLivedGateCommand(tokens)) continue;
+        const entryScript = findEntryScript(tokens.slice(1));
+        const owned = pathWithinRoot(tokens[0], ownedRoot, true)
+          || pathWithinRoot(entryScript, ownedRoot, true);
+        if (!owned) continue;
+        const argDir = extractDataDirFromArgv(tokens);
+        processes.push({ pid: row.pid, dataDir: argDir ? path.resolve(argDir) : null });
+      }
+      return { ok: true, processes };
+    } catch {
+      return { ok: false, processes: [] };
+    }
+  }
+
+  return { ok: false, processes: [] };
 }
 
 export async function updateRunning(url, token) {

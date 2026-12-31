@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
-import { shouldRunForeground, displayUrl, findDataDirHolder, npmUninstallInvocation, startBackground, stopInstance, uninstallGate, windowsUninstallInvocation } from '../../../bin/lifecycle.js';
+import { shouldRunForeground, displayUrl, findDataDirHolder, inspectUpdateRestartState, npmUninstallInvocation, startBackground, stopInstance, uninstallGate, windowsUninstallInvocation } from '../../../bin/lifecycle.js';
 import {
   detectExternalService,
   disableAutostart,
@@ -31,9 +31,11 @@ import {
 import { inspectRunning, isGateCommandLine, isGateProcessArgv, probeRunningState, runningRecordPath } from '../../../bin/standalone.js';
 import {
   HELP_TEXT,
+  RESTART_GENERIC_HINT,
   formatAlreadyRunningConflict,
   formatAlreadyRunningTty,
   formatAutostartUpdated,
+  formatInstallOutcome,
   formatLinkBlock,
   formatPortInUse,
   formatStartFailed,
@@ -1267,7 +1269,7 @@ describe('install.sh behavior', () => {
       });
       expect(r2.stdout).toBe('Gate 9.9.9 is already installed.\n\nStart it with:\n  gate\n');
 
-      // 2b) Updating from an older version prints Updated + Restart it with
+      // 2b) Updating from an older version without post-install.js falls back safely (never blind `gate stop && gate`)
       const prevVerDir = path.join(home, '.local', 'share', 'gate', 'versions', readFileSync(path.join(home, '.local', 'share', 'gate', 'current'), 'utf8').trim());
       writeFileSync(path.join(prevVerDir, 'runtime'), '#!/bin/sh\necho "9.9.8"\n', { mode: 0o755 });
       chmodSync(path.join(prevVerDir, 'runtime'), 0o755);
@@ -1275,7 +1277,7 @@ describe('install.sh behavior', () => {
         env: { ...env, PATH: `${path.join(home, '.local', 'bin')}:${env.PATH}` },
         encoding: 'utf8', timeout: 15_000,
       });
-      expect(rUp.stdout).toBe('Updated to Gate 9.9.9\n\nRestart it with:\n  gate stop && gate\n');
+      expect(rUp.stdout).toBe(`Updated to Gate 9.9.9\n\n${RESTART_GENERIC_HINT}\n`);
 
       // 2c) Download failure prints friendly two-line message and leaves no build.* files behind
       const homeFail = path.join(dir, 'home-fail');
@@ -1308,12 +1310,12 @@ describe('install.sh behavior', () => {
       const runPrinted = await execFileAsync('/bin/sh', ['-c', `${printedStartCmd} --version`], { env: spaceEnv, encoding: 'utf8', timeout: 10_000 });
       expect(runPrinted.stdout.trim()).toBe('9.9.9');
 
-      // Update inside spaced HOME quotes both halves of the restart command
+      // Update inside spaced HOME without post-install.js falls back safely without blind restart command
       const spaceVerDir = path.join(spaceHome, '.local', 'share', 'gate', 'versions', readFileSync(path.join(spaceHome, '.local', 'share', 'gate', 'current'), 'utf8').trim());
       writeFileSync(path.join(spaceVerDir, 'runtime'), '#!/bin/sh\necho "9.9.8"\n', { mode: 0o755 });
       chmodSync(path.join(spaceVerDir, 'runtime'), 0o755);
       const rSpaceUp = await execFileAsync('/bin/sh', [installSh], { env: spaceEnv, encoding: 'utf8', timeout: 15_000 });
-      expect(rSpaceUp.stdout).toBe(`Updated to Gate 9.9.9\n\nRestart it with:\n  '${spaceGateBin}' stop && '${spaceGateBin}'\n`);
+      expect(rSpaceUp.stdout).toBe(`Updated to Gate 9.9.9\n\n${RESTART_GENERIC_HINT}\n`);
 
       // 3) Interrupted download cleans up build.* directory completely
       stallArchive = true;
@@ -1837,8 +1839,26 @@ describe('Network detection, SSH link presentation, and confirmed v4 CLI copy', 
     expect(formatStartFailed({ reason: 'Could not bind', logFile: '/home/u/.gate/gate.log' })).toBe(
       'Gate did not start.\nCould not bind\nDetails: /home/u/.gate/gate.log',
     );
-    expect(formatUpdated('1.11.0', { platform: 'linux' })).toBe('Updated to Gate 1.11.0\n\nRestart it with:\n  gate stop && gate');
-    expect(formatUpdated('1.11.0', { platform: 'win32' })).toBe('Updated to Gate 1.11.0\n\nRestart it with:\n  gate stop; gate');
+    expect(formatUpdated('1.11.0', { platform: 'linux', restart: { kind: 'restart-default' } }))
+      .toBe('Updated to Gate 1.11.0\n\nRestart it with:\n  gate stop && gate');
+    expect(formatUpdated('1.11.0', { platform: 'win32', restart: { kind: 'restart-default' } }))
+      .toBe('Updated to Gate 1.11.0\n\nRestart it with:\n  gate stop; gate');
+    expect(formatUpdated('2.0.0', { platform: 'linux', restart: { kind: 'not-running', dataDir: null } }))
+      .toBe('Updated to Gate 2.0.0\n\nStart it with:\n  gate');
+    expect(formatUpdated('2.0.0', {
+      platform: 'linux',
+      restart: { kind: 'restart-explicit', dataDir: '/tmp/my gate', port: 51405, host: '127.0.0.2' },
+    })).toBe("Updated to Gate 2.0.0\n\nRestart it with:\n  gate stop -d '/tmp/my gate' && gate -p 51405 -h 127.0.0.2 -d '/tmp/my gate'");
+    expect(formatUpdated('2.0.0', {
+      platform: 'win32',
+      restart: { kind: 'restart-explicit', dataDir: 'C:\\Users\\Alice Smith\\gate data', port: 51405, host: '127.0.0.2' },
+    })).toBe("Updated to Gate 2.0.0\n\nRestart it with:\n  gate stop -d 'C:\\Users\\Alice Smith\\gate data'; gate -p 51405 -h 127.0.0.2 -d 'C:\\Users\\Alice Smith\\gate data'");
+    expect(formatUpdated('2.0.0', { platform: 'linux', restart: { kind: 'external-service', service: 'gate-source-3030.service' } }))
+      .toBe('Updated to Gate 2.0.0\n\nGate is managed by gate-source-3030.service. Restart it through that service to use the new version.');
+    expect(formatUpdated('2.0.0', { platform: 'linux' }))
+      .toBe(`Updated to Gate 2.0.0\n\n${RESTART_GENERIC_HINT}`);
+    expect(formatInstallOutcome({ status: 'already', version: '2.0.0', cmd: 'gate', restart: { kind: 'restart-explicit', dataDir: '/tmp/c', port: 51405, host: '127.0.0.2' } }))
+      .toBe('Gate 2.0.0 is already installed.\n\nGate is already running.');
   });
 
   it('remembers chosen listen address (-h 127.0.0.1) across stop and restart', async () => {
@@ -2098,6 +2118,203 @@ describe('Windows uninstall cmd.exe invocation and autostart CommandLine recogni
     expect(webReqLines.length).toBeGreaterThanOrEqual(3);
     for (const line of webReqLines) {
       expect(line).toMatch(/-UseBasicParsing\b/);
+    }
+  });
+});
+
+describe('Legacy non-default host preservation and safe post-update restart advice', () => {
+  it('preserves verified non-default addresses (e.g. 127.0.0.2) from legacy standalone-running.json for gate, status, and SSH', async () => {
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-legacy-explicit-host-'));
+    const key = 'd'.repeat(64);
+    const server = createServer((req, res) => {
+      const challenge = req.headers['x-gate-challenge'];
+      if (req.url === '/api/auth') {
+        if (typeof challenge === 'string') {
+          const proof = createHmac('sha256', key).update(challenge).digest('hex');
+          res.setHeader('X-Gate-Proof', proof);
+        }
+        const ok = req.headers.authorization === 'Bearer token-127002';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ authenticated: ok }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await once(server.listen(0, '127.0.0.2'), 'listening');
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const home = path.join(dir, 'home');
+      const dataDir = path.join(home, '.gate');
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(path.join(dataDir, 'token'), 'token-127002\n', { mode: 0o600 });
+      // Legacy 1.10.8 record: NO `host` field, explicit verified `url` on 127.0.0.2
+      writeFileSync(runningRecordPath(dataDir), JSON.stringify({
+        pid: process.pid,
+        url: `http://127.0.0.2:${port}`,
+        key,
+      }));
+
+      const info = await inspectRunning(dataDir);
+      expect(info).not.toBeNull();
+      expect(info.host).toBe('127.0.0.2');
+      expect(info.port).toBe(port);
+      expect(displayUrl(info.host, info.port)).toBe(`http://127.0.0.2:${port}`);
+
+      // Local `gate` gives reachable http://127.0.0.2:<port>/#token=... (NOT localhost, NOT stripped of token!)
+      const localRes = await startBackground({
+        dataDir, port: String(port), host: '0.0.0.0', explicitPort: false, explicitHost: false,
+        env: { HOME: home, SSH_CONNECTION: '' }, platform: 'linux', lanIp: '192.168.1.10',
+      });
+      expect(localRes.ok).toBe(true);
+      expect(localRes.alreadyRunning).toBe(true);
+      expect(localRes.url).toBe(`http://127.0.0.2:${port}`);
+      expect(localRes.presentation?.mode).toBe('specific-host');
+      expect(localRes.presentation?.primaryLink).toBe(`http://127.0.0.2:${port}/#token=token-127002`);
+
+      // Over SSH, forwards directly to 127.0.0.2:<port> (NOT localhost:<port>!)
+      const sshRes = await startBackground({
+        dataDir, port: String(port), host: '0.0.0.0', explicitPort: false, explicitHost: false,
+        env: { HOME: home, USER: 'dev', SSH_CONNECTION: '192.168.1.5 52431 192.168.1.10 22' },
+        platform: 'linux',
+      });
+      expect(sshRes.ok).toBe(true);
+      expect(sshRes.presentation?.mode).toBe('ssh-far');
+      expect(sshRes.presentation?.sshCommand).toBe(`ssh -L ${port}:127.0.0.2:${port} dev@192.168.1.10`);
+
+      // `gate status` reports http://127.0.0.2:<port>
+      const repoRoot = path.resolve(import.meta.dirname, '../../..');
+      const statusOut = await execFileAsync(process.execPath, [path.join(repoRoot, 'bin', 'gate.js'), 'status', '-d', dataDir], {
+        env: { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), PATH: '/usr/bin:/bin' },
+        encoding: 'utf8', timeout: 10_000,
+      });
+      expect(statusOut.stdout).toContain(`Gate is running on http://127.0.0.2:${port}`);
+    } finally {
+      server.closeAllConnections?.();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('chooses accurate post-update restart advice across stopped, default, custom -d/-p/-h, legacy, external, and uncertain states', async () => {
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-update-advice-'));
+    const key = 'e'.repeat(64);
+    const makeMockServer = async (bindHost: string) => {
+      const srv = createServer((req, res) => {
+        const challenge = req.headers['x-gate-challenge'];
+        if (req.url === '/api/auth') {
+          if (typeof challenge === 'string') {
+            res.setHeader('X-Gate-Proof', createHmac('sha256', key).update(challenge).digest('hex'));
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ authenticated: true }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await once(srv.listen(0, bindHost), 'listening');
+      return { srv, port: (srv.address() as AddressInfo).port };
+    };
+
+    const s1 = await makeMockServer('127.0.0.1');
+    const s2 = await makeMockServer('127.0.0.2');
+    try {
+      const home = path.join(dir, 'home');
+      const defaultDir = path.join(home, '.gate');
+      const customDir = path.join(dir, 'custom data dir');
+      const systemdDir = path.join(home, '.config', 'systemd', 'user');
+      mkdirSync(defaultDir, { recursive: true });
+      mkdirSync(customDir, { recursive: true });
+      mkdirSync(systemdDir, { recursive: true });
+      const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), PATH: '/usr/bin:/bin' };
+
+      // 1) Nothing running -> Start it with: gate
+      const stopped = await inspectUpdateRestartState({
+        env, platform: 'linux', isStandalone: true, root: path.join(home, '.local', 'share', 'gate'),
+        systemdDirs: [systemdDir],
+        findOwnedFn: async () => ({ ok: true, processes: [] }),
+      });
+      expect(stopped).toEqual({ kind: 'not-running', dataDir: null });
+
+      // 2) Process scan failed (uncertain) -> generic safe advice
+      const uncertain = await inspectUpdateRestartState({
+        env, platform: 'linux', isStandalone: true, root: path.join(home, '.local', 'share', 'gate'),
+        systemdDirs: [systemdDir],
+        findOwnedFn: async () => ({ ok: false, processes: [] }),
+      });
+      expect(uncertain).toEqual({ kind: 'restart-generic' });
+
+      // 3) Default dir running with confirmed host='0.0.0.0' and port=3030 (mocked via record + port=3030)
+      writeFileSync(runningRecordPath(defaultDir), JSON.stringify({
+        pid: process.pid, url: `http://127.0.0.1:${s1.port}`, host: '0.0.0.0', port: 3030, key,
+      }));
+      const defRunning = await inspectUpdateRestartState({
+        env, platform: 'linux', isStandalone: true, root: path.join(home, '.local', 'share', 'gate'),
+        systemdDirs: [systemdDir],
+        findOwnedFn: async () => ({ ok: true, processes: [{ pid: process.pid, dataDir: defaultDir }] }),
+      });
+      expect(defRunning).toEqual({ kind: 'restart-default' });
+
+      // 4) Legacy 1.10.8 record in default dir with 127.0.0.1 (host omitted -> null) -> generic safe advice (never drop -h!)
+      writeFileSync(runningRecordPath(defaultDir), JSON.stringify({
+        pid: process.pid, url: `http://127.0.0.1:${s1.port}`, key,
+      }));
+      const legacyAmbiguous = await inspectUpdateRestartState({
+        env, platform: 'linux', isStandalone: true, root: path.join(home, '.local', 'share', 'gate'),
+        systemdDirs: [systemdDir],
+        findOwnedFn: async () => ({ ok: true, processes: [{ pid: process.pid, dataDir: defaultDir }] }),
+      });
+      expect(legacyAmbiguous).toEqual({ kind: 'restart-generic' });
+      rmSync(runningRecordPath(defaultDir));
+
+      // 5) Custom -d with spaces running on 127.0.0.2 WITHOUT GATE_DATA_DIR set -> explicit quoted command with -d, -p, -h
+      writeFileSync(runningRecordPath(customDir), JSON.stringify({
+        pid: process.pid, url: `http://127.0.0.2:${s2.port}`, key,
+      }));
+      const customExplicit = await inspectUpdateRestartState({
+        env, platform: 'linux', isStandalone: true, root: path.join(home, '.local', 'share', 'gate'),
+        systemdDirs: [systemdDir],
+        findOwnedFn: async () => ({ ok: true, processes: [{ pid: process.pid, dataDir: customDir }] }),
+      });
+      expect(customExplicit).toEqual({
+        kind: 'restart-explicit',
+        dataDir: customDir,
+        port: s2.port,
+        host: '127.0.0.2',
+      });
+      expect(formatUpdated('2.0.0', { platform: 'linux', restart: customExplicit }))
+        .toBe(`Updated to Gate 2.0.0\n\nRestart it with:\n  gate stop -d '${customDir}' && gate -p ${s2.port} -h 127.0.0.2 -d '${customDir}'`);
+
+      // 6) Custom -d running legacy 1.10.8 (127.0.0.1, unknown host) WITHOUT GATE_DATA_DIR -> generic safe advice (never `gate stop && gate` or `Start it with: gate`!)
+      writeFileSync(runningRecordPath(customDir), JSON.stringify({
+        pid: process.pid, url: `http://127.0.0.1:${s1.port}`, key,
+      }));
+      const customLegacy = await inspectUpdateRestartState({
+        env, platform: 'linux', isStandalone: true, root: path.join(home, '.local', 'share', 'gate'),
+        systemdDirs: [systemdDir],
+        findOwnedFn: async () => ({ ok: true, processes: [{ pid: process.pid, dataDir: customDir }] }),
+      });
+      expect(customLegacy).toEqual({ kind: 'restart-generic' });
+      rmSync(runningRecordPath(customDir));
+
+      // 7) External service managing defaultDir -> external-service advice
+      writeFileSync(path.join(systemdDir, 'gate-source-3030.service'), `[Service]\nEnvironment="GATE_DATA_DIR=${defaultDir}"\nExecStart=/opt/bun /srv/gate/server/dist/index.js\n`);
+      writeFileSync(runningRecordPath(defaultDir), JSON.stringify({
+        pid: process.pid, url: `http://127.0.0.1:${s1.port}`, host: '0.0.0.0', port: 3030, key,
+      }));
+      const extAdvice = await inspectUpdateRestartState({
+        env, platform: 'linux', isStandalone: true, root: path.join(home, '.local', 'share', 'gate'),
+        systemdDirs: [systemdDir],
+        findOwnedFn: async () => ({ ok: true, processes: [] }),
+      });
+      expect(extAdvice).toEqual({ kind: 'external-service', service: 'gate-source-3030.service' });
+    } finally {
+      s1.srv.closeAllConnections?.();
+      s1.srv.close();
+      s2.srv.closeAllConnections?.();
+      s2.srv.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

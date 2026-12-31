@@ -339,7 +339,7 @@ export function resolveLinkPresentation({
   }
 
   if (!wildcard) {
-    if (!isLanAddress(host)) {
+    if (!isLanAddress(host) && !isLoopbackIp(host)) {
       return {
         mode: 'specific-public',
         primaryLink: `http://${formatUrlHost(host)}:${port}`,
