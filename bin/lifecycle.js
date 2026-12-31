@@ -17,11 +17,13 @@ import {
   stopManagedService,
   writeCliState,
 } from './autostart.js';
-import { inspectRunning, installRoot, probeRunningState, runningRecordPath, standalone, standaloneManifestPath } from './standalone.js';
+import { findGateDataDirHolder, inspectRunning, installRoot, probeRunningState, runningRecordPath, standalone, standaloneManifestPath } from './standalone.js';
 import { installPrefix } from './update.js';
-import { formatLoginLink } from './messages.js';
+import { formatLoginLink, formatUnresponsiveGate } from './messages.js';
 
 const execFileAsync = promisify(execFile);
+
+export { findGateDataDirHolder as findDataDirHolder };
 
 function canonicalPath(p) {
   try { return realpathSync(p); } catch { return path.resolve(p); }
@@ -129,31 +131,6 @@ export async function resolveVerifiedToken(dataDir, probeUrl, env = process.env)
   return null;
 }
 
-/**
- * Fallback detection on Linux: check whether another live process owned by the current user
- * already has `<dataDir>/gate.db` open (e.g. an older direct `server/dist/index.js` run or paused Gate).
- */
-export function findDataDirHolder(dataDir, { platform = process.platform, selfPid = process.pid } = {}) {
-  if (platform !== 'linux') return null;
-  const targetDb = canonicalPath(path.join(path.resolve(dataDir), 'gate.db'));
-  if (!existsSync(targetDb)) return null;
-  let procs;
-  try { procs = readdirSync('/proc'); } catch { return null; }
-  for (const entry of procs) {
-    if (!/^\d+$/.test(entry)) continue;
-    const pid = Number(entry);
-    if (pid === selfPid) continue;
-    let fds;
-    try { fds = readdirSync(`/proc/${entry}/fd`); } catch { continue; }
-    for (const fd of fds) {
-      try {
-        if (readlinkSync(`/proc/${entry}/fd/${fd}`) === targetDb) return pid;
-      } catch { /* fd closed or unreadable */ }
-    }
-  }
-  return null;
-}
-
 function readLogTail(logFile, startOffset = 0, maxLines = 8) {
   try {
     const raw = readFileSync(logFile, 'utf8');
@@ -174,25 +151,26 @@ function isPidAlive(pid) {
   }
 }
 
-function cleanupStaleRecord(dataDir, expectedPid) {
+function removeStaleRecord(dataDir, expectedPid) {
   const record = runningRecordPath(dataDir);
   try {
-    const parsed = JSON.parse(readFileSync(record, 'utf8'));
-    if (expectedPid !== undefined && parsed.pid !== expectedPid) return;
-    if (expectedPid === undefined && Number.isInteger(parsed.pid) && isPidAlive(parsed.pid)) return;
+    if (expectedPid !== undefined) {
+      const parsed = JSON.parse(readFileSync(record, 'utf8'));
+      if (parsed.pid !== expectedPid) return;
+    }
     unlinkSync(record);
   } catch { /* Missing or already removed. */ }
 }
 
-async function waitForReady(dataDir, { timeoutMs = 15_000, isExited = () => false } = {}) {
+async function waitForReady(dataDir, { timeoutMs = 15_000, isExited = () => false, platform, env } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const running = await inspectRunning(dataDir);
+    const running = await inspectRunning(dataDir, { platform, env });
     if (running) return running;
     if (isExited()) return null;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return inspectRunning(dataDir);
+  return inspectRunning(dataDir, { platform, env });
 }
 
 async function waitForExit(pid, timeoutMs) {
@@ -218,10 +196,19 @@ export async function startBackground({
   gateEntry,
   systemdDirs,
   launchdDirs,
+  probeOptions,
 }) {
   const resolved = path.resolve(dataDir || defaultDataDir(env));
-  const probed = await probeRunningState(resolved);
+  const probed = await probeRunningState(resolved, { platform, env, ...probeOptions });
   if (probed.state === 'unresponsive') {
+    return {
+      ok: false,
+      unresponsive: true,
+      pid: probed.pid,
+      dataDir: resolved,
+    };
+  }
+  if (probed.state === 'holder') {
     return {
       ok: false,
       dataDirInUse: true,
@@ -256,6 +243,9 @@ export async function startBackground({
     };
   }
 
+  // Confirmed stopped: discard any stale running record before starting.
+  removeStaleRecord(resolved);
+
   const currentAutostart = await getAutostartStatus(resolved, { platform, env, systemdDirs, launchdDirs });
   if (currentAutostart.state === 'external') {
     return {
@@ -263,16 +253,6 @@ export async function startBackground({
       externalManaged: true,
       service: currentAutostart.service,
       active: Boolean(currentAutostart.active),
-      dataDir: resolved,
-    };
-  }
-
-  const holderPid = findDataDirHolder(resolved, { platform });
-  if (holderPid !== null) {
-    return {
-      ok: false,
-      dataDirInUse: true,
-      pid: holderPid,
       dataDir: resolved,
     };
   }
@@ -315,7 +295,7 @@ export async function startBackground({
     if (canSuperviseLive) {
       try {
         await startManagedService(enabledInfo, { env });
-        const running = await waitForReady(resolved, { timeoutMs: 15_000 });
+        const running = await waitForReady(resolved, { timeoutMs: 15_000, platform, env });
         if (running) {
           const baseUrl = displayUrl(running.host, running.port);
           const verifiedToken = await resolveVerifiedToken(resolved, running.url, env);
@@ -372,7 +352,7 @@ export async function startBackground({
   child.once('exit', () => { exited = true; });
   child.once('error', () => { exited = true; });
 
-  const running = await waitForReady(resolved, { timeoutMs: 15_000, isExited: () => exited });
+  const running = await waitForReady(resolved, { timeoutMs: 15_000, isExited: () => exited, platform, env });
   if (!running) {
     if (wantSystemdOrLaunchd && currentAutostart.state !== 'enabled' && autostartAfterSetup.state === 'enabled') {
       await disableAutostart(resolved, { platform, env, persistPreference: false });
@@ -415,24 +395,24 @@ export async function stopInstance(dataDir, options = {}) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const resolved = path.resolve(dataDir || defaultDataDir(env));
-  const probed = await probeRunningState(resolved);
+  const probed = await probeRunningState(resolved, { platform, env, ...options.probeOptions });
 
   if (probed.state === 'unresponsive') {
     return {
       stopped: false,
-      error: `Gate (PID ${probed.pid}) did not respond and could not be confirmed stopped.`,
+      error: formatUnresponsiveGate({ pid: probed.pid, dataDir: resolved }),
+    };
+  }
+
+  if (probed.state === 'holder') {
+    return {
+      stopped: false,
+      error: `Gate (PID ${probed.pid}) for ${resolved} is still running without a managed running record. Stop PID ${probed.pid} manually.`,
     };
   }
 
   if (probed.state === 'stopped') {
-    const holderPid = findDataDirHolder(resolved, { platform });
-    if (holderPid !== null) {
-      return {
-        stopped: false,
-        error: `Process ${holderPid} is still using ${path.join(resolved, 'gate.db')}; stop it manually first.`,
-      };
-    }
-    cleanupStaleRecord(resolved);
+    removeStaleRecord(resolved);
     return { stopped: false };
   }
 
@@ -440,7 +420,7 @@ export async function stopInstance(dataDir, options = {}) {
   if (running.service) {
     await stopManagedService(running.service, { dataDir: resolved, env });
     if (await waitForExit(running.pid, 6_000)) {
-      cleanupStaleRecord(resolved, running.pid);
+      removeStaleRecord(resolved, running.pid);
       return { stopped: true };
     }
   }
@@ -456,14 +436,14 @@ export async function stopInstance(dataDir, options = {}) {
   }
 
   if (await waitForExit(running.pid, 6_000)) {
-    cleanupStaleRecord(resolved, running.pid);
+    removeStaleRecord(resolved, running.pid);
     return { stopped: true };
   }
 
   try { process.kill(running.pid, 'SIGKILL'); } catch { /* already exited */ }
   const gone = await waitForExit(running.pid, 2_000);
   if (gone) {
-    cleanupStaleRecord(resolved, running.pid);
+    removeStaleRecord(resolved, running.pid);
     return { stopped: true };
   }
   return { stopped: false, error: `Process ${running.pid} did not exit.` };
@@ -544,36 +524,6 @@ function removeOwnedStandaloneFiles(resolvedRoot) {
   return kept;
 }
 
-function purgeOwnedDataFiles(resolvedData, env = process.env) {
-  if (isDangerousDirectory(resolvedData, env)) {
-    throw new Error(`Refusing to purge unsafe directory: ${resolvedData}`);
-  }
-  if (!existsSync(resolvedData)) return [];
-  const entries = readdirSync(resolvedData);
-  const markers = ['gate.db', 'token', 'standalone-running.json', 'cli-state.json'];
-  if (entries.length > 0 && !entries.some((e) => markers.includes(e))) {
-    throw new Error(`Refusing to purge ${resolvedData}: it does not appear to be a Gate data directory.`);
-  }
-  const known = new Set([
-    'gate.db', 'gate.db-wal', 'gate.db-shm',
-    'token', 'gate.log', 'standalone-running.json', 'cli-state.json',
-    'cache', 'attachments', 'apns', 'account-v1', 'apns-key.p8', 'vapid.json',
-  ]);
-  const isOwned = (name) => known.has(name) || /^autostart(?:-[a-f0-9]{8})?\.vbs$/i.test(name);
-  const kept = [];
-  for (const entry of entries) {
-    if (isOwned(entry)) {
-      rmSync(path.join(resolvedData, entry), { recursive: true, force: true });
-    } else {
-      kept.push(entry);
-    }
-  }
-  if (kept.length === 0) {
-    try { rmdirSync(resolvedData); } catch { /* ignore */ }
-  }
-  return kept;
-}
-
 export function npmUninstallInvocation({ platform = process.platform, execPath = process.execPath, npmPrefix }) {
   const args = ['uninstall', '-g', '--prefix', npmPrefix, '@marukohe/gate'];
   if (platform === 'win32') {
@@ -589,7 +539,6 @@ export function npmUninstallInvocation({ platform = process.platform, execPath =
 
 export async function uninstallGate({
   dataDir,
-  purge = false,
   env = process.env,
   platform = process.platform,
   isStandalone = Boolean(standalone),
@@ -601,6 +550,7 @@ export async function uninstallGate({
   systemdDirs,
   launchdDirs,
   stopFn = stopInstance,
+  probeOptions,
   runCmd = execFileAsync,
 } = {}) {
   const resolvedData = path.resolve(dataDir || defaultDataDir(env));
@@ -612,22 +562,12 @@ export async function uninstallGate({
     try { npmPrefix = installPrefix(); } catch { /* Source checkout. */ }
   }
 
-  // Validate standalone root and --purge target BEFORE stopping or mutating anything!
+  // Validate standalone root BEFORE stopping or mutating anything.
   let validatedRoot = null;
   if (isStandalone) {
     const check = validateStandaloneInstallRoot(root, { manifestPath, env });
     if (!check.ok) throw new Error(check.reason);
     validatedRoot = check.resolvedRoot;
-  }
-  if (purge && isDangerousDirectory(resolvedData, env)) {
-    throw new Error(`Refusing to purge unsafe directory: ${resolvedData}`);
-  }
-  if (purge && existsSync(resolvedData)) {
-    const entries = readdirSync(resolvedData);
-    const markers = ['gate.db', 'token', 'standalone-running.json', 'cli-state.json'];
-    if (entries.length > 0 && !entries.some((e) => markers.includes(e))) {
-      throw new Error(`Refusing to purge ${resolvedData}: it does not appear to be a Gate data directory.`);
-    }
   }
 
   // Find every Gate-managed autostart service pointing strictly at this installation.
@@ -639,7 +579,7 @@ export async function uninstallGate({
   // Stop every running instance owned by this installation before deleting any files.
   const dirsToStop = [...new Set([resolvedData, ...ownedServices.map((s) => path.resolve(s.dataDir))])];
   for (const dir of dirsToStop) {
-    const stopRes = await stopFn(dir, { env, platform });
+    const stopRes = await stopFn(dir, { env, platform, probeOptions });
     if (stopRes?.error) {
       throw new Error(`Could not stop Gate for ${dir}: ${stopRes.error} Nothing was deleted.`);
     }
@@ -654,7 +594,6 @@ export async function uninstallGate({
       removedServices.push(svc.name);
     }
   }
-  // Only disable the requested dataDir's own service if it wasn't already removed AND belongs to this install (or has no conflicting install).
   const ownConflict = allManaged.some((svc) => path.resolve(svc.dataDir) === resolvedData && !ownedServices.includes(svc));
   if (!ownConflict) {
     await disableAutostart(resolvedData, { platform, env, persistPreference: false });
@@ -671,7 +610,6 @@ export async function uninstallGate({
           `$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p) { $n=($p -split ';' | Where-Object { $_ -and $_ -ne '${escapedRoot}' }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$n,'User') }`,
         ], { env, timeout: 10_000 });
       } catch { /* Best effort Path cleanup. */ }
-      // Only remove known Gate subdirectories/files in the delayed Windows cleanup, then rmdir if empty.
       const cmdLine = `ping -n 2 127.0.0.1 >nul & rmdir /s /q "${path.join(validatedRoot, 'versions')}" 2>nul & del /f /q "${path.join(validatedRoot, 'current')}" "${path.join(validatedRoot, 'gate.cmd')}" 2>nul & rmdir "${validatedRoot}" 2>nul`;
       const child = spawn('cmd.exe', ['/c', cmdLine], {
         detached: true,
@@ -696,18 +634,12 @@ export async function uninstallGate({
     manualNote = 'Stopped Gate and removed autostart. Remove your source checkout directory manually to finish uninstalling.';
   }
 
-  let keptDataFiles = [];
-  if (purge) {
-    keptDataFiles = purgeOwnedDataFiles(resolvedData, env);
-  }
-
+  // Always preserve user data directory; uninstall only removes Gate program files and autostart.
   return {
     dataDir: resolvedData,
-    purged: Boolean(purge),
     externalService: external?.name || null,
     removedServices,
     keptProgramFiles,
-    keptDataFiles,
     manualNote,
   };
 }

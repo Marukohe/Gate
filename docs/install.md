@@ -35,7 +35,6 @@ gate autostart off       # Disable start at boot/login (stays off across updates
 gate autostart on        # Re-enable start at boot/login
 gate update              # Update Gate (or use Settings → Update Gate in the web UI)
 gate uninstall           # Stop Gate, remove autostart, delete program (keeps ~/.gate)
-gate uninstall --purge   # Also delete ~/.gate data
 ```
 
 **Custom port, host, data directory, or foreground mode:**

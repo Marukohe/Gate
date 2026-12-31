@@ -9,7 +9,7 @@ Commands:
   status                  Show running state, URL, and autostart status
   autostart [on|off]      Show, enable, or disable starting Gate at boot/login
   update                  Install the latest Gate release from GitHub
-  uninstall [--purge]     Stop Gate, remove autostart, and delete Gate files
+  uninstall               Stop Gate, remove autostart, and delete Gate program files
 
 Options:
   -p, --port <port>        Port to listen on (default: 3030)
@@ -77,10 +77,17 @@ export function formatExternalManagedConflict({ service, active, dataDir }) {
   ].join('\n');
 }
 
+export function formatUnresponsiveGate({ pid, dataDir }) {
+  return [
+    `Gate (PID ${pid}) for ${dataDir} is still running but not responding.`,
+    `Wait for it to finish, resume it if paused, or stop PID ${pid} manually before retrying.`,
+  ].join('\n');
+}
+
 export function formatDataDirInUse({ pid, dataDir }) {
   return [
     `Another Gate process (PID ${pid}) is already using data directory ${dataDir}.`,
-    "Stop it first, or pass '-d <dir>' to run a separate Gate with its own data directory.",
+    `Stop PID ${pid} manually first, or pass '-d <dir>' to run a separate Gate with its own data directory.`,
   ].join('\n');
 }
 
@@ -126,10 +133,17 @@ export function formatAutostartLine(info) {
   }
 }
 
-export function formatStatus({ running, url, externalRunning, dataDir, autostart }) {
+export function formatStatus({ state, url, pid, externalRunning, dataDir, autostart }) {
   let stateLine = 'Gate is not running.';
-  if (running) stateLine = `Gate is running on ${url}`;
-  else if (externalRunning) stateLine = `Gate is running (managed by ${externalRunning}).`;
+  if (state === 'running') {
+    stateLine = `Gate is running on ${url}`;
+  } else if (state === 'unresponsive') {
+    stateLine = formatUnresponsiveGate({ pid, dataDir });
+  } else if (state === 'holder') {
+    stateLine = `Gate is running (PID ${pid}, unmanaged). Stop PID ${pid} manually to restart or uninstall.`;
+  } else if (externalRunning) {
+    stateLine = `Gate is running (managed by ${externalRunning}).`;
+  }
   return [
     stateLine,
     `Data directory: ${dataDir}`,
@@ -152,7 +166,7 @@ export function formatAutostartUpdated({ enabled, info, stillRunning }) {
   return lines.join('\n');
 }
 
-export function formatUninstallResult({ dataDir, purged, externalService, removedServices = [], keptProgramFiles = [], keptDataFiles = [], manualNote }) {
+export function formatUninstallResult({ dataDir, externalService, removedServices = [], keptProgramFiles = [], manualNote }) {
   const lines = [];
   if (manualNote) lines.push(manualNote);
   else lines.push('Gate has been uninstalled.');
@@ -162,15 +176,7 @@ export function formatUninstallResult({ dataDir, purged, externalService, remove
   if (keptProgramFiles.length > 0) {
     lines.push(`Kept non-Gate files in the install directory: ${keptProgramFiles.join(', ')}`);
   }
-  if (purged) {
-    if (keptDataFiles.length > 0) {
-      lines.push(`Removed Gate data in ${dataDir} (kept non-Gate files: ${keptDataFiles.join(', ')}).`);
-    } else {
-      lines.push(`Removed data directory: ${dataDir}`);
-    }
-  } else {
-    lines.push(`Your data in ${dataDir} was kept. Remove it manually or pass '--purge' to delete it.`);
-  }
+  lines.push(`Your data in ${dataDir} was kept.`);
   if (externalService) {
     lines.push(`Note: an external service (${externalService}) was left untouched.`);
   }

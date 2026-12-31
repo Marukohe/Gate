@@ -27,9 +27,9 @@ import {
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
 } from '../../../bin/autostart.js';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
-import { inspectRunning, probeRunningState, runningRecordPath } from '../../../bin/standalone.js';
+import { inspectRunning, isGateCommandLine, probeRunningState, runningRecordPath } from '../../../bin/standalone.js';
 // @ts-expect-error bin/*.js are plain ESM modules without TypeScript declarations
-import { formatAlreadyRunningConflict } from '../../../bin/messages.js';
+import { formatAlreadyRunningConflict, formatStatus, formatUnresponsiveGate } from '../../../bin/messages.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -399,7 +399,7 @@ describe('stopInstance safety and uninstallGate', () => {
     }
   });
 
-  it('uninstalls standalone program files & autostart while preserving user data by default and respecting --purge', async () => {
+  it('uninstalls standalone program files & autostart while preserving user data and rejects --purge as unknown option', async () => {
     const dir = mkdtempSync(joinPath(tmpdir(), 'gate-uninstall-'));
     try {
       const home = path.join(dir, 'home');
@@ -423,23 +423,24 @@ describe('stopInstance safety and uninstallGate', () => {
       makeFakeCmd(fakeBin, 'systemctl', 'exit 0');
       const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), PATH: `${fakeBin}:/usr/bin:/bin` };
 
-      const keepRes = await uninstallGate({
-        dataDir, purge: false, env, platform: 'linux', isStandalone: true, root, binDir, systemdDirs: [systemdDir],
+      // Passing removed --purge flag MUST fail as unknown option and touch nothing!
+      const repoRoot = path.resolve(import.meta.dirname, '../../..');
+      const badPurge = spawnSync(process.execPath, [path.join(repoRoot, 'bin', 'gate.js'), 'uninstall', '--purge', '-d', dataDir], {
+        env, encoding: 'utf8', timeout: 10_000,
       });
-      expect(keepRes.purged).toBe(false);
+      expect(badPurge.status).toBe(1);
+      expect(badPurge.stderr).toContain('--purge');
+      expect(existsSync(root)).toBe(true);
+      expect(existsSync(path.join(dataDir, 'gate.db'))).toBe(true);
+
+      const keepRes = await uninstallGate({
+        dataDir, env, platform: 'linux', isStandalone: true, root, binDir, systemdDirs: [systemdDir],
+      });
+      expect(keepRes.dataDir).toBe(dataDir);
       expect(existsSync(root)).toBe(false);
       expect(existsSync(path.join(binDir, 'gate'))).toBe(false);
       expect(existsSync(path.join(systemdDir, 'gate.service'))).toBe(false);
       expect(existsSync(path.join(dataDir, 'gate.db'))).toBe(true);
-
-      // Re-create minimal valid root for --purge test
-      mkdirSync(path.join(root, 'versions', 'build.1'), { recursive: true });
-      writeFileSync(path.join(root, 'current'), 'build.1\n');
-      const purgeRes = await uninstallGate({
-        dataDir, purge: true, env, platform: 'linux', isStandalone: true, root, binDir, systemdDirs: [systemdDir],
-      });
-      expect(purgeRes.purged).toBe(true);
-      expect(existsSync(dataDir)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -481,10 +482,9 @@ describe('stopInstance safety and uninstallGate', () => {
       const managedList = await listManagedServices({ platform: 'linux', env, systemdDirs: [systemdDir] });
       expect(managedList.map((m: { name: string }) => m.name).sort()).toEqual([idDefault.name, idWork.name].sort());
 
-      // 1) If stopping ANY managed Gate fails, uninstall MUST abort without deleting program files or --purge data!
+      // 1) If stopping ANY managed Gate fails, uninstall MUST abort without deleting program files!
       await expect(uninstallGate({
         dataDir: dataDefault,
-        purge: true,
         env,
         platform: 'linux',
         isStandalone: true,
@@ -501,7 +501,6 @@ describe('stopInstance safety and uninstallGate', () => {
       const stoppedDirs: string[] = [];
       const res = await uninstallGate({
         dataDir: dataDefault,
-        purge: false,
         env,
         platform: 'linux',
         isStandalone: true,
@@ -532,7 +531,6 @@ describe('stopInstance safety and uninstallGate', () => {
       const capturedCalls: Array<{ cmd: string; args: string[] }> = [];
       await uninstallGate({
         dataDir: dataWork,
-        purge: false,
         env: { USERPROFILE: home, PATH: '' },
         platform: 'win32',
         isStandalone: false,
@@ -739,7 +737,7 @@ describe('stopInstance safety and uninstallGate', () => {
     }
   });
 
-  it('matches install paths strictly (gate vs gate-beta) and protects unsafe roots and non-Gate files on uninstall/--purge', async () => {
+  it('matches install paths strictly (gate vs gate-beta) and protects unsafe roots and non-Gate files on uninstall', async () => {
     const dir = mkdtempSync(joinPath(tmpdir(), 'gate-safe-uninstall-'));
     try {
       const home = path.join(dir, 'home');
@@ -759,7 +757,7 @@ describe('stopInstance safety and uninstallGate', () => {
       writeFileSync(path.join(rootA, 'current'), 'b1\n');
       writeFileSync(path.join(rootA, 'gate'), '#!/bin/sh\n', { mode: 0o755 });
       writeFileSync(path.join(rootA, 'bin', 'gate-runtime'), 'rt');
-      // Extra user files mixed into custom install root and dataDir must survive!
+      // Extra user files mixed into custom install root must survive!
       writeFileSync(path.join(rootA, 'my-notes.txt'), 'keep-me');
       writeFileSync(path.join(rootA, 'bin', 'my-helper'), 'keep-helper');
       symlinkSync(path.join(rootA, 'gate'), path.join(binDir, 'gate'));
@@ -781,27 +779,16 @@ describe('stopInstance safety and uninstallGate', () => {
       const manualManifest = path.join(manualDir, 'standalone.json');
       writeFileSync(manualManifest, '{}');
       await expect(uninstallGate({
-        dataDir: dataA, purge: false, env, platform: 'linux', isStandalone: true,
+        dataDir: dataA, env, platform: 'linux', isStandalone: true,
         root: home, manifestPath: manualManifest, binDir, systemdDirs: [systemdDir],
         stopFn: async () => ({ stopped: false }),
       })).rejects.toThrow(/unsafe directory|Unrecognized standalone/i);
       expect(existsSync(home)).toBe(true);
 
-      // 2) --purge on a non-Gate directory MUST be refused!
-      const nonGateDir = path.join(home, 'my-docs');
-      mkdirSync(nonGateDir, { recursive: true });
-      writeFileSync(path.join(nonGateDir, 'essay.txt'), 'hello');
-      await expect(uninstallGate({
-        dataDir: nonGateDir, purge: true, env, platform: 'linux', isStandalone: true,
-        root: rootA, manifestPath: path.join(rootA, 'versions', 'b1', 'standalone.json'),
-        binDir, systemdDirs: [systemdDir], stopFn: async () => ({ stopped: false }),
-      })).rejects.toThrow(/does not appear to be a Gate data directory/i);
-      expect(existsSync(path.join(nonGateDir, 'essay.txt'))).toBe(true);
-
-      // 3) Uninstalling `gate` MUST NOT touch `gate-beta`, and preserves non-Gate files in both root and --purge dataDir!
+      // 2) Uninstalling `gate` MUST NOT touch `gate-beta`, preserves non-Gate files in root, and ALWAYS keeps user data!
       const stoppedDirs: string[] = [];
       const res = await uninstallGate({
-        dataDir: dataA, purge: true, env, platform: 'linux', isStandalone: true,
+        dataDir: dataA, env, platform: 'linux', isStandalone: true,
         root: rootA, manifestPath: path.join(rootA, 'versions', 'b1', 'standalone.json'),
         binDir, systemdDirs: [systemdDir],
         stopFn: async (d: string) => { stoppedDirs.push(d); return { stopped: false }; },
@@ -810,14 +797,12 @@ describe('stopInstance safety and uninstallGate', () => {
       expect(existsSync(idA.file)).toBe(false);
       expect(existsSync(idBeta.file)).toBe(true);
       expect(existsSync(rootBeta)).toBe(true);
-      // Gate-owned files removed, user files preserved
       expect(existsSync(path.join(rootA, 'versions'))).toBe(false);
       expect(existsSync(path.join(rootA, 'my-notes.txt'))).toBe(true);
       expect(existsSync(path.join(rootA, 'bin', 'my-helper'))).toBe(true);
       expect(res.keptProgramFiles).toContain('my-notes.txt');
-      expect(existsSync(path.join(dataA, 'gate.db'))).toBe(false);
+      expect(existsSync(path.join(dataA, 'gate.db'))).toBe(true);
       expect(existsSync(path.join(dataA, 'important.txt'))).toBe(true);
-      expect(res.keptDataFiles).toContain('important.txt');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -896,17 +881,26 @@ describe('stopInstance safety and uninstallGate', () => {
         writeFileSync(path.join(dataOrig, 'token'), savedTokenFile, { mode: 0o600 });
       }
 
-      // 3) Pausing Gate (SIGSTOP) makes probeRunningState report 'unresponsive' and aborts stopInstance + uninstall --purge!
+      // 3) Pausing Gate (SIGSTOP) makes probeRunningState report 'unresponsive' and aborts start, stop, status, and uninstall consistently!
       process.kill(child.pid!, 'SIGSTOP');
       try {
         const paused = await probeRunningState(dataOrig);
         expect(paused.state).toBe('unresponsive');
+        expect(paused.pid).toBe(child.pid);
+        const pausedStart = await startBackground({
+          dataDir: dataOrig, port: String(port + 1), host: '127.0.0.1',
+          env: { HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), PATH: '/usr/bin:/bin' },
+          platform: 'linux',
+        });
+        expect(pausedStart.ok).toBe(false);
+        expect(pausedStart.unresponsive).toBe(true);
         const pausedStop = await stopInstance(dataOrig, { platform: 'linux' });
         expect(pausedStop.stopped).toBe(false);
-        expect(pausedStop.error).toContain('did not respond');
+        expect(pausedStop.error).toContain('still running but not responding');
+        expect(formatStatus({ state: paused.state, pid: paused.pid, dataDir: dataOrig, autostart: { state: 'disabled' } }))
+          .toContain(formatUnresponsiveGate({ pid: paused.pid, dataDir: dataOrig }));
         await expect(uninstallGate({
           dataDir: dataOrig,
-          purge: true,
           env: { HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), PATH: '/usr/bin:/bin' },
           platform: 'linux',
           isStandalone: true,
@@ -927,6 +921,128 @@ describe('stopInstance safety and uninstallGate', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 25_000);
+
+  it('recovers cleanly from stale running records after kill -9 (EPERM, recycled own PID, unrelated/hanging port)', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..');
+    const serverEntry = path.join(repoRoot, 'server', 'dist', 'index.js');
+    if (!existsSync(serverEntry)) return;
+
+    // Verify isGateCommandLine distinguishes real Gate processes from unrelated tools
+    expect(isGateCommandLine('/home/u/.local/share/gate/bin/gate-runtime --smol /home/u/.local/share/gate/versions/b1/server/dist/index.js')).toBe(true);
+    expect(isGateCommandLine('/usr/bin/node /opt/gate/bin/gate.js --foreground')).toBe(true);
+    expect(isGateCommandLine('/bin/sleep 30')).toBe(false);
+    expect(isGateCommandLine('/usr/bin/node -e setTimeout(()=>{},30000)')).toBe(false);
+    expect(isGateCommandLine('/usr/bin/sqlite3 /tmp/gate/gate.db')).toBe(false);
+
+    const dir = mkdtempSync(joinPath(tmpdir(), 'gate-stale-recovery-'));
+    const home = path.join(dir, 'home');
+    const dataDir = path.join(home, '.gate');
+    const gateEntry = path.join(repoRoot, 'bin', 'gate.js');
+    mkdirSync(dataDir, { recursive: true });
+
+    // Start a real Gate, then kill -9 it to produce a genuine stale record + gate.db!
+    const probe1 = net.createServer();
+    await once(probe1.listen(0, '127.0.0.1'), 'listening');
+    const origPort = (probe1.address() as AddressInfo).port;
+    probe1.close();
+
+    const victim = spawn(process.execPath, [serverEntry], {
+      env: { ...process.env, GATE_DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: String(origPort), GATE_PREVIEW_PORT: 'off' },
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 40; i++) {
+      if (await inspectRunning(dataDir)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const staleTemplate = JSON.parse(readFileSync(runningRecordPath(dataDir), 'utf8'));
+    victim.kill('SIGKILL');
+    await once(victim, 'exit');
+    // Re-write stale record as if crash/power-loss skipped exit cleanup
+    writeFileSync(runningRecordPath(dataDir), JSON.stringify(staleTemplate));
+
+    // Unrelated own process + unrelated HTTP server + silent hanging TCP server
+    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    const unrelatedHttp = createServer((_req, res) => { res.writeHead(200); res.end('other app'); });
+    await once(unrelatedHttp.listen(0, '127.0.0.1'), 'listening');
+    const httpPort = (unrelatedHttp.address() as AddressInfo).port;
+
+    const hangingSockets: net.Socket[] = [];
+    const hangingTcp = net.createServer((sock) => { hangingSockets.push(sock); /* never responds */ });
+    await once(hangingTcp.listen(0, '127.0.0.1'), 'listening');
+    const hangPort = (hangingTcp.address() as AddressInfo).port;
+
+    const env = {
+      ...process.env,
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      DBUS_SESSION_BUS_ADDRESS: '',
+      XDG_RUNTIME_DIR: '',
+      GATE_PREVIEW_PORT: 'off',
+    };
+    const systemdDirs = [path.join(home, '.config', 'systemd', 'user')];
+
+    try {
+      // Case 1: PID recycled by ANOTHER user's process (kill(pid, 0) throws EPERM)
+      const epermKill = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+      expect((await probeRunningState(dataDir, { platform: 'linux', killCheck: epermKill })).state).toBe('stopped');
+      expect((await probeRunningState(dataDir, { platform: 'darwin', killCheck: epermKill })).state).toBe('stopped');
+      const stopEperm = await stopInstance(dataDir, { platform: 'linux', env, probeOptions: { killCheck: epermKill } });
+      expect(stopEperm).toEqual({ stopped: false });
+      expect(existsSync(runningRecordPath(dataDir))).toBe(false);
+
+      // Case 2: PID recycled by OUR OWN unrelated process + unrelated HTTP server on old port
+      writeFileSync(runningRecordPath(dataDir), JSON.stringify({ ...staleTemplate, pid: sleeper.pid, url: `http://127.0.0.1:${httpPort}`, port: httpPort }));
+      expect((await probeRunningState(dataDir, { platform: 'linux' })).state).toBe('stopped');
+      const stopUnrel = await stopInstance(dataDir, { platform: 'linux', env });
+      expect(stopUnrel).toEqual({ stopped: false });
+      expect(() => process.kill(sleeper.pid!, 0)).not.toThrow();
+
+      // Case 3: PID recycled by OUR OWN unrelated process + silent HANGING TCP server on old port
+      writeFileSync(runningRecordPath(dataDir), JSON.stringify({ ...staleTemplate, pid: sleeper.pid, url: `http://127.0.0.1:${hangPort}`, port: hangPort }));
+      // Linux: gate.db is NOT held by a live Gate process -> stale ('stopped')
+      expect((await probeRunningState(dataDir, { platform: 'linux' })).state).toBe('stopped');
+      // Non-Linux: PID cmdline is NOT Gate -> stale ('stopped')
+      expect((await probeRunningState(dataDir, { platform: 'darwin', readCmdline: async () => '/bin/sleep 60' })).state).toBe('stopped');
+      // Non-Linux: PID cmdline IS Gate + hanging HTTP -> 'unresponsive' (aborts cleanly!)
+      const macHung = await probeRunningState(dataDir, { platform: 'darwin', readCmdline: async () => '/usr/local/bin/gate --foreground' });
+      expect(macHung.state).toBe('unresponsive');
+
+      // Starting Gate on a free port succeeds even with that stale record + hanging TCP server present!
+      const probe2 = net.createServer();
+      await once(probe2.listen(0, '127.0.0.1'), 'listening');
+      const freePort = (probe2.address() as AddressInfo).port;
+      probe2.close();
+      const started = await startBackground({
+        dataDir, port: String(freePort), host: '127.0.0.1', explicitPort: true, explicitHost: true,
+        env, platform: 'linux', isStandalone: false, execPath: process.execPath, gateEntry, systemdDirs,
+      });
+      expect(started.ok).toBe(true);
+      expect((await stopInstance(dataDir, { platform: 'linux', env })).stopped).toBe(true);
+
+      // Re-plant stale record with recycled PID + hanging port -> uninstall succeeds cleanly without blocking!
+      writeFileSync(runningRecordPath(dataDir), JSON.stringify({ ...staleTemplate, pid: sleeper.pid, url: `http://127.0.0.1:${hangPort}`, port: hangPort }));
+      const fakeRoot = path.join(dir, 'standalone-root');
+      mkdirSync(path.join(fakeRoot, 'versions', 'b1'), { recursive: true });
+      writeFileSync(path.join(fakeRoot, 'current'), 'b1\n');
+      await uninstallGate({
+        dataDir, env, platform: 'linux', isStandalone: true,
+        root: fakeRoot, manifestPath: path.join(fakeRoot, 'versions', 'b1', 'standalone.json'),
+        binDir: path.join(dir, 'bin'), systemdDirs,
+      });
+      expect(existsSync(fakeRoot)).toBe(false);
+      expect(existsSync(path.join(dataDir, 'gate.db'))).toBe(true);
+      // Recycled unrelated process is STILL alive!
+      expect(() => process.kill(sleeper.pid!, 0)).not.toThrow();
+    } finally {
+      for (const s of hangingSockets) s.destroy();
+      hangingTcp.close();
+      unrelatedHttp.closeAllConnections?.();
+      unrelatedHttp.close();
+      sleeper.kill('SIGKILL');
+      await stopInstance(dataDir, { platform: 'linux', env }).catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe('install.sh behavior', () => {

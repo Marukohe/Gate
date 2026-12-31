@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { installedVersion, installPrefix, update } from './update.js';
 import { serve } from './serve.js';
-import { inspectRunning } from './standalone.js';
+import { inspectRunning, probeRunningState } from './standalone.js';
 import {
   defaultDataDir,
   disableAutostart,
@@ -36,21 +36,29 @@ import {
   formatStopFailed,
   formatStopped,
   formatUninstallResult,
+  formatUnresponsiveGate,
 } from './messages.js';
 
-const { values, positionals } = parseArgs({
-  options: {
-    port: { type: 'string', short: 'p' },
-    host: { type: 'string', short: 'h' },
-    'data-dir': { type: 'string', short: 'd' },
-    foreground: { type: 'boolean', short: 'f', default: false },
-    purge: { type: 'boolean', default: false },
-    help: { type: 'boolean', default: false },
-    version: { type: 'boolean', short: 'v', default: false },
-  },
-  strict: false,
-  allowPositionals: true,
-});
+let values;
+let positionals;
+try {
+  ({ values, positionals } = parseArgs({
+    options: {
+      port: { type: 'string', short: 'p' },
+      host: { type: 'string', short: 'h' },
+      'data-dir': { type: 'string', short: 'd' },
+      foreground: { type: 'boolean', short: 'f', default: false },
+      help: { type: 'boolean', default: false },
+      version: { type: 'boolean', short: 'v', default: false },
+    },
+    strict: true,
+    allowPositionals: true,
+  }));
+} catch (error) {
+  console.error(error.message);
+  console.error('\n' + HELP_TEXT);
+  process.exit(1);
+}
 
 if (values['data-dir']) process.env.GATE_DATA_DIR = values['data-dir'];
 const dataDir = path.resolve(values['data-dir'] || defaultDataDir());
@@ -83,12 +91,13 @@ if (command === 'update') {
     console.log(formatStopped(result.stopped));
   }
 } else if (command === 'status') {
-  const running = await inspectRunning(dataDir);
+  const probed = await probeRunningState(dataDir);
   const autostart = await getAutostartStatus(dataDir);
   console.log(formatStatus({
-    running: Boolean(running),
-    url: running ? displayUrl(running.host, running.port) : '',
-    externalRunning: !running && autostart.state === 'external' && autostart.active ? autostart.service : null,
+    state: probed.state,
+    url: probed.state === 'running' ? displayUrl(probed.info.host, probed.info.port) : '',
+    pid: probed.state === 'unresponsive' || probed.state === 'holder' ? probed.pid : undefined,
+    externalRunning: probed.state === 'stopped' && autostart.state === 'external' && autostart.active ? autostart.service : null,
     dataDir,
     autostart,
   }));
@@ -111,16 +120,21 @@ if (command === 'update') {
     await disableAutostart(dataDir);
     console.log(formatAutostartUpdated({ enabled: false, stillRunning: Boolean(running) }));
   } else {
-    console.error("Usage: gate autostart [on|off]");
+    console.error('Usage: gate autostart [on|off]');
     process.exitCode = 1;
   }
 } else if (command === 'uninstall') {
-  try {
-    const result = await uninstallGate({ dataDir, purge: Boolean(values.purge) });
-    console.log(formatUninstallResult(result));
-  } catch (error) {
-    console.error(`Gate uninstall failed: ${error.message}`);
+  if (positionals.length > 1) {
+    console.error(`Unknown argument for uninstall: ${positionals.slice(1).join(' ')}`);
     process.exitCode = 1;
+  } else {
+    try {
+      const result = await uninstallGate({ dataDir });
+      console.log(formatUninstallResult(result));
+    } catch (error) {
+      console.error(`Gate uninstall failed: ${error.message}`);
+      process.exitCode = 1;
+    }
   }
 } else if (command) {
   console.error(`Unknown command: ${command}\n`);
@@ -145,6 +159,7 @@ if (command === 'update') {
     });
     if (!result.ok) {
       if (result.conflict) console.error(formatAlreadyRunningConflict(result));
+      else if (result.unresponsive) console.error(formatUnresponsiveGate(result));
       else if (result.externalManaged) console.error(formatExternalManagedConflict(result));
       else if (result.dataDirInUse) console.error(formatDataDirInUse(result));
       else if (result.portInUse) console.error(formatPortInUse(result.port));
@@ -165,9 +180,15 @@ if (command === 'update') {
 
     let prefix;
     try { prefix = installPrefix(); } catch { /* Source and local installations can still run Gate. */ }
-    const existing = await inspectRunning(dataDir);
-    if (existing) {
-      console.log(formatAlreadyRunningPlain(existing.url));
+    const probed = await probeRunningState(dataDir);
+    if (probed.state === 'running') {
+      console.log(formatAlreadyRunningPlain(probed.info.url));
+    } else if (probed.state === 'unresponsive') {
+      console.error(formatUnresponsiveGate({ pid: probed.pid, dataDir }));
+      process.exitCode = 1;
+    } else if (probed.state === 'holder') {
+      console.error(formatDataDirInUse({ pid: probed.pid, dataDir }));
+      process.exitCode = 1;
     } else if (process.env.GATE_ACCOUNT === '1' || process.env.GATE_SOCKET) {
       await import(new URL('../server/dist/index.js', import.meta.url).href);
     } else {

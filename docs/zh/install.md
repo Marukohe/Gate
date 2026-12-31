@@ -35,7 +35,6 @@ gate autostart off       # 关闭开机／登录自启（更新或重装后保�
 gate autostart on        # 重新开启开机／登录自启
 gate update              # 更新 Gate（或在侧栏打开 Settings → Update Gate）
 gate uninstall           # 停止 Gate、移除自启并删除程序（默认保留 ~/.gate 数据）
-gate uninstall --purge   # 卸载并同时删除 ~/.gate 数据
 ```
 
 **指定端口、监听地址、数据目录或前台运行：**

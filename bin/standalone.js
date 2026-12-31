@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { createReadStream, createWriteStream, existsSync, readFileSync, realpathSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -276,92 +276,191 @@ function canonicalPath(p) {
   try { return realpathSync(p); } catch { return path.resolve(p); }
 }
 
+export function isGateCommandLine(cmdline) {
+  if (!cmdline) return false;
+  return /(?:^|[\s/\\"'(\0])(?:gate-runtime(?:\.exe)?|gate(?:\.js|\.cmd)?|server[/\\]dist[/\\]index\.js|bin[/\\]gate\.js)(?:$|[\s"')\0])/i.test(cmdline);
+}
+
+export function readLinuxCmdline(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+export async function processLooksLikeGate(pid, { platform = process.platform, env = process.env, readCmdline } = {}) {
+  if (readCmdline) {
+    return isGateCommandLine(await readCmdline(pid));
+  }
+  if (platform === 'linux') {
+    return isGateCommandLine(readLinuxCmdline(pid));
+  }
+  if (platform === 'darwin') {
+    try {
+      const { stdout } = await run('ps', ['-p', String(pid), '-o', 'args='], { env, timeout: 3_000 });
+      return isGateCommandLine(stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+  if (platform === 'win32') {
+    try {
+      const { stdout } = await run('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`,
+      ], { env, timeout: 3_000 });
+      return isGateCommandLine(stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * On Linux, check whether another live Gate process owned by the current user
+ * actually holds `<dataDir>/gate.db` open.
+ */
+export function findGateDataDirHolder(dataDir, { platform = process.platform, selfPid = process.pid } = {}) {
+  if (platform !== 'linux') return null;
+  const targetDb = canonicalPath(path.join(path.resolve(dataDir), 'gate.db'));
+  if (!existsSync(targetDb)) return null;
+  let procs;
+  try { procs = readdirSync('/proc'); } catch { return null; }
+  for (const entry of procs) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === selfPid) continue;
+    let fds;
+    try { fds = readdirSync(`/proc/${entry}/fd`); } catch { continue; }
+    for (const fd of fds) {
+      try {
+        if (readlinkSync(`/proc/${entry}/fd/${fd}`) === targetDb) {
+          if (isGateCommandLine(readLinuxCmdline(pid))) return pid;
+          break;
+        }
+      } catch { /* fd closed or unreadable */ }
+    }
+  }
+  return null;
+}
+
 export function runningRecordPath(dataDir) {
   return path.join(path.resolve(dataDir), 'standalone-running.json');
 }
 
-export async function probeRunningState(dataDir) {
+export async function probeRunningState(dataDir, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const selfPid = options.selfPid ?? process.pid;
+  const killCheck = options.killCheck ?? ((pid) => process.kill(pid, 0));
+  const fetchFn = options.fetchFn ?? fetch;
+  const readCmdline = options.readCmdline;
+  const findHolder = options.findHolder ?? ((dir) => findGateDataDirHolder(dir, { platform, selfPid }));
   const targetDir = canonicalPath(dataDir);
-  let raw;
+
+  let raw = null;
   try {
     raw = JSON.parse(readFileSync(runningRecordPath(dataDir), 'utf8'));
-  } catch {
-    return { state: 'stopped' };
-  }
-  const { pid, url, key } = raw;
-  if (!Number.isInteger(pid) || pid <= 0 || !/^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(url) || !/^[a-f0-9]{64}$/.test(key)) {
-    return { state: 'stopped' };
-  }
-  // If the record explicitly names another data directory (e.g. copied dataDir), it is not this directory's instance.
-  if (typeof raw.dataDir === 'string' && raw.dataDir && canonicalPath(raw.dataDir) !== targetDir) {
-    return { state: 'stopped' };
-  }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (error.code === 'ESRCH') return { state: 'stopped' };
-    return { state: 'unresponsive', pid, url, service: raw.service && typeof raw.service === 'object' ? raw.service : null, reason: error.message };
-  }
+  } catch { /* no record */ }
 
-  const challenge = randomUUID();
-  let response;
-  try {
-    response = await fetch(url + '/api/auth', {
-      headers: { 'X-Gate-Challenge': challenge }, redirect: 'error', signal: AbortSignal.timeout(1500),
-    });
-  } catch (error) {
-    const code = error?.cause?.code || error?.code;
-    // Nothing is listening on that port (e.g. stale record whose PID was recycled by an unrelated process).
-    if (code === 'ECONNREFUSED') {
-      return { state: 'stopped' };
+  const validRecord = raw
+    && Number.isInteger(raw.pid) && raw.pid > 0
+    && typeof raw.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|[\w.-]+):\d+$/.test(raw.url)
+    && typeof raw.key === 'string' && /^[a-f0-9]{64}$/.test(raw.key)
+    && !(typeof raw.dataDir === 'string' && raw.dataDir && canonicalPath(raw.dataDir) !== targetDir);
+
+  if (validRecord) {
+    const { pid, url, key } = raw;
+    let pidAlive = false;
+    try {
+      killCheck(pid);
+      pidAlive = true;
+    } catch {
+      // Both ESRCH (dead) and EPERM (PID recycled by another user's process) mean this record is stale.
+      pidAlive = false;
     }
-    // PID is still alive, record matches this dataDir, and HTTP probe timed out / hung.
-    // Distinguish this from cleanly stopped so stop/uninstall never deletes files while Gate is paused.
-    return {
-      state: 'unresponsive',
-      pid,
-      url,
-      service: raw.service && typeof raw.service === 'object' ? raw.service : null,
-      reason: error?.message || 'HTTP verification timed out',
-    };
-  }
 
-  const proof = createHmac('sha256', key).update(challenge).digest('hex');
-  if (response.headers.get('X-Gate-Proof') !== proof) {
-    return { state: 'stopped' };
-  }
+    if (pidAlive) {
+      const challenge = randomUUID();
+      let response = null;
+      let timedOut = false;
+      try {
+        response = await fetchFn(url + '/api/auth', {
+          headers: { 'X-Gate-Challenge': challenge }, redirect: 'error', signal: AbortSignal.timeout(1500),
+        });
+      } catch (error) {
+        const code = error?.cause?.code || error?.code;
+        if (code !== 'ECONNREFUSED') timedOut = true;
+      }
 
-  const dataProofHeader = response.headers.get('X-Gate-Data-Proof');
-  if (dataProofHeader) {
-    const expectedDataProof = createHmac('sha256', key).update(`datadir:${challenge}:${targetDir}`).digest('hex');
-    if (dataProofHeader !== expectedDataProof) {
-      return { state: 'stopped' };
+      if (response) {
+        const proof = createHmac('sha256', key).update(challenge).digest('hex');
+        const proofOk = response.headers.get('X-Gate-Proof') === proof;
+        const dataProofHeader = response.headers.get('X-Gate-Data-Proof');
+        const dataProofOk = !dataProofHeader
+          || dataProofHeader === createHmac('sha256', key).update(`datadir:${challenge}:${targetDir}`).digest('hex');
+
+        if (proofOk && dataProofOk) {
+          const parsed = new URL(url);
+          return {
+            state: 'running',
+            info: {
+              pid,
+              url,
+              // Legacy records omitted `host` and wrote 127.0.0.1 in `url` even when bound to 0.0.0.0.
+              host: typeof raw.host === 'string' && raw.host ? raw.host : null,
+              port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
+              key,
+              service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+            },
+          };
+        }
+        // A different server or copied dataDir responded on that port -> record is stale.
+      } else if (timedOut) {
+        // Distinguish a truly paused/unresponsive Gate from a stale record whose PID & port were reused!
+        if (platform === 'linux') {
+          const holderPid = findHolder(dataDir);
+          if (holderPid !== null) {
+            return {
+              state: 'unresponsive',
+              pid: holderPid,
+              url,
+              service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+            };
+          }
+          // On Linux, no live Gate process holds gate.db -> stale record.
+        } else if (await processLooksLikeGate(pid, { platform, env, readCmdline })) {
+          // On platforms without /proc fd inspection, only treat as unresponsive if the recorded PID actually looks like Gate.
+          return {
+            state: 'unresponsive',
+            pid,
+            url,
+            service: raw.service && typeof raw.service === 'object' ? raw.service : null,
+          };
+        }
+      }
     }
   }
 
-  const parsed = new URL(url);
-  return {
-    state: 'running',
-    info: {
-      pid,
-      url,
-      // Legacy records omitted `host` and wrote 127.0.0.1 in `url` even when bound to 0.0.0.0.
-      // Keep unknown bind host as null instead of misreporting it as 127.0.0.1.
-      host: typeof raw.host === 'string' && raw.host ? raw.host : null,
-      port: Number.isInteger(raw.port) ? raw.port : Number(parsed.port),
-      key,
-      service: raw.service && typeof raw.service === 'object' ? raw.service : null,
-    },
-  };
+  // Fallback on Linux: check whether a live Gate process still holds gate.db even without a valid responsive record
+  // (e.g. an older direct `server/dist/index.js`, or a paused Gate after record deletion).
+  const holderPid = findHolder(dataDir);
+  if (holderPid !== null) {
+    return { state: 'holder', pid: holderPid };
+  }
+
+  return { state: 'stopped' };
 }
 
-export async function inspectRunning(dataDir) {
-  const probed = await probeRunningState(dataDir);
+export async function inspectRunning(dataDir, options = {}) {
+  const probed = await probeRunningState(dataDir, options);
   return probed.state === 'running' ? probed.info : null;
 }
 
-export async function runningInstance(dataDir) {
-  const info = await inspectRunning(dataDir);
+export async function runningInstance(dataDir, options = {}) {
+  const info = await inspectRunning(dataDir, options);
   return info?.url;
 }
 
