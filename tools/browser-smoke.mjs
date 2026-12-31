@@ -348,10 +348,7 @@ app.use('/api', routes(db, { canReconnect: () => true, defaultToolId: 'codex', t
     if (alias === 'delayed') await new Promise(resolve => { releaseSshHost = resolve; });
     return { alias, host: 'configured.local', port: 2200, username: 'configured-user', identityFiles: ['/keys/configured', '/keys/alternate'] };
   },
-}, async ({ host }, _tools, onPlatform) => {
-  onPlatform?.(host === 'other.local' ? 'Darwin' : 'Linux');
-  return host === 'other.local' ? ['codex', 'agy'] : [];
-}, gateways, installer));
+}, async ({ host }) => host === 'other.local' ? ['codex', 'agy'] : [], gateways, installer));
 app.use((error, _req, res, _next) => res.status(400).json({ error: error.message }));
 app.use(express.static(process.env.GATE_CLIENT_DIST || fileURLToPath(new URL('../client/dist/', import.meta.url))));
 await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
@@ -2509,14 +2506,14 @@ try {
   await newMessage.fill('Keep my draft.');
   const draftTool = page.getByLabel('Tool', { exact: true });
   await page.waitForFunction(() => document.querySelector('button[aria-label="Working directory"]')?.title === '/home/alex');
-  await chooseOption(draftTool, 'OpenCode · Sign in');
+  await chooseOption(draftTool, 'OpenCode Sign in');
   await toolDialog.getByText('v2.4.4 · Not signed in', { exact: true }).waitFor();
   await toolDialog.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   await toolDialog.getByRole('button', { name: 'Connect', exact: true }).waitFor();
   assert.equal(await toolDialog.getByRole('button', { name: 'Install', exact: true }).count(), 0);
   await page.keyboard.press('Escape');
   await toolDialog.waitFor({ state: 'hidden' });
-  await chooseOption(draftTool, 'Antigravity · Install');
+  await chooseOption(draftTool, 'Antigravity Install');
   await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.equal(await draftTool.textContent(), 'Antigravity');

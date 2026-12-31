@@ -127,6 +127,15 @@ keep other project workflows out.
   Login uses a frameless 304px `.gate-login` form, expired re-login a flat `.gate-expired` dialog, search `.gate-search-box` (8px corners, no shadow), and blank pages `.page-none` with `GateMark` (sidebar empty state uses an outline `Add server` button).
   Everything to touch is 44px, with a transparent margin where the drawing is smaller.
   An open menu keeps its rows until it closes. Closing a menu or dialog returns the focus only if the user has not moved it.
+  A sign-in link ends in `#token=`. `sign-in-link.ts` takes the token out of the address and the history entry before the page is drawn and hands it over once;
+  an open page keeps its view. A browser that is signed in goes in whatever the link says. The sign-in page itself does not mention links.
+  `ServerDialog` writes connection failures from Gate's `errorCode` (`ssh-problem.ts`): the cause in red, the next step, red fields with the focus on the first, and all input kept.
+  Without a known code show Gate's own text. Ask for a key's passphrase only when it is known to have one (`encryptedKeys`, a saved passphrase, or `passphrase_required`).
+  `StartPage` leads from the first server to the first conversation; an empty server has a `New conversation` button in the sidebar until it has a session.
+  Tell a missing sign-in only from `errorCode: 'signed_out'` or the tool status, never from text. A new conversation reads `ai-tools?login=1` when it opens and after a sign-in, never while polling.
+  `withoutSignInEchoes` hides an answer directly before a marked notice only when its native ID or its whole text is the same; Details keeps the text.
+  A refused first send keeps its error in the draft (`signedOut`) for Details, and after the sign-in asks to send again.
+  Only `loginRequired` with `signedIn: false` blocks sending. After such a failure the message returns once to an empty composer and is never sent again by itself.
   Never call native `window.confirm()`, `window.alert()`, or `window.prompt()` (enforced by ESLint; keep browser `beforeunload` warnings native). Confirmations use the shared `ConfirmDialog` (`components/ui/frame.tsx`), which focuses the safe button first (with a focus ring only after keyboard input), labels actions explicitly (red ghost text for destructive or discard actions), guards against double-clicks and stale targets, locks while slow requests run, and keeps failures inside the dialog. Show action failures inline instead of in alerts.
 - Running and Needs you filter the sidebar in place and reveal matching sessions. App owns this transient filter
   so it survives switching conversations. Summary counts remain independent of status filters.

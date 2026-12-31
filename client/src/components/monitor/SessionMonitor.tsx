@@ -11,6 +11,7 @@ import { useTeamStore } from '@/stores/team-store';
 import { useUIStore } from '@/stores/ui-store';
 import { endpointLabel, groupServers, sameSession, serverLabel, toolName, type ServerGroup, type ServerSession } from '@/lib/server-groups';
 import { serverToolUpdates, type ToolUpdateItem } from '@/lib/tool-updates';
+import { canStart } from '@/lib/sign-in';
 import { PinnedSessions } from './PinnedSessions';
 import { SessionRow } from './SessionRow';
 import { needsAttention, type SessionTarget } from '@/lib/attention';
@@ -274,6 +275,7 @@ const ServerSection = memo(function ServerSection({
   const filtered = server.connections.some((c) => c.hasFilters);
   const projects = groupProjects(server.sessions);
   const problem = serverProblem(server);
+  const settingUp = server.accounts.some((account) => !account.error && account.state === 'connecting');
   const quiet = toolUpdates.length ? 'Update available' : '';
   const gateway = showGateway && server.gatewayName && <span className="server-gateway"><span>{server.gatewayName}</span></span>;
   return <section aria-label={`${name} sessions`} className="server-group">
@@ -301,7 +303,7 @@ const ServerSection = memo(function ServerSection({
         </button>
       </h2>
       <span className="row-actions">
-        {server.connections.some((c) => c.state === 'connected') && <Button variant="ghost" size="icon-sm" className="sidebar-action" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
+        {server.connections.some(canStart) && <Button variant="ghost" size="icon-sm" className="sidebar-action" title="New conversation" aria-label={`New session on ${name}`} onClick={() => onNew(server.key)}><Plus /></Button>}
         <Menu>
           <MenuTrigger asChild><Button variant="ghost" size="icon-sm" className="sidebar-action relative" aria-label={`Manage ${name}`} title="Server actions">
             <Ellipsis />{toolUpdates.length > 0 && <span aria-hidden="true" className="update-dot" />}</Button></MenuTrigger>
@@ -317,20 +319,22 @@ const ServerSection = memo(function ServerSection({
       {/* Each SSH account is served by a Gate deployed on it; show its setup state until that Gate answers. */}
       {server.accounts.map((account) => account.error
         ? <p key={account.id} role="alert" className="sidebar-note text-destructive">{server.accounts.length > 1 && account.username + ' · '}{account.error}</p>
-        : account.state === 'connecting' ? <p key={account.id} className="sidebar-note text-muted-foreground">Setting up Gate for {account.username}…</p> : null)}
+        : account.state === 'connecting' ? <p key={account.id} className="sidebar-note text-muted-foreground">Setting up Gate{server.accounts.length > 1 && ` for ${account.username}`}…</p> : null)}
       {server.connections.map((connection) => connection.error
         ? <p key={connection.id} role="alert" className="sidebar-note text-destructive">{toolName(connection)} · {connection.error}</p>
-        : connection.state === 'connecting' ? <p key={connection.id} className="sidebar-note text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
+        : connection.state === 'connecting' && !settingUp ? <p key={connection.id} className="sidebar-note text-muted-foreground">Connecting to {toolName(connection)}…</p> : null)}
       {projects.map((project) => {
         const projectSelected = selectedKey && project.sessions.some((s) => sessionKey(s.connectionId, s.id) === selectedKey) ? selectedKey : null;
         return <ProjectSessions key={project.path} project={project} selectedKey={projectSelected} filtering={filtering} stale={stale} onOpen={onOpen} />;
       })}
-      {!server.connections.length && installable.map(account =>
-        <Button key={account.id} variant="outline" size="sm" className="my-2 ml-9 shadow-none" onClick={() => onInstall(account.id)}>
+      {!server.connections.length && !settingUp && installable.map(account =>
+        <Button key={account.id} variant="outline" size="sm" className="server-start" onClick={() => onInstall(account.id)}>
           <Plus />Install AI tool{installable.length > 1 && ' · ' + account.username}
         </Button>)}
-      {!server.connections.length && !installable.length && !problem.down && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
-      {!server.sessions.length && server.connections.some((c) => c.state === 'connected') && <p className="sidebar-note text-muted-foreground">{filtering ? 'No matching sessions.' : filtered ? 'No visible sessions.' : server.hasTeamSessions ? 'Only team sessions here. They open from their team.' : 'No sessions yet. Start one here or in your terminal.'}</p>}
+      {!server.connections.length && !installable.length && !problem.down && !settingUp && <p className="sidebar-note text-muted-foreground">No tools found. Open server settings to set a tool path.</p>}
+      {!server.sessions.length && server.connections.some(canStart) && (!filtering && !filtered && !server.hasTeamSessions
+        ? <Button variant="outline" size="sm" className="server-start" onClick={() => onNew(server.key)}><Plus />New conversation</Button>
+        : <p className="sidebar-note text-muted-foreground">{filtering ? 'No matching sessions.' : filtered ? 'No visible sessions.' : 'Only team sessions here. They open from their team.'}</p>)}
       {server.connections.some((c) => c.hasMore) && <p className="sidebar-note text-muted-foreground">Showing the most recent sessions.</p>}
       {filtered && !filtering && <button type="button" className="sidebar-row hidden-note" onClick={() => onFilter(server.key)}>
         <span className="glyph-slot"><Filter aria-hidden="true" /></span>Some sessions are hidden by filters</button>}

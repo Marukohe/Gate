@@ -8,6 +8,8 @@ interface SelectOption {
   label: string;
   title?: string;
   description?: string;
+  /** Small text at the end of the row, such as what is missing before it can be used. */
+  hint?: string;
   disabled?: boolean;
 }
 
@@ -38,9 +40,11 @@ export function SelectMenu({ value, onValueChange, options, placeholder, side = 
         aria-label={props['aria-label']}
         className="z-[60] max-h-[min(20rem,var(--radix-select-content-available-height))] w-max min-w-[min(var(--radix-select-trigger-width),var(--radix-select-content-available-width))] max-w-[var(--radix-select-content-available-width)] overflow-hidden rounded-lg border border-(--pop-line) bg-popover text-popover-foreground">
         <Select.Viewport className="max-h-[inherit] p-1">
-          {options.map((option) => <Select.Item key={option.value} value={`:${option.value}`} disabled={option.disabled} title={option.title}
+          {options.map((option) => <Select.Item key={option.value} value={`:${option.value}`} disabled={option.disabled} title={option.title} textValue={option.label}
             className="relative flex min-w-0 cursor-pointer items-center rounded-[6px] py-1.5 pr-8 pl-2 text-[13px] pointer-coarse:min-h-11 pointer-coarse:text-sm outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground">
-            <div className="min-w-0"><Select.ItemText>{option.label}</Select.ItemText>
+            <div className="min-w-0 flex-1"><Select.ItemText>{option.hint
+              ? <span className="flex items-baseline justify-between gap-5"><span className="min-w-0">{option.label}</span>{' '}<small className="shrink-0 text-xs text-muted-foreground">{option.hint}</small></span>
+              : option.label}</Select.ItemText>
               {option.description && <p className="text-xs text-muted-foreground">{option.description}</p>}
             </div>
             <Select.ItemIndicator className="absolute right-2.5"><Check className="size-3.5" /></Select.ItemIndicator>
