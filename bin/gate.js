@@ -119,9 +119,7 @@ if (command === 'update') {
   } else if (action === 'off' || action === 'disable') {
     const before = await getAutostartStatus(dataDir);
     const running = await inspectRunning(dataDir);
-    if (before.state !== 'external') {
-      await disableAutostart(dataDir);
-    }
+    await disableAutostart(dataDir);
     const scope = before.scope ?? (process.platform === 'linux' ? 'boot' : 'login');
     console.log(formatAutostartUpdated({ enabled: false, info: before, scope, stillRunning: Boolean(running) }));
   } else {

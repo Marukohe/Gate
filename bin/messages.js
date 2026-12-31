@@ -277,7 +277,7 @@ export function formatAutostartUpdated({ enabled, info, scope, stillRunning, col
     ].join('\n');
   }
   if (info?.state === 'external') {
-    return `Gate is already managed by ${info.service}. It was not modified.`;
+    return `Gate's own autostart is off. External service ${info.service} was not modified.`;
   }
   const phrase = whenPhrase(scope);
   if (stillRunning) {

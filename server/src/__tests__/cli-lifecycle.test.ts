@@ -623,11 +623,27 @@ describe('stopInstance safety and uninstallGate', () => {
 
       const started = await startBackground({
         dataDir, port: String(port), host: '0.0.0.0', explicitPort: true, explicitHost: true,
-        env: { HOME: home }, platform: 'linux',
+        env: { HOME: home, SSH_CONNECTION: '' }, platform: 'linux', lanIp: '192.168.1.10',
       });
       expect(started.ok).toBe(true);
       expect(started.alreadyRunning).toBe(true);
       expect(started.loginLink).toBe(`http://localhost:${port}/#token=legacy-token-123`);
+      // Legacy record has unknown host -> NEVER invent an unconfirmed LAN link locally!
+      expect(started.presentation?.mode).toBe('local-only');
+      expect(started.presentation?.secondaryLink).toBeNull();
+      expect(started.presentation?.loopbackOnly).toBe(false);
+
+      // Legacy record with unknown host over LAN SSH -> MUST use SSH forwarding, never a direct LAN link!
+      const startedSsh = await startBackground({
+        dataDir, port: String(port), host: '0.0.0.0', explicitPort: false, explicitHost: false,
+        env: { HOME: home, USER: 'dev', SSH_CONNECTION: '192.168.1.5 52431 192.168.1.10 22' },
+        platform: 'linux',
+      });
+      expect(startedSsh.ok).toBe(true);
+      expect(startedSsh.alreadyRunning).toBe(true);
+      expect(startedSsh.presentation?.mode).toBe('ssh-far');
+      expect(startedSsh.presentation?.sshCommand).toBe(`ssh -L ${port}:localhost:${port} dev@192.168.1.10`);
+      expect(startedSsh.presentation?.primaryLink).toBe(`http://localhost:${port}/#token=legacy-token-123`);
 
       makeFakeCmd(fakeBin, 'systemctl', 'exit 0');
       makeFakeCmd(fakeBin, 'loginctl', 'echo "Linger=yes"');
@@ -769,6 +785,24 @@ describe('stopInstance safety and uninstallGate', () => {
       makeFakeCmd(fakeBin, 'systemctl', 'if [ "$2" = "is-enabled" ]; then echo "disabled"; exit 1; fi\nexit 0');
       const disabledUnitStatus = await getAutostartStatus(dataDir, { platform: 'linux', env, systemdDirs: [systemdDir] });
       expect(disabledUnitStatus.state).not.toBe('enabled');
+
+      // 4) When BOTH a Gate-managed unit AND an external service exist for the same dataDir,
+      // `gate autostart off` MUST remove Gate's own unit and persist autostart='disabled' while keeping the external unit!
+      makeFakeCmd(fakeBin, 'systemctl', 'exit 0');
+      const extUnit = path.join(systemdDir, 'gate-source-3030.service');
+      const extUnitContent = `[Unit]\nDescription=External Gate\n[Service]\nEnvironment="GATE_DATA_DIR=${dataDir}"\nExecStart=/opt/bun /srv/gate/server/dist/index.js\n`;
+      writeFileSync(extUnit, extUnitContent);
+      writeFileSync(userUnit, renderSystemdUnit({ command: '/opt/gate', args: ['--foreground', '-d', dataDir], dataDir, unitName: 'gate.service' }));
+      writeFileSync(path.join(dataDir, 'cli-state.json'), JSON.stringify({ autostart: 'enabled', port: '3030', host: '0.0.0.0' }));
+      const repoRoot = path.resolve(import.meta.dirname, '../../..');
+      const offRes = await execFileAsync(process.execPath, [path.join(repoRoot, 'bin', 'gate.js'), 'autostart', 'off', '-d', dataDir], {
+        env, encoding: 'utf8', timeout: 10_000,
+      });
+      expect(offRes.stdout).toContain('gate-source-3030.service');
+      expect(existsSync(userUnit)).toBe(false);
+      expect(readCliState(dataDir).autostart).toBe('disabled');
+      expect(existsSync(extUnit)).toBe(true);
+      expect(readFileSync(extUnit, 'utf8')).toBe(extUnitContent);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1263,6 +1297,24 @@ describe('install.sh behavior', () => {
       const failLeftover = existsSync(failVersionsDir) ? spawnSync('ls', ['-A', failVersionsDir], { encoding: 'utf8' }).stdout.trim() : '';
       expect(failLeftover).toBe('');
 
+      // 2d) Install and update in a HOME containing spaces quotes the copyable command so /bin/sh runs it cleanly
+      const spaceHome = path.join(dir, 'home with space');
+      mkdirSync(spaceHome, { recursive: true });
+      const spaceEnv = { ...env, HOME: spaceHome };
+      const rSpace = await execFileAsync('/bin/sh', [installSh], { env: spaceEnv, encoding: 'utf8', timeout: 15_000 });
+      const spaceGateBin = path.join(spaceHome, '.local', 'bin', 'gate');
+      expect(rSpace.stdout).toBe(`Installed Gate 9.9.9\n\nStart it with:\n  '${spaceGateBin}'\n`);
+      const printedStartCmd = rSpace.stdout.split('\n')[3].trim();
+      const runPrinted = await execFileAsync('/bin/sh', ['-c', `${printedStartCmd} --version`], { env: spaceEnv, encoding: 'utf8', timeout: 10_000 });
+      expect(runPrinted.stdout.trim()).toBe('9.9.9');
+
+      // Update inside spaced HOME quotes both halves of the restart command
+      const spaceVerDir = path.join(spaceHome, '.local', 'share', 'gate', 'versions', readFileSync(path.join(spaceHome, '.local', 'share', 'gate', 'current'), 'utf8').trim());
+      writeFileSync(path.join(spaceVerDir, 'runtime'), '#!/bin/sh\necho "9.9.8"\n', { mode: 0o755 });
+      chmodSync(path.join(spaceVerDir, 'runtime'), 0o755);
+      const rSpaceUp = await execFileAsync('/bin/sh', [installSh], { env: spaceEnv, encoding: 'utf8', timeout: 15_000 });
+      expect(rSpaceUp.stdout).toBe(`Updated to Gate 9.9.9\n\nRestart it with:\n  '${spaceGateBin}' stop && '${spaceGateBin}'\n`);
+
       // 3) Interrupted download cleans up build.* directory completely
       stallArchive = true;
       const home2 = path.join(dir, 'home2');
@@ -1529,7 +1581,7 @@ describe('Network detection, SSH link presentation, and confirmed v4 CLI copy', 
     expect(specificPub.primaryLink).toBe('http://203.0.113.8:3030');
     expect(specificPub.primaryLink).not.toContain('#token=');
 
-    // 6. SSH on same LAN (RFC 1918 or IPv6 ULA) -> ssh-lan single link
+    // 6. SSH on same LAN: IPv4 on 0.0.0.0 -> ssh-lan; IPv6 on 0.0.0.0 (IPv4-only!) -> ssh-far; IPv6 on :: -> ssh-lan
     const sshLan = resolveLinkPresentation({
       host: '0.0.0.0', port: 3030, token,
       env: { SSH_CONNECTION: '192.168.1.5 52431 192.168.1.10 22', USER: 'dev' },
@@ -1541,12 +1593,54 @@ describe('Network detection, SSH link presentation, and confirmed v4 CLI copy', 
       loopbackOnly: false,
     });
 
-    const sshLanV6 = resolveLinkPresentation({
+    // 0.0.0.0 only listens on IPv4 -> IPv6 LAN SSH MUST fall back to ssh-far with unbracketed IPv6 SSH host!
+    const sshV6OnV4Wildcard = resolveLinkPresentation({
       host: '0.0.0.0', port: 3030, token,
+      env: { SSH_CONNECTION: 'fd00::2 52431 fd00::10 22', USER: 'dev' },
+    });
+    expect(sshV6OnV4Wildcard).toEqual({
+      mode: 'ssh-far',
+      sshCommand: 'ssh -L 3030:localhost:3030 dev@fd00::10',
+      primaryLink: `http://localhost:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: false,
+    });
+
+    // :: listens on IPv6 -> IPv6 LAN SSH uses direct ssh-lan link
+    const sshLanV6 = resolveLinkPresentation({
+      host: '::', port: 3030, token,
       env: { SSH_CONNECTION: 'fd00::2 52431 fd00::10 22', USER: 'dev' },
     });
     expect(sshLanV6.mode).toBe('ssh-lan');
     expect(sshLanV6.primaryLink).toBe(`http://[fd00::10]:3030/#token=${token}`);
+
+    // Remote public IPv6 SSH target MUST NOT have square brackets (OpenSSH rejects user@[ipv6])
+    const sshFarV6 = resolveLinkPresentation({
+      host: '0.0.0.0', port: 3030, token,
+      env: { SSH_CONNECTION: '2001:db8::2 52431 2001:db8::10 2222', USER: 'dev' },
+    });
+    expect(sshFarV6).toEqual({
+      mode: 'ssh-far',
+      sshCommand: 'ssh -p 2222 -L 3030:localhost:3030 dev@2001:db8::10',
+      primaryLink: `http://localhost:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: false,
+    });
+
+    // Unknown listen host (legacy running record) -> local-only without LAN link locally; ssh-far over LAN SSH
+    const unknownLocal = resolveLinkPresentation({ host: null, port: 3030, token, env: {}, lanIp: '192.168.1.10' });
+    expect(unknownLocal).toEqual({
+      mode: 'local-only',
+      primaryLink: `http://localhost:3030/#token=${token}`,
+      secondaryLink: null,
+      loopbackOnly: false,
+    });
+    const unknownSshLan = resolveLinkPresentation({
+      host: null, port: 3030, token,
+      env: { SSH_CONNECTION: '192.168.1.5 52431 192.168.1.10 22', USER: 'dev' },
+    });
+    expect(unknownSshLan.mode).toBe('ssh-far');
+    expect(unknownSshLan.sshCommand).toBe('ssh -L 3030:localhost:3030 dev@192.168.1.10');
 
     // 7. SSH remote public server -> ssh-far with ssh -L and localhost link
     const sshFar = resolveLinkPresentation({

@@ -160,10 +160,21 @@ case ":$PATH:" in
        fi;;
 esac
 
+shell_quote() {
+    case "$1" in
+        ''|*[!A-Za-z0-9_./:@%+=,-]*)
+            printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+            ;;
+        *)
+            printf '%s' "$1"
+            ;;
+    esac
+}
+
 if [ "$on_path" -eq 1 ]; then
     cmd="gate"
 else
-    cmd="$bindir/gate"
+    cmd=$(shell_quote "$bindir/gate")
 fi
 
 printf '%s\n\n' "$status_line"

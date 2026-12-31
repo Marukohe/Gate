@@ -239,7 +239,7 @@ export async function startBackground({
     const verifiedToken = await resolveVerifiedToken(resolved, existing.url, env);
     const presentation = verifiedToken
       ? resolveLinkPresentation({
-          host: existing.host ?? '0.0.0.0',
+          host: existing.host,
           port: existing.port,
           token: verifiedToken,
           env,

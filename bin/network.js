@@ -69,8 +69,17 @@ export function isLanAddress(ip) {
   return false;
 }
 
+export function isIpv4(ip) {
+  return Boolean(parseIpv4Octets(ip));
+}
+
+export function isIpv6(ip) {
+  const norm = normalizeIp(ip);
+  return Boolean(norm && norm.includes(':'));
+}
+
 export function isWildcardHost(host) {
-  return !host || host === '0.0.0.0' || host === '::';
+  return host === '0.0.0.0' || host === '::';
 }
 
 export function isLoopbackHost(host) {
@@ -237,33 +246,50 @@ export function resolveLinkPresentation({
   networkOptions,
 }) {
   const makeLink = (h) => `http://${formatUrlHost(h)}:${port}/#token=${encodeURIComponent(token)}`;
-  const wildcard = isWildcardHost(host);
-  const loopbackOnly = isLoopbackHost(host);
+  const hostUnknown = !host;
+  const wildcard = !hostUnknown && isWildcardHost(host);
+  const loopbackOnly = !hostUnknown && isLoopbackHost(host);
   const ssh = parseSshConnection(env);
 
   if (ssh) {
     const clientLan = isLanAddress(ssh.clientIp);
     const serverLan = isLanAddress(ssh.serverIp);
+    const serverV4 = isIpv4(ssh.serverIp);
+    const serverV6 = isIpv6(ssh.serverIp);
 
-    if (wildcard && clientLan && serverLan) {
-      return {
-        mode: 'ssh-lan',
-        primaryLink: makeLink(ssh.serverIp),
-        secondaryLink: null,
-        loopbackOnly: false,
-      };
+    if (!hostUnknown && clientLan && serverLan) {
+      // Wildcard direct LAN link requires matching address family: 0.0.0.0 only listens on IPv4; :: listens on IPv6.
+      if (host === '0.0.0.0' && serverV4) {
+        return {
+          mode: 'ssh-lan',
+          primaryLink: makeLink(ssh.serverIp),
+          secondaryLink: null,
+          loopbackOnly: false,
+        };
+      }
+      if (host === '::' && serverV6) {
+        return {
+          mode: 'ssh-lan',
+          primaryLink: makeLink(ssh.serverIp),
+          secondaryLink: null,
+          loopbackOnly: false,
+        };
+      }
+      if (!wildcard && !loopbackOnly && isLanAddress(host)) {
+        const sameFamily = (isIpv4(host) && isIpv4(ssh.clientIp)) || (isIpv6(host) && isIpv6(ssh.clientIp));
+        if (sameFamily) {
+          return {
+            mode: 'ssh-lan',
+            primaryLink: makeLink(host),
+            secondaryLink: null,
+            loopbackOnly: false,
+          };
+        }
+      }
     }
 
-    if (!wildcard && !loopbackOnly && clientLan && serverLan && isLanAddress(host)) {
-      return {
-        mode: 'ssh-lan',
-        primaryLink: makeLink(host),
-        secondaryLink: null,
-        loopbackOnly: false,
-      };
-    }
-
-    // Remote / public / cloud NAT / loopback-only over SSH: never expose token over public HTTP.
+    // Remote / public / cloud NAT / loopback-only / unknown-host / address-family mismatch over SSH:
+    // use SSH port forwarding so the link always works and tokens never traverse public HTTP.
     let sshTarget;
     if (isLoopbackIp(ssh.serverIp)) {
       sshTarget = '<this server>';
@@ -279,9 +305,9 @@ export function resolveLinkPresentation({
       try { user = os.userInfo().username; } catch { user = 'user'; }
     }
     const portFlag = ssh.serverPort !== 22 ? `-p ${ssh.serverPort} ` : '';
-    const forwardTargetHost = (!wildcard && !loopbackOnly) ? formatUrlHost(host) : 'localhost';
-    const targetSpec = sshTarget.includes(':') && !sshTarget.startsWith('<') ? `[${sshTarget}]` : sshTarget;
-    const sshCommand = `ssh ${portFlag}-L ${port}:${forwardTargetHost}:${port} ${user}@${targetSpec}`;
+    const forwardTargetHost = (!hostUnknown && !wildcard && !loopbackOnly) ? formatUrlHost(host) : 'localhost';
+    // OpenSSH takes raw IPv6 addresses in user@host (square brackets are NOT stripped by ssh).
+    const sshCommand = `ssh ${portFlag}-L ${port}:${forwardTargetHost}:${port} ${user}@${sshTarget}`;
 
     return {
       mode: 'ssh-far',
@@ -293,6 +319,16 @@ export function resolveLinkPresentation({
   }
 
   // Local machine (no SSH_CONNECTION)
+  if (hostUnknown) {
+    // Legacy running record without a recorded listen host: only localhost is confirmed reachable.
+    return {
+      mode: 'local-only',
+      primaryLink: makeLink('localhost'),
+      secondaryLink: null,
+      loopbackOnly: false,
+    };
+  }
+
   if (loopbackOnly) {
     return {
       mode: 'local-only',
