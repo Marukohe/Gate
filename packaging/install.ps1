@@ -33,7 +33,7 @@ $ProgressPreference = 'SilentlyContinue'
 $targetVer = $null
 $expected = $null
 try {
-    $meta = Invoke-RestMethod "$base/$target.json"
+    $meta = Invoke-RestMethod -UseBasicParsing "$base/$target.json"
     if ($meta.version) { $targetVer = [string]$meta.version }
     if ($meta.sha256) { $expected = [string]$meta.sha256 }
 } catch {}
@@ -44,11 +44,10 @@ if ($prevVer -and $targetVer -and ($prevVer -eq $targetVer)) {
 } else {
     if (-not $expected) {
         try {
-            $expected = ((Invoke-RestMethod "$base/$target.tar.gz.sha256") -split '\s+')[0]
+            $expected = ((Invoke-RestMethod -UseBasicParsing "$base/$target.tar.gz.sha256") -split '\s+')[0]
         } catch {
-            [Console]::Error.WriteLine($msgDlFailed1)
-            [Console]::Error.WriteLine($msgDlFailed2)
-            exit 1
+            $ProgressPreference = $prevProgress
+            throw "$msgDlFailed1`n$msgDlFailed2"
         }
     }
     $name = [guid]::NewGuid().ToString()
@@ -56,12 +55,11 @@ if ($prevVer -and $targetVer -and ($prevVer -eq $targetVer)) {
     New-Item -ItemType Directory $dir | Out-Null
     $committed = $false
     try {
-        $downloadOk = $false
         try {
             if ($isTty) {
                 $sizeLabel = ''
                 try {
-                    $head = Invoke-WebRequest -Method Head "$base/$target.tar.gz"
+                    $head = Invoke-WebRequest -UseBasicParsing -Method Head "$base/$target.tar.gz"
                     $bytes = [int64]($head.Headers['Content-Length'] | Select-Object -First 1)
                     if ($bytes -gt 0) {
                         $mb = [math]::Round($bytes / 1MB)
@@ -71,23 +69,19 @@ if ($prevVer -and $targetVer -and ($prevVer -eq $targetVer)) {
                 if ($targetVer) { Write-Host "Downloading Gate $targetVer$sizeLabel" } else { Write-Host "Downloading Gate$sizeLabel" }
                 if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
                     & curl.exe -fL --progress-bar "$base/$target.tar.gz" -o "$dir\archive"
-                    if ($LASTEXITCODE) { throw "curl exit $LASTEXITCODE" }
+                    if ($LASTEXITCODE) { throw "curl failed with code $LASTEXITCODE" }
                 } else {
                     $ProgressPreference = 'Continue'
-                    Invoke-WebRequest "$base/$target.tar.gz" -OutFile "$dir\archive"
+                    Invoke-WebRequest -UseBasicParsing "$base/$target.tar.gz" -OutFile "$dir\archive"
                     $ProgressPreference = 'SilentlyContinue'
                 }
             } else {
-                Invoke-WebRequest "$base/$target.tar.gz" -OutFile "$dir\archive"
+                Invoke-WebRequest -UseBasicParsing "$base/$target.tar.gz" -OutFile "$dir\archive"
             }
-            $downloadOk = $true
         } catch {
-            if ($isTty) { [Console]::Error.WriteLine('') }
-            [Console]::Error.WriteLine($msgDlFailed1)
-            [Console]::Error.WriteLine($msgDlFailed2)
-            exit 1
+            if ($isTty) { Write-Host '' }
+            throw "$msgDlFailed1`n$msgDlFailed2"
         }
-        if (-not $downloadOk) { exit 1 }
         if ((Get-FileHash "$dir\archive").Hash -ne $expected) { throw 'Checksum mismatch' }
         tar.exe -xzf "$dir\archive" -C $dir
         if ($LASTEXITCODE) { throw 'Extraction failed' }

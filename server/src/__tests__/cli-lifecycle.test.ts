@@ -2073,6 +2073,33 @@ describe('Windows uninstall cmd.exe invocation and autostart CommandLine recogni
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('guards install.ps1 against session-closing exit statements and ensures -UseBasicParsing on Invoke-WebRequest', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..');
+    const ps1 = readFileSync(path.join(repoRoot, 'packaging', 'install.ps1'), 'utf8');
+
+    // Strip full-line comments and here-strings (gate.cmd template), then verify no `exit` command appears
+    // because install.ps1 is invoked via `irm ... | iex` where `exit` closes the user's PowerShell window.
+    const withoutHereStrings = ps1.replace(/@'[\s\S]*?\r?\n'@/g, '').replace(/@"[\s\S]*?\r?\n"@/g, '');
+    const codeLines = withoutHereStrings
+      .split(/\r?\n/)
+      .map((line) => line.replace(/#.*$/, '').replace(/'[^']*'/g, "''").replace(/"(?:`[\s\S]|[^"])*"/g, '""'));
+    for (const line of codeLines) {
+      expect(line).not.toMatch(/(?:^|[;{|&(\s])exit(?:\s|$|;|\})/i);
+    }
+
+    // Download failures must throw the confirmed two-line message (keeping iex window open while returning non-zero under -File)
+    expect(ps1).toContain("$msgDlFailed1 = 'The download stopped.'");
+    expect(ps1).toContain("$msgDlFailed2 = 'Check your connection, then run the command again.'");
+    expect(ps1).toContain('throw "$msgDlFailed1`n$msgDlFailed2"');
+
+    // Every Invoke-WebRequest call must pass -UseBasicParsing to avoid Windows PowerShell 5.1 security prompts
+    const webReqLines = ps1.split(/\r?\n/).filter((l) => /\bInvoke-WebRequest\b/i.test(l));
+    expect(webReqLines.length).toBeGreaterThanOrEqual(3);
+    for (const line of webReqLines) {
+      expect(line).toMatch(/-UseBasicParsing\b/);
+    }
+  });
 });
 
 function joinPath(...parts: string[]) {
